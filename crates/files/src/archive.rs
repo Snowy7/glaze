@@ -130,8 +130,37 @@ fn unpack(source: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn run(paths: &[String], extract: bool) -> Result<PathBuf> {
+/// A recently written file or one of a new folder's children can still be open
+/// without delete sharing. Wait only on the operation worker, for at most 575 ms.
+/// A concurrent creator wins the name and the caller selects the next one.
+fn publish_new(source: &Path, target: &Path) -> Result<bool> {
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
     use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
+
+    let from = HSTRING::from(source.as_os_str());
+    let to = HSTRING::from(target.as_os_str());
+    let mut delays = [15, 35, 75, 150, 300].into_iter();
+    loop {
+        // SAFETY: the paths live through this call. MoveFileW never replaces the target.
+        let Err(error) = (unsafe { MoveFileW(&from, &to) }) else {
+            return Ok(true);
+        };
+        if target.try_exists()? {
+            return Ok(false);
+        }
+        if (error.code() == ERROR_ACCESS_DENIED.to_hresult()
+            || error.code() == ERROR_SHARING_VIOLATION.to_hresult())
+            && let Some(delay) = delays.next()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            continue;
+        }
+        return Err(error)
+            .context("Could not move the finished archive or extracted folder into place");
+    }
+}
+
+pub fn run(paths: &[String], extract: bool) -> Result<PathBuf> {
     let first = Path::new(paths.first().context("Select a file or folder")?);
     let parent = first
         .parent()
@@ -179,16 +208,9 @@ pub fn run(paths: &[String], extract: bool) -> Result<PathBuf> {
             } else {
                 format!("{base} ({i}){ext}")
             });
-            if target.try_exists()? {
+            if target.try_exists()? || !publish_new(item, &target)? {
                 continue;
             }
-            // SAFETY: both strings live through the call. MoveFileW refuses existing targets.
-            unsafe {
-                MoveFileW(
-                    &HSTRING::from(item.as_os_str()),
-                    &HSTRING::from(target.as_os_str()),
-                )
-            }?;
             if unwrap {
                 let _ = fs::remove_dir(&stage);
             }
@@ -232,6 +254,38 @@ mod tests {
         fs::remove_dir_all(root)?;
         Ok(())
     }
+    #[test]
+    fn publish_waits_for_a_reader_and_never_replaces_a_racing_target() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "glaze-publish-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let stage = root.join("new.part");
+        let target = root.join("one.zip");
+        fs::write(&stage, b"new")?;
+        fs::write(&target, b"original")?;
+        assert!(!publish_new(&stage, &target)?);
+        assert_eq!(fs::read(&target)?, b"original");
+        let reader = File::options().read(true).share_mode(0).open(&stage)?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(reader);
+        });
+        let next = root.join("two.zip");
+        let result = publish_new(&stage, &next);
+        release.join().unwrap();
+        assert!(result?);
+        assert_eq!(fs::read(next)?, b"new");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[test]
     fn paths_are_confined_to_the_new_folder() {
         for name in [

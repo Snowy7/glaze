@@ -110,6 +110,9 @@ if ($PreviousArchive) {
     if ((Test-Path -LiteralPath "$source\payload\glaze-tools.exe") -and (Test-Path -LiteralPath "$install\glaze-tools.exe")) {
         throw 'Upgrade retained the retired combined app.'
     }
+    if (Test-Path -LiteralPath "$install\glaze-performance.exe") {
+        throw 'The previous standalone Performance app is still installed.'
+    }
     foreach ($name in $settings.Keys) {
         if ([IO.File]::ReadAllText("$data\$name") -ne $settings[$name]) { throw "Upgrade changed $name" }
     }
