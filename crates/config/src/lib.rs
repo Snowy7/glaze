@@ -5,15 +5,19 @@
 //! Missing fields take their defaults, so older files keep working.
 
 pub mod apps;
+mod apps_options;
 pub mod desktop_menu;
 mod engine;
 mod system;
 pub mod look;
+pub mod time;
 mod windows;
 pub use engine::{DuringGames, EngineConfig, GpuPreference, RenderOptions, RenderSettings};
 pub use system::{PowerMode, SystemConfig};
 pub use apps::{AppRules, AppsStyle};
+pub use apps_options::{CaptureConfig, FunConfig, PrivacyConfig};
 pub use look::Look;
+pub use time::TimeConfig;
 pub use windows::{Backdrop, Color, Corners, Paint, WindowsStyle};
 
 use std::path::PathBuf;
@@ -62,6 +66,17 @@ pub struct Config {
     /// draws its own windows. Left out of the file while it is empty.
     #[serde(skip_serializing_if = "Look::is_empty")]
     pub look: Look,
+    /// Hours, the Hijri calendar and the first day of the week, on every surface.
+    #[serde(skip_serializing_if = "TimeConfig::is_default")]
+    pub time: TimeConfig,
+    /// What this user agreed to share with the developers.
+    #[serde(skip_serializing_if = "PrivacyConfig::is_default")]
+    pub privacy: PrivacyConfig,
+    /// Screenshots.
+    #[serde(skip_serializing_if = "CaptureConfig::is_default")]
+    pub capture: CaptureConfig,
+    #[serde(skip_serializing_if = "FunConfig::is_default")]
+    pub fun: FunConfig,
 }
 
 impl Default for Config {
@@ -80,6 +95,10 @@ impl Default for Config {
             classic_context_menu: false,
             static_snapshot: true,
             look: Look::default(),
+            time: TimeConfig::default(),
+            privacy: PrivacyConfig::default(),
+            capture: CaptureConfig::default(),
+            fun: FunConfig::default(),
         }
     }
 }
@@ -158,6 +177,7 @@ impl Config {
         config.desktop_menu.validate()?;
         config.engine.validate()?;
         config.look.validate()?;
+        config.time.validate()?;
         Ok(config)
     }
 
@@ -214,6 +234,26 @@ mod tests {
         let on = Config::parse(r#"{"experimental":{"app_styler":true}}"#).unwrap();
         assert!(on.experimental.app_styler);
         assert_eq!(Config::parse(&serde_json::to_string(&on).unwrap()).unwrap(), on);
+    }
+
+    /// Older builds reject unknown keys, so a section is written only once it is used.
+    #[test]
+    fn new_sections_stay_out_of_the_file_until_changed_and_nothing_is_shared_unasked() {
+        let written = serde_json::to_string(&Config::default()).unwrap();
+        for key in ["\"time\"", "\"privacy\"", "\"capture\"", "\"fun\""] {
+            assert!(!written.contains(key), "{key} in {written}");
+        }
+        let config = Config::default();
+        assert!(config.privacy.unanswered());
+        assert!(!config.privacy.shares_usage() && !config.privacy.shares_errors());
+        let config = Config::parse(
+            r#"{"time":{"hours":"12","hijri":"beside","hijri_offset":-1,"first_day":"saturday"},"privacy":{"usage":false,"errors":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.time.hours, time::Hours::Twelve);
+        assert!(!config.privacy.unanswered() && config.privacy.shares_errors());
+        assert_eq!(Config::parse(&serde_json::to_string(&config).unwrap()).unwrap(), config);
+        assert!(Config::parse(r#"{"time":{"hijri_offset":3}}"#).is_err());
     }
 
     #[test]

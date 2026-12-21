@@ -1,0 +1,91 @@
+//! Choices for Glaze's own apps: what is shared with the developers, how screenshots are taken,
+//! and the silly one.
+
+use serde::{Deserialize, Serialize};
+
+/// What this user agreed to share. `None` means nobody has asked yet, and it is always read as
+/// "no": nothing is collected, stored or sent before an explicit yes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacyConfig {
+    /// Which features are used, and how the displays are arranged.
+    pub usage: Option<bool>,
+    /// Crashes, errors, and rendering or display problems.
+    pub errors: Option<bool>,
+}
+
+impl PrivacyConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// The consent prompt is still owed.
+    pub fn unanswered(&self) -> bool {
+        self.usage.is_none() && self.errors.is_none()
+    }
+
+    pub fn shares_usage(&self) -> bool {
+        self.usage == Some(true)
+    }
+
+    pub fn shares_errors(&self) -> bool {
+        self.errors == Some(true)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptureConfig {
+    /// Print Screen and Win+Shift+S open Glaze Capture instead of the Snipping Tool.
+    pub shortcuts: bool,
+    /// Put each capture on the clipboard.
+    pub copy: bool,
+    /// Also save each capture as a PNG.
+    pub save: bool,
+    /// Where they go: `Pictures\Screenshots` when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub cursor: bool,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            shortcuts: false,
+            copy: true,
+            save: true,
+            folder: None,
+            cursor: false,
+        }
+    }
+}
+
+impl CaptureConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FunConfig {
+    /// Everything jiggles.
+    pub booby_mode: bool,
+    /// With a boing.
+    pub booby_sound: bool,
+}
+
+impl Default for FunConfig {
+    fn default() -> Self {
+        Self {
+            booby_mode: false,
+            booby_sound: true,
+        }
+    }
+}
+
+impl FunConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
