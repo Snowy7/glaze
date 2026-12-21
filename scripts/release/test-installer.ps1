@@ -32,6 +32,19 @@ $config = Join-Path $data 'config.json'
 $badConfig = [Text.Encoding]::UTF8.GetBytes('{ malformed user config')
 [IO.File]::WriteAllBytes($config, $badConfig)
 & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
+foreach ($name in 'glaze-photos.exe','glaze-tasks.exe','glaze-performance.exe','glaze-settings.exe','glaze-desktop.exe','glaze-capture.exe','glaze-ctl.exe','glaze-files.exe') {
+    if ((Get-FileHash -LiteralPath "$install\$name").Hash -ne (Get-FileHash -LiteralPath "$source\payload\$name").Hash) {
+        throw "Missing or changed companion in installed files ($name)"
+    }
+}
+$testMenu = Join-Path $TestRoot 'test-menu'
+Sync-GlazeAppShortcuts $install $testMenu
+$links = @(Get-ChildItem -LiteralPath "$testMenu\Glaze" -Filter '*.lnk')
+$ws = New-Object -ComObject WScript.Shell
+$targets = @($links | ForEach-Object { $ws.CreateShortcut($_.FullName).TargetPath } | Sort-Object -Unique)
+if ($targets.Count -ne 7) { throw "App shortcuts must point at seven distinct executables." }
+Sync-GlazeAppShortcuts $install $testMenu -Remove
+if (Test-Path -LiteralPath "$testMenu\Glaze") { throw 'Shortcut cleanup failed.' }
 if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {
     throw 'Installer overwrote malformed user data.'
 }

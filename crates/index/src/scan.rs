@@ -143,6 +143,7 @@ fn enumerate_quiet(
         if entries.len() % 256 == 0
             && let Some(quiet) = quiet
         {
+            crate::budget::memory_checkpoint();
             quiet.wait();
         }
         let item = entry(&data);
@@ -262,6 +263,11 @@ pub(crate) fn subtree(
                         entry.attributes & DIRECTORY != 0,
                         child_condition,
                     );
+                    // Switch to disk-backed scanning before an infallible Vec growth
+                    // can abort the indexer when Windows is out of commit.
+                    if !store.reserve_scan_entry(&entry.name) {
+                        return Err(LargeSubtree.into());
+                    }
                     let child = store.insert(
                         parent,
                         &entry.name,

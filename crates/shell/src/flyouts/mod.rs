@@ -19,6 +19,8 @@ pub(crate) mod calendar;
 mod controls;
 mod dismiss;
 mod filter;
+#[cfg(test)]
+mod glass_live;
 pub(crate) mod kit;
 mod language;
 mod launcher;
@@ -33,8 +35,6 @@ mod settings_pages;
 mod slider;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod glass_live;
 mod toggles;
 mod tray;
 mod wifi;
@@ -63,8 +63,8 @@ use glaze_ui::{
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowRect};
 
@@ -180,6 +180,11 @@ pub enum Reply {
 
 /// One panel's behaviour; the controller owns the window, motion and input routing.
 pub trait Panel {
+    fn search_palette(&self) -> bool {
+        false
+    }
+    fn point_at(&mut self, _id: HitId) {}
+
     fn swipe(&mut self, _id: HitId, _dx: f32, _cx: &mut Cx) -> Effect {
         Effect::None
     }
@@ -496,7 +501,9 @@ impl Opening {
             && !overlay
             && style == glaze_bars::style::MotionStyle::Slide
         {
-            let motion = if timing.easing == glaze_ui::transition::Easing::Spring(glaze_ui::Spring::DEFAULT) {
+            let motion = if timing.easing
+                == glaze_ui::transition::Easing::Spring(glaze_ui::Spring::DEFAULT)
+            {
                 glaze_ui::transition::Timing::new(
                     true,
                     240.0,
@@ -621,6 +628,8 @@ struct Open {
     snapshot: Option<glaze_ui::reveal::Snapshot>,
     interaction: glaze_ui::interact::motion::InteractionMotion,
     hover: Option<HitId>,
+    // Only deliberate pointer motion should supersede keyboard selection.
+    pointer_anchor: Option<glaze_ui::Point>,
     pressed: Option<HitId>,
     focus: Option<HitId>,
     /// The slider being dragged.
@@ -880,9 +889,9 @@ impl Flyouts {
                         match target {
                             winkey::Target::Files => open_files_shortcut(),
                             winkey::Target::Launcher => glaze_bars::system::start_menu(),
-                            winkey::Target::Quick => glaze_bars::system::action_center(
-                                glaze_bars::actions::Panel::Quick,
-                            ),
+                            winkey::Target::Quick => {
+                                glaze_bars::system::action_center(glaze_bars::actions::Panel::Quick)
+                            }
                             winkey::Target::Notifications => glaze_bars::system::action_center(
                                 glaze_bars::actions::Panel::Notifications,
                             ),
@@ -1178,7 +1187,11 @@ impl Flyouts {
             Kind::Power => Box::new(power::Power::new(&mut cx)),
             Kind::TrayOverflow => Box::new(tray::Overflow::new(&mut cx)),
             Kind::Language => Box::new(language::Language::new(&mut cx)),
-            Kind::Launcher => Box::new(launcher::Launcher::new(&mut cx, self.surface.hwnd())),
+            Kind::Launcher => Box::new(launcher::Launcher::new(
+                &mut cx,
+                self.surface.hwnd(),
+                request.monitor.work.width as f32 / scale - 2.0 * GAP,
+            )),
             Kind::Plugin(number) => match crate::bars::plugin_modules::panel_name(number) {
                 Some(id) => Box::new(plugin_panel::PluginPanel::new(id)),
                 None => return,
@@ -1203,6 +1216,7 @@ impl Flyouts {
                 self.look.press_motion,
             ),
             hover: None,
+            pointer_anchor: None,
             pressed: None,
             focus: None,
             drag: None,
@@ -1373,9 +1387,9 @@ impl Flyouts {
             ),
             None => (1.0, 0.0, 1.0),
         };
-        let snapshot = open
-            .snapshot
-            .or_else(|| glaze_ui::reveal::Snapshot::new(ui, self.surface.shown().clone(), open.size).ok());
+        let snapshot = open.snapshot.or_else(|| {
+            glaze_ui::reveal::Snapshot::new(ui, self.surface.shown().clone(), open.size).ok()
+        });
         let Some(snapshot) = snapshot else {
             return false;
         };
@@ -1533,13 +1547,11 @@ impl Flyouts {
                 let anchor = open
                     .anchor
                     .offset(-open.origin.0 as f32, -open.origin.1 as f32);
-                snap_rect(
-                    crate::bars::motion::reveal(open.motion_style).body(
-                        full,
-                        anchor,
-                        opening.progress.value(now),
-                    ),
-                )
+                snap_rect(crate::bars::motion::reveal(open.motion_style).body(
+                    full,
+                    anchor,
+                    opening.progress.value(now),
+                ))
             };
             let list = if done {
                 snapshot.original.clone()
@@ -1603,10 +1615,16 @@ impl Flyouts {
     }
 
     /// Handle only the launcher's own shortcuts before RichEdit translates them into text.
-    pub fn accelerator(&mut self, ui: &mut Ui, bars: &mut Bars, msg: &windows::Win32::UI::WindowsAndMessaging::MSG) -> bool {
+    pub fn accelerator(
+        &mut self,
+        ui: &mut Ui,
+        bars: &mut Bars,
+        msg: &windows::Win32::UI::WindowsAndMessaging::MSG,
+    ) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{VK_K, VK_MENU};
         use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
-        if msg.message != WM_KEYDOWN || msg.hwnd != self.surface.hwnd()
+        if msg.message != WM_KEYDOWN
+            || msg.hwnd != self.surface.hwnd()
             || !self.open.as_ref().is_some_and(|o| o.kind == Kind::Launcher)
             || self.menu.as_ref().is_some_and(glaze_ui::Menu::is_open)
         {
@@ -1615,7 +1633,9 @@ impl Flyouts {
         // SAFETY: read the input thread's key state. Leave AltGr and text selection to RichEdit.
         let down = |key: u16| (unsafe { GetKeyState(i32::from(key)) }) < 0;
         let key = msg.wParam.0 as u16;
-        if !down(VK_CONTROL.0) || down(VK_MENU.0) || down(VK_SHIFT.0)
+        if !down(VK_CONTROL.0)
+            || down(VK_MENU.0)
+            || down(VK_SHIFT.0)
             || (key != VK_K.0 && key != VK_TAB.0)
         {
             return false;
@@ -1667,7 +1687,10 @@ impl Flyouts {
         // so a second quick click on a button works as the first did.
         let event = &match *event {
             Event::DoubleClick(p, Button::Left)
-                if self.open.as_ref().is_some_and(|o| o.kind != Kind::TrayOverflow) =>
+                if self
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.kind != Kind::TrayOverflow) =>
             {
                 Event::Press(p, Button::Left)
             }
@@ -1682,11 +1705,27 @@ impl Flyouts {
                     drag.update(p.at.x);
                     let drag = *drag;
                     if previous != drag.value {
-                        self.with_panel(ui, bars, |panel, cx| panel.slide(drag.id, drag.value, false, cx));
+                        self.with_panel(ui, bars, |panel, cx| {
+                            panel.slide(drag.id, drag.value, false, cx)
+                        });
                     }
-                } else if let Some(open) = &mut self.open
-                    && open.hover != id
-                {
+                } else if let Some(open) = &mut self.open {
+                    if open.kind == Kind::Launcher {
+                        let anchor = open.pointer_anchor.get_or_insert(p.at);
+                        if (p.at.x - anchor.x).hypot(p.at.y - anchor.y) <= 3.0 * open.scale {
+                            return;
+                        }
+                        *anchor = p.at;
+                        if open.hover == id {
+                            return;
+                        }
+                        if let Some(id) = id {
+                            open.panel.point_at(id);
+                            open.focus = None;
+                        }
+                    } else if open.hover == id {
+                        return;
+                    }
                     open.hover = id;
                     open.dirty = true;
                 }
@@ -1744,7 +1783,9 @@ impl Flyouts {
                 open.dirty = true;
                 if let Some(mut drag) = open.drag.take() {
                     drag.update(p.at.x);
-                    self.with_panel(ui, bars, |panel, cx| panel.slide(drag.id, drag.value, true, cx));
+                    self.with_panel(ui, bars, |panel, cx| {
+                        panel.slide(drag.id, drag.value, true, cx)
+                    });
                     return;
                 }
                 if let Some((id, start)) = swipe.filter(|(_, start)| {
@@ -1818,7 +1859,9 @@ impl Flyouts {
                     open.swipe = None;
                     open.dirty = true;
                     if let Some(drag) = open.drag.take() {
-                        self.with_panel(ui, bars, |panel, cx| panel.slide(drag.id, drag.value, true, cx));
+                        self.with_panel(ui, bars, |panel, cx| {
+                            panel.slide(drag.id, drag.value, true, cx)
+                        });
                     }
                 }
             }
@@ -1899,11 +1942,19 @@ impl Flyouts {
         });
         if changed && let Some(open) = &mut self.open {
             open.focus = None;
+            if open.kind == Kind::Launcher {
+                open.hover = None;
+                open.pointer_anchor = None;
+            }
         }
     }
 
     fn key(&mut self, ui: &mut Ui, bars: &mut Bars, key: u16) {
-        if self.open.as_ref().is_some_and(|o| o.panel.field().is_some()) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.panel.field().is_some())
+        {
             self.sync_field(ui, bars);
         }
         let mut handled = None;
@@ -1914,6 +1965,10 @@ impl Flyouts {
         if handled.is_some() {
             if let Some(open) = &mut self.open {
                 open.focus = None;
+                if open.kind == Kind::Launcher {
+                    open.hover = None;
+                    open.pointer_anchor = None;
+                }
             }
             return;
         }
@@ -2051,13 +2106,25 @@ fn build_animated(
     (kit.hover, kit.pressed, kit.focus) = state;
     panel.view(&mut kit);
     let height = (kit.y + pad).round().max(min_height).min(max_height);
+    let palette = panel.search_palette();
     let radius = look.radius_px(s);
     let Kit {
         mut list, theme, ..
     } = kit;
     list.focus = state.2;
-    Kit::body(&mut list, (width, height), radius, &theme, glass);
-    glaze_ui::geom::continuous::surface(&mut list, Rect::new(0.0, 0.0, width, height), look.glass_style.smoothing);
+    // The launcher needs a legible base even when the compositor hasn't supplied glass.
+    Kit::body(
+        &mut list,
+        (width, height),
+        radius,
+        &theme,
+        glass && !palette,
+    );
+    glaze_ui::geom::continuous::surface(
+        &mut list,
+        Rect::new(0.0, 0.0, width, height),
+        look.glass_style.smoothing,
+    );
     (list, (width as u32, height as u32))
 }
 
@@ -2119,7 +2186,9 @@ fn position(open: &Open, now: Instant) -> (i32, i32) {
     if open.motion_style != glaze_bars::style::MotionStyle::Slide {
         return open.origin;
     }
-    let dy = open.motion.map_or(0, |m| m.offset(now, open.scale, open.below));
+    let dy = open
+        .motion
+        .map_or(0, |m| m.offset(now, open.scale, open.below));
     (open.origin.0, open.origin.1 + dy)
 }
 

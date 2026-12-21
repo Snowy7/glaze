@@ -25,6 +25,38 @@ function Assert-ChildPath([string]$Path, [string]$Parent) {
     $full
 }
 
+function Sync-GlazeAppShortcuts([string]$Directory, [string]$Menu, [switch]$Remove) {
+    $apps = [ordered]@{
+        'Desktop Preview'='desktop'; 'Files'='files'; 'Photos'='photos'; 'Capture'='capture'
+        'Task Manager'='tasks'; 'Performance'='performance'; 'Settings'='settings'
+    }
+    $group = Assert-ChildPath (Join-Path $Menu 'Glaze') $Menu
+    if (-not $Remove) { [void][IO.Directory]::CreateDirectory($group) }
+    if (-not (Test-Path -LiteralPath $group -PathType Container)) { return }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($app in $apps.GetEnumerator()) {
+        $label = 'Glaze ' + $app.Key
+        $path = Assert-ChildPath (Join-Path $group "$label.lnk") $group
+        $target = Join-Path $Directory ("glaze-" + $app.Value + ".exe")
+        $link = $shell.CreateShortcut($path)
+        if (Test-Path -LiteralPath $path) {
+            # Keep unrelated shortcuts and user customizations.
+            if ($Remove -and $link.TargetPath -and (Get-FullPath $link.TargetPath) -eq $target -and
+                -not $link.Arguments -and $link.Description -eq $label) {
+                Remove-Item -LiteralPath $path -Force
+            }
+        } elseif (-not $Remove -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+            $link.TargetPath = $target
+            $link.WorkingDirectory = $Directory
+            $link.Description = $label
+            $link.Save()
+        }
+    }
+    if ($Remove -and -not @(Get-ChildItem -LiteralPath $group -Force).Count) {
+        [IO.Directory]::Delete($group)
+    }
+}
+
 function Assert-PlainTree([string]$Path) {
     $root = Get-Item -LiteralPath $Path -Force
     if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) {

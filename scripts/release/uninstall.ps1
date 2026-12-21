@@ -39,6 +39,8 @@ function Uninstall-Glaze {
                 }
             }
         }
+        try { Sync-GlazeAppShortcuts $directory ([Environment]::GetFolderPath('Programs')) -Remove }
+        catch { Write-Warning "Could not remove all Start Menu shortcuts. $($_.Exception.Message)" }
         if ($state.shortcut -and (Test-Path -LiteralPath $state.shortcut)) {
             $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($state.shortcut)
             if ($shortcut.TargetPath -and (Get-FullPath $shortcut.TargetPath) -eq (Join-Path $directory 'glaze-studio.exe')) {

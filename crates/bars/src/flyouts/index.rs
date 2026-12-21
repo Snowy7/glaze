@@ -40,7 +40,7 @@ pub struct App {
     pub packaged: bool,
 }
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct Cache {
@@ -238,12 +238,35 @@ impl Builder {
                 (id, name)
             })
             .collect();
-        let mut apps = build(entries, &start_menu_links());
+        let (links, shortcuts) = start_menu_links();
+        let mut apps = build(entries, &links);
         if let Some(wic) = &self.wic {
             for app in &mut apps {
-                if let Some(item) = items.get(&app.id) {
-                    app.icon = crate::icons::icon(item, &app.path.to_lowercase(), wic, &self.icons);
-                }
+                let source = shortcut_for(&shortcuts, &app.id, &app.name);
+                let key = match source {
+                    Some(shortcut) => format!(
+                        "{}:{}:{}",
+                        app.id,
+                        crate::icons::file_cache_name(&shortcut.path),
+                        crate::icons::file_cache_name(&shortcut.target)
+                    ),
+                    None => app.path.to_lowercase(),
+                };
+                // Windows can provide custom artwork on a shortcut, even when
+                // several launch targets share one executable.
+                let read = |item: &IShellItem| crate::icons::icon(item, &key, wic, &self.icons);
+                app.icon = source
+                    .filter(|_| !app.packaged)
+                    .and_then(|s| crate::icons::shell_item(&s.path))
+                    .as_ref()
+                    .and_then(read)
+                    .or_else(|| items.get(&app.id).and_then(read))
+                    .or_else(|| {
+                        source
+                            .and_then(|s| crate::icons::shell_item(&s.target))
+                            .as_ref()
+                            .and_then(read)
+                    });
             }
         }
         log::info!(
@@ -409,31 +432,67 @@ pub fn start_menu_dirs() -> Vec<PathBuf> {
     crate::icons::start_menu_dirs()
 }
 
-/// The Start Menu shortcuts and their target exes' names.
-fn start_menu_links() -> Vec<Link> {
+struct Shortcut {
+    name: String,
+    id: Option<String>,
+    path: String,
+    target: String,
+}
+
+fn shortcut_for<'a>(links: &'a [Shortcut], id: &str, name: &str) -> Option<&'a Shortcut> {
+    let mut exact = links
+        .iter()
+        .filter(|l| l.id.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(id)));
+    if let Some(first) = exact.next() {
+        if exact.next().is_none() {
+            return Some(first);
+        }
+        return None;
+    }
+    let mut by_name = links
+        .iter()
+        .filter(|l| l.id.is_none() && l.name.eq_ignore_ascii_case(name));
+    by_name.next().filter(|_| by_name.next().is_none())
+}
+
+fn start_menu_links() -> (Vec<Link>, Vec<Shortcut>) {
     let mut links = Vec::new();
+    let mut shortcuts = Vec::new();
     let mut dirs = start_menu_dirs();
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.is_dir() {
-                dirs.push(path);
+                use std::os::windows::fs::MetadataExt;
+                if path
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_attributes() & 0x400 == 0)
+                {
+                    dirs.push(path);
+                }
             } else if path
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
             {
                 let text = path.display().to_string();
-                let (target, _) = crate::icons::resolve_link(&text);
+                let (target, id) = crate::icons::resolve_link(&text);
                 if let Some(target) = target.filter(|t| t.ends_with(".exe")) {
+                    let name = crate::apps::file_stem(&text);
+                    shortcuts.push(Shortcut {
+                        name: name.clone(),
+                        id,
+                        path: text,
+                        target: target.clone(),
+                    });
                     links.push(Link {
-                        name: crate::apps::file_stem(&text),
+                        name,
                         target: crate::apps::file_stem(&target),
                     });
                 }
             }
         }
     }
-    links
+    (links, shortcuts)
 }
 
 #[cfg(test)]
@@ -465,6 +524,20 @@ mod tests {
 
     fn entry(id: &str, name: &str) -> (String, String) {
         (id.into(), name.into())
+    }
+
+    #[test]
+    fn art_is_never_guessed_across_profiles_or_ambiguous_shortcuts() {
+        let shortcut = |id: Option<&str>| Shortcut {
+            name: "Editor".into(),
+            id: id.map(String::from),
+            path: String::new(),
+            target: String::new(),
+        };
+        let links = [shortcut(Some("Editor.work")), shortcut(Some("Editor.home"))];
+        assert!(shortcut_for(&links, "editor.work", "Editor").is_some());
+        assert!(shortcut_for(&links, "editor.unknown", "Editor").is_none());
+        assert!(shortcut_for(&[shortcut(None), shortcut(None)], "Editor", "Editor").is_none());
     }
 
     #[test]
@@ -531,8 +604,13 @@ mod tests {
         assert_eq!(parse_cache(r#"{ "version": 0, "apps": [] }"#), None);
         assert_eq!(parse_cache("not json"), None);
         assert_eq!(
-            parse_cache(r#"{ "version": 1, "apps": [ { "id": "x", "name": "X", "path": "p" } ] }"#)
-                .map(|a| a.len()),
+            parse_cache(
+                &serde_json::json!({
+                    "version": CACHE_VERSION, "apps": [{"id":"x","name":"X","path":"p"}]
+                })
+                .to_string()
+            )
+            .map(|a| a.len()),
             Some(1),
             "optional fields may be missing"
         );
@@ -564,10 +642,16 @@ mod tests {
         for name in ["Budget.xlsx", "setup.exe", "LICENSE", "trace.etl"] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
-        let kept: Vec<_> = ["Budget.xlsx", "setup.exe", "LICENSE", "trace.etl", "gone.docx"]
-            .into_iter()
-            .filter(|n| recent_document(&dir.join(n)))
-            .collect();
+        let kept: Vec<_> = [
+            "Budget.xlsx",
+            "setup.exe",
+            "LICENSE",
+            "trace.etl",
+            "gone.docx",
+        ]
+        .into_iter()
+        .filter(|n| recent_document(&dir.join(n)))
+        .collect();
         assert_eq!(kept, ["Budget.xlsx"]);
         assert!(!recent_document(&dir), "a folder isn't a document");
         assert!(!recent_document(Path::new("ms-screenclip:?source=HotKey")));

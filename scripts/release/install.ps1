@@ -166,6 +166,10 @@ function Install-Glaze {
     } else {
         Install-NewGlaze
     }
+    if (-not $Isolated) {
+        try { Sync-GlazeAppShortcuts $InstallDirectory ([Environment]::GetFolderPath('Programs')) }
+        catch { Write-Warning "Could not register all Start Menu shortcuts. $($_.Exception.Message)" }
+    }
     # Cache is machine-specific: compile the bundled WASM here, never ship this PC's AOT cache.
     try { Invoke-GlazeCommand (Join-Path $InstallDirectory 'glaze-plugins.exe') @('--compile', ('"' + (Join-Path $InstallDirectory 'plugins') + '"')) -TimeoutSeconds 300 | Out-Host }
     catch { Write-Warning "Plugin precompile failed; plugins retry on first use: $($_.Exception.Message)" }

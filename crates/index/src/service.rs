@@ -131,6 +131,7 @@ fn apply_cached(
     path: &Path,
     markers: &mut crate::rules::Markers,
 ) -> Result<()> {
+    crate::budget::memory_checkpoint();
     state.read().expect("index state").quiet.wait();
     let rules = state
         .read()
@@ -223,6 +224,7 @@ fn apply_cached(
 }
 
 fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<()> {
+    crate::budget::memory_checkpoint();
     let quiet = state.read().expect("index state").quiet.clone();
     quiet.wait();
     if !parallel
@@ -366,6 +368,7 @@ fn checkpoint(state: &RwLock<State>, path: &Path) -> Result<()> {
 }
 
 fn checkpoint_changes(state: &RwLock<State>, path: &Path) -> Result<()> {
+    crate::budget::memory_checkpoint();
     if state.read().expect("index state").store.should_compact() {
         return checkpoint(state, path);
     }
@@ -380,7 +383,15 @@ pub fn run(roots: Vec<PathBuf>, cache: PathBuf) -> Result<()> {
     run_roots(roots, cache, true)
 }
 
+fn memory_error(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|io| {
+        io.kind() == std::io::ErrorKind::OutOfMemory
+            || matches!(io.raw_os_error(), Some(8 | 14 | 1450 | 1455))
+    })
+}
+
 fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> {
+    crate::budget::memory_checkpoint();
     std::fs::create_dir_all(&cache)?;
     event(
         &cache,
@@ -420,10 +431,19 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         }
     }
     let started = Instant::now();
-    let mut store = Store::open_quiet(&snapshot, quiet.clone()).unwrap_or_else(|error| {
-        eprintln!("no usable snapshot: {error:#}");
-        Store::new()
-    });
+    let mut store = loop {
+        crate::budget::memory_checkpoint();
+        match Store::open_quiet(&snapshot, quiet.clone()) {
+            Ok(store) => break store,
+            // A failed mapping under memory pressure says nothing about the file.
+            // Keep the generation intact and retry without building a new index.
+            Err(error) if memory_error(&error) => std::thread::sleep(Duration::from_secs(2)),
+            Err(error) => {
+                eprintln!("no usable snapshot: {error:#}");
+                break Store::new();
+            }
+        }
+    };
     let changes = cache.join("changes.json");
     store.set_quiet(quiet.clone());
     if changes.exists()
@@ -581,6 +601,9 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         } else {
             rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
+        // The bounded watch channel retains events while the writer is parked.
+        // The query server can still read the current generation.
+        crate::budget::memory_checkpoint();
         match message {
             Ok(first) => {
                 let mut paths = BTreeSet::new();
@@ -682,7 +705,8 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                             paths: changed,
                         } => {
                             if roots.contains(&root) {
-                                paths.extend(changed.into_iter().filter(|p| !p.starts_with(&cache)));
+                                paths
+                                    .extend(changed.into_iter().filter(|p| !p.starts_with(&cache)));
                             }
                         }
                         Change::Directories {
@@ -1277,6 +1301,15 @@ fn benchmark(count: usize) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn transient_commit_failure_is_not_snapshot_corruption() {
+        let oom =
+            anyhow::Error::from(std::io::Error::from_raw_os_error(1455)).context("map snapshot");
+        assert!(memory_error(&oom));
+        assert!(!memory_error(&std::io::Error::from_raw_os_error(2).into()));
+        assert!(!memory_error(&anyhow::anyhow!("bad index header")));
+    }
+
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -1501,8 +1534,7 @@ mod tests {
 
     #[test]
     fn live_final_state_changes_keep_subtree_sizes_and_moves_current() {
-        let dir =
-            std::env::temp_dir().join(format!("glaze-index-changes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("glaze-index-changes-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("a")).unwrap();
         std::fs::write(dir.join("a/test.txt"), b"123").unwrap();
         let scanned = scan::scan(&dir, Fetch::Large).unwrap();

@@ -11,26 +11,40 @@ use std::time::Instant;
 
 pub fn column_widths(app: &App, width: f32) -> [f32; 4] {
     let s = app.surface.scale();
-    let widths = if width < 700.0 * s {
-        [width * 0.42, width * 0.24, width * 0.18, width * 0.16]
-    } else if app.preferences.widths.len() == 4
+    let widths = if app.preferences.widths.len() == 4
         && app
             .preferences
             .widths
             .iter()
-            .all(|w| (60.0..=700.0).contains(w))
+            .all(|w| (59.0..=16384.0).contains(w))
     {
         std::array::from_fn(|i| app.preferences.widths[i] * s)
+    } else if width < 700.0 * s {
+        [width * 0.42, width * 0.24, width * 0.18, width * 0.16]
     } else {
         [width - 470.0 * s, 190.0 * s, 170.0 * s, 110.0 * s]
     };
     fit_columns(widths, width, s)
 }
 
+/// Transfer space across one separator. Fitting all four widths again mid-drag
+/// makes the handle trail the cursor when the preview pane is open.
+pub fn resize_columns(mut widths: [f32; 4], i: usize, delta: f32) -> [f32; 4] {
+    let lo = 60.0 - widths[i];
+    let hi = widths[i + 1] - 60.0;
+    if lo <= hi {
+        let change = delta.clamp(lo, hi);
+        widths[i] += change;
+        widths[i + 1] -= change;
+    }
+    widths
+}
+
 /// Shrink only the slack above each column's minimum. Saved widths can exceed
 /// the client after opening Preview, but the name icon and padding still need space.
 fn fit_columns(widths: [f32; 4], width: f32, scale: f32) -> [f32; 4] {
     let min = (60.0 * scale).min(width / 4.0);
+    let widths = widths.map(|w| w.max(min));
     let extra = (widths.iter().sum::<f32>() - 4.0 * min).max(1.0);
     let ratio = ((width - 4.0 * min) / extra).min(1.0);
     let mut edge = 0.0_f32;
@@ -441,12 +455,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         !app.busy && app.location.as_ref().is_some_and(|l| l.filesystem),
     );
     for (id, icon, label, enabled) in [
-        (
-            CUT,
-            Icon::Edit,
-            "Cut (Ctrl+X)",
-            app.can_modify_selection(),
-        ),
+        (CUT, Icon::Edit, "Cut (Ctrl+X)", app.can_modify_selection()),
         (
             COPY,
             Icon::Copy,
@@ -1224,6 +1233,9 @@ mod tests {
 
     #[test]
     fn resized_detail_columns_stay_inside_the_viewport_without_losing_icon_space() {
+        let narrow = [200.0, 120.0, 90.0, 80.0];
+        assert_eq!(resize_columns(narrow, 0, 40.0), [240.0, 80.0, 90.0, 80.0]);
+        assert_eq!(resize_columns(narrow, 2, 99.0), [200.0, 120.0, 110.0, 60.0]);
         let widths = fit_columns([75.0, 700.0, 700.0, 400.0], 927.0, 1.25);
         assert_eq!(widths[0], 75.0);
         assert_eq!(widths.iter().sum::<f32>(), 927.0);

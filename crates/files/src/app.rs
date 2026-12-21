@@ -55,6 +55,12 @@ pub const ITEM: u32 = 10_000;
 pub enum Command {
     Open,
     OpenTab,
+    Photos,
+    DuplicateTab(usize),
+    CloseTab(usize),
+    DetachTab(usize),
+    ReopenTab,
+    ResetColumns,
     NewWindow,
     Explorer,
     Properties,
@@ -95,7 +101,7 @@ pub enum Drag {
     Column {
         index: usize,
         start: f32,
-        width: f32,
+        widths: [f32; 4],
     },
     Rubber {
         start: Point,
@@ -131,6 +137,8 @@ pub struct App {
     preview_handler: Option<crate::preview::ShellHandler>,
     handler_attempted: String,
     pub tabs: Vec<crate::tabs::Tab>,
+    // Never retain file lists or thumbnails for closed tabs.
+    closed_tabs: Vec<crate::tabs::Tab>,
     pub active_tab: usize,
     saved_session: (Vec<String>, usize),
     cache: crate::tabs::FolderCache,
@@ -244,6 +252,7 @@ impl App {
             preview_ticket: 0,
             preview_handler: None,
             handler_attempted: String::new(),
+            closed_tabs: Vec::new(),
             tabs: paths.into_iter().map(crate::tabs::Tab::new).collect(),
             active_tab,
             saved_session,
@@ -508,7 +517,12 @@ impl App {
             self.drop_target
                 .destination
                 .lock()
-                .map(|mut d| *d = folder.location.filesystem.then(|| folder.location.path.clone()))
+                .map(|mut d| {
+                    *d = folder
+                        .location
+                        .filesystem
+                        .then(|| folder.location.path.clone())
+                })
                 .ok();
             self.drop_target
                 .enabled
@@ -627,6 +641,10 @@ impl App {
         } else {
             self.navigate_with_base(tab.path, None, false)?;
             self.history = tab.history;
+            if !tab.query_text.is_empty() {
+                self.search.set_text(&tab.query_text)?;
+                self.run_search();
+            }
             if let Some(location) = &self.location {
                 if self.history.current().is_none() {
                     self.history.visit(location.path.clone());
@@ -650,7 +668,38 @@ impl App {
         self.switch_tab(index)
     }
 
+    fn duplicate_tab(&mut self, index: usize) -> Result<()> {
+        if self.tabs.len() >= 32 || index >= self.tabs.len() {
+            return Ok(());
+        }
+        if index == self.active_tab {
+            self.snapshot_tab();
+        }
+        let copy = self.tabs[index].clone();
+        self.tabs.insert(index + 1, copy);
+        if index < self.active_tab {
+            self.active_tab += 1;
+        }
+        self.switch_tab(index + 1)
+    }
+
+    fn reopen_tab(&mut self) -> Result<()> {
+        if self.tabs.len() >= 32 {
+            self.status = "The limit is 32 tabs per window".into();
+        } else if let Some(tab) = self.closed_tabs.pop() {
+            self.tabs.push(tab);
+            self.switch_tab(self.tabs.len() - 1)?;
+        } else {
+            self.status = "No recently closed tabs".into();
+        }
+        Ok(())
+    }
+
     pub fn close_tab(&mut self, index: usize) -> Result<()> {
+        self.remove_tab(index, true)
+    }
+
+    fn remove_tab(&mut self, index: usize, remember: bool) -> Result<()> {
         if index >= self.tabs.len() {
             return Ok(());
         }
@@ -661,7 +710,19 @@ impl App {
         if index == self.active_tab {
             self.switch_tab(if index == 0 { 1 } else { index - 1 })?;
         }
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        if remember {
+            if self.closed_tabs.len() >= 12 {
+                self.closed_tabs.remove(0);
+            }
+            self.closed_tabs.push(crate::tabs::Tab {
+                path: closed.path,
+                sort: closed.sort,
+                history: closed.history,
+                query_text: closed.query_text,
+                ..Default::default()
+            });
+        }
         if index < self.active_tab {
             self.active_tab -= 1;
         }
@@ -674,7 +735,7 @@ impl App {
             return Ok(());
         }
         Self::new_window(&self.tabs[index].path)?;
-        self.close_tab(index)
+        self.remove_tab(index, false)
     }
 
     fn new_window(path: &str) -> Result<()> {
@@ -934,12 +995,43 @@ impl App {
             .or_else(|| self.location.as_ref().map(|l| l.path.as_str()))
     }
 
+    fn photo_viewer(&self) -> Option<(std::path::PathBuf, &str)> {
+        let entry = self.single_item().filter(|e| !e.directory)?;
+        let file = Path::new(&entry.path);
+        let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+        if !file.is_absolute()
+            || !matches!(
+                ext.as_str(),
+                "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" | "gif"
+            )
+        {
+            return None;
+        }
+        let viewer = std::env::current_exe()
+            .ok()?
+            .with_file_name("glaze-photos.exe");
+        viewer.is_file().then_some((viewer, &entry.path))
+    }
+
     pub fn command(&mut self, command: Command) -> Result<()> {
         match command {
             Command::Open => {
                 // Ctrl+arrows can move focus away from the selected menu target.
                 self.selection.focus = self.selection.items.first().copied();
                 self.open_selection()?;
+            }
+            Command::ReopenTab => self.reopen_tab()?,
+            Command::CloseTab(i) => self.close_tab(i)?,
+            Command::DuplicateTab(i) => self.duplicate_tab(i)?,
+            Command::DetachTab(i) => self.detach_tab(i)?,
+            Command::ResetColumns => {
+                self.preferences.widths.clear();
+                self.preferences.save()?;
+            }
+            Command::Photos => {
+                if let Some((exe, path)) = self.photo_viewer() {
+                    std::process::Command::new(exe).arg(path).spawn()?;
+                }
             }
             Command::OpenTab => {
                 if let Some(entry) = self.single_item().filter(|e| e.directory) {
@@ -1257,6 +1349,14 @@ impl App {
         };
         if selection == 1 {
             items.push(action("Open", Command::Open, '\u{E8E5}', true));
+            if self.photo_viewer().is_some() {
+                items.push(action(
+                    "Open in Glaze Photos",
+                    Command::Photos,
+                    '\u{EB9F}',
+                    true,
+                ));
+            }
             if folder {
                 items.push(action(
                     "Open in new tab",
@@ -1361,6 +1461,14 @@ impl App {
                 "Preview pane (Alt+P)",
                 Command::Preview,
                 self.preferences.preview,
+            ));
+        }
+        if self.preferences.view == View::Details && !self.preferences.widths.is_empty() {
+            items.push(action(
+                "Reset column widths",
+                Command::ResetColumns,
+                '\u{E777}',
+                true,
             ));
         }
         let sort = [
@@ -1565,6 +1673,8 @@ impl App {
                     self.switch_tab(tab)?;
                 }
                 0x52 => self.refresh()?,
+                0x54 if modifiers.shift => self.reopen_tab()?,
+                0x4b if modifiers.shift => self.duplicate_tab(self.active_tab)?,
                 0x54 => self.activate(ui, NEW_TAB)?,
                 0x57 => self.close_tab(self.active_tab)?,
                 0x09 => {
@@ -1796,10 +1906,14 @@ impl App {
                     && self.preferences.view == View::Details
                 {
                     let widths = crate::view::column_widths(self, self.geometry.viewport.width());
+                    // SAFETY: the separator drag stays with this live Files window.
+                    unsafe {
+                        SetCapture(self.surface.hwnd());
+                    }
                     self.drag = Some(Drag::Column {
                         index,
                         start: pointer.at.x,
-                        width: widths[index] / self.surface.scale(),
+                        widths: widths.map(|v| v / self.surface.scale()),
                     });
                 } else if let Some(id) = target.filter(|id| (TAB..TAB + 32).contains(id)) {
                     // Keep the release when a tab is dragged outside this window.
@@ -1845,24 +1959,14 @@ impl App {
                 let changed = self.interaction.hover != hover;
                 self.interaction.hover = hover;
                 match self.drag.as_mut() {
-                    Some(Drag::Column { .. }) => {
-                        if self.preferences.widths.len() != 4 {
-                            self.preferences.widths =
-                                crate::view::column_widths(self, self.geometry.viewport.width())
-                                    .iter()
-                                    .map(|v| v / self.surface.scale())
-                                    .collect();
-                        }
-                        if let Some(Drag::Column {
-                            index,
-                            start,
-                            width,
-                        }) = &self.drag
-                        {
-                            self.preferences.widths[*index] = (*width
-                                + (pointer.at.x - *start) / self.surface.scale())
-                            .clamp(80.0, 700.0);
-                        }
+                    Some(Drag::Column {
+                        index,
+                        start,
+                        widths,
+                    }) => {
+                        let delta = (pointer.at.x - *start) / self.surface.scale();
+                        self.preferences.widths =
+                            crate::view::resize_columns(*widths, *index, delta).to_vec();
                     }
                     Some(Drag::Rubber {
                         start,
@@ -1922,6 +2026,8 @@ impl App {
                         self.switch_tab(index)?;
                     }
                 } else if matches!(drag, Some(Drag::Column { .. })) {
+                    // SAFETY: release the header drag capture before persisting.
+                    let _ = unsafe { ReleaseCapture() };
                     self.preferences.save()?;
                 } else if matches!(drag, Some(Drag::Item { .. })) && !control() && !shift() {
                     if let Some(id) = target.filter(|id| *id >= ITEM) {
@@ -1936,7 +2042,42 @@ impl App {
                 self.interaction.pressed = None;
             }
             Event::Release(pointer, Button::Right) => {
-                if let Some(id) = hit(self, pointer.at).filter(|id| *id >= ITEM) {
+                let target = hit(self, pointer.at);
+                if let Some(id) = target.filter(|id| (TAB..TAB + 32).contains(id) || *id == NEW_TAB)
+                {
+                    let i = if id == NEW_TAB {
+                        self.active_tab
+                    } else {
+                        (id - TAB) as usize
+                    };
+                    let origin = native::origin(self.surface.hwnd());
+                    let at = (
+                        origin.0 + pointer.at.x as i32,
+                        origin.1 + pointer.at.y as i32,
+                    );
+                    let mut items = Vec::new();
+                    if self.tabs.len() < 32 {
+                        items.push(Entry::action(
+                            "Duplicate tab (Ctrl+Shift+K)",
+                            Command::DuplicateTab(i),
+                        ));
+                        if !self.closed_tabs.is_empty() {
+                            items.push(Entry::action(
+                                "Reopen closed tab (Ctrl+Shift+T)",
+                                Command::ReopenTab,
+                            ));
+                        }
+                    }
+                    if self.tabs.len() > 1 {
+                        items.push(Entry::action("Move to new window", Command::DetachTab(i)));
+                    }
+                    items.push(Entry::action("Close tab (Ctrl+W)", Command::CloseTab(i)));
+                    self.focus(Field::None)?;
+                    self.menu
+                        .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
+                    return Ok(true);
+                }
+                if let Some(id) = target.filter(|id| *id >= ITEM) {
                     let index = (id - ITEM) as usize;
                     if !self.selection.items.contains(&index) {
                         self.selection.choose(index, false, false);
@@ -2437,6 +2578,31 @@ mod tests {
     }
 
     #[test]
+    fn reopen_restores_query_and_history_without_retaining_large_file_lists() {
+        let _ole = OleGuard::init();
+        let path = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut app = App::new(path.clone(), Some(Scheme::Dark)).unwrap();
+        app.history.visit("shell:profile".into());
+        app.history.visit(path.clone());
+        app.query_text = "notes".into();
+        app.saved_session = (vec![path.clone(), path.clone()], 1);
+        app.duplicate_tab(0).unwrap();
+        assert_eq!(app.query_text, "notes");
+        app.saved_session = (vec![path.clone()], 0);
+        app.close_tab(1).unwrap();
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.closed_tabs.len(), 1);
+        assert!(!app.closed_tabs[0].loaded);
+        assert!(app.closed_tabs[0].entries.is_empty());
+        app.saved_session = (vec![path.clone(), path], 1);
+        app.reopen_tab().unwrap();
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.query_text, "notes");
+        assert!(app.history.can_back());
+        assert!(app.closed_tabs.is_empty());
+    }
+
+    #[test]
     fn switching_tabs_preserves_refreshing_snapshot_and_modal_cancel_clears_error() {
         let _ole = OleGuard::init();
         let path = std::path::Path::new(r"C:\glaze-targets\files\scratch")
@@ -2465,7 +2631,8 @@ mod tests {
         app.selection.choose(0, false, false);
         app.loading = true;
         app.refreshing = true;
-        app.tabs.push(crate::tabs::Tab::new("shell:MyComputerFolder".into()));
+        app.tabs
+            .push(crate::tabs::Tab::new("shell:MyComputerFolder".into()));
         // Keep session persistence a no-op during the test.
         app.saved_session = (app.tabs.iter().map(|t| t.path.clone()).collect(), 1);
         app.switch_tab(1).unwrap();

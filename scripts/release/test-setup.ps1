@@ -101,6 +101,15 @@ if ($PreviousArchive) {
     if ((Read-InstallState $install).version -ne $GlazeVersion -or !(Test-Path -LiteralPath "$install\GlazeUpdate.exe")) {
         throw 'Upgrade did not install the expected version.'
     }
+    foreach ($app in 'desktop','tasks','performance','photos','settings','capture','files') {
+        $name = "glaze-$app.exe"
+        if ((Get-FileHash -LiteralPath "$install\$name").Hash -ne (Get-FileHash -LiteralPath "$root\payload\$name").Hash) {
+            throw "Upgrade did not install $name"
+        }
+    }
+    if ((Test-Path -LiteralPath "$source\payload\glaze-tools.exe") -and (Test-Path -LiteralPath "$install\glaze-tools.exe")) {
+        throw 'Upgrade retained the retired combined app.'
+    }
     foreach ($name in $settings.Keys) {
         if ([IO.File]::ReadAllText("$data\$name") -ne $settings[$name]) { throw "Upgrade changed $name" }
     }

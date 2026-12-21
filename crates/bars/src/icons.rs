@@ -257,8 +257,12 @@ fn describe(
                 let profile = describe_path(&path.to_string_lossy(), wic, dir, resolver);
                 (profile.aumid.as_ref()?.eq_ignore_ascii_case(&id)).then_some(profile)
             };
-            via_start.or_else(via_profile)
-                .or_else(|| exe.as_ref().map(|exe| describe_path(exe, wic, dir, resolver)))
+            via_start
+                .or_else(via_profile)
+                .or_else(|| {
+                    exe.as_ref()
+                        .map(|exe| describe_path(exe, wic, dir, resolver))
+                })
                 .unwrap_or_default()
         }
     }
@@ -436,7 +440,7 @@ pub fn cache_name(key: &str) -> String {
 
 /// An executable replaced at the same path can acquire new artwork. Keep the previous
 /// cached bitmap out of the next shell session without invalidating unrelated icons.
-fn file_cache_name(key: &str) -> String {
+pub(crate) fn file_cache_name(key: &str) -> String {
     let version = std::fs::metadata(key).ok().map(|metadata| {
         (
             metadata.len(),
@@ -446,7 +450,7 @@ fn file_cache_name(key: &str) -> String {
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()),
         )
     });
-    cache_name(&format!("{key}:{version:?}:{ICON_SIZE}"))
+    cache_name(&format!("square:{key}:{version:?}:{ICON_SIZE}"))
 }
 
 /// Stores ready-made PNG bytes in the cache (named by their content) and returns the URL.
@@ -472,14 +476,37 @@ pub(crate) fn icon(
         return Some(file.display().to_string());
     }
     let (width, height, mut pixels) = image(item)?;
+    if width == 0 || height == 0 || pixels.iter().all(|&channel| channel == 0) {
+        return None;
+    }
     fix_alpha(&mut pixels);
-    let temp = dir.join(format!("{name}.tmp"));
-    if let Err(e) = encode_png(wic, &temp, width, height, &pixels) {
+    let side = width.max(height);
+    if width != height {
+        let mut square = vec![0; (side * side * 4) as usize];
+        let x = (side - width) / 2;
+        let y = (side - height) / 2;
+        for (i, row) in pixels.chunks_exact((width * 4) as usize).enumerate() {
+            let start = ((i + y as usize) * side as usize + x as usize) * 4;
+            square[start..start + row.len()].copy_from_slice(row);
+        }
+        pixels = square;
+    }
+    let temp = dir.join(format!(
+        "{name}.{}.{:?}.tmp",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    if let Err(e) = encode_png(wic, &temp, side, side, &pixels) {
         log::debug!("icon for {key}: {e}");
         let _ = std::fs::remove_file(&temp);
         return None;
     }
-    std::fs::rename(&temp, &file).ok()?;
+    if std::fs::rename(&temp, &file).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        if !file.is_file() {
+            return None;
+        }
+    }
     Some(file.display().to_string())
 }
 
@@ -588,7 +615,6 @@ fn encode_png(
     }
     Ok(())
 }
-
 
 impl Default for AppIconResolver {
     fn default() -> Self {

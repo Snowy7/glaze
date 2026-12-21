@@ -674,6 +674,16 @@ impl Store {
         (offset, len, folded)
     }
 
+    pub(crate) fn reserve_scan_entry(&mut self, name: &str) -> bool {
+        // Spool-free scans keep names and, when necessary, their lowercase form.
+        let needed = if name.is_ascii() {
+            name.len() * 2
+        } else {
+            name.len() + fold(name).len()
+        };
+        self.records.try_reserve(1).is_ok() && self.names.try_reserve(needed).is_ok()
+    }
+
     pub(crate) fn scan_bytes(&self) -> usize {
         self.records.capacity() * size_of::<Record>() + self.names.capacity()
     }

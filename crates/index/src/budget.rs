@@ -15,6 +15,47 @@ struct Pacer {
     cpu: Duration,
 }
 
+// The Windows allocator can run out of commit even with free physical memory.
+// Apply backpressure at worker boundaries, outside the shared query/store locks.
+fn commit_headroom() -> Option<usize> {
+    use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let mut info = PERFORMANCE_INFORMATION::default();
+    let bytes = size_of_val(&info) as u32;
+    // SAFETY: the output buffer and its size describe the same writable structure.
+    unsafe { GetPerformanceInfo(&mut info, bytes) }.ok()?;
+    (info.PageSize > 0).then(|| {
+        info.CommitLimit
+            .saturating_sub(info.CommitTotal)
+            .saturating_mul(info.PageSize)
+    })
+}
+
+fn wait_until_safe(mut available: impl FnMut() -> Option<usize>, mut park: impl FnMut()) {
+    const MIB: usize = 1024 * 1024;
+    let mut required = 384 * MIB;
+    while available().is_some_and(|free| free < required) {
+        park();
+        // Avoid thrashing when another process is right on the threshold.
+        required = 640 * MIB;
+    }
+}
+
+pub(crate) fn memory_checkpoint() {
+    thread_local! {
+        static CHECKED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    if CHECKED
+        .get()
+        .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+    {
+        return;
+    }
+    wait_until_safe(commit_headroom, || {
+        std::thread::sleep(Duration::from_secs(1))
+    });
+    CHECKED.set(Some(Instant::now()));
+}
+
 fn thread_cpu() -> Option<Duration> {
     let (mut created, mut exited, mut kernel, mut user) = (
         FILETIME::default(),
@@ -92,6 +133,16 @@ pub(crate) fn checkpoint() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn low_commit_waits_for_recovery_and_missing_counters_do_not_stall_indexing() {
+        let mut readings = [120usize, 390, 620, 640].into_iter();
+        let mut parked = 0;
+        wait_until_safe(|| readings.next().map(|mib| mib << 20), || parked += 1);
+        assert_eq!(parked, 3);
+        wait_until_safe(|| Some(400 << 20), || panic!("healthy startup"));
+        wait_until_safe(|| None, || panic!("counter unavailable"));
+    }
+
     #[test]
     fn quarter_core_budget_counts_waiting_and_cannot_borrow_future_cpu() {
         assert_eq!(
