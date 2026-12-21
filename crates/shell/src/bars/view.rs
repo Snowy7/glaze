@@ -2474,6 +2474,14 @@ pub(super) fn dock_with_drag(
         let dragged = drag.is_some_and(|d| d.key == app.key);
         let sink = icon_rect.width() * (1.0 - visual.scale) / 2.0;
         let shown = icon_rect.inflate(-sink.round());
+        // Booby mode: the icon stands on its lower edge and bulges sideways as it flattens.
+        let squashed = |at: Rect| match tokens.squash.get(&i) {
+            Some(squash) => {
+                let (dw, dh) = (at.width() * 0.16 * squash, at.height() * 0.24 * squash);
+                Rect::new(at.left - dw / 2.0, at.top + dh, at.width() + dw, at.height() - dh)
+            }
+            None => at,
+        };
         let fade = (if motion < 0.0 { -motion } else { 1.0 })
             * if dragged {
                 if drag.is_some_and(|d| d.unpin) {
@@ -2487,7 +2495,7 @@ pub(super) fn dock_with_drag(
         match &icons[i] {
             Some(image) => {
                 f.push(Op::Image {
-                    rect: fit(image, shown),
+                    rect: squashed(fit(image, shown)),
                     image: image.clone(),
                     opacity: fade * press_opacity(id, state),
                     source: None,
@@ -2496,7 +2504,7 @@ pub(super) fn dock_with_drag(
             None => {
                 // No icon: a tile with the app's initial, at the corner ratio of app icons.
                 f.fill(
-                    shown,
+                    squashed(shown),
                     shown.width() * 0.225,
                     c.fill.with_alpha(c.fill.a * fade),
                 );

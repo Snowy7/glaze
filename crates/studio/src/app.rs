@@ -467,9 +467,17 @@ impl App {
                 min,
                 max,
                 step,
-                ..
+                value,
             } => {
                 if let Action::Slider(edit) = action {
+                    // A thumb grab preserves the pointer offset. A track press seeks immediately.
+                    let fraction = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
+                    let offset = p.x - (track.left + fraction * track.width());
+                    let mut track = track;
+                    if offset.abs() <= self.px(9.0) {
+                        track.left += offset;
+                        track.right += offset;
+                    }
                     let drag = Drag::Slider {
                         edit,
                         track,
@@ -751,6 +759,7 @@ impl App {
     fn focusable(&self) -> Vec<usize> {
         let modal = self.overlay.is_some();
         let first_overlay = self.frame.overlay_start();
+        let chooser = self.panel.as_ref().and_then(|state| state.chooser.borrow().open);
         self.frame
             .targets
             .iter()
@@ -759,6 +768,8 @@ impl App {
                 !matches!(t.action, Action::None | Action::Dismiss)
                     && !matches!(t.behavior, Behavior::Thumb { .. })
                     && (!modal || *i >= first_overlay)
+                    && chooser.is_none_or(|id| t.group == Some(id)
+                        || t.action == Action::More(id) && t.key != glaze_ui::controls::key((id, "outside")))
             })
             .map(|(i, _)| i)
             .collect()
@@ -828,9 +839,10 @@ impl App {
         {
             let offset = self.nav.scroll(view);
             let pad = self.px(16.0);
-            if rect.top < area.viewport.top {
+            let ring = self.px(5.0);
+            if rect.top < area.viewport.top + ring {
                 self.scroll_to(view, offset - (area.viewport.top - rect.top) - pad, area);
-            } else if rect.bottom > area.viewport.bottom {
+            } else if rect.bottom > area.viewport.bottom - ring {
                 self.scroll_to(view, offset + (rect.bottom - area.viewport.bottom) + pad, area);
             }
         }
@@ -1373,7 +1385,8 @@ impl App {
             _ => None,
         };
         let status = self.system.next_poll(self.watching_status());
-        [flash, toast, saved, status, self.slider_preview_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
+        let minute = self.panel.as_ref().and_then(|s| s.next_minute.get());
+        [flash, toast, saved, status, minute, self.slider_preview_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
     }
 
     /// Live numbers only while someone can see them: Studio in front, on a page showing them.
@@ -1384,7 +1397,9 @@ impl App {
                 // SAFETY: a read-only query.
                 (unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }) == w
             })
-            && (matches!(self.nav.page(), Page::Home | Page::Settings) || self.nav.page() == Page::Integrations && self.nav.plugins)
+            && (self.nav.page() == Page::Home
+                || matches!(crate::panel::current_page(self), crate::panel::Page::Performance | crate::panel::Page::Troubleshoot)
+                || self.nav.page() == Page::Integrations && self.nav.plugins)
     }
 
     /// Timers: expire the toast and flash, refresh live status.
@@ -1392,6 +1407,12 @@ impl App {
         crate::builder::tick(self);
         crate::view::tick(self);
         let now = Instant::now();
+        if let Some(state) = &self.panel
+            && state.next_minute.get().is_some_and(|due| due <= now)
+        {
+            state.next_minute.set(None);
+            self.dirty = true;
+        }
         if self.slider_preview_due.is_some_and(|due| due <= now) {
             self.slider_preview_due = None;
             if matches!(self.drag, Some(Drag::Slider { .. }))

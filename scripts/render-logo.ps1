@@ -2,18 +2,18 @@
 # Each mark has a large source and a hand-tuned small one used at <= 32 px:
 #   Glaze (app)  mark.svg  + mark-small.svg  -> png/mark-<px>.png  + glaze.ico
 #   Files        files.svg + files-small.svg -> png/files-<px>.png + glaze-files.ico
-#   powershell -NoProfile -File scripts/render-logo.ps1 [-Only mark|files]
-param([ValidateSet("mark", "files")][string]$Only)
+# The other apps (photos, capture, media, tasks, desktop) are named and rendered like Files.
+#   powershell -NoProfile -File scripts/render-logo.ps1 [-Only mark|files|photos|...]
+param([ValidateSet("mark", "files", "photos", "capture", "media", "tasks", "desktop")][string[]]$Only)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $logo = Join-Path $root "assets\logo"
 $out = Join-Path $logo "png"
 New-Item -ItemType Directory -Force $out | Out-Null
 
-$marks = @(
-  @{ Name = "mark"; Large = "mark.svg"; Small = "mark-small.svg"; Ico = "glaze.ico" },
-  @{ Name = "files"; Large = "files.svg"; Small = "files-small.svg"; Ico = "glaze-files.ico" }
-) | Where-Object { -not $Only -or $_.Name -eq $Only }
+$marks = @("mark", "files", "photos", "capture", "media", "tasks", "desktop") | ForEach-Object {
+  @{ Name = $_; Large = "$_.svg"; Small = "$_-small.svg"; Ico = if ($_ -eq "mark") { "glaze.ico" } else { "glaze-$_.ico" } }
+} | Where-Object { -not $Only -or $Only -contains $_.Name }
 
 $edge = @(
   "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
@@ -22,24 +22,47 @@ $edge = @(
 if (-not $edge) { throw "Microsoft Edge not found" }
 # A profile of our own, so concurrent runs (or a user's Edge) never share one.
 $profile = Join-Path $env:TEMP "glaze-logo-edge-$PID"
+Add-Type -AssemblyName System.Drawing
 
-function Render([string]$svg, [int]$size, [string]$png) {
-  $html = Join-Path $env:TEMP "glaze-logo-$PID-$size.html"
-  $uri = ([Uri](Join-Path $logo $svg)).AbsoluteUri
+function StopEdge {
+  # Headless Edge can leave helper processes behind; end the ones on our profile.
+  Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" |
+    Where-Object { $_.CommandLine -like "*$profile*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# Draws every mark at every size on one page: one start of Edge, which now and then never
+# answers, instead of one for each picture.
+function RenderSheet([object[]]$marks, [int[]]$sizes, [string]$png) {
+  $rows = foreach ($mark in $marks) {
+    $x = 0
+    foreach ($s in $sizes) {
+      $svg = if ($s -le 32) { $mark.Small } else { $mark.Large }
+      $uri = ([Uri](Join-Path $logo $svg)).AbsoluteUri
+      "<img src=""$uri"" style=""left:${x}px;top:$([array]::IndexOf($marks, $mark) * 512)px;width:${s}px;height:${s}px"">"
+      $x += $s
+    }
+  }
+  $html = Join-Path $env:TEMP "glaze-logo-$PID.html"
   Set-Content -Path $html -Encoding UTF8 -Value @"
 <!doctype html><html><head><style>html,body{margin:0;background:transparent;overflow:hidden}
-img{display:block;width:${size}px;height:${size}px}</style></head><body><img src="$uri"></body></html>
+img{position:absolute;display:block}</style></head><body>$($rows -join "`n")</body></html>
 "@
-  # Edge reports progress on stderr, which Windows PowerShell would turn into errors.
+  $width = ($sizes | Measure-Object -Sum).Sum
   $args = @("--headless=new", "--disable-gpu", "--hide-scrollbars", "--user-data-dir=`"$profile`"",
     "--default-background-color=00000000", "--force-device-scale-factor=1",
-    "--window-size=$size,$size", "--screenshot=`"$png`"", ([Uri]$html).AbsoluteUri)
-  Start-Process -FilePath $edge -ArgumentList $args -Wait -WindowStyle Hidden `
-    -RedirectStandardError (Join-Path $env:TEMP "glaze-logo-edge-$PID.log")
-  $deadline = (Get-Date).AddSeconds(15)
-  while (-not (Test-Path $png) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-  Remove-Item $html -ErrorAction SilentlyContinue
-  if (-not (Test-Path $png)) { throw "render failed: $png" }
+    "--window-size=$width,$($marks.Count * 512)", "--screenshot=`"$png`"", ([Uri]$html).AbsoluteUri)
+  try {
+    foreach ($try in 1..3) {
+      # Edge reports progress on stderr, which Windows PowerShell would turn into errors.
+      $run = Start-Process -FilePath $edge -ArgumentList $args -PassThru -WindowStyle Hidden `
+        -RedirectStandardError (Join-Path $env:TEMP "glaze-logo-edge-$PID.log")
+      [void]$run.WaitForExit(20000)
+      StopEdge
+      if (Test-Path $png) { return }
+    }
+    throw "render failed: Edge made no picture in three tries"
+  } finally { Remove-Item $html -ErrorAction SilentlyContinue }
 }
 
 # .ico with PNG-compressed entries (supported since Vista).
@@ -64,22 +87,27 @@ function WriteIco([string]$name, [int[]]$sizes, [string]$ico) {
 }
 
 $sizes = 16, 20, 24, 32, 48, 64, 128, 256, 512
+$marks = @($marks)
+$sheetPath = Join-Path $env:TEMP "glaze-logo-$PID.png"
 try {
-  foreach ($mark in $marks) {
-    foreach ($s in $sizes) {
-      $svg = if ($s -le 32) { $mark.Small } else { $mark.Large }
-      $png = Join-Path $out "$($mark.Name)-$s.png"
-      Remove-Item $png -ErrorAction SilentlyContinue
-      Render $svg $s $png
+  RenderSheet $marks $sizes $sheetPath
+  $sheet = New-Object Drawing.Bitmap $sheetPath
+  try {
+    for ($row = 0; $row -lt $marks.Count; $row++) {
+      $x = 0
+      foreach ($s in $sizes) {
+        $cut = $sheet.Clone((New-Object Drawing.Rectangle $x, ($row * 512), $s, $s), [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $cut.Save((Join-Path $out "$($marks[$row].Name)-$s.png"), [Drawing.Imaging.ImageFormat]::Png)
+        $cut.Dispose()
+        $x += $s
+      }
+      WriteIco $marks[$row].Name @(16, 20, 24, 32, 48, 64, 128, 256) $marks[$row].Ico
+      "rendered $($marks[$row].Name): $($sizes -join ', ') px + $($marks[$row].Ico)"
     }
-    WriteIco $mark.Name @(16, 20, 24, 32, 48, 64, 128, 256) $mark.Ico
-    "rendered $($mark.Name): $($sizes -join ', ') px + $($mark.Ico)"
-  }
+  } finally { $sheet.Dispose() }
 } finally {
-  # Headless Edge can leave helper processes behind; end the ones on our profile.
-  Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" |
-    Where-Object { $_.CommandLine -like "*$profile*" } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  StopEdge
+  Remove-Item $sheetPath -ErrorAction SilentlyContinue
   if ((Split-Path ([IO.Path]::GetFullPath($profile)) -Parent) -ne [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') -or
       (Split-Path $profile -Leaf) -ne "glaze-logo-edge-$PID") { throw 'Invalid logo profile path' }
   Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue

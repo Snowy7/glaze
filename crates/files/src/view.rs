@@ -242,7 +242,7 @@ pub(crate) fn compose(
     let mut chrome = vec![(title, Chrome::Caption)];
     for (index, id, icon, label, kind) in [
         (0, MINIMIZE, Icon::Remove, "Minimize", Chrome::Minimize),
-        (1, MAXIMIZE, Icon::Window, "Maximize", Chrome::Maximize),
+        (1, MAXIMIZE, glaze_app::icons::MAXIMIZE, "Maximize", Chrome::Maximize),
         (2, CLOSE, Icon::Close, "Close", Chrome::Close),
     ] {
         let rect = Rect::new(

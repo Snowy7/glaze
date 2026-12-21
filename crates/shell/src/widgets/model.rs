@@ -28,6 +28,8 @@ pub enum Widget {
     Crypto,
     Heatmap,
     Quote,
+    Steam,
+    Epic,
     Custom,
     /// A face drawn by an SDK plugin of the same id (docs/plugins.md); `data` holds its view.
     Plugin,
@@ -51,6 +53,8 @@ impl Widget {
             "crypto" => Self::Crypto,
             "heatmap" => Self::Heatmap,
             "quote" => Self::Quote,
+            "steam" => Self::Steam,
+            "epic" => Self::Epic,
             custom if custom.starts_with("custom-") => Self::Custom,
             _ => return None,
         })
@@ -171,17 +175,11 @@ impl EventDraft {
             return Err("Enter an event title".into());
         }
         let date = Date::parse(self.date.trim()).ok_or("Enter a valid date as YYYY-MM-DD")?;
-        let time = self.time.trim();
-        if !time.is_empty()
-            && !time.split_once(':').is_some_and(|(h, m)| {
-                h.len() == 2
-                    && m.len() == 2
-                    && h.parse::<u32>().is_ok_and(|h| h < 24)
-                    && m.parse::<u32>().is_ok_and(|m| m < 60)
-            })
-        {
-            return Err("Enter a time as HH:MM, or leave it empty for all day".into());
-        }
+        let time = if self.time.trim().is_empty() {
+            String::new()
+        } else {
+            time::parse_event_time(&self.time).ok_or("Enter a valid time or leave it empty for all day")?
+        };
         Ok(
             json!({"id":format!("event-{}",time::epoch_ms()),"title":title.chars().take(80).collect::<String>(),
             "date":date.key(),"time":time,"color":self.color.min(5)}),
@@ -344,7 +342,7 @@ impl Model {
             timer,
             events,
             event_draft: None,
-            month: Date { day: 1, ..now.date },
+            month: now.date,
             selected: now.date,
             stats: None,
             history: BTreeMap::new(),

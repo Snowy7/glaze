@@ -13,6 +13,7 @@ by default; everything else is opt-in):
 | [Interactive wallpapers](#interactive-wallpapers) | `wallpaper.interactive` in `theme.json` | documented (Raw Input) |
 | [Raised-desktop compatibility](#raised-desktop-24h2) | none | `Progman` window styles and z-order |
 | [Desktop icons and icon size in the tray](#tray) | tray, **Desktop** submenu | documented (`IFolderView2`) |
+| Booby mode: widgets, dock icons and bars jiggle when touched, with a boing on a click | `fun.booby_mode`, `fun.booby_sound` in `config.json` (off by default), or Studio › Settings › General | our own windows only (`crates/shell/src/jiggle.rs`) |
 
 Nothing here injects code into another process. The one hook (the right-click menu's) lives in
 a thread of `glaze-shell`, the native shell core supervises.

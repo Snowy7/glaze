@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 fn main() {
     #[cfg(windows)]
+    glaze_telemetry::init(glaze_telemetry::Process::NativeHost);
+    #[cfg(windows)]
     {
         let mut args = std::env::args();
         let _ = args.next();

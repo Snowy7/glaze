@@ -409,6 +409,39 @@ fn windows_taskbar_centres_start_through_last_app_and_protects_the_tray() {
     }
 }
 
+/// Booby mode: a squashed icon gets wider and lower but keeps standing where it stood, and what
+/// can be clicked does not move.
+#[test]
+fn a_jiggling_dock_icon_keeps_its_foot_and_its_hit_area() {
+    let mut config = BarsConfig::parse(r#"{"preset":"macos","dock":{"pinned":[]}}"#).unwrap();
+    config.resolve(Vec::new);
+    let mut tokens =
+        look::Tokens::resolve(&config.dock.look, &Appearance::default(), &crate::flyouts::look::fixed_system());
+    let mut ui = Ui::new().unwrap();
+    let mut first_icon = |tokens: &look::Tokens| {
+        let frame = view::dock(&config, &model(), &apps(), tokens, 1.0, (1600, 200), &[], &[], &mut ui,
+            &mut Default::default(), None);
+        let tile = frame.list.ops.iter().find_map(|op| match op {
+            Op::Fill { rect, radius, .. } if (*radius - rect.width() * 0.225).abs() < 2.0 && rect.width() > 30.0
+                && rect.width() < 90.0 => Some(*rect),
+            _ => None,
+        });
+        (tile.expect("an icon"), frame.list.hits.iter().map(|h| h.rect).collect::<Vec<_>>())
+    };
+    let (rest, hits) = first_icon(&tokens);
+    tokens.squash.insert(0, 1.0);
+    let (flat, flat_hits) = first_icon(&tokens);
+    tokens.squash.insert(0, -0.5);
+    let (tall, _) = first_icon(&tokens);
+    assert!(flat.width() > rest.width() && flat.height() < rest.height(), "{rest:?} {flat:?}");
+    assert!(tall.width() < rest.width() && tall.height() > rest.height(), "{rest:?} {tall:?}");
+    for shape in [flat, tall] {
+        assert!((shape.bottom - rest.bottom).abs() < 0.01, "{rest:?} {shape:?}");
+        assert!((shape.center().x - rest.center().x).abs() < 0.01, "{rest:?} {shape:?}");
+    }
+    assert_eq!(hits, flat_hits);
+}
+
 fn assert_shape_hit_pixels(frame: &view::Frame, image: &Image) {
     for &(rect, radius) in &frame.shapes {
         for y in rect.top.ceil() as u32..rect.bottom.floor().max(0.0) as u32 {

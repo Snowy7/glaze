@@ -285,7 +285,6 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
         return;
     }
     crate::ui::anchor(app, id, c.view, c.y);
-    let top = c.y;
     let value = setting_value(app, s).unwrap_or_else(|| app.value(s));
     let edit = Edit::new(DocId::Bars, bar_path(app, s.path), s.label);
     // A value of the bar's own (this display's, with several) goes back to the design's.
@@ -297,10 +296,9 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
         .pointer(&edit.path)
         .is_some_and(|v| !v.is_null())
         .then(|| Edit::new(DocId::Bars, edit.path.clone(), format!("Reset {}", label.to_lowercase())));
-    bar_control(app, b, c, id, s, label, caption, value, edit);
-    if let Some(edit) = own {
-        crate::panel::controls::reset_mark(b, c, top, label, Action::Unset(edit));
-    }
+    crate::panel::controls::with_reset(b, c, label, s.kind, own, |b, c| {
+        bar_control(app, b, c, id, s, label, caption, value, edit);
+    });
 }
 
 fn assigned_here(app: &App, bar: Bar) -> bool {
@@ -420,28 +418,14 @@ fn bar_control(
             unit,
             default,
         } => {
-            let stacked = c.w <= b.px(360.0) || b.t.text_scale > 1.0;
-            let label_width = if stacked {
-                c.w
-            } else {
-                crate::panel::controls::label_width(b, c)
-            };
-            text(
-                b,
-                Rect::new(
-                    c.x,
-                    c.y,
-                    label_width,
-                    height(b, if stacked { 25.0 } else { 40.0 }),
-                ),
-                label,
-                13.0,
-                400,
-                b.p.ink1,
-                Align::Start,
-            );
+            let style = crate::panel::controls::font(b, 13.0, 400);
+            let label_width = crate::panel::controls::label_width(b, c);
+            let stacked = c.w <= b.px(360.0) || b.t.text_scale > 1.0
+                || b.measure(label, &style).0 + b.px(32.0) > label_width;
             if stacked {
-                c.y += height(b, 25.0);
+                c.y += b.paragraph(c.x, c.y, c.w - b.px(32.0), label, &style, height(b, 25.0), b.p.ink1);
+            } else {
+                b.text_in(Rect::new(c.x, c.y, label_width, height(b, 40.0)), label, &style, b.p.ink1, Align::Start);
             }
             let value = value.as_f64().unwrap_or(default);
             let left = if stacked {
@@ -456,7 +440,7 @@ fn bar_control(
                 value,
                 (min, max, step),
                 &crate::panel::controls::unit(value * factor, unit),
-                b.px(60.0),
+                height(b, 60.0),
                 label,
                 Action::Slider(edit),
             );
@@ -536,7 +520,7 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
             Action::Panel(Command::Design(None)),
         );
     });
-    if !app.panel.as_ref().is_some_and(|state| state.windowed) && (app.monitors.len() > 1 || split(app)) {
+    if !app.panel.as_ref().is_some_and(|state| state.windowed) && app.monitors.len() > 1 {
         group(b, c, "Advanced", |b, c| {
             row(b, c, Some(glyph::TOGGLES), "Edit displays separately",
                 if split(app) { "On" } else { "Off" },
@@ -2114,7 +2098,7 @@ pub fn panel(app: &App, b: &mut B, c: &mut Col) {
             &["start_layout", "start_files", "start_win_key"],
         ),
         Panel::Sound => ("Sound", &["sound_switch"]),
-        Panel::Calendar => ("Calendar", &["calendar_first_day"]),
+        Panel::Calendar => ("Calendar", &[]),
         Panel::Tray => ("Tray", &["tray_host"]),
         Panel::Notifications => ("Notifications", &[]),
     };
@@ -2128,6 +2112,7 @@ pub fn panel(app: &App, b: &mut B, c: &mut Col) {
             setting(app, b, c, id, s.label, "");
         }
         if panel == Panel::Calendar {
+            row(b, c, Some(glyph::CALENDAR), "Time & calendar", "", "Week starts, hours and Hijri dates", None, open(Page::Time));
             let zones = app
                 .get(DocId::Bars, "/calendar/zones")
                 .and_then(Value::as_array)

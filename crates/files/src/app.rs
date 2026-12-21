@@ -155,7 +155,7 @@ pub struct App {
     pending_paint: Option<(Instant, bool, String)>,
     pub layered: glaze_ui::layered_app::LayeredApp,
     pub surface: Surface,
-    pub backdrop: crate::backdrop::Client,
+    pub backdrop: glaze_app::backdrop::Client,
     pub glass_active: bool,
     first_frame: bool,
     window_geometry: Option<((u32, u32), f32, f32, bool)>,
@@ -224,8 +224,8 @@ impl App {
         let surface = Surface::new(Kind::App { min: (900, 560) }, "Glaze Files", Role::Window)?;
         native::install(surface.hwnd())?;
         let layered = glaze_ui::layered_app::LayeredApp::new(&surface)?;
-        let backdrop = crate::backdrop::Client::new();
-        let theme = crate::look::load(scheme_override);
+        let backdrop = glaze_app::backdrop::Client::new();
+        let theme = glaze_app::look::load(scheme_override);
         let s = surface.scale();
         surface.set_background(theme.color.surface);
         surface.set_frame(theme.scheme == Scheme::Dark, theme.color.surface);
@@ -1062,18 +1062,15 @@ impl App {
     fn viewer(&self) -> Option<(std::path::PathBuf, &str, &'static str)> {
         let entry = self.single_item().filter(|e| !e.directory)?;
         let file = Path::new(&entry.path);
-        let ext = file.extension()?.to_str()?.to_ascii_lowercase();
         if !file.is_absolute() {
             return None;
         }
-        let (name, label) = match ext.as_str() {
-            "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" | "gif" => {
-                ("glaze-photos.exe", "Open in Glaze Photos")
-            }
-            "mp4" | "m4v" | "mp3" | "wma" | "wmv" | "wav" | "m4a" | "avi" | "mov" => {
-                ("glaze-media.exe", "Play in Glaze Media")
-            }
-            _ => return None,
+        let (name, label) = if glaze_app::picture::is_picture(file) {
+            ("glaze-photos.exe", "Open in Glaze Photos")
+        } else if glaze_app::media::is_media(file) {
+            ("glaze-media.exe", "Play in Glaze Media")
+        } else {
+            return None;
         };
         let viewer = std::env::current_exe().ok()?.with_file_name(name);
         viewer.is_file().then_some((viewer, &entry.path, label))
@@ -2281,7 +2278,7 @@ impl App {
     }
 
     pub fn reload_look(&mut self) -> Result<()> {
-        self.theme = crate::look::load(self.scheme_override);
+        self.theme = glaze_app::look::load(self.scheme_override);
         self.window_geometry = None;
         self.surface.set_background(self.theme.color.surface);
         self.surface

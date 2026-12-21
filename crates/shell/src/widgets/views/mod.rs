@@ -17,6 +17,7 @@ mod calendar;
 mod clock;
 mod countdown;
 mod crypto;
+pub(crate) mod games;
 mod heatmap;
 mod launcher;
 mod media;
@@ -313,6 +314,7 @@ fn content(c: &mut Ctx, body: Rect) {
         Widget::Crypto => crypto::draw(c, body),
         Widget::Heatmap => heatmap::draw(c, body),
         Widget::Quote => quote::draw(c, body),
+        Widget::Steam | Widget::Epic => games::draw(c, body),
         Widget::Custom => integrations::custom::view(&mut c.f, c.m, c.rect),
         Widget::Plugin => plugin_face(c),
     }

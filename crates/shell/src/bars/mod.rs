@@ -675,7 +675,10 @@ impl Bars {
                     }
                     self.subscribe();
                 }
-                Err(e) => log::warn!("bars.json: {e:#}; keeping the last valid config"),
+                Err(e) => {
+                    log::warn!("bars.json: {e:#}; keeping the last valid config");
+                    crate::reports::config_rejected(glaze_telemetry::ConfigFile::Bars);
+                }
             }
         }
         if services::take_due(&mut self.explorer_due, now) {
@@ -906,6 +909,7 @@ impl Bars {
         }
         if let Err(e) = self.paint(ui, now) {
             log::error!("painting bars: {e:#}");
+            crate::reports::surface_failed(glaze_telemetry::Surface::Bar, &e);
         }
         at = tick_spent("paint", at);
         // Check the latest painted hit after any layout or zoom change.
@@ -1677,6 +1681,7 @@ impl Bars {
                 if hit != b.hover {
                     b.hover = hit;
                     b.dirty = true;
+                    b.jiggle(false, now);
                     if let Some(tip) = &mut self.tooltip {
                         tip.hide();
                         tip.release();
@@ -1795,6 +1800,7 @@ impl Bars {
                     self.bars[index].hover = Some(hit);
                     self.bars[index].focus = None;
                     self.bars[index].dirty = true;
+                    self.bars[index].jiggle(true, now);
                     if matches!(target, Target::Dock(_)) {
                         // SAFETY: capture belongs to this UI thread and is released on up/loss.
                         unsafe {

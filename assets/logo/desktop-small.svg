@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Glaze Desktop Preview (small)</title>
+  <!-- Hand-tuned for 16-24 px like mark-small.svg: no tilt or shadow, edges on even units. -->
+  <rect width="32" height="32" rx="7.5" fill="#121212"/>
+  <path d="M13 22 H19 V25 H13 Z" fill="#9a9a9a"/>
+  <rect x="10" y="25" width="12" height="2" rx="1" fill="#9a9a9a"/>
+  <rect x="5" y="5" width="22" height="17" rx="2.500" fill="#f4f4f4"/>
+  <rect x="11" y="16" width="10" height="3" rx="1.500" fill="#121212"/>
+</svg>

@@ -25,7 +25,7 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         return c.empty(r, Some(Icon::Gauge), title, detail);
     }
     let currency = m.str("currency", "usd");
-    let at = m.data["at"].as_i64().map(|at| crate::widgets::time::Stamp::at(at).clock(true, false));
+    let at = m.data["at"].as_i64().map(|at| crate::widgets::time::Stamp::at(at).clock(&glaze_bars::clock::preferences(), false));
     let foot = if c.rect.height() >= c.px(140.0) + 2.0 * c.pad {
         match (&m.error, at) {
             (Some(_), Some(at)) => format!("Offline · {at}"),

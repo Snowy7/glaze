@@ -81,6 +81,7 @@ try {
 [patch."https://github.com/Snowy7/stillkit"]
 stillkit = { path = "$crates/stillkit" }
 stillkit-glass = { path = "$crates/stillkit-glass" }
+stillkit-kit = { path = "$crates/stillkit-kit" }
 "@)
     $sdk = Join-Path $repo 'packages\plugin-sdk-ts'
     Invoke-Gate 'TypeScript SDK dependencies' $repo 'plugin-build' pnpm @('--dir', $sdk, 'install', '--frozen-lockfile', '--prefer-offline')

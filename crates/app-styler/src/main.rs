@@ -26,6 +26,7 @@ use glaze_app_styler::{Attach, Framework};
 
 fn main() -> std::process::ExitCode {
     glaze_desktop::init_logging();
+    glaze_telemetry::init(glaze_telemetry::Process::AppStyler);
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

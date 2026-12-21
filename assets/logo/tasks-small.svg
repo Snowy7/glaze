@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Glaze Task Manager (small)</title>
+  <!-- Hand-tuned for 16-24 px like mark-small.svg: no tilt or shadow, edges on even units. -->
+  <rect width="32" height="32" rx="7.5" fill="#121212"/>
+  <rect x="5" y="6" width="22" height="20" rx="3" fill="#f4f4f4"/>
+  <path d="M8 17 H11.500 L14 11 L18 21 L20.500 17 H24" fill="none" stroke="#121212" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

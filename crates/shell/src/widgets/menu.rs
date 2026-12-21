@@ -13,6 +13,7 @@ use super::{Widgets, edit, grid_for_bars, plugin_options};
 pub(super) enum Command {
     /// Sets one option.
     Set(String, Value),
+    Plugin(String),
     /// Resizes to a quick size from the same top-left cell, moving neighbours aside.
     Size([u32; 2]),
     /// Enters edit mode with this widget selected.
@@ -73,7 +74,10 @@ impl Widgets {
             !INERT.contains(&(instance.widget.as_str(), setting.key()))
                 && (plugin || setting.visible_on(face, &values))
         });
-        let options = plugin_options::entries(shown, &values, |key, value| Command::Set(key.to_owned(), value));
+        let mut options = plugin_options::entries(shown, &values, |key, value| Command::Set(key.to_owned(), value));
+        if plugin && let Some(glaze_plugin_sdk::View::Panel { menu: Some(item), .. }) = self.plugins.face_view(id).map(|face| &face.body) {
+            options.push(Entry::action(&item.label, Command::Plugin(item.action.clone())));
+        }
         let rows = items(&manifest.name, &sizes, entry.model.placed.size, options, self.editing)
             .into_iter()
             .map(|row| tag(row, id))
@@ -92,6 +96,7 @@ impl Widgets {
     pub(super) fn widget_command(&mut self, ui: &mut glaze_ui::Ui, id: &str, command: Command) {
         match command {
             Command::Set(key, value) => self.set_option(id, key, value),
+            Command::Plugin(action) => self.plugins.face_action(id, &action, None),
             Command::Size(size) => {
                 let Some(entry) = self.entries.get(id) else { return };
                 self.place_edit(id, entry.monitor, entry.model.placed.cell, size, true);

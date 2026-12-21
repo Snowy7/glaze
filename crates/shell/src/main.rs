@@ -10,10 +10,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 // The shell's modules are a library (`lib.rs`) so Studio can draw previews with them.
-use glaze_shell::{bars, desktop_menu, flyouts, inbox, integrations, look, overlay_client, studio_pick, widgets};
+use glaze_shell::{bars, desktop_menu, flyouts, inbox, integrations, jiggle, look, overlay_client, reports, studio_pick, widgets};
 
-mod wakes;
+mod consent;
 mod game;
+mod wakes;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -45,6 +46,7 @@ use crate::wakes::{Cause, Wakes};
 
 fn main() -> ExitCode {
     glaze_desktop::init_logging();
+    glaze_telemetry::init(glaze_telemetry::Process::Shell);
     glaze_desktop::enable_dpi_awareness();
     glaze_desktop::quit_on_ctrl_c();
     // Glaze's window names (Studio, Files and tools find these classes); the engine's glass
@@ -79,6 +81,7 @@ fn run() -> Result<()> {
     let mut win_events = Some(glaze_desktop::win_events::WinEvents::install());
     startup::ready("shell", "factories_ms");
     overlay_client::install();
+    follow_shared();
     let bars = bars::Bars::new(&mut ui, bars_start)?;
     let inbox = Inbox::new()?;
     let _watchers = watch_files();
@@ -92,6 +95,10 @@ fn run() -> Result<()> {
         game_active: false,
         game_enabled: true,
         studio: studio_pick::StudioPick::new()?,
+        consent: consent::Card::open(&mut ui)
+            .inspect_err(|e| log::warn!("privacy question not shown: {e:#}"))
+            .ok()
+            .flatten(),
     };
     shell.follow_config(&ui);
     shell.bars.tick(&mut ui);
@@ -338,6 +345,8 @@ struct Shell {
     pending_widget_facts: Vec<(usize, isize)>,
     game_active: bool,
     game_enabled: bool,
+    /// The one-time question about usage and error reports, while it is open.
+    consent: Option<consent::Card>,
 }
 
 impl Shell {
@@ -401,6 +410,8 @@ impl Shell {
                     inbox::WM_BARS => bars_changed = true,
                     WM_CONFIG | WM_PALETTE => {
                         config_changed = true;
+                        // Before anything draws a time again.
+                        follow_shared();
                         self.bars.config_changed();
                     }
                     _ => {
@@ -427,6 +438,9 @@ impl Shell {
                     };
                     if self.studio.event(id, &event, target, move_surface) { continue; }
                 }
+                if consent::handle(&mut self.consent, ui, id, &event) {
+                    continue;
+                }
                 if self.flyouts.owns(id) {
                     self.flyouts.event(ui, &mut self.bars, id, &event);
                     continue;
@@ -448,6 +462,9 @@ impl Shell {
         at = wakes.spent("events", at);
         if poll_widgets && let Some(widgets) = &mut self.widgets {
             widgets.poll(ui);
+            if let Some(episode) = widgets.health() {
+                reports::widget_health(&episode);
+            }
         }
         at = wakes.spent("widgets.poll", at);
         // What the bars asked to open, provider answers, and the open flyout's motion.
@@ -456,6 +473,7 @@ impl Shell {
         // The menu's look follows the theme and its palette, so both count.
         if config_changed {
             self.follow_config(ui);
+            consent::refresh(&mut self.consent, ui);
         }
         if config_changed || bars_changed {
             self.flyouts.config_changed(ui, self.inbox);
@@ -490,6 +508,7 @@ impl Shell {
             Ok(config) => config,
             Err(e) => {
                 log::warn!("config.json: {e:#}; keeping the current settings");
+                reports::config_rejected(glaze_telemetry::ConfigFile::Config);
                 return;
             }
         };
@@ -518,6 +537,14 @@ impl Shell {
                 Err(e) => log::warn!("desktop right-click menu not started: {e:#}"),
             },
         }
+    }
+}
+
+/// Takes the saved settings every part of this process reads: hours and dates, and booby mode.
+fn follow_shared() {
+    if let Ok(config) = Config::load() {
+        glaze_bars::clock::set_preferences(config.time);
+        jiggle::set(config.fun);
     }
 }
 

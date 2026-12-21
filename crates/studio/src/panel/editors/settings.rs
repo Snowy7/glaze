@@ -133,6 +133,7 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
         c,
         |b, c| {
             group(b, c, "Startup", |b, c| {
+                crate::ui::anchor(app, "autostart", c.view, c.y);
                 let on = app.system.autostart.as_ref().is_some_and(|a| a.enabled);
                 toggle(
                     b,
@@ -213,26 +214,13 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
                     app,
                     b,
                     c,
-                    "experimental_file_index",
-                    "File index",
-                    "Instant search and folder sizes",
-                );
-                setting(
-                    app,
-                    b,
-                    c,
-                    "experimental_files_default",
-                    "Open folders in Files",
-                    "Folders and Win+E",
-                );
-                setting(
-                    app,
-                    b,
-                    c,
                     "experimental_app_styler",
                     "Restyle Explorer and Settings",
                     "Can crash some Settings pages and grow Explorer's memory",
                 );
+            });
+            group(b, c, "Just for fun", |b, c| {
+                rows(app, b, c, &["booby_mode", "booby_sound"]);
             });
             group(b, c, "History", |b, c| {
                 select(
@@ -253,13 +241,156 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
                 let gap = b.px(8.0);
                 let w = (c.w - gap) / 2.0;
                 let y = c.y + b.px(4.0);
-                button(b, Rect::new(c.x, y, w, b.px(32.0)), "Open history", None, false, true, open(Page::History));
-                button(b, Rect::new(c.x + w + gap, y, w, b.px(32.0)), "Clear history", None, false,
-                    app.panel.as_ref().unwrap().history.borrow().error.is_none(), Action::Panel(Command::ClearHistory));
-                c.y = y + b.px(32.0) + b.px(10.0);
+                let h = height(b, 32.0);
+                let enabled = app.panel.as_ref().unwrap().history.borrow().error.is_none();
+                button(b, Rect::new(c.x, y, w, h), "Open history", None, false, true, open(Page::History));
+                button(b, Rect::new(c.x + w + gap, y, w, h), "Clear history", None, false,
+                    enabled, Action::Panel(Command::ClearHistory));
+                c.y = y + h + b.px(10.0);
+                if !enabled { notice(b, c, "History can’t be cleared until it can be read."); }
+            });
+            group(b, c, "Windows", |b, c| {
+                for (id, icon, uri) in [
+                    ("windows_displays", glyph::MONITOR, "ms-settings:display"),
+                    ("windows_sound", glyph::SOUND, "ms-settings:sound"),
+                    ("windows_settings", glyph::SETTINGS, "ms-settings:"),
+                ] {
+                    let s = crate::settings::Setting::get(id).unwrap();
+                    crate::ui::anchor(app, id, c.view, c.y);
+                    row(b, c, Some(icon), s.label, "", "", None, Action::Open(uri.into()));
+                }
             });
         },
     );
+}
+
+fn rows(app: &App, b: &mut B, c: &mut Col, ids: &[&'static str]) {
+    for &id in ids {
+        let s = crate::settings::Setting::get(id).unwrap();
+        setting(app, b, c, id, s.label, s.hint);
+    }
+}
+
+pub fn files(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "Files and search", "");
+    group(b, c, "File Explorer", |b, c| {
+        rows(app, b, c, &["extensions", "hidden", "separate_process"]);
+    });
+    group(b, c, "Glaze Files and launcher", |b, c| {
+        rows(app, b, c, &["experimental_files_default", "experimental_file_index"]);
+    });
+}
+
+fn today(app: &App) -> String {
+    use glaze_bars::clock::{hijri_text, time_text};
+    use glaze_config::time::Hijri;
+    let time: glaze_config::TimeConfig = app.get(DocId::Config, "/time")
+        .and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    // SAFETY: reads the system's local date and time into a returned value.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let elapsed = u64::from(now.wSecond) * 1000 + u64::from(now.wMilliseconds);
+    let next = std::time::Instant::now() + std::time::Duration::from_millis(60_000 - elapsed);
+    app.panel.as_ref().unwrap().next_minute.set(Some(next));
+    let clock = time_text(&time, now.wHour.into(), now.wMinute.into(), None);
+    let gregorian = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
+    let date = match hijri_text(&time, now.wYear.into(), now.wMonth.into(), now.wDay.into()) {
+        Some(hijri) if time.hijri == Hijri::Primary => format!("{hijri}  ·  {gregorian}"),
+        Some(hijri) => format!("{gregorian}  ·  {hijri}"),
+        None => gregorian,
+    };
+    format!("{clock}  ·  {date}")
+}
+
+pub fn time(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "Time & calendar", "");
+    group(b, c, "Today", |b, c| {
+        let style = crate::panel::controls::font(b, 16.0, 500);
+        let start = c.y;
+        c.y += b.paragraph(c.x, c.y, c.w, &today(app), &style, height(b, 30.0), b.p.ink1);
+        if b.clip_rect().is_some_and(|clip| start >= clip.bottom || c.y <= clip.top) {
+            app.panel.as_ref().unwrap().next_minute.set(None);
+        }
+    });
+    group(b, c, "Clock and calendar", |b, c| {
+        rows(app, b, c, &["hours", "calendar_first_day", "week_numbers"]);
+        if app.get(DocId::Config, "/time/first_day").is_none_or(|v| v == "auto")
+            && let Some(day) = app.get(DocId::Bars, "/calendar/firstDay").and_then(Value::as_str)
+        {
+            notice(b, c, &format!("Automatic uses the previous calendar setting ({day})."));
+        }
+    });
+    group(b, c, "Islamic calendar", |b, c| {
+        rows(app, b, c, &["hijri", "hijri_method", "hijri_offset"]);
+    });
+}
+
+pub fn capture(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "Capture", "");
+    group(b, c, "Screenshots", |b, c| {
+        rows(app, b, c, &["capture_shortcuts", "capture_cursor", "capture_copy", "capture_save"]);
+        crate::ui::anchor(app, "capture_folder", c.view, c.y);
+        let s = crate::settings::Setting::get("capture_folder").unwrap();
+        row(b, c, Some(glyph::FOLDER), s.label, "", "", None, Action::Panel(Command::CaptureFolder));
+        let folder = app.get(s.doc, s.path).and_then(Value::as_str);
+        notice(b, c, folder.unwrap_or(r"Pictures\Screenshots"));
+        if folder.is_some() {
+            action_button(b, c, "Use default folder", Action::Unset(Edit::new(s.doc, s.path, s.label)));
+        }
+    });
+}
+
+pub fn privacy(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "Privacy", "");
+    group(b, c, "Reports", |b, c| {
+        if !glaze_telemetry::available() {
+            notice(b, c, "Not available in this build");
+            for id in ["usage", "errors"] {
+                let s = crate::settings::Setting::get(id).unwrap();
+                crate::ui::anchor(app, id, c.view, c.y);
+                crate::panel::controls::switch_row(b, c, s.label, s.hint, false, None);
+            }
+            return;
+        }
+        rows(app, b, c, &["usage", "errors"]);
+    });
+    if !glaze_telemetry::available() { return; }
+    group(b, c, "Your data", |b, c| {
+        let reports = app.panel.as_ref().unwrap().reports.as_ref();
+        crate::ui::anchor(app, "reports", c.view, c.y);
+        action_button(b, c, if reports.is_some() { "Hide reports" } else { "See what was sent" },
+            Action::Panel(Command::Reports));
+        crate::ui::anchor(app, "forget", c.view, c.y);
+        action_button(b, c, "Delete my data", Action::Panel(Command::Forget));
+        notice(b, c, "Deletes local history, queued reports and this install ID. Already sent reports cannot be recalled.");
+        if let Some(reports) = reports {
+            if reports.is_empty() { notice(b, c, "No recent or queued reports."); }
+            for line in reports {
+                notice(b, c, line);
+            }
+        }
+    });
+}
+
+pub fn forget(app: &mut App) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MessageBoxW,
+    };
+    use windows::core::w;
+    if app.fixture || !glaze_telemetry::available() { return; }
+    // SAFETY: modal, owned by Studio. Escape and the default button both cancel.
+    let choice = unsafe {
+        MessageBoxW(app.window,
+            w!("Delete the local history, queued reports and install ID? Sharing preferences will stay the same."),
+            w!("Delete my data"), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2)
+    };
+    if choice != IDOK { return; }
+    match glaze_telemetry::forget() {
+        Ok(()) => {
+            app.panel.as_mut().unwrap().reports = None;
+            app.toast("Local reports and install ID deleted", None);
+        }
+        Err(e) => app.alert(format!("Couldn't delete reports: {e}")),
+    }
 }
 
 pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
@@ -316,18 +447,19 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
         let (heading, shortcuts) = sections[index];
         group(b, c, heading, |b, c| {
             for (label, keys) in shortcuts {
-                let h = height(b, 36.0);
                 let style = crate::panel::controls::font(b, 10.5, 500);
-                let key_w = b.measure(keys, &style).0.min(c.w * 0.58);
-                text(
-                    b,
-                    Rect::new(c.x, c.y, (c.w - key_w - b.px(12.0)).max(1.0), h),
-                    label,
-                    12.0,
-                    400,
-                    b.p.ink1,
-                    Align::Start,
-                );
+                let key_w = b.measure(keys, &style).0;
+                let title = crate::panel::controls::font(b, 12.0, 400);
+                let room = c.w - key_w - b.px(12.0);
+                if room < b.px(96.0) {
+                    c.y += b.paragraph(c.x, c.y, c.w, label, &title, height(b, 18.0), b.p.ink1);
+                    c.y += b.paragraph(c.x, c.y, c.w, keys, &style, height(b, 18.0), b.p.ink3) + b.px(8.0);
+                    continue;
+                }
+                let line = height(b, 18.0);
+                let label_h = b.text.lines(label, &title, room, usize::MAX).len() as f32 * line;
+                let h = height(b, 36.0).max(label_h + b.px(6.0));
+                b.paragraph(c.x, c.y + (h - label_h) / 2.0, room, label, &title, line, b.p.ink1);
                 text(
                     b,
                     Rect::new(c.right() - key_w, c.y, key_w, h),

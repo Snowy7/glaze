@@ -76,6 +76,11 @@ impl Requests {
     }
 }
 
+/// The Windows error behind `error`, or 0.
+pub(super) fn code(error: &anyhow::Error) -> i32 {
+    error.chain().find_map(|e| e.downcast_ref::<windows::core::Error>()).map_or(0, |e| e.code().0)
+}
+
 pub(super) fn device_lost(error: &anyhow::Error) -> bool {
     use windows::Win32::Graphics::Dxgi::{
         DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,

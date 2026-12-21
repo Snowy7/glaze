@@ -28,7 +28,7 @@ function New-GlazeUpdate([string]$Directory, [string]$From, [string[]]$Only, [st
         $old = Get-Content -LiteralPath "$Directory\release-files.json" -Raw | ConvertFrom-Json
         $next = Get-Content -LiteralPath "$payload\release-files.json" -Raw | ConvertFrom-Json
         $retained = @($old.files | Where-Object {
-            $_.path -notin $next.files.path -and
+            $_.path -notin $next.files.path -and $_.path -notin $GlazeFormerApps -and
                 (Test-Path -LiteralPath (Assert-ChildPath (Join-Path $Directory $_.path) $Directory) -PathType Leaf)
         })
         if ($retained.Count) {
@@ -92,6 +92,16 @@ function Install-GlazeUpdate([string]$Directory, [string]$Payload, [string]$Work
             }
             $changed.Add($relative)
             Move-Item -LiteralPath $source.FullName -Destination $target
+        }
+        # A full update leaves out the apps that no longer exist; the inventory above did too.
+        if (Test-Path -LiteralPath "$Payload\identity") {
+            foreach ($relative in $GlazeFormerApps) {
+                $target = Join-Path $Directory $relative
+                if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
+                New-Item -ItemType Directory -Path $backup -Force | Out-Null
+                $changed.Add($relative)
+                Move-Item -LiteralPath $target -Destination (Join-Path $backup $relative)
+            }
         }
         if (Test-Path -LiteralPath "$Payload\identity") {
             & "$PSScriptRoot\..\package\register.ps1" -PackagePath "$Directory\identity\glaze.Desktop.msix" -ExternalLocation $Directory -Development

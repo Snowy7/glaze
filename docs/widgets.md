@@ -118,6 +118,22 @@ fixed dock's band; an autohiding dock reserves nothing, so widgets reach the bot
 (`SizeClass` and their own breakpoints); `every_widget_renders_inside_its_frame_at_every_size`
 renders every widget at every size on 96 and 75 DIP icon grids and fails on paint outside the frame.
 
+## Hours and calendars
+
+Set `time.hours` in `config.json` to `"12"`, `"24"` or `"auto"`. Automatic mode follows the
+Windows regional clock and honors a clock widget’s own `format24` setting. The event editor
+accepts either style, including `9pm`, `9.30` and `21:30`. Saved event times stay in 24-hour
+format and event dates stay Gregorian.
+
+`time.hijri` takes `"off"`, `"beside"` (Gregorian months) or `"primary"` (Hijri months).
+`time.hijri_method` defaults to `"umm-al-qura"` for AH 1318–1500 and uses the tabular
+calculation outside that range. Choose `"civil"` for tabular dates throughout. A positive
+`time.hijri_offset` advances the displayed Hijri date. The range is −2 to +2 days.
+
+`time.first_day` accepts `"auto"`, `"saturday"`, `"sunday"` or `"monday"`. A specific
+`weekStart` on a widget takes precedence. Enable `time.week_numbers` for a leading column
+in calendars. Monday starts use ISO weeks. Other weeks begin with the week containing January 1.
+
 ## Look and layouts by size
 
 Views lay themselves out by the card's own box, as the old container queries did, at any DPI

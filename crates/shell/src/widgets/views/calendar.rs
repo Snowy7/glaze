@@ -7,7 +7,9 @@ use super::{
 };
 use crate::widgets::model::Model;
 use crate::widgets::time;
-use glaze_ui::calendar::{Date, MONTHS, MonthGrid, WEEKDAYS};
+use glaze_bars::clock;
+use glaze_config::time::Hijri;
+use glaze_ui::calendar::{Date, MONTHS, WEEKDAYS};
 use glaze_ui::icons::Icon;
 use glaze_ui::{Align, ButtonKind, Rect, Rgba, Role, TextRole};
 use serde_json::Value;
@@ -23,15 +25,6 @@ fn source_color(event: &Value) -> Rgba {
         return Rgba::rgb8([r.min(255) as u8, g.min(255) as u8, b.min(255) as u8], 1.0);
     }
     event_color(event["color"].as_u64().unwrap_or(0) as usize)
-}
-
-fn week_start(c: &Ctx) -> u32 {
-    match c.m.str("weekStart", "auto").as_str() {
-        "sunday" => 0,
-        "saturday" => 6,
-        "monday" => 1,
-        _ => time::week_start(),
-    }
 }
 
 /// Events on `date`, with their indices.
@@ -50,6 +43,10 @@ pub fn draw(c: &mut Ctx, r: Rect) {
     let s = c.s();
     let (w, h) = (c.rect.width() / s, c.rect.height() / s);
     let variant = c.m.str("variant", "month");
+    let dual = clock::preferences().hijri != Hijri::Off;
+    if dual && (r.height() < c.px(50.0) || r.width() < c.px(148.0)) {
+        return tile(c, r);
+    }
     if w < 130.0 || h < 70.0 {
         return tile(c, r);
     }
@@ -57,15 +54,15 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         "agenda" if h < 130.0 => tile(c, r),
         "agenda" => agenda(c, r),
         "strip" => strip(c, r),
+        _ if dual && r.height() < c.px(224.0) => strip(c, r),
         _ if h < 170.0 && w < 240.0 => tile(c, r),
         _ if h < 170.0 => strip(c, r),
         _ => month(c, r),
     }
 }
 
-/// The header: "November 2026" (the year goes first when narrow), a week badge, and add,
-/// previous and next. Its height.
-fn header(c: &mut Ctx, r: Rect, title_month: Date) -> f32 {
+/// Month and year, paging controls and the other calendar’s month span. Returns the height.
+fn header(c: &mut Ctx, r: Rect, title_month: Date, strip: bool) -> f32 {
     let color = c.color();
     let s = c.s();
     let size = (c.rect.width().min(c.rect.height()) / s * 0.064).clamp(13.0, 19.0);
@@ -74,8 +71,8 @@ fn header(c: &mut Ctx, r: Rect, title_month: Date) -> f32 {
     let (controls, title) = row.take_right(button * 3.0, c.px(4.0));
     for (i, (id, icon, label)) in [
         (PRIMARY, Icon::Add, "Add event for selected day"),
-        (PREVIOUS, Icon::ChevronLeft, "Previous"),
-        (NEXT, Icon::ChevronRight, "Next"),
+        (if strip { time::PREVIOUS_WEEK } else { PREVIOUS }, Icon::ChevronLeft, "Previous"),
+        (if strip { time::NEXT_WEEK } else { NEXT }, Icon::ChevronRight, "Next"),
     ]
     .into_iter()
     .enumerate()
@@ -83,43 +80,55 @@ fn header(c: &mut Ctx, r: Rect, title_month: Date) -> f32 {
         let at = Rect::new(controls.left + i as f32 * button, row.top, button, button);
         c.f.icon_button(id, at, icon, button / s, label, false);
     }
-    let name = MONTHS[title_month.month as usize - 1];
+    let prefs = clock::preferences();
+    let (name, year, subtitle) = time::month_titles(&prefs, title_month);
     let strong = c.display(size, 650);
     let plain = c.display(size, 400);
     let room = title.width();
     let full = c.f.text.measure(name, &strong).0;
-    let year = title_month.year.to_string();
+    let year = year.to_string();
     let year_w = c.f.text.measure(&year, &plain).0;
-    let name = if full <= room { name } else { &name[..3] };
+    let compact = if prefs.hijri == Hijri::Primary {
+        format!("{}/{}", clock::hijri_date(&prefs, title_month).month, year)
+    } else { name[..3].to_owned() };
+    let name = if full <= room { name } else { &compact };
     let name_w = c.f.text.measure(name, &strong).0;
     c.f.wash(TODAY, Rect::new(title.left - c.px(6.0), title.top, name_w + c.px(12.0), title.height()), button / 2.0, true);
     c.styled(title, name, &strong, color.label, Align::Start, Align::Center);
     let gap = c.px(6.0);
-    if name_w + gap + year_w <= room && c.rect.width() > c.px(170.0) {
+    if !name.contains('/') && name_w + gap + year_w <= room && c.rect.width() > c.px(170.0) {
         let at = Rect { left: title.left + name_w + gap, ..title };
         c.styled(at, &year, &plain, color.secondary, Align::Start, Align::Center);
     }
     c.hit(TODAY, Rect { right: title.left + name_w + gap, ..title }, Role::Button, "Return to today");
-    // The ISO week, as a badge after the title, when asked for and there is room.
-    if c.m.flag("weekNumbers", false) && c.rect.width() > c.px(250.0) {
-        let week = format!("W{}", c.m.selected.iso_week());
-        let x = (title.left + name_w + gap + year_w + c.px(10.0)).min(title.right - c.px(36.0));
-        if x > title.left + name_w {
-            c.f.badge(x, row.top + button / 2.0, &week, None);
+    if let Some(subtitle) = subtitle {
+        let line = c.f.line(TextRole::Caption);
+        let at = Rect::new(r.left, row.bottom, r.width(), line);
+        if c.measure(&subtitle, TextRole::Caption).0 <= at.width() {
+            c.text(at, &subtitle, TextRole::Caption, color.secondary, Align::Start);
+        } else {
+            let first = time::month_start(&prefs, title_month, 0);
+            let last = time::month_start(&prefs, title_month, 1).add_days(-1);
+            let month = |d: Date| if prefs.hijri == Hijri::Primary { d.month } else { clock::hijri_date(&prefs, d).month };
+            let span = format!("Months {} – {}", month(first), month(last));
+            c.text(at, &span, TextRole::Caption, color.secondary, Align::Start);
         }
+        return button + line;
     }
     button
 }
 
 /// A day: its number on the disc (filled today, a card when selected), a dot per event colour
 /// under the number. The cell is the click target; the wash is the disc.
-fn day(c: &mut Ctx, cell: Rect, date: Date, size: f32, muted: bool) {
+fn day(c: &mut Ctx, cell: Rect, date: Date, size: f32, muted: bool, id: u32) {
     let color = c.color();
     let s = c.s();
     let is_today = date == c.now.date;
     let d = (size * 1.95 * s).min(cell.width()).min(cell.height()).floor();
-    let disc = cell.place(d, d, Align::Center, Align::Center);
-    let id = ITEM + date.day;
+    let (day, other) = time::day_numbers(&clock::preferences(), date);
+    let disc = if other.is_some() {
+        cell.place(cell.width().min(c.px(38.0)) - s, cell.height().min(c.px(44.0)) - s, Align::Center, Align::Center)
+    } else { cell.place(d, d, Align::Center, Align::Center) };
     if is_today {
         c.f.fill(disc, d / 2.0, color.accent);
     } else if date == c.m.selected {
@@ -143,6 +152,23 @@ fn day(c: &mut Ctx, cell: Rect, date: Date, size: f32, muted: bool) {
     } else {
         color.label
     };
+    if let Some(other) = other {
+        // Six-row months need the full height for the two lines. Keep event dots
+        // in the side margin where they cannot touch either date.
+        let (a, b) = disc.take_top((disc.height() * 0.54).round(), 0.0);
+        let large = c.display((a.height() / s * 0.84).clamp(11.0, 16.0), 650);
+        let small = c.display((b.height() / s * 0.82).clamp(10.0, 12.0), 500);
+        c.styled(a.offset(0.0, s), &day.to_string(), &large, ink, Align::Center, Align::Center);
+        c.styled(b.offset(0.0, -s), &other.to_string(), &small, if is_today { color.on_accent } else { color.secondary }, Align::Center, Align::Center);
+        let dot = c.px(3.0);
+        let count = if disc.width() < c.px(24.0) { dots.len().min(1) } else { dots.len() };
+        for (i, tint) in dots.iter().take(count).enumerate() {
+            let y = disc.center().y + (i as f32 - (count as f32 - 1.0) / 2.0) * c.px(5.0);
+            let at = Rect::new(disc.right - dot - s, y - dot / 2.0, dot, dot);
+            c.f.fill(at, dot / 2.0, if is_today { color.on_accent } else { *tint });
+        }
+        return;
+    }
     let style = c.display(size, if is_today { 700 } else { 500 });
     let lift = if dots.is_empty() { 0.0 } else { (size * 0.1 * s).round() };
     c.styled(disc.offset(0.0, -lift), &date.day.to_string(), &style, ink, Align::Center, Align::Center);
@@ -169,12 +195,19 @@ fn weekday_name(d: u32, wide: bool) -> String {
 fn month(c: &mut Ctx, r: Rect) {
     let color = c.color();
     let s = c.s();
-    let head = header(c, r, c.m.month);
+    let head = header(c, r, c.m.month, false);
     let (_, rest) = r.take_top(head, c.px(6.0));
-    let start = week_start(c);
+    let start = crate::widgets::calendar_start(c.m);
     // The selected day's events under the grid when the widget is tall.
     let events = on(c.m, c.m.selected);
-    let detail = if c.rect.height() >= c.px(340.0) {
+    let prefs = clock::preferences();
+    let month = time::month_grid(&prefs, c.m.month, start);
+    let rows = month.cells.len() / 7;
+    let detail = if prefs.hijri != Hijri::Off {
+        let room = rest.height() - (rows as f32 + 0.75) * c.px(30.0) - c.px(8.0);
+        let content = c.px(30.0) * events.len().clamp(1, 3) as f32;
+        if room >= c.px(32.0) { room.min(content) } else { 0.0 }
+    } else if c.rect.height() >= c.px(340.0) {
         c.px(112.0)
     } else {
         0.0
@@ -185,10 +218,8 @@ fn month(c: &mut Ctx, r: Rect) {
     } else {
         (rest, None)
     };
-    let weeks = c.m.flag("weekNumbers", false);
+    let weeks = prefs.week_numbers || c.m.flag("weekNumbers", false);
     let cols = if weeks { 8 } else { 7 };
-    let month = MonthGrid::new(c.m.month, start);
-    let rows = month.cells.len() / 7;
     let col_w = grid.width() / cols as f32;
     let row_h = grid.height() / (rows as f32 + 0.75);
     let size = (col_w * 0.36).min(row_h * 0.5) / s;
@@ -209,12 +240,13 @@ fn month(c: &mut Ctx, r: Rect) {
             if let Some(first) = first {
                 let at = Rect::new(grid.left, top, col_w, row_h);
                 let style = c.display((size * 0.62).max(9.0), 500);
-                c.styled(at, &first.iso_week().to_string(), &style, color.tertiary, Align::Center, Align::Center);
+                c.styled(at, &time::week_number(*first, start).to_string(), &style, color.tertiary, Align::Center, Align::Center);
             }
         }
         let Some(date) = date else { continue };
         let cell = Rect::new(left + (index % 7) as f32 * col_w, top, col_w, row_h);
-        day(c, cell, *date, size, false);
+        let id = ITEM + (date.ordinal() - month.month.ordinal()) as u32 + 1;
+        day(c, cell, *date, size, false, id);
     }
     if let Some(list) = list {
         day_events(c, list, &events);
@@ -225,32 +257,39 @@ fn month(c: &mut Ctx, r: Rect) {
 fn strip(c: &mut Ctx, r: Rect) {
     let color = c.color();
     let s = c.s();
-    let show_header = c.rect.height() > c.px(100.0);
+    let prefs = clock::preferences();
+    let dual = prefs.hijri != Hijri::Off;
+    let show_header = if dual { r.height() >= c.px(108.0) } else { c.rect.height() > c.px(100.0) };
     let rest = if show_header {
-        let head = header(c, r, c.m.selected);
+        let head = header(c, r, c.m.selected, true);
         r.take_top(head, c.px(4.0)).1
     } else {
         r
     };
-    let start = week_start(c);
+    let start = crate::widgets::calendar_start(c.m);
     let first = c
         .m
         .selected
         .add_days(-i64::from((c.m.selected.weekday() + 7 - start) % 7));
-    let col_w = rest.width() / 7.0;
+    let weeks = prefs.week_numbers || c.m.flag("weekNumbers", false);
+    let col_w = rest.width() / if weeks { 8.0 } else { 7.0 };
     let size = (col_w * 0.4 / s).clamp(14.0, 30.0);
     let caps = c.display((size * 0.42).max(9.0), 600);
     let cap_h = (caps.size * 1.5).round();
-    let row_h = (size * 2.1 * s).round().min(rest.height() - cap_h);
+    let row_h = if dual { c.px(44.0) } else { (size * 2.1 * s).round() }.min(rest.height() - cap_h);
     let detail = c.rect.height() >= c.px(160.0) && rest.height() - cap_h - row_h > c.px(30.0);
     let top = if detail {
         rest.top
     } else {
         rest.top + ((rest.height() - cap_h - row_h) / 2.0).max(0.0).round()
     };
+    if weeks {
+        let cell = Rect::new(rest.left, top + cap_h, col_w, row_h);
+        c.styled(cell, &time::week_number(first, start).to_string(), &caps, color.tertiary, Align::Center, Align::Center);
+    }
     for i in 0..7 {
         let date = first.add_days(i);
-        let x = rest.left + i as f32 * col_w;
+        let x = rest.left + (i + i64::from(weeks)) as f32 * col_w;
         c.styled(
             Rect::new(x, top, col_w, cap_h),
             &weekday_name(date.weekday(), col_w / s > 30.0),
@@ -259,7 +298,8 @@ fn strip(c: &mut Ctx, r: Rect) {
             Align::Center,
             Align::Center,
         );
-        day(c, Rect::new(x, top + cap_h, col_w, row_h), date, size, date.month != c.m.selected.month);
+        let muted = time::month_start(&prefs, date, 0) != time::month_start(&prefs, c.m.selected, 0);
+        day(c, Rect::new(x, top + cap_h, col_w, row_h), date, size, muted, time::WEEK_DAY + i as u32);
     }
     if detail {
         let list = Rect {
@@ -307,7 +347,8 @@ fn event_row(c: &mut Ctx, row: Rect, index: usize, event: &Value, date: Option<&
     let tint = source_color(event);
     let d = c.px(7.0);
     c.f.fill(dot.place(d, d, Align::Center, Align::Center), d / 2.0, tint);
-    let time = event["time"].as_str().filter(|t| !t.is_empty());
+    let formatted = event["time"].as_str().filter(|t| !t.is_empty()).map(time::display_event_time);
+    let time = formatted.as_deref();
     let when = match (date, time) {
         (Some(date), Some(time)) => format!("{date} {time}"),
         (Some(date), None) => date.to_owned(),
@@ -317,13 +358,24 @@ fn event_row(c: &mut Ctx, row: Rect, index: usize, event: &Value, date: Option<&
     let when_w = c.measure(&when, TextRole::Footnote).0.max(c.px(38.0));
     let (when_box, title) = rest.take_left(when_w, c.px(8.0));
     c.text(when_box, &when, TextRole::Footnote, if time.is_some() { color.secondary } else { color.tertiary }, Align::Start);
-    c.text(title, event["title"].as_str().unwrap_or("Event"), TextRole::Callout, color.label, Align::Start);
+    crate::integrations::calendar::event_title(&mut c.f, title, event);
     if read_only{return;}
     // The delete button is always in the list; its glyph shows only while the row is hovered.
     let d = row.height() - c.px(6.0);
     let at = del.place(d, d, Align::Center, Align::Center);
     c.control(delete, at, d / 2.0, Role::Button, "Delete event", None);
     c.icon(at, Icon::Close, 12.0, if hovered { color.secondary } else { Rgba::TRANSPARENT });
+}
+
+fn dual_label(c: &mut Ctx, date: Date, width: f32, style: &glaze_ui::TextStyle) -> String {
+    let prefs = clock::preferences();
+    let gregorian = format!("{} {}", date.day, MONTHS[date.month as usize - 1]);
+    let Some(h) = clock::hijri_text(&prefs, date.year, date.month, date.day) else { return gregorian };
+    let both = if prefs.hijri == Hijri::Primary { format!("{h} · {gregorian}") } else { format!("{gregorian} · {h}") };
+    if c.f.text.measure(&both, style).0 <= width { return both; }
+    let h = clock::hijri_date(&prefs, date);
+    if prefs.hijri == Hijri::Primary { format!("{}/{} · {}/{}", h.day, h.month, date.day, date.month) }
+    else { format!("{}/{} · {}/{}", date.day, date.month, h.day, h.month) }
 }
 
 /// Upcoming events grouped by day, under today's weekday and date and an add button.
@@ -340,7 +392,7 @@ fn agenda(c: &mut Ctx, r: Rect) {
     let (button, title) = head.take_right(add, c.px(8.0));
     c.f.icon_button(PRIMARY, button.place(add, add, Align::Center, Align::Center), Icon::Add, add / s, "Add event", true);
     c.styled(Rect::new(title.left, title.top, title.width(), a), super::clock::long_weekday(now.date), &big, color.label, Align::Start, Align::Center);
-    let date = format!("{} {}", now.date.day, MONTHS[now.date.month as usize - 1]);
+    let date = dual_label(c, now.date, title.width(), &small);
     c.styled(Rect::new(title.left, title.top + a, title.width(), b), &date, &small, color.secondary, Align::Start, Align::Center);
     c.hit(TODAY, title, Role::Button, "Return to today");
     let today = now.date.key();
@@ -374,7 +426,12 @@ fn agenda(c: &mut Ctx, r: Rect) {
                     Some(0) => "TODAY".to_owned(),
                     Some(1) => "TOMORROW".to_owned(),
                     _ => Date::parse(d)
-                        .map(|d| time::date_label(d, false).to_uppercase())
+                        .map(|d| if clock::preferences().hijri == Hijri::Off {
+                            time::date_label(d, false).to_uppercase()
+                        } else {
+                            let style = c.f.font(TextRole::Caption);
+                            dual_label(c, d, rest.width() - c.px(6.0), &style)
+                        })
                         .unwrap_or_default(),
                 };
                 c.text(
@@ -400,6 +457,32 @@ fn tile(c: &mut Ctx, r: Rect) {
     let s = c.s();
     let now = c.now;
     let (w, h) = (c.rect.width() / s, c.rect.height() / s);
+    let prefs = clock::preferences();
+    if let (day, Some(other)) = time::day_numbers(&prefs, now.date) {
+        let number = c.display((r.height() / s * 0.72).min(r.width() / s * 0.3).clamp(14.0, 54.0), 600);
+        let width = c.f.text.measure(&day.to_string(), &number).0.ceil();
+        let (at, text) = r.take_left(width, c.px(8.0));
+        c.styled(at, &day.to_string(), &number, color.label, Align::Start, Align::Center);
+        let style = c.f.font(TextRole::Caption);
+        let h = clock::hijri_date(&prefs, now.date);
+        let (primary, secondary, month) = if prefs.hijri == Hijri::Primary {
+            (clock::month_name(h), MONTHS[now.date.month as usize - 1], now.date.month)
+        } else {
+            (MONTHS[now.date.month as usize - 1], clock::month_name(h), h.month)
+        };
+        let label = format!("{other} {secondary}");
+        let label = if c.f.text.measure(&label, &style).0 <= text.width() {
+            label
+        } else { format!("{other}/{month}") };
+        let top_label = if c.f.text.measure(primary, &style).0 <= text.width() {
+            primary
+        } else { WEEKDAYS[now.date.weekday() as usize] };
+        let (top, bottom) = text.take_top(text.height() / 2.0, 0.0);
+        c.styled(top, top_label, &style, color.accent, Align::Start, Align::End);
+        c.styled(bottom, &label, &style, color.secondary, Align::Start, Align::Start);
+        c.hit(TODAY, r, Role::Button, "Return to today");
+        return;
+    }
     let wide = w >= h * 1.5;
     let weekday = if w <= 170.0 {
         WEEKDAYS[now.date.weekday() as usize].to_uppercase()
@@ -467,7 +550,7 @@ fn next_event(c: &mut Ctx, r: Rect, e: &Value) {
     let (dot, rest) = r.take_left(d, c.px(6.0));
     c.f.fill(dot.place(d, d, Align::Center, Align::Center), d / 2.0, source_color(e));
     let label = match e["time"].as_str().filter(|t| !t.is_empty()) {
-        Some(t) => format!("{t} {}", e["title"].as_str().unwrap_or("Event")),
+        Some(t) => format!("{} {}", time::display_event_time(t), e["title"].as_str().unwrap_or("Event")),
         None => e["title"].as_str().unwrap_or("Event").to_owned(),
     };
     c.text(rest, &label, TextRole::Footnote, color.secondary, Align::Start);
@@ -487,14 +570,18 @@ fn editor(c: &mut Ctx, r: Rect) {
     let part = match draft.part {
         crate::widgets::model::EventPart::Title => "Event title",
         crate::widgets::model::EventPart::Date => "Date (YYYY-MM-DD)",
-        crate::widgets::model::EventPart::Time => "Time (HH:MM), empty for all day",
+        crate::widgets::model::EventPart::Time => "Time or blank for all day",
     };
     field(c, row, part, Some(Icon::Edit));
     let (row, rest) = rest.take_top(control, gap);
-    let (date, time_box) = row.take_left(row.width() * 0.58, gap);
-    c.f.button(EVENT_DATE, date, &draft.date, Some(Icon::Calendar), ButtonKind::Gray, true);
     let time_label = if draft.time.is_empty() { "All day" } else { draft.time.as_str() };
-    c.f.button(EVENT_TIME, time_box, time_label, Some(Icon::Clock), ButtonKind::Gray, true);
+    let (time_w, _) = c.f.button_size(time_label, true);
+    let (date_w, _) = c.f.button_size(&draft.date, true);
+    let icons = date_w + time_w + gap <= row.width();
+    let (time_w, _) = c.f.button_size(time_label, icons);
+    let (time_box, date) = row.take_right(time_w.min(row.width() * 0.5), gap);
+    c.f.button(EVENT_DATE, date, &draft.date, icons.then_some(Icon::Calendar), ButtonKind::Gray, true);
+    c.f.button(EVENT_TIME, time_box, time_label, icons.then_some(Icon::Clock), ButtonKind::Gray, true);
     let (row, rest) = rest.take_top(control, gap);
     let title_label = format!("Title: {}", draft.title);
     c.f.button(EVENT_TITLE, row, &title_label, None, ButtonKind::Plain, true);

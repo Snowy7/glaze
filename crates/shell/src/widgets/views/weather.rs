@@ -212,7 +212,14 @@ fn stack(c: &mut Ctx, r: Rect, tall: bool) -> f32 {
 /// The next hours (when there is room for them and the days) and the days.
 fn below(c: &mut Ctx, r: Rect) {
     let hourly = c.m.data["forecast"]["hourly"].as_array().cloned().unwrap_or_default();
-    let slot = c.px(46.0) + c.px(6.0);
+    let full = glaze_bars::clock::uses_24_hours();
+    let slot = if full { c.px(52.0) } else {
+        let widest = [0, 12].map(|hour| {
+            let period = glaze_bars::clock::day_period(hour);
+            c.measure(&format!("12 {period}"), TextRole::Caption).0
+        });
+        widest[0].max(widest[1]).max(c.px(46.0)) + c.px(6.0)
+    };
     let cols = ((r.width() / slot).floor() as usize).min(hourly.len());
     let hours_h = c.px(78.0);
     let r = if cols >= 4 && r.height() >= hours_h + c.px(100.0) {
@@ -226,7 +233,11 @@ fn below(c: &mut Ctx, r: Rect) {
             let label = if i == 0 {
                 "NOW".to_owned()
             } else {
-                hour["time"].as_str().and_then(|t| t.get(11..13)).unwrap_or("").to_owned()
+                let raw = hour["time"].as_str().and_then(|t| t.get(11..13)).unwrap_or("");
+                match raw.parse::<u32>() {
+                    Ok(h) if !full => format!("{} {}", (h + 11) % 12 + 1, glaze_bars::clock::day_period(h)),
+                    _ => raw.to_owned(),
+                }
             };
             c.text(Rect::new(x, row.top, w, cap), &label, TextRole::Caption, color.secondary, Align::Center);
             let icon = c.px(26.0);

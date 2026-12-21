@@ -6,8 +6,8 @@
 //! comparisons and atomic loads per key.
 //!
 //! Only a lone press and release replaces Start, and only Win+N and Win+A (with nothing else
-//! held) replace the action center. Opt-in Win+E opens Files. Every other key passes through (Win+Shift+S
-//! and the rest work as ever).
+//! held) replace the action center. Opt-in Win+E opens Files, and opt-in Win+Shift+S and Print
+//! Screen open Capture (these two also without the launcher). Every other key passes through.
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
 //!   swallowed only once the replay is in. Explorer sees a Windows key combination, so Start
 //!   stays closed (AutoHotkey's "menu mask key"), and the launcher opens.
@@ -15,7 +15,8 @@
 //!   key went in, so Explorer sees a combination and opens neither Start nor its own panel. The
 //!   flyout opens on Win's release, replayed exactly like a lone press's: our injected input is
 //!   then the last input, which is what lets the bar take the foreground (opening at the letter,
-//!   with the user's own Win key still down, Windows refused it: measured).
+//!   with the user's own Win key still down, Windows refused it: measured). Win+Shift+S is the same.
+//! - Print Screen is swallowed whole and opens Capture at once; the mask key is the last input then.
 //!
 //! Everything goes through and Explorer acts as usual when a fullscreen app is in front, no bar
 //! can open the flyout, the main loop is hung, or the replay failed (so a key never stays down).
@@ -32,7 +33,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT,
@@ -61,6 +62,30 @@ pub enum Target {
     Quick,
     /// Win+E, only while the Files experiment is enabled.
     Files,
+    /// Print Screen or Win+Shift+S, only while Capture has the screenshot keys.
+    Capture,
+}
+
+/// Which keys are ours at the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wants {
+    /// The Windows key alone, Win+N and Win+A.
+    pub panels: bool,
+    pub files: bool,
+    pub capture: bool,
+}
+
+/// The modifiers held besides the Windows key of a combination.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Held {
+    pub shift: bool,
+    /// Ctrl, Alt or the other Windows key.
+    pub other: bool,
+}
+impl Held {
+    fn any(self) -> bool {
+        self.shift || self.other
+    }
 }
 
 impl Target {
@@ -71,6 +96,7 @@ impl Target {
             Self::Notifications => "notifications",
             Self::Quick => "quick",
             Self::Files => "files",
+            Self::Capture => "capture",
         }
     }
 
@@ -95,6 +121,8 @@ pub enum Action {
     /// opens on Win's release). If the hook can't, [`Machine::cancel_swallow`] lets the letter
     /// through.
     Panel(Target),
+    /// Print Screen: swallow it and open Capture now.
+    Capture,
     /// The rest of a swallowed letter (its repeats and its release).
     Swallow,
 }
@@ -123,35 +151,24 @@ impl Machine {
     /// Start fallback, desktop switching): it passes and changes nothing, so the fallback can't
     /// loop back here. Everyone else's input counts, injected or not (on-screen keyboards,
     /// remote desktop, key remappers).
-    pub fn on_key(&mut self, vk: u16, down: bool, ours: bool) -> Action {
-        self.on_key_with_files(vk, down, ours, false)
-    }
-
-    /// The optional Files route shares the installed hook and its cancellation semantics.
-    pub fn on_key_with_files(&mut self, vk: u16, down: bool, ours: bool, files: bool) -> Action {
-        self.on_key_with_state(vk, down, ours, files, false)
-    }
-
-    /// Processes one key event with the current external modifier state (`modifiers_down`: Shift,
-    /// Ctrl, Alt, or the other Windows key already held). A Windows key pressed or released while
-    /// another modifier is held, or overlapping with another key's release, is a chord and never
-    /// opens the launcher or single-letter shortcuts.
-    pub fn on_key_with_state(
-        &mut self,
-        vk: u16,
-        down: bool,
-        ours: bool,
-        files: bool,
-        modifiers_down: bool,
-    ) -> Action {
+    ///
+    /// `mods` are the other modifiers held right now. A Windows key pressed or released while one
+    /// is held, or overlapping with another key's release, is a chord and never opens the
+    /// launcher or a single-letter shortcut.
+    pub fn on_key(&mut self, vk: u16, down: bool, ours: bool, wants: Wants, mods: Held) -> Action {
         if ours {
             return Action::Pass;
         }
+        let modifiers_down = mods.any();
         if self.swallowing == Some(vk) {
             if !down {
                 self.swallowing = None;
             }
             return Action::Swallow;
+        }
+        if wants.capture && down && vk == VK_SNAPSHOT.0 && self.held.is_none() && !modifiers_down {
+            self.swallowing = Some(vk);
+            return Action::Capture;
         }
         match (self.held, down) {
             (Some(held), true) if vk == held => {
@@ -163,10 +180,13 @@ impl Machine {
             (Some(_), true) => {
                 // The first key after the Windows key, if it's N, A, or opt-in E: only when no
                 // modifier was held before or during the Windows key press.
-                let panel = if self.combo || modifiers_down {
+                // Win+Shift+S has Shift, whichever of the two went down first.
+                let panel = if wants.capture && vk == 0x53 && mods == (Held { shift: true, other: false }) {
+                    Some(Target::Capture)
+                } else if self.combo || modifiers_down || !wants.panels {
                     None
                 } else {
-                    Target::of_letter(vk).or_else(|| (files && vk == 0x45).then_some(Target::Files))
+                    Target::of_letter(vk).or_else(|| (wants.files && vk == 0x45).then_some(Target::Files))
                 };
                 self.combo = true;
                 match panel {
@@ -184,9 +204,9 @@ impl Machine {
                 self.held = None;
                 self.combo = false;
                 match (lone, panel) {
-                    (true, _) => Action::Open(Target::Launcher),
+                    (true, _) if wants.panels => Action::Open(Target::Launcher),
                     (false, Some(target)) => Action::Open(target),
-                    (false, None) => Action::Pass,
+                    _ => Action::Pass,
                 }
             }
             (Some(_), false) => {
@@ -227,6 +247,8 @@ impl Machine {
 /// A lone press opens the launcher right now: false while no bar can show it.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static FILES: AtomicBool = AtomicBool::new(false);
+/// Print Screen and Win+Shift+S are Capture's.
+static CAPTURE: AtomicBool = AtomicBool::new(false);
 /// A fullscreen app is in front: Start keeps the key.
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// Bumped when the session locks or unlocks, and while the hook is disabled.
@@ -275,11 +297,11 @@ impl WinKey {
             .ok()?;
         let (thread, installed) = ready_rx.recv().ok()?;
         if !installed {
-            log::warn!("launcher: couldn't install the Windows key hook");
+            log::warn!("couldn't install the Windows key hook");
             let _ = handle.join();
             return None;
         }
-        log::info!("launcher: the Windows key opens the launcher");
+        log::info!("Windows key hook installed");
         Some(Self {
             thread,
             handle: Some(handle),
@@ -303,6 +325,13 @@ impl WinKey {
         }
     }
 
+    /// See [`set_files_enabled`](Self::set_files_enabled).
+    pub fn set_capture_enabled(on: bool) {
+        if CAPTURE.swap(on, Ordering::Relaxed) != on {
+            Self::reset();
+        }
+    }
+
     /// The hook starts over with the next key (the session locked or unlocked).
     pub fn reset() {
         EPOCH.fetch_add(1, Ordering::Relaxed);
@@ -315,7 +344,7 @@ impl Drop for WinKey {
             // The thread unhooks and exits on WM_QUIT.
             crate::wake::quit_thread(self.thread, handle);
         }
-        log::info!("launcher: Windows key hook removed");
+        log::info!("Windows key hook removed");
     }
 }
 
@@ -334,20 +363,26 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let ours = key.dwExtraInfo == OURS;
         let vk = key.vkCode as u16;
-        let other_mods = modifiers_held() || (is_win(vk) && other_win_held(vk));
+        let mut mods = modifiers_held();
+        mods.other |= is_win(vk) && other_win_held(vk);
         let action = HOOK.with(|hook| {
             let Ok(mut hook) = hook.try_borrow_mut() else {
                 return Action::Pass;
             };
             hook.0.sync(EPOCH.load(Ordering::Relaxed));
-            if !ENABLED.load(Ordering::Relaxed) {
+            let wants = Wants {
+                panels: ENABLED.load(Ordering::Relaxed),
+                files: FILES.load(Ordering::Relaxed),
+                capture: CAPTURE.load(Ordering::Relaxed),
+            };
+            if !wants.panels && !wants.capture {
                 return Action::Pass;
             }
-            hook.0.on_key_with_state(vk, down, ours, FILES.load(Ordering::Relaxed), other_mods)
+            hook.0.on_key(vk, down, ours, wants, mods)
         });
         if action != Action::Pass || is_win(vk) {
             log::debug!(
-                "Windows key hook: vk {:#x} down={down} ours={ours} mods={other_mods}: {action:?}",
+                "Windows key hook: vk {:#x} down={down} ours={ours} {mods:?}: {action:?}",
                 key.vkCode
             );
         }
@@ -355,15 +390,18 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
             // Swallowed; the replay carries the release.
             Action::Open(target)
                 if launcher_can_open()
-                    && (target != Target::Launcher || !other_mods)
+                    && (target != Target::Launcher || !mods.any())
                     && replay_masked(key) =>
             {
                 open(target);
                 return LRESULT(1);
             }
-            Action::Panel(_) => {
-                // Shift+Win+N and the like are Explorer's, even though Win went down first.
-                if launcher_can_open() && !modifiers_held() && send_mask() {
+            Action::Capture if launcher_can_open() && send_mask() => {
+                open(Target::Capture);
+                return LRESULT(1);
+            }
+            Action::Panel(_) | Action::Capture => {
+                if launcher_can_open() && send_mask() {
                     return LRESULT(1);
                 }
                 HOOK.with(|hook| {
@@ -392,23 +430,17 @@ fn open(target: Target) {
 }
 
 /// Is Shift, Ctrl or Alt (generic or left/right) physically down?
-fn modifiers_held() -> bool {
-    [
-        VK_SHIFT,
-        VK_LSHIFT,
-        VK_RSHIFT,
-        VK_CONTROL,
-        VK_LCONTROL,
-        VK_RCONTROL,
-        VK_MENU,
-        VK_LMENU,
-        VK_RMENU,
-    ]
-    .iter()
-    .any(|vk| {
-        // SAFETY: read-only query of the async keyboard state.
-        unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
-    })
+fn modifiers_held() -> Held {
+    let any = |keys: &[VIRTUAL_KEY]| {
+        keys.iter().any(|vk| {
+            // SAFETY: read-only query of the async keyboard state.
+            unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
+        })
+    };
+    Held {
+        shift: any(&[VK_SHIFT, VK_LSHIFT, VK_RSHIFT]),
+        other: any(&[VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU]),
+    }
 }
 
 /// Is the *other* Windows key physically down alongside `vk`?
@@ -483,22 +515,26 @@ mod tests {
     const E: u16 = 0x45;
     const SHIFT: u16 = 0x10;
     const OPEN: Action = Action::Open(Target::Launcher);
+    const NONE: Held = Held { shift: false, other: false };
+    const CTRL: Held = Held { shift: false, other: true };
+    const PANELS: Wants = Wants { panels: true, files: false, capture: false };
+    const FILES: Wants = Wants { files: true, ..PANELS };
 
     #[test]
     fn files_is_opt_in_and_cancellable() {
         let mut machine = Machine::default();
-        assert_eq!(machine.on_key_with_files(LWIN, true, false, true), Action::Pass);
-        assert_eq!(machine.on_key_with_files(E, true, false, true), Action::Panel(Target::Files));
-        assert_eq!(machine.on_key_with_files(E, true, false, true), Action::Swallow);
-        assert_eq!(machine.on_key_with_files(E, false, false, true), Action::Swallow);
-        assert_eq!(machine.on_key_with_files(LWIN, false, false, true), Action::Open(Target::Files));
-        machine.on_key_with_files(LWIN, true, false, true);
-        machine.on_key_with_files(E, true, false, true);
+        assert_eq!(machine.on_key(LWIN, true, false, FILES, NONE), Action::Pass);
+        assert_eq!(machine.on_key(E, true, false, FILES, NONE), Action::Panel(Target::Files));
+        assert_eq!(machine.on_key(E, true, false, FILES, NONE), Action::Swallow);
+        assert_eq!(machine.on_key(E, false, false, FILES, NONE), Action::Swallow);
+        assert_eq!(machine.on_key(LWIN, false, false, FILES, NONE), Action::Open(Target::Files));
+        machine.on_key(LWIN, true, false, FILES, NONE);
+        machine.on_key(E, true, false, FILES, NONE);
         machine.cancel_swallow();
-        assert_eq!(machine.on_key_with_files(E, false, false, true), Action::Pass);
-        assert_eq!(machine.on_key_with_files(LWIN, false, false, true), Action::Pass);
+        assert_eq!(machine.on_key(E, false, false, FILES, NONE), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, false, false, FILES, NONE), Action::Pass);
         for (vk, down) in [(LWIN, true), (E, true), (E, false), (LWIN, false)] {
-            assert_eq!(machine.on_key_with_files(vk, down, false, false), Action::Pass);
+            assert_eq!(machine.on_key(vk, down, false, PANELS, NONE), Action::Pass);
         }
     }
 
@@ -506,7 +542,7 @@ mod tests {
         let mut machine = Machine::default();
         events
             .iter()
-            .map(|&(vk, down, ours)| machine.on_key(vk, down, ours))
+            .map(|&(vk, down, ours)| machine.on_key(vk, down, ours, PANELS, NONE))
             .collect()
     }
 
@@ -608,12 +644,12 @@ mod tests {
     #[test]
     fn a_panel_that_cannot_open_lets_the_letter_through() {
         let mut machine = Machine::default();
-        machine.on_key(LWIN, true, false);
-        assert_eq!(machine.on_key(A, true, false), Action::Panel(Target::Quick));
+        machine.on_key(LWIN, true, false, PANELS, NONE);
+        assert_eq!(machine.on_key(A, true, false, PANELS, NONE), Action::Panel(Target::Quick));
         machine.cancel_swallow();
-        assert_eq!(machine.on_key(A, false, false), Action::Pass);
+        assert_eq!(machine.on_key(A, false, false, PANELS, NONE), Action::Pass);
         assert_eq!(
-            machine.on_key(LWIN, false, false),
+            machine.on_key(LWIN, false, false, PANELS, NONE),
             Action::Pass,
             "no flyout was asked for, and it isn't a lone press"
         );
@@ -660,19 +696,19 @@ mod tests {
     fn a_new_epoch_forgets_a_press_that_never_came_up() {
         let mut machine = Machine::default();
         // Win went down, then the session locked (its release went to the secure desktop).
-        assert_eq!(machine.on_key(LWIN, true, false), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, true, false, PANELS, NONE), Action::Pass);
         machine.sync(1);
-        assert_eq!(machine.on_key(E, true, false), Action::Pass);
-        assert_eq!(machine.on_key(LWIN, true, false), Action::Pass);
+        assert_eq!(machine.on_key(E, true, false, PANELS, NONE), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, true, false, PANELS, NONE), Action::Pass);
         assert_eq!(
-            machine.on_key(LWIN, false, false),
+            machine.on_key(LWIN, false, false, PANELS, NONE),
             OPEN,
             "E came before this press, so it isn't a combination"
         );
         // The same epoch again changes nothing.
-        machine.on_key(LWIN, true, false);
+        machine.on_key(LWIN, true, false, PANELS, NONE);
         machine.sync(1);
-        assert_eq!(machine.on_key(LWIN, false, false), OPEN);
+        assert_eq!(machine.on_key(LWIN, false, false, PANELS, NONE), OPEN);
     }
 
     #[test]
@@ -708,35 +744,73 @@ mod tests {
         const LCTRL: u16 = VK_LCONTROL.0;
         // Ctrl down -> Win down -> Win up -> Ctrl up (Ctrl still held at Win down and Win up).
         let mut machine = Machine::default();
-        assert_eq!(machine.on_key_with_state(LCTRL, true, false, true, true), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, true), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, true), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
+        assert_eq!(machine.on_key(LCTRL, true, false, FILES, CTRL), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, true, false, FILES, CTRL), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, false, false, FILES, CTRL), Action::Pass);
+        assert_eq!(machine.on_key(LCTRL, false, false, FILES, NONE), Action::Pass);
 
         // Ctrl down -> Win down -> Ctrl up -> Win up (Ctrl released before Win).
-        assert_eq!(machine.on_key_with_state(LCTRL, true, false, true, true), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, true), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, false), Action::Pass);
+        assert_eq!(machine.on_key(LCTRL, true, false, FILES, CTRL), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, true, false, FILES, CTRL), Action::Pass);
+        assert_eq!(machine.on_key(LCTRL, false, false, FILES, NONE), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, false, false, FILES, NONE), Action::Pass);
 
         // Even if modifiers_down was false on Win down, releasing another key while Win is held
         // marks the press as a chord so Win up does not trigger the launcher.
-        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, false), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, false), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, true, false, FILES, NONE), Action::Pass);
+        assert_eq!(machine.on_key(LCTRL, false, false, FILES, NONE), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, false, false, FILES, NONE), Action::Pass);
 
         // Ctrl+Win+N / Ctrl+Win+A / Ctrl+Win+E never swallow the letter or open a panel.
         for letter in [N, A, E] {
-            assert_eq!(machine.on_key_with_state(LCTRL, true, false, true, true), Action::Pass);
-            assert_eq!(machine.on_key_with_state(LWIN, true, false, true, true), Action::Pass);
-            assert_eq!(machine.on_key_with_state(letter, true, false, true, true), Action::Pass);
-            assert_eq!(machine.on_key_with_state(letter, false, false, true, true), Action::Pass);
-            assert_eq!(machine.on_key_with_state(LWIN, false, false, true, true), Action::Pass);
-            assert_eq!(machine.on_key_with_state(LCTRL, false, false, true, false), Action::Pass);
+            assert_eq!(machine.on_key(LCTRL, true, false, FILES, CTRL), Action::Pass);
+            assert_eq!(machine.on_key(LWIN, true, false, FILES, CTRL), Action::Pass);
+            assert_eq!(machine.on_key(letter, true, false, FILES, CTRL), Action::Pass);
+            assert_eq!(machine.on_key(letter, false, false, FILES, CTRL), Action::Pass);
+            assert_eq!(machine.on_key(LWIN, false, false, FILES, CTRL), Action::Pass);
+            assert_eq!(machine.on_key(LCTRL, false, false, FILES, NONE), Action::Pass);
         }
 
         // The next genuine lone Windows press still opens the launcher.
-        assert_eq!(machine.on_key_with_state(LWIN, true, false, true, false), Action::Pass);
-        assert_eq!(machine.on_key_with_state(LWIN, false, false, true, false), OPEN);
+        assert_eq!(machine.on_key(LWIN, true, false, FILES, NONE), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, false, false, FILES, NONE), OPEN);
+    }
+
+    #[test]
+    fn capture_takes_print_screen_alone_and_win_shift_s_and_nothing_else() {
+        const S: u16 = 0x53;
+        const PRINT: u16 = VK_SNAPSHOT.0;
+        let shifted = Held { shift: true, other: false };
+        // Capture works without the launcher, which then leaves the Windows key alone.
+        for wants in [Wants { capture: true, ..FILES }, Wants { panels: false, files: false, capture: true }] {
+            let mut machine = Machine::default();
+            assert_eq!(machine.on_key(PRINT, true, false, wants, NONE), Action::Capture);
+            assert_eq!(machine.on_key(PRINT, true, false, wants, NONE), Action::Swallow, "it repeats while held");
+            assert_eq!(machine.on_key(PRINT, false, false, wants, NONE), Action::Swallow);
+            // Alt+Print Screen copies the window in front, and Win+Print Screen saves the screen.
+            assert_eq!(machine.on_key(PRINT, true, false, wants, CTRL), Action::Pass);
+            assert_eq!(machine.on_key(PRINT, false, false, wants, CTRL), Action::Pass);
+            machine.on_key(LWIN, true, false, wants, NONE);
+            assert_eq!(machine.on_key(PRINT, true, false, wants, NONE), Action::Pass);
+            assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Pass);
+
+            for shift_first in [true, false] {
+                let win = if shift_first { shifted } else { NONE };
+                machine.on_key(LWIN, true, false, wants, win);
+                machine.on_key(SHIFT, true, false, wants, shifted);
+                assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Panel(Target::Capture));
+                assert_eq!(machine.on_key(S, false, false, wants, shifted), Action::Swallow);
+                assert_eq!(machine.on_key(LWIN, false, false, wants, shifted), Action::Open(Target::Capture));
+            }
+            machine.on_key(LWIN, true, false, wants, NONE);
+            let ctrl_too = Held { shift: true, other: true };
+            assert_eq!(machine.on_key(S, true, false, wants, ctrl_too), Action::Pass);
+            machine.on_key(LWIN, false, false, wants, NONE);
+            machine.on_key(LWIN, true, false, wants, NONE);
+            let lone = machine.on_key(LWIN, false, false, wants, NONE);
+            assert_eq!(lone, if wants.panels { OPEN } else { Action::Pass });
+        }
+        let mut machine = Machine::default();
+        assert_eq!(machine.on_key(PRINT, true, false, FILES, NONE), Action::Pass, "off unless asked for");
     }
 }

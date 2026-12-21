@@ -75,6 +75,23 @@ pub struct SelectOption {
     pub value: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub label: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Portrait {
+    pub image: Option<u32>,
+    pub name: String,
+    pub speaking: bool,
+    pub unread: bool,
+    pub action: Option<Command>,
+    pub badge: Option<String>,
+    pub badge_action: Option<Command>,
+}
+
 /// One node. Unknown kinds (from a newer SDK minor) deserialize as [`View::Unknown`] and draw as
 /// nothing, so hosts stay compatible with newer plugins.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -286,6 +303,43 @@ pub enum View {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_reach_end: Option<String>,
     },
+    /// Round guest-decoded portrait, with initials until the image arrives.
+    /// Set detail to show a contact row, with an optional trailing note and unread dot.
+    Avatar {
+        image: Option<u32>,
+        name: String,
+        size: f32,
+        #[serde(default)]
+        speaking: bool,
+        detail: Option<String>,
+        note: Option<String>,
+        #[serde(default)]
+        unread: bool,
+        action: Option<String>,
+    },
+    /// Root with its own heading and an optional widget context menu action.
+    Panel {
+        title: Option<String>,
+        note: Option<String>,
+        link: Option<Command>,
+        menu: Option<Command>,
+        child: Box<View>,
+    },
+    RoundButton {
+        icon: String,
+        label: String,
+        action: String,
+        enabled: bool,
+        selected: bool,
+        color: Option<Tone>,
+    },
+    /// Captioned, wrapping portraits or a compact overlapping group.
+    Portraits {
+        items: Vec<Portrait>,
+        size: f32,
+        overlap: bool,
+    },
+    Paragraph { text: String, centered: bool },
     #[serde(other)]
     Unknown,
 }

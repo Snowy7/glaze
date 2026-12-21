@@ -1,0 +1,36 @@
+{
+  "id": "epic",
+  "name": "Epic Games",
+  "category": "Integrations",
+  "version": "1.0.0",
+  "author": "Glaze",
+  "description": "Installed Epic Games titles and this week's free store picks.",
+  "size": {
+    "default": [6, 4],
+    "min": [3, 3],
+    "max": [12, 8]
+  },
+  "resizable": true,
+  "permissions": [
+    "launch"
+  ],
+  "plugins": [],
+  "settings": [
+    {
+      "key": "variant",
+      "type": "select",
+      "label": "Face",
+      "default": "library",
+      "options": [
+        {
+          "value": "library",
+          "label": "Library"
+        },
+        {
+          "value": "free",
+          "label": "Free this week"
+        }
+      ]
+    }
+  ]
+}

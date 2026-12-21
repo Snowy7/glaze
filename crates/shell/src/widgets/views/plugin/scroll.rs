@@ -68,6 +68,23 @@ pub(super) fn draw(f: &mut Frame<'_>, rect: Rect, id: &str, child: &View, on_end
         sent_at: None,
         drawn: false,
     });
+    // At rest, show whole contact rows. Extra height would slice through the next preview.
+    let mut rect = rect;
+    if let View::Stack { children, gap } = child
+        && children.iter().any(|v| matches!(v, View::Avatar { .. })
+            || matches!(v, View::Row { children, .. } if matches!(children.first(), Some(View::Avatar { .. }))))
+    {
+        let gap = f.px(gap.unwrap_or(8.0));
+        let mut height = 0.0;
+        for row in children {
+            let next = height + if height > 0.0 { gap } else { 0.0 } + super::height(f, row, rect.width());
+            if next > rect.height() {
+                if height > 0.0 { rect.bottom = rect.top + height; }
+                break;
+            }
+            height = next;
+        }
+    }
     pane.viewport = rect;
     pane.scale = f.s;
     pane.on_end = on_end.cloned();

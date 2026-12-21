@@ -78,6 +78,7 @@ const PHASE_SETTLE_HOLD: Duration = Duration::from_millis(300);
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
+    glaze_telemetry::init(glaze_telemetry::Process::Compat);
     match run_cli(std::env::args().skip(1)) {
         Ok(Some(code)) => code,
         Ok(None) => ExitCode::SUCCESS,

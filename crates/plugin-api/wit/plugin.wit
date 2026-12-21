@@ -76,6 +76,56 @@ interface view {
     /// `id`; `on-reach-end` is sent as an action when the end comes into view.
     record scroll { id: string, on-reach-end: option<string> }
 
+    // Wasmtime matches variant cases exactly, so plugins built before avatar keep their own set-view.
+    variant legacy-kind {
+        stack(option<f32>),
+        row(option<f32>),
+        %list(option<f32>),
+        grid(grid),
+        card(card),
+        text(text),
+        icon(icon),
+        button(button),
+        icon-button(icon-button),
+        select(select),
+        field(field),
+        list-row(list-row),
+        stat(stat),
+        metric(metric),
+        ring(ring),
+        limit-bar(limit-bar),
+        segmented-bar(list<segment>),
+        sparkline(sparkline),
+        area-chart(area-chart),
+        empty(empty),
+        spacer,
+        animated(spring),
+        canvas(canvas),
+        meter(meter),
+        item(item),
+        scroll(scroll),
+    }
+    record legacy-node { kind: legacy-kind, children: u32 }
+    record legacy-face { nodes: list<legacy-node>, footer: option<string>, refresh: bool }
+
+    /// A portrait, or a clickable contact row when detail is present.
+    record avatar {
+        image: option<u32>, name: string, size: f32, speaking: bool,
+        detail: option<string>, note: option<string>, unread: bool, action: option<string>,
+    }
+
+    record command { label: string, action: string }
+    record panel {
+        title: option<string>, note: option<string>, link: option<command>, menu: option<command>,
+    }
+    record round-button { button: icon-button, selected: bool, color: option<tone> }
+    record portrait {
+        image: option<u32>, name: string, speaking: bool, unread: bool,
+        action: option<command>, badge: option<string>, badge-action: option<command>,
+    }
+    record portraits { items: list<portrait>, size: f32, overlap: bool }
+    record paragraph { text: string, centered: bool }
+
     /// `gap` for stack/row/list.
     variant node-kind {
         stack(option<f32>),
@@ -104,6 +154,11 @@ interface view {
         meter(meter),
         item(item),
         scroll(scroll),
+        avatar(avatar),
+        panel(panel),
+        round-button(round-button),
+        portraits(portraits),
+        paragraph(paragraph),
     }
 
     /// Followed by `children` direct children, each a whole subtree.
@@ -115,10 +170,11 @@ interface view {
 
 /// Faces, bar modules and panels: what the plugin shows.
 interface ui {
-    use view.{face};
+    use view.{face, legacy-face};
     use types.{error};
     /// Replaces what `instance` shows. Unchanged faces are dropped by the host.
-    set-view: func(instance: string, face: face);
+    set-view: func(instance: string, face: legacy-face);
+    set-view-v2: func(instance: string, face: face);
     clear: func(instance: string);
     /// Registers an image (BGRA8 premultiplied, `width * 4` stride) for canvas `image` draws;
     /// the host moves it to the shell through shared memory. Returns its id.

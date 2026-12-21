@@ -389,6 +389,14 @@ fn privacy_redacts_private_and_secret_fields_and_blocks_unsafe_mutations() {
         ),
         (
             "policy_denied",
+            json!({"ops":[{"op":"set","doc":"config","path":"/privacy/usage","value":true}]}),
+        ),
+        (
+            "policy_denied",
+            json!({"ops":[{"op":"set","doc":"config","path":"/privacy","value":{"usage":true,"errors":true}}]}),
+        ),
+        (
+            "policy_denied",
             json!({"ops":[{"op":"set","doc":"config","path":"/desktop_menu/items","value":[{"label":"Run","command":"cmd.exe"}]}]}),
         ),
         (

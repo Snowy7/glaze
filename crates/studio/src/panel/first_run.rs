@@ -1,4 +1,4 @@
-//! Onboarding: welcome, taskbar, starter look, top bar, dock, wallpaper, extras, done. Every pick
+//! Onboarding: welcome, taskbar, starter look, top bar, dock, wallpaper, extras, privacy, done. Every pick
 //! applies to the real desktop at once (and undoes); everything after the taskbar is optional,
 //! and Skip keeps whatever is already set.
 
@@ -23,12 +23,14 @@ pub const TOP: u8 = 3;
 pub const DOCK: u8 = 4;
 pub const WALLPAPER: u8 = 5;
 pub const EXTRAS: u8 = 6;
-pub const DONE: u8 = 7;
+const PRIVACY: u8 = 7;
+pub const DONE: u8 = 8;
 
 /// Whether `step` applies to this taskbar choice: bar steps need Glaze's bars, and the look
 /// step needs bars or widgets to style.
-fn shown(step: u8, taskbar: usize) -> bool {
+fn shown(step: u8, taskbar: usize, prompt: bool) -> bool {
     match step {
+        PRIVACY => prompt,
         LOOK => taskbar != 2,
         TOP | DOCK => taskbar == 0,
         _ => true,
@@ -36,14 +38,16 @@ fn shown(step: u8, taskbar: usize) -> bool {
 }
 
 /// The steps after the welcome, in order, for this taskbar choice.
-fn steps(taskbar: usize) -> Vec<u8> {
-    (TASKBAR..=DONE).filter(|&step| shown(step, taskbar)).collect()
+fn steps(taskbar: usize, prompt: bool) -> Vec<u8> {
+    (TASKBAR..=DONE).filter(|&step| shown(step, taskbar, prompt)).collect()
 }
 
 #[derive(Debug, Clone)]
 pub struct Baseline {
     docs: [serde_json::Value; 3],
     applied: bool,
+    prompt: bool,
+    expanded: bool,
 }
 
 /// Capture once when this first-run session opens; every choice starts here.
@@ -57,22 +61,41 @@ pub fn begin(app: &App) {
         ]
         .map(|doc| app.docs.doc(doc).raw.clone()),
         applied: false,
+        prompt: glaze_telemetry::available() && app.docs.doc(crate::docs::DocId::Config).issue.is_none()
+            && glaze_telemetry::prompt_due(privacy(app)),
+        expanded: false,
     });
 }
 
-/// The step before `step`, skipping steps that don't apply.
-fn previous(step: u8, taskbar: usize) -> u8 {
-    (WELCOME..step).rev().find(|&s| s == WELCOME || shown(s, taskbar)).unwrap_or(WELCOME)
+fn privacy(app: &App) -> glaze_config::PrivacyConfig {
+    app.get(crate::docs::DocId::Config, "/privacy").cloned()
+        .and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
-fn following(step: u8, taskbar: usize) -> u8 {
-    (step + 1..=DONE).find(|&s| shown(s, taskbar)).unwrap_or(DONE)
+fn prompt(app: &App) -> bool {
+    app.panel.as_ref().unwrap().first_run.borrow().as_ref().is_some_and(|s| s.prompt)
+        && privacy(app).unanswered()
 }
 
 pub fn back(app: &mut App) {
+    let prompt = prompt(app);
     if let Some(Overlay::FirstRun { step, taskbar, .. }) = &mut app.overlay {
-        *step = previous(*step, *taskbar);
+        *step = (WELCOME..*step).rev().find(|&s| shown(s, *taskbar, prompt)).unwrap_or(WELCOME);
     }
+}
+
+pub(super) fn consent(app: &mut App, choice: Option<bool>) {
+    if current(app).0 != PRIVACY || !prompt(app) { return; }
+    let Some(share) = choice else {
+        let mut baseline = app.panel.as_ref().unwrap().first_run.borrow_mut();
+        if let Some(state) = baseline.as_mut() { state.expanded = !state.expanded; }
+        return;
+    };
+    let ops = ["/privacy/usage", "/privacy/errors"].into_iter().map(|path| crate::docs::Op {
+        doc: crate::docs::DocId::Config, path: path.into(), value: Some(share.into()),
+    }).collect();
+    app.apply("Privacy", ops);
+    if !privacy(app).unanswered() { run(app, Action::FirstRunNext); }
 }
 
 fn finish(app: &mut App) {
@@ -127,8 +150,17 @@ pub fn run(app: &mut App, action: Action) {
         }
         Action::FirstRunNext if step >= DONE => return finish(app),
         Action::FirstRunNext => {
+            let ask = prompt(app);
+            let next = (step + 1..=DONE).find(|&s| shown(s, taskbar, ask)).unwrap_or(DONE);
+            if next == PRIVACY && !app.fixture {
+                // Closing the window without choosing must also count as a dismissal.
+                let _ = glaze_telemetry::dismiss_prompt();
+            }
+            if step == PRIVACY {
+                app.panel.as_ref().unwrap().first_run.borrow_mut().as_mut().unwrap().prompt = false;
+            }
             app.overlay = Some(Overlay::FirstRun {
-                step: following(step, taskbar),
+                step: next,
                 starter,
                 taskbar,
             });
@@ -137,7 +169,10 @@ pub fn run(app: &mut App, action: Action) {
             let applied = app.panel.as_ref().unwrap().first_run.borrow().as_ref().unwrap().applied;
             (step == TASKBAR && !applied).then_some((starter, taskbar))
         }
-        Action::FirstRunSkip => return finish(app),
+        Action::FirstRunSkip => {
+            if prompt(app) && !app.fixture { let _ = glaze_telemetry::dismiss_prompt(); }
+            return finish(app);
+        }
         _ => None,
     };
     if let Some((starter, taskbar)) = apply {
@@ -263,6 +298,7 @@ pub fn next_label(app: &App) -> &'static str {
     match current(app) {
         (WELCOME, ..) => "Get started",
         (DONE, ..) => "Open Studio",
+        (PRIVACY, ..) => "Maybe later",
         (LOOK, None, _) => "Skip",
         _ => "Continue",
     }
@@ -274,6 +310,10 @@ fn copy(step: u8) -> (&'static str, &'static str) {
         WELCOME => (
             "Welcome to Glaze",
             "Live wallpapers, a top bar and dock, and widgets on glass. All native, all light.",
+        ),
+        PRIVACY => (
+            "Help improve Glaze?",
+            "Share usage and error reports with the Glaze team through PostHog? You can change either choice in Privacy at any time.",
         ),
         TASKBAR => (
             "Your taskbar",
@@ -410,6 +450,28 @@ fn choices(app: &App, b: &mut B, c: &mut Col) {
             super::editors::bar_design_cards(app, b, c, Some(bar));
         }
         EXTRAS => extras(app, b, c),
+        PRIVACY => {
+            let expanded = app.panel.as_ref().unwrap().first_run.borrow().as_ref().is_some_and(|s| s.expanded);
+            let action = |value| Action::Panel(super::Command::FirstRunConsent(value));
+            let h = super::controls::height(b, 40.0);
+            let label = if expanded { "Hide details" } else { "What's included" };
+            b.button(key("reports-details"), Rect::new(c.x, c.y, c.w, h), label, None, ButtonKind::Ghost, true, action(None));
+            c.y += h + b.px(12.0);
+            if expanded {
+                let style = super::controls::font(b, 14.0, 400);
+                for line in glaze_telemetry::INCLUDED {
+                    c.y += b.paragraph(c.x, c.y, c.w, line, &style, b.px(21.0), b.p.ink2) + b.px(14.0);
+                }
+            }
+            let gap = b.px(10.0);
+            let stacked = c.w < b.button_width("Don't share", false, true) * 2.0 + gap;
+            let width = if stacked { c.w } else { (c.w - gap) / 2.0 };
+            for (share, label) in [(true, "Share"), (false, "Don't share")] {
+                let x = if share || stacked { c.x } else { c.x + width + gap };
+                button(b, Rect::new(x, c.y, width, h), label, None, false, prompt(app), action(Some(share)));
+                if stacked || !share { c.y += h + gap; }
+            }
+        }
         _ => summary(app, b, c, starter, taskbar),
     }
 }
@@ -644,11 +706,12 @@ fn welcome(app: &App, b: &mut B, full: Rect, t: f32) {
 }
 
 /// Step dots: one per step after the welcome, filled up to the current one.
-fn progress(b: &mut B, r: Rect, step: u8, taskbar: usize) {
-    let all = steps(taskbar);
+fn progress(b: &mut B, r: Rect, step: u8, taskbar: usize, prompt: bool) {
+    let all = steps(taskbar, prompt);
     let count = all.len();
     let step = all.iter().position(|&s| s == step).map_or(count, |i| i + 1);
-    let (w, gap, h) = (b.px(28.0), b.px(6.0), b.px(4.0));
+    let (gap, h) = (b.px(6.0), b.px(4.0));
+    let w = b.px(28.0).min(((r.width() - b.px(90.0)) / count as f32 - gap).max(h));
     let top = r.top + (r.height() - h) / 2.0;
     for i in 0..count {
         let on = i < step;
@@ -667,7 +730,7 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
     let top = full.top + (full.height() - height) / 2.0 - b.px(24.0);
     let stacked = width < b.px(860.0);
     let copy_w = if stacked { width } else { width * 0.36 };
-    progress(b, Rect::new(left, top, copy_w, b.px(20.0)), step, current(app).2);
+    progress(b, Rect::new(left, top, copy_w, b.px(20.0)), step, current(app).2, prompt(app));
     let (heading, sentence) = copy(step);
     let mut y = top + b.px(44.0);
     let title_style = super::controls::font(b, 40.0, 700);
@@ -699,7 +762,12 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
     let enabled = !super::controls::relevant_docs(super::Page::FirstRun)
         .iter()
         .any(|id| app.docs.doc(*id).issue.is_some());
-    button(b, Rect::new(left + width - next_w, y, next_w, h), label, None, true, enabled, Action::FirstRunNext);
+    let next = Rect::new(left + width - next_w, y, next_w, h);
+    if step == PRIVACY {
+        b.button(key("reports-later"), next, label, None, ButtonKind::Ghost, enabled, Action::FirstRunNext);
+    } else {
+        button(b, next, label, None, true, enabled, Action::FirstRunNext);
+    }
     let back = Rect::new(left - b.px(8.0), y, b.button_width("Back", true, true), h);
     b.button(
         key("first-run-back"),
@@ -738,6 +806,35 @@ pub fn fullscreen(app: &App, b: &mut B, full: Rect) {
 mod tests {
     use super::*;
     use crate::docs::DocId;
+
+    #[test]
+    fn consent_requires_an_explicit_choice() {
+        use crate::panel::{Command, Page};
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        for (name, size, choice) in [
+            ("wide", (1280, 800), Some(true)),
+            ("stacked", (800, 900), Some(false)),
+            ("later", (1280, 800), None),
+        ] {
+            let mut app = crate::goldens::window_app(choice != Some(false), &ui, size);
+            app.run(Action::Panel(Command::Open(Page::FirstRun)));
+            // Simulate an available project key only in this in-memory fixture.
+            app.panel.as_ref().unwrap().first_run.borrow_mut().as_mut().unwrap().prompt = true;
+            app.overlay = Some(Overlay::FirstRun { step: EXTRAS, starter: None, taskbar: 0 });
+            run(&mut app, Action::FirstRunNext);
+            assert_eq!(current(&app).0, PRIVACY);
+            if choice.is_some() { app.run(Action::Panel(Command::FirstRunConsent(None))); }
+            assert!(privacy(&app).unanswered());
+            if let Some(dir) = std::env::var_os("GLAZE_CONSENT_SHOTS") {
+                let image = crate::goldens::shot(&mut app, &mut ui);
+                glaze_ui::golden::write(&image, &std::path::PathBuf::from(dir).join(format!("setup-{name}.png"))).unwrap();
+            }
+            if choice.is_some() { app.run(Action::Panel(Command::FirstRunConsent(choice))); }
+            else { run(&mut app, Action::FirstRunNext); }
+            assert_eq!(current(&app).0, DONE);
+            assert_eq!(privacy(&app), glaze_config::PrivacyConfig { usage: choice, errors: choice });
+        }
+    }
 
     #[test]
     fn taskbar_precedes_starters_and_every_pick_respects_that_choice() {

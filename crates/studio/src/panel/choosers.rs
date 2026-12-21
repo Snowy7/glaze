@@ -35,7 +35,7 @@ pub struct State {
     drawing_page: Option<super::Page>,
     pub(super) plugin_faces: Option<serde_json::Value>,
     /// The chooser whose popover the last frame drew (Esc closes it).
-    open: Option<Key>,
+    pub(crate) open: Option<Key>,
 }
 
 pub fn begin(app: &App) {
@@ -447,28 +447,32 @@ pub fn current<'a>(
 ) {
     let selected = choices.iter().position(|(_, selected, _)| *selected);
     let name = selected.map_or("Custom", |index| choices[index].0);
-    let h = height(b, 68.0);
-    let anchor = Rect::new(c.x, c.y, c.w, h);
+    let style = super::controls::font(b, 13.0, 500);
+    let label_w = b.measure("Change", &style).0 + b.px(28.0);
+    let caption = format!("{label} · {name}");
     let picture_width = (c.w * 0.37).min(b.px(140.0));
+    let room = c.w - picture_width - b.px(12.0);
+    let stacked = room < label_w + b.px(100.0);
+    let text_width = if stacked { room } else { room - label_w - b.px(10.0) };
+    let line = height(b, 20.0);
+    let text_h = b.text.lines(&caption, &style, text_width, usize::MAX).len() as f32 * line;
+    let content_h = text_h + if stacked { height(b, 38.0) } else { 0.0 };
+    let h = height(b, 68.0).max(content_h + b.px(10.0));
+    let anchor = Rect::new(c.x, c.y, c.w, h);
     picture(
         b,
         selected,
         Rect::new(c.x, c.y + b.px(4.0), picture_width, h - b.px(8.0)),
     );
     let x = c.x + picture_width + b.px(12.0);
-    text(
-        b,
-        Rect::new(x, c.y + (h - height(b, 22.0)) / 2.0, c.right() - x - b.px(110.0), height(b, 22.0)),
-        &format!("{label} · {name}"),
-        13.0,
-        500,
-        b.p.ink1,
-        Align::Start,
-    );
-    // The same trailing secondary button as other Change actions.
-    let label_w = b.measure("Change", &super::controls::font(b, 13.0, 500)).0 + b.px(28.0);
-    let change = Rect::new(c.right() - label_w, c.y + (h - height(b, 32.0)) / 2.0, label_w, height(b, 32.0));
-    super::controls::button(b, change, "Change", None, false, true, Action::Panel(super::Command::Chooser(id, selected.unwrap_or(choices.len()))));
+    let y = c.y + (h - content_h) / 2.0;
+    b.paragraph(x, y, text_width, &caption, &style, line, b.p.ink1);
+    let change = if stacked {
+        Rect::new(x, y + text_h + height(b, 6.0), label_w, height(b, 32.0))
+    } else {
+        Rect::new(c.right() - label_w, c.y + (h - height(b, 32.0)) / 2.0, label_w, height(b, 32.0))
+    };
+    super::controls::button(b, change, "Change", None, false, true, Action::Panel(super::Command::Chooser(id, selected.unwrap_or(0))));
     // Read aloud (and found by search) as what it changes, not just "Change".
     if let Some(hit) = b.list.hits.last_mut() {
         hit.label = format!("Change {label}: {name}").into();
@@ -658,7 +662,7 @@ pub fn close(app: &mut App) -> bool {
         return false;
     };
     app.nav.more.remove(&id);
-    app.input.focus = Some(key(("panel-button", "Change")));
+    app.input.focus = Some(key(("chooser-button", id)));
     end(app);
     app.dirty = true;
     true

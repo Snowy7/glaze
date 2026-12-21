@@ -6,6 +6,7 @@ use super::{
     view::{self, Frame, Images},
 };
 use crate::glass::Plate;
+use crate::jiggle::Jiggle;
 use anyhow::Result;
 use glaze_bars::{
     BarsConfig,
@@ -111,6 +112,9 @@ pub struct Bar {
     press_settings: motion::Settings,
     interactions: HashMap<u32, (Value, Value)>,
     activation: HashMap<usize, motion::Transition>,
+    /// Booby mode: dock icons still wobbling, and the bar itself after a click.
+    jiggles: HashMap<usize, Jiggle>,
+    jelly: Option<Jiggle>,
     switch: Option<motion::Transition>,
     animations: HashMap<String, (Instant, bool)>,
     /// The floating dock's sprites (DWM places and scales its icons); none for other bars and
@@ -253,6 +257,8 @@ impl Bar {
             press_settings,
             interactions: HashMap::new(),
             activation: HashMap::new(),
+            jiggles: HashMap::new(),
+            jelly: None,
             switch: None,
             animations: HashMap::new(),
             sprites: None,
@@ -423,6 +429,7 @@ impl Bar {
         self.clear_press();
         self.interactions.clear();
         self.activation.clear();
+        self.jiggles.clear();
         self.presence = Value::new(0.0);
         self.presence.configure(self.magnify_settings);
         self.along = None;
@@ -468,6 +475,7 @@ impl Bar {
         self.slide.configure(slide);
         self.switch_design(&config, slide);
         self.activation.clear();
+        self.jiggles.clear();
         if !self.magnify_animate || !config.dock.magnify.enabled {
             self.presence.target(0.0, false, Instant::now());
             self.along = None;
@@ -694,6 +702,7 @@ impl Bar {
             self.interactions.clear();
             self.tokens.interaction.clear();
             self.activation.clear();
+            self.jiggles.clear();
             self.tokens.activation.clear();
             self.hover = None;
             self.focus = None;
@@ -832,6 +841,24 @@ impl Bar {
         changed
     }
 
+    /// Booby mode: the item under the pointer jiggles, or the whole bar where nothing in it can.
+    /// `poked` is a click; otherwise the pointer only came over it.
+    pub fn jiggle(&mut self, poked: bool, now: Instant) {
+        let Some(jiggle) = (if poked { Jiggle::poke(now) } else { Jiggle::brush(now) }) else { return };
+        let item = self.hover.and_then(|id| match self.frame.targets.get(id as usize - 1)? {
+            view::Target::Dock(app) if self.kind == BarKind::Dock => self.items.iter().position(|i| i.key == app.key),
+            _ => None,
+        });
+        match item {
+            Some(i) => {
+                self.jiggles.insert(i, jiggle);
+            }
+            None if poked => self.jelly = Some(jiggle),
+            None => return,
+        }
+        self.dirty = true;
+    }
+
     pub fn animate_item(&mut self, key: String, launch: bool, now: Instant) {
         if (if launch {
             self.bounce_settings.enabled
@@ -902,6 +929,13 @@ impl Bar {
             }
         });
         moving |= !self.activation.is_empty();
+        let jiggling = !self.jiggles.is_empty();
+        self.tokens.squash.clear();
+        self.jiggles.retain(|_, jiggle| !jiggle.over(now));
+        self.tokens.squash.extend(self.jiggles.iter().map(|(&i, jiggle)| (i, jiggle.squash(now))));
+        self.presentation_dirty |= self.jelly.is_some();
+        self.jelly = self.jelly.filter(|jelly| !jelly.over(now));
+        moving |= !self.jiggles.is_empty() || self.jelly.is_some();
         let had_animation = !self.animations.is_empty();
         let attention = self.config.dock.attention;
         self.animations.retain(|key, (start, launch)| {
@@ -940,7 +974,7 @@ impl Bar {
             })
             .collect();
         moving |= !self.animations.is_empty();
-        let rebuilt = self.dirty || zoom_changed || interaction_changed || had_animation || activation_changed;
+        let rebuilt = self.dirty || zoom_changed || interaction_changed || had_animation || activation_changed || jiggling;
         let timing = Instant::now();
         if rebuilt {
             self.reveal_snapshots.clear();
@@ -1129,6 +1163,11 @@ impl Bar {
             } else {
                 Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32)
             };
+            if let Some(jelly) = self.jelly {
+                // Upright only: a bar as wide as the display would swing its ends far too much.
+                let most = if self.horizontal() { (0.0, 0.16) } else { (0.16, 0.0) };
+                jelly.apply(&mut list, full, most, Instant::now());
+            }
             let transform = self.presentation_transform(full);
             self.presentation_transforms.push(transform);
             if self.presentation.scales() && self.slide.value > 0.0 && self.slide.value < 1.0 {

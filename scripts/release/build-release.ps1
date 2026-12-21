@@ -33,10 +33,9 @@ $payload = Join-Path $root 'payload'
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 try {
     foreach ($file in @('glaze-core.exe','glaze-guard.exe','glaze-ctl.exe','glaze-compat.exe','glaze-shell.exe','glaze-wallpaper.exe','glaze-studio.exe',
-        'glaze-files.exe','glaze-index.exe','glaze-plugins.exe','glaze-native-host.exe','glaze-styler.exe','glaze_app_styler.dll')) {
+        'glaze-files.exe','glaze-photos.exe','glaze-capture.exe','glaze-media.exe','glaze-tasks.exe','glaze-desktop.exe','glaze-index.exe','glaze-plugins.exe','glaze-native-host.exe','glaze-styler.exe','glaze_app_styler.dll')) {
         Copy-Item -LiteralPath (Join-Path $From $file) -Destination $payload
     }
-    & "$repo\windows\tools\build.ps1" -OutputDirectory $payload
     # These folders are resolved by glaze-theme and glaze-widgets beside current_exe().
     foreach ($folder in 'themes','effects') {
         $source = Join-Path $repo $folder
@@ -115,7 +114,7 @@ try {
     }
     $docs = Join-Path $payload 'docs'
     New-Item -ItemType Directory -Path $docs | Out-Null
-    foreach ($file in 'release.md','release-test.md','agent-control.md','compatibility.md','desktop-tools.md') {
+    foreach ($file in 'release.md','release-test.md','agent-control.md','compatibility.md','desktop-tools.md','privacy.md') {
         Copy-Item -LiteralPath (Join-Path $repo "docs\$file") -Destination $docs
     }
     foreach ($file in 'restore.md',"release-notes-v$GlazeVersion.md") {

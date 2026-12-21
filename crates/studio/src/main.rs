@@ -71,6 +71,7 @@ pub fn wake(thread: u32) {
 
 fn main() -> ExitCode {
     glaze_desktop::init_logging();
+    glaze_telemetry::init(glaze_telemetry::Process::Studio);
     glaze_desktop::enable_dpi_awareness();
     // Glaze's window names: a second launch finds this window by its `glaze.ui.app` class.
     let _ = glaze_ui::set_identity(glaze_ui::Identity {
@@ -357,7 +358,32 @@ impl Studio {
     }
 }
 
+const WM_SETTINGS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 43;
+
+fn settings_section(mut args: impl Iterator<Item = String>) -> Option<actions::Section> {
+    use actions::Section;
+    args.find(|arg| arg == "--settings")?;
+    let name = args.next().unwrap_or_default().to_ascii_lowercase();
+    Some(match name.as_str() {
+        "time" | "calendar" | "time-calendar" | "time & calendar" => Section::Time,
+        "files" | "search" | "explorer" | "files and search" => Section::Files,
+        "capture" | "screenshots" => Section::Capture,
+        "privacy" => Section::Privacy,
+        "power" | "performance" | "performance and power" => Section::Performance,
+        "desktop" | "desktop-menu" | "desktop menu" => Section::Desktop,
+        "keyboard" => Section::Keyboard,
+        "troubleshoot" => Section::Troubleshoot,
+        "about" => Section::About,
+        _ => Section::General,
+    })
+}
+
+fn open_settings(app: &mut App, section: actions::Section) {
+    app.run(actions::Action::Panel(panel::Command::Open(panel::editors::section_page(section))));
+}
+
 fn run() -> Result<()> {
+    let section = settings_section(std::env::args());
     let panel_mode = panel::enabled();
     // UI Automation can inspect and invoke Studio without interrupting the user's foreground app.
     let no_activate = std::env::args().any(|arg| arg == "--no-activate");
@@ -367,11 +393,16 @@ fn run() -> Result<()> {
         let name = if panel_mode { w!("Local\\glaze-studio-panel") } else { w!("Local\\glaze-studio") };
         let _mutex = CreateMutexW(None, true, name).context("mutex")?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if !no_activate
-                && let Ok(hwnd) = FindWindowW(w!("glaze.ui.app"), &windows::core::HSTRING::from(title))
-            {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let _ = SetForegroundWindow(hwnd);
+            if let Ok(hwnd) = FindWindowW(w!("glaze.ui.app"), &windows::core::HSTRING::from(title)) {
+                if let Some(index) = actions::Section::ALL.iter().position(|&s| Some(s) == section) {
+                    windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(hwnd), WM_SETTINGS, WPARAM(index), LPARAM(0),
+                    )?;
+                }
+                if !no_activate {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
             }
             log::info!("Studio is already open{}", if no_activate { "" } else { "; brought it to the front" });
             return Ok(());
@@ -407,6 +438,9 @@ fn run() -> Result<()> {
     if !panel_mode && std::env::args().any(|arg| arg == "--onboarding") {
         app.panel.as_mut().unwrap().page = panel::Page::FirstRun;
         app.overlay = Some(app::Overlay::FirstRun { step: 0, starter: None, taskbar: 0 });
+    }
+    if let Some(section) = section {
+        open_settings(&mut app, section);
     }
     let onboarding = (!panel_mode && !no_activate && matches!(app.overlay, Some(app::Overlay::FirstRun { .. })))
         .then(|| onboarding::Session::begin(surface.hwnd(), &app.monitors));
@@ -508,6 +542,12 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     return Ok(());
+                }
+                if msg.message == WM_SETTINGS && studio.borrow().app.window == Some(msg.hwnd) {
+                    if let Some(&section) = actions::Section::ALL.get(msg.wParam.0) {
+                        open_settings(&mut studio.borrow_mut().app, section);
+                    }
+                    continue;
                 }
                 if msg.hwnd.is_invalid() {
                     match msg.message {

@@ -404,7 +404,21 @@ serialized command envelope.
 | t3, obs, docker, tailscale | Optional shared native integration providers; [settings and qualification gates](integrations.md) |
 | custom:<id> | Bounded command output, with configured click actions |
 
-Clock tokens: `dddd ddd d dd MMMM MMM MM M yyyy yy HH H hh h mm ss tt`; `'literal'` and doubled
+### Hours and calendars
+
+In `config.json`, `time.hours` accepts `"auto"` (Windows regional short time), `"12"` or `"24"`.
+An explicit bar format keeps its hour tokens in automatic mode. A forced setting switches
+the hour tokens and adds or removes the localized AM/PM marker. Date tokens and quoted
+literals stay intact. Use `iD`, `iM`, `iMMMM` and `iYYYY` for the Hijri day, month number,
+month name and year, even with the second calendar hidden.
+
+Set `time.hijri` to `"beside"` or `"primary"` for both dates in the calendar and notification
+center. The default is `"off"`. Select a date to see events from connected calendars.
+`time.first_day` sets the first day of every week. Left at `"auto"`, the calendar flyout still
+follows an older `calendar.firstDay` in `bars.json`. See [widget calendar settings](widgets.md#hours-and-calendars)
+for month calculations and week numbers.
+
+Clock tokens include `dddd ddd d dd MMMM MMM MM M yyyy yy HH H hh h mm ss tt`; `'literal'` and doubled
 quotes work. Windows NLS supplies localized names/periods. A missing top format gets the existing
 `ddd d MMM  HH:mm` default; a missing dock format follows Windows' regional short time/date.
 Seconds are opt-in: setting `clock.seconds: true` augments any minute-only format (including a
@@ -538,6 +552,9 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **Win, Win+N, Win+A** open the launcher, notifications and quick settings, through the existing
   `winkey` hook, installed while `launcher.winKey` is on and the taskbar is hidden; a fullscreen app
   in front keeps the key for Windows. Pressing the same shortcut again closes it.
+- **Print Screen and Win+Shift+S** open Glaze Capture through the same hook while
+  `capture.shortcuts` in `config.json` is on, with or without the launcher. Alt, Ctrl and
+  Win+Print Screen stay Windows'.
 - **One at a time, never overlapping.** One reused popup window (created hidden at start: a new
   layered window costs ~20 ms). Opening another replaces it; the same kind again closes it.
   Escape clears an active filter, search query, clipboard view or confirmation first, and closes

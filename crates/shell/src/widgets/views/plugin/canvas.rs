@@ -26,7 +26,7 @@ pub fn drop_image(id: u32) {
     }
 }
 
-fn image(id: u32) -> Option<Arc<Image>> {
+pub(super) fn image(id: u32) -> Option<Arc<Image>> {
     if let Some(image) = IMAGES.lock().expect("canvas images").as_ref().and_then(|i| i.get(&id).cloned()) {
         return Some(image);
     }

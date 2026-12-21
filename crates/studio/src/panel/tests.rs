@@ -552,6 +552,10 @@ fn panel_controls_stay_inside_laptop_and_scaled_widths() {
             Page::Bars,
             Page::BarDesign,
             Page::Settings,
+            Page::Time,
+            Page::Capture,
+            Page::Files,
+            Page::Privacy,
             Page::Performance,
             Page::Widget,
             Page::AddWidget,
@@ -1224,4 +1228,67 @@ fn plugin_widgets_appear_only_once_the_plugin_is_set_up() {
     assert!(built.list.hits.iter().any(|hit| hit.label.starts_with("Discord")), "Connections lists it to set up");
     app.plugins.snapshot.plugins.insert("discord".into(), glaze_widgets::plugin_manager::Metrics { status: "Live".into(), ..Default::default() });
     assert_eq!(offered(&mut app, &mut ui), (true, true));
+}
+
+#[test]
+fn settings_links_and_search_reach_their_controls() {
+    use crate::actions::{FieldId, Section};
+    let mut ui = Ui::new().unwrap();
+    let mut app = crate::goldens::window_app(true, &ui, (1000, 700));
+    assert_eq!(crate::settings_section(["--settings".into()].into_iter()), Some(Section::General));
+    for (name, section, query, id) in [
+        ("time", Section::Time, "12 hour", "hours"),
+        ("calendar", Section::Time, "am pm", "hours"),
+        ("time", Section::Time, "islamic calendar", "hijri"),
+        ("time", Section::Time, "first day", "calendar_first_day"),
+        ("capture", Section::Capture, "screenshot", "capture_shortcuts"),
+        ("capture", Section::Capture, "print screen", "capture_shortcuts"),
+        ("privacy", Section::Privacy, "tracking", "usage"),
+        ("performance", Section::Performance, "idle", "idle_fps"),
+        ("files", Section::Files, "hidden files", "hidden"),
+        ("general", Section::General, "jiggle", "booby_mode"),
+    ] {
+        assert_eq!(crate::settings_section(["--settings".into(), name.into()].into_iter()), Some(section));
+        crate::open_settings(&mut app, section);
+        assert_eq!(super::current_page(&app), super::editors::section_page(section));
+        super::run(&mut app, Command::Open(Page::Root));
+        app.texts.insert(FieldId::Palette, query.into());
+        let i = crate::search::results(&app).iter().position(|r| r.id == format!("setting:{id}"))
+            .unwrap_or_else(|| panic!("Missing {query}"));
+        super::run(&mut app, Command::Search(i));
+        assert_eq!(super::current_page(&app), super::editors::section_page(section));
+        let built = crate::view::build(&app, &mut ui);
+        assert!(app.anchors.borrow().contains_key(id), "{query}");
+        if section == Section::Privacy && !glaze_telemetry::available() {
+            assert_eq!(built.list.hits.iter().filter(|h| h.role == glaze_ui::Role::Switch && !h.enabled).count(), 2);
+            assert!(!crate::search::toggle(&mut app, i));
+        }
+    }
+}
+
+#[test]
+fn settings_preserve_windows_defaults_and_slider_grab_point() {
+    use glaze_ui::{Button, Event, Point, Pointer, controls::Behavior};
+    let mut ui = Ui::new().unwrap();
+    let mut app = app(&ui, true);
+    app.size.1 = 1400;
+    super::run(&mut app, Command::Open(Page::Performance));
+    let built = super::build(&app, &mut ui.text);
+    app.run(dropdown_option(&built, "/system/game_mode", |v| v == false));
+    assert_eq!(app.get(DocId::Config, "/system/game_mode"), Some(&json!(false)));
+    app.run(dropdown_option(&built, "/system/game_mode", |v| v.is_null()));
+    assert!(app.docs.doc(DocId::Config).raw.pointer("/system/game_mode").is_none());
+    app.set(&crate::actions::Edit::new(DocId::Config, "/engine/fps", "Cap"), json!(180));
+    let built = super::build(&app, &mut ui.text);
+    let track = built.targets.iter().find_map(|t| match (&t.action, &t.behavior) {
+        (Action::Slider(e), Behavior::Slider { track, .. }) if e.path.as_ref() == "/engine/fps" => Some(*track),
+        _ => None,
+    }).unwrap();
+    app.frame.targets = built.targets;
+    for (x, expected) in [(track.left + track.width() * 179.0 / 359.0 + 5.0, 180), (track.right, 360)] {
+        let p = Pointer { at: Point::new(x, (track.top + track.bottom) / 2.0), screen: (0, 0) };
+        app.event(Event::Press(p, Button::Left));
+        app.event(Event::Release(p, Button::Left));
+        assert_eq!(app.get(DocId::Config, "/engine/fps"), Some(&json!(expected)));
+    }
 }

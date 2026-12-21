@@ -8,6 +8,8 @@ use glaze_ui::layout::{Align, Insets, SizeClass};
 use glaze_ui::{HitId, Point, Rect, Rgba, icons::Icon, theme::TextRole};
 
 pub mod animated;
+mod avatar;
+mod panel;
 mod brands;
 pub mod canvas;
 pub mod scroll;
@@ -52,10 +54,22 @@ fn collect(view: &View, out: &mut Vec<Hit>) {
         }
         View::Card { child, .. } | View::Animated { child, .. } => collect(child, out),
         View::Scroll { child, .. } => collect(child, out),
+        View::Panel { child, title, link, .. } => {
+            if title.is_some() && let Some(link) = link { out.push(Hit::Action(link.action.clone())); }
+            collect(child, out);
+        }
+        View::Portraits { items, .. } => {
+            for item in items {
+                for c in item.action.iter().chain(&item.badge_action) {
+                    out.push(Hit::Action(c.action.clone()));
+                }
+            }
+        }
+        View::RoundButton { action, .. } => out.push(Hit::Action(action.clone())),
         View::Button { action, .. } | View::IconButton { action, .. } => out.push(Hit::Action(action.clone())),
         View::Field { action, .. } => out.push(Hit::Field(action.clone())),
         View::Select { action, options, selected, .. } => out.push(Hit::Select { action: action.clone(), options: options.clone(), selected: selected.clone() }),
-        View::ListRow { action: Some(action), .. } | View::Item { action: Some(action), .. } => out.push(Hit::Action(action.clone())),
+        View::Avatar { action: Some(action), .. } | View::ListRow { action: Some(action), .. } | View::Item { action: Some(action), .. } => out.push(Hit::Action(action.clone())),
         _ => {}
     }
 }
@@ -111,6 +125,7 @@ pub fn icon(name: &str) -> Icon {
         "thermometer" => Icon::Thermometer,
         "map-pin" => Icon::Location,
         "cpu" => Icon::Cpu,
+        "pin" => Icon::Pin,
         "star" => Icon::Star,
         "heart" => Icon::Heart,
         "mic" => Icon::Mic,
@@ -159,7 +174,25 @@ pub(crate) fn tone(f: &Frame<'_>, tone: Option<&Tone>, default: Rgba) -> Rgba {
 /// The face with its chrome: icon + title header, body, footer caption.
 pub fn draw(f: &mut Frame<'_>, rect: Rect, title: &str, header: Icon, face: Option<&Face>, status: Status<'_>) {
     let compact = SizeClass::of(rect.width() / f.s, rect.height() / f.s) == SizeClass::Compact;
-    let inner = rect.inset(Insets::all(f.px(if compact { 12.0 } else { 16.0 })));
+    let note = match status {
+        Status::Live => face.and_then(|face| face.footer.as_deref()),
+        Status::Starting => Some("Starting…"),
+        Status::Restarting => Some("Restarting · showing last state"),
+        Status::Failed(why) => Some(why),
+    };
+    let panel = matches!(face.map(|face| &face.body), Some(View::Panel { .. }));
+    let tight = compact || (panel && rect.width() < f.px(240.0));
+    let inner = rect.inset(Insets::all(f.px(if tight { 12.0 } else { 16.0 })));
+    if panel && let Some(face) = face {
+        let body = if let Some(note) = note.filter(|_| !compact) {
+            let (footer, rest) = inner.take_bottom(f.line(TextRole::Caption), f.px(4.0));
+            f.text_in(footer, note, TextRole::Caption, f.theme.color.secondary, Align::Center);
+            rest
+        } else { inner };
+        let mut next = ACTION;
+        node(f, body, &face.body, &mut next);
+        return;
+    }
     let (head, mut body) = inner.take_top(f.px(22.0), f.px(8.0));
     let (symbol, label) = head.take_left(f.px(17.0), f.px(6.0));
     f.icon(symbol, header, 16.0, f.theme.color.accent);
@@ -176,12 +209,6 @@ pub fn draw(f: &mut Frame<'_>, rect: Rect, title: &str, header: Icon, face: Opti
         body = rest;
         footer
     });
-    let note = match status {
-        Status::Live => face.and_then(|face| face.footer.as_deref()),
-        Status::Starting => Some("Starting…"),
-        Status::Restarting => Some("Restarting · showing last state"),
-        Status::Failed(why) => Some(why),
-    };
     if let (Some(footer), Some(note)) = (footer, note) {
         let color = match status {
             Status::Restarting => f.theme.color.warning,
@@ -221,7 +248,7 @@ fn empty(f: &mut Frame<'_>, rect: Rect, icon: Option<Icon>, title: &str, detail:
 fn flexible(view: &View) -> bool {
     match view {
         View::Animated { child, .. } => flexible(child),
-        _ => matches!(view, View::Spacer | View::AreaChart { .. } | View::Empty { .. } | View::List { .. } | View::Scroll { .. }),
+        _ => matches!(view, View::Portraits { overlap: false, .. } | View::Spacer | View::AreaChart { .. } | View::Empty { .. } | View::List { .. } | View::Scroll { .. }),
     }
 }
 
@@ -240,6 +267,11 @@ fn title_overflows(f: &mut Frame<'_>, text: &str, width: f32) -> bool {
     f.text.measure(text, &f.font(TextRole::LargeTitle)).0 > width
 }
 
+// A narrow strip puts its heading above the portraits and controls.
+fn narrow_heading(f: &Frame<'_>, children: &[View], width: f32) -> bool {
+    width < f.px(244.0) && matches!(children, [View::Portraits { overlap: true, .. }, View::Text { .. }, ..])
+}
+
 /// A node's natural height at `width`.
 fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
     match view {
@@ -248,7 +280,10 @@ fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
             let sum: f32 = children.iter().map(|c| height(f, c, width)).sum();
             sum + gap * children.len().saturating_sub(1) as f32
         }
-        View::Row { children, .. } => children.iter().map(|c| height(f, c, width)).fold(0.0, f32::max),
+        View::Row { children, .. } => {
+            let h = children.iter().map(|c| height(f, c, width)).fold(0.0, f32::max);
+            if narrow_heading(f, children, width) { h + height(f, &children[1], width) + f.px(3.0) } else { h }
+        }
         View::Grid { children, columns, gap } => {
             let columns = grid_columns(f, *columns as usize, children, width);
             let gap = f.px(gap.unwrap_or(8.0));
@@ -266,6 +301,14 @@ fn height(f: &mut Frame<'_>, view: &View, width: f32) -> f32 {
         }
         View::Text { text, role: VRole::LargeTitle, .. } if title_overflows(f, text, width) => f.line(TextRole::Title2),
         View::Text { role: r, .. } => f.line(role(*r)),
+        View::Panel { child, title, .. } => height(f, child, width) + if title.is_some() { f.px(26.0) } else { 0.0 },
+        View::RoundButton { .. } => f.px(34.0),
+        View::Portraits { items, size, overlap } => avatar::group_height(f, width, items.len(), *size, *overlap),
+        View::Paragraph { text, .. } => panel::paragraph_height(f, text, width),
+        View::Avatar { size, detail, .. } => {
+            let portrait = f.px(size.clamp(16.0, 96.0) + 4.0);
+            if detail.is_some() { portrait.max(f.line(TextRole::Subheadline) + f.line(TextRole::Caption) + f.px(4.0)) } else { portrait }
+        }
         View::Icon { size, .. } => f.px(size.unwrap_or(16.0)),
         View::Button { .. } | View::Field { .. } | View::Select { .. } => f.px(f.theme.metrics.control),
         View::ListRow { icon: Some(icon), action: None, .. } if brands::provider_slug(icon).is_some() => {
@@ -332,22 +375,43 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             }
         }
         View::Row { children, gap } => {
-            let gap = f.px(gap.unwrap_or(8.0));
+            let mut gap = f.px(gap.unwrap_or(8.0));
+            let wrapped = narrow_heading(f, children, rect.width());
+            let rect = if wrapped {
+                let (title, rest) = rect.take_top(height(f, &children[1], rect.width()), f.px(3.0));
+                node(f, title, &children[1], next);
+                gap = f.px(3.0);
+                rest
+            } else { rect };
             // A kind this shell doesn't know draws nothing, so it takes no room either: a newer
             // plugin's status tag must not halve its row's title (2026-11-06, T3 "Running now").
-            let children: Vec<&View> = children.iter().filter(|c| !matches!(c, View::Unknown)).collect();
+            let mut children: Vec<&View> = children.iter().filter(|c| !matches!(c, View::Unknown)).collect();
+            if wrapped {
+                children[1] = &View::Spacer;
+            }
             // Icons and buttons keep their natural width; the rest share what's left.
             let natural = |f: &mut Frame<'_>, c: &View| match c {
+                View::Avatar { size, detail: None, .. } => Some(f.px(size.clamp(16.0, 96.0) + 4.0)),
                 View::Icon { size, .. } => Some(f.px(size.unwrap_or(16.0))),
-                View::Button { label, icon: i, .. } => Some(f.button_size(label, i.is_some()).0),
+                View::Button { label, icon: i, .. } => Some(f.button_size(label, i.is_some()).0.min(rect.width())),
                 View::IconButton { .. } => Some(f.px(28.0)),
+                View::RoundButton { .. } => Some(f.px(34.0)),
+                View::Portraits { items, size, overlap: true } => Some(avatar::pile_width(f, items.len(), *size)),
                 View::Metric { width: Some(width), .. } => Some(f.px(*width)),
                 View::Tag { label, dot, .. } => Some(tag_width(f, label, *dot)),
                 View::Spacer => None,
                 _ => None,
             };
-            let widths: Vec<Option<f32>> = children.iter().map(|c| natural(f, c)).collect();
-            let fixed: f32 = widths.iter().flatten().sum();
+            let mut widths: Vec<Option<f32>> = children.iter().map(|c| natural(f, c)).collect();
+            let mut fixed: f32 = widths.iter().flatten().sum();
+            let gaps = children.len().saturating_sub(1) as f32;
+            if fixed + gap * gaps > rect.width() && gaps > 0.0 && children.iter().any(|v| matches!(v, View::RoundButton { .. })) {
+                gap = ((rect.width() - fixed) / gaps).max(0.0);
+                if fixed > rect.width() && matches!(children[0], View::Portraits { .. }) {
+                    widths[0] = Some((widths[0].unwrap_or(0.0) - (fixed - rect.width())).max(0.0));
+                    fixed = widths.iter().flatten().sum();
+                }
+            }
             let shared = widths.iter().filter(|w| w.is_none()).count().max(1);
             let spare = (rect.width() - fixed - gap * children.len().saturating_sub(1) as f32).max(0.0) / shared as f32;
             let mut left = rect.left;
@@ -401,7 +465,11 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             {
                 font = if matches!(font, TextRole::Title2) { TextRole::Title3 } else { TextRole::Caption };
             }
-            f.text_in(rect, text, font, ink, align);
+            if font == TextRole::Headline {
+                avatar::line(f, rect, text, font, ink, align);
+            } else {
+                f.text_in(rect, text, font, ink, align);
+            }
         }
         View::Icon { icon: name, size, color } => {
             if name == "dot" {
@@ -674,6 +742,16 @@ fn node(f: &mut Frame<'_>, rect: Rect, view: &View, next: &mut HitId) {
             f.hit(id, rect, glaze_ui::Role::Button, &name, true, None);
         }
         View::Scroll { id, child, on_reach_end } => scroll::draw(f, rect, id, child, on_reach_end.as_ref(), next),
+        View::Panel { title, note, link, child, .. } => {
+            let rest = if let Some(title) = title {
+                panel::heading(f, rect, title, note.as_deref(), link.as_ref().map(|c| (take_hit(), c)))
+            } else { rect };
+            node(f, rest, child, next);
+        }
+        View::Portraits { items, size, overlap } => avatar::group(f, rect, items, *size, *overlap, next),
+        View::RoundButton { .. } => panel::button(f, rect, view, take_hit()),
+        View::Paragraph { text, centered } => panel::paragraph(f, rect, text, *centered),
+        View::Avatar { action, .. } => avatar::draw(f, rect, view, action.as_ref().map(|_| take_hit())),
         View::Spacer | View::Unknown => {}
     }
 }

@@ -37,24 +37,14 @@ pub fn row(
     edit: Edit,
 ) {
     let label_width = super::controls::label_width(b, c);
-    let stacked = c.w < b.px(340.0) || b.t.text_scale > 1.0 || label_width > c.w * 0.45;
+    let style = super::controls::font(b, 13.0, 400);
+    let stacked = c.w < b.px(340.0) || b.t.text_scale > 1.0 || label_width > c.w * 0.45
+        || b.measure(label, &style).0 + b.px(32.0) > label_width;
     let h = height(b, 34.0);
-    text(
-        b,
-        Rect::new(
-            c.x,
-            c.y,
-            if stacked { c.w } else { label_width },
-            if stacked { height(b, 24.0) } else { h },
-        ),
-        label,
-        13.0,
-        400,
-        b.p.ink1,
-        Align::Start,
-    );
     if stacked {
-        c.y += height(b, 24.0);
+        c.y += b.paragraph(c.x, c.y, c.w - b.px(32.0), label, &style, height(b, 24.0), b.p.ink1);
+    } else {
+        b.text_in(Rect::new(c.x, c.y, label_width, h), label, &style, b.p.ink1, Align::Start);
     }
     let inset = if stacked {
         0.0
@@ -67,7 +57,7 @@ pub fn row(
         value,
         range,
         readout,
-        b.px(58.0),
+        height(b, 58.0),
         label,
         Action::Slider(edit),
     );

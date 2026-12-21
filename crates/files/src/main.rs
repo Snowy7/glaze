@@ -2,9 +2,7 @@
 
 mod app;
 mod archive;
-mod backdrop;
 mod backend;
-mod look;
 mod model;
 mod native;
 mod preview;
@@ -14,6 +12,7 @@ mod transfer;
 mod view;
 
 fn main() -> std::process::ExitCode {
+    glaze_telemetry::init(glaze_telemetry::Process::Files);
     env_logger::init();
     // Glaze's window names, as the shell and Studio set them.
     let _ = glaze_ui::set_identity(glaze_ui::Identity {
@@ -30,6 +29,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> anyhow::Result<()> {
+    use glaze_app::look;
     use glaze_ui::{FileWatch, Scheme, next_event};
     use windows::Win32::{
         Foundation::*,
@@ -50,13 +50,6 @@ fn run() -> anyhow::Result<()> {
             "--light" => scheme = Some(Scheme::Light),
             "--dark" => scheme = Some(Scheme::Dark),
             "--no-activate" => no_activate = true,
-            "--print-theme" => {
-                let palette = look::tool_theme(&look::load(scheme));
-                // SAFETY: balance the successful OleInitialize on this early return.
-                unsafe { OleUninitialize() };
-                serde_json::to_writer(std::io::stdout().lock(), &palette)?;
-                return Ok(());
-            }
             "--restore-routing" => {
                 let mut config = glaze_config::Config::load()?;
                 config.experimental.files_default = false;
@@ -84,14 +77,7 @@ fn run() -> anyhow::Result<()> {
     let hwnd = app.surface.hwnd().0 as usize;
     let reload = WM_APP + 172;
     let mut watches = Vec::new();
-    for path in [
-        glaze_config::path(),
-        glaze_bars::config::path(),
-        glaze_tweaks::palette::path(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for path in look::files() {
         watches.push(FileWatch::new(&path, move || {
             // SAFETY: the callback posts no borrowed pointers; a closed window rejects the wake.
             let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), reload, WPARAM(0), LPARAM(0)) };

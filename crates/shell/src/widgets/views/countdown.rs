@@ -55,7 +55,25 @@ pub fn draw(c: &mut Ctx, r: Rect) {
     } else {
         title
     };
-    let foot = time::date_label(target_day, false);
+    let date = time::date_label(target_day, false);
+    let stored = m.str("time", "00:00");
+    let footer = |c: &mut Ctx, width: f32| {
+        let mut label = date.clone();
+        if !stored.is_empty() && stored != "00:00" {
+            let both = format!("{date} · {}", time::display_event_time(&stored));
+            if c.measure(&both, TextRole::Footnote).0 <= width {
+                label = both;
+            }
+        }
+        if let Some(h) = glaze_bars::clock::hijri_text(&glaze_bars::clock::preferences(),
+            target_day.year, target_day.month, target_day.day) {
+            let both = format!("{label} · {h}");
+            if c.measure(&both, TextRole::Footnote).0 <= width {
+                label = both;
+            }
+        }
+        label
+    };
     let (w, h) = (c.rect.width() / s, c.rect.height() / s);
     let tiny = w < 120.0 || h < 80.0;
     if m.str("style", "digits") == "ring" && !tiny {
@@ -76,6 +94,7 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         c.styled(inner, &hero, &style, color.label, Align::Center, Align::End);
         let below = Rect::new(inner.left, inner.bottom, inner.width(), c.f.line(TextRole::Caption));
         c.text(below, &unit.to_uppercase(), TextRole::Caption, color.secondary, Align::Center);
+        let foot = footer(c, text.width());
         let lines = [(title.as_str(), TextRole::Headline, color.label), (rest.as_str(), TextRole::Callout, color.secondary), (foot.as_str(), TextRole::Footnote, color.tertiary)];
         let total: f32 = lines.iter().filter(|l| !l.0.is_empty()).map(|l| c.f.line(l.1)).sum();
         let mut y = text.top + if beside { ((text.height() - total) / 2.0).round() } else { 0.0 };
@@ -89,6 +108,7 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         }
         return;
     }
+    let foot = footer(c, r.width());
     // Digits: the number large with its unit word after it.
     let short = h <= 124.0 && w >= 170.0;
     let title_h = if title.is_empty() || tiny { 0.0 } else { c.f.line(TextRole::Subheadline) };

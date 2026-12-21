@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Glaze Media (small)</title>
+  <!-- Hand-tuned for 16-24 px like mark-small.svg: no tilt or shadow, edges on even units. -->
+  <rect width="32" height="32" rx="7.5" fill="#121212"/>
+  <rect x="5" y="7" width="22" height="18" rx="3" fill="#f4f4f4"/>
+  <path d="M13 12 Q13 11 14 11.500 L20.500 15.300 Q21.300 16 20.500 16.700 L14 20.500 Q13 21 13 20 Z" fill="#121212"/>
+</svg>

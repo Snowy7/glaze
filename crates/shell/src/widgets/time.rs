@@ -1,5 +1,7 @@
 //! Wall-clock deadlines follow the least significant visible digit, including across suspension.
-use glaze_ui::calendar::Date;
+use glaze_bars::clock;
+use glaze_config::time::{FirstDay, Hijri, Hours, TimeConfig};
+use glaze_ui::calendar::{Date, MONTHS, MonthGrid};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -66,32 +68,29 @@ impl Stamp {
             UniversalTime: (self.ms + 11_644_473_600_000) * 10_000,
         })
         .ok()?;
-        // Calendar's default clock can be twelve-hour; force the documented 24-hour clock.
+        // Always request Gregorian wall fields. Display conversions happen once, below.
+        cal.ChangeCalendarSystem(windows::core::h!("GregorianCalendar"))
+            .ok()?;
         cal.ChangeClock(windows::core::h!("24HourClock")).ok()?;
         Some(Self {
-            date: Date::new(cal.Year().ok()?, cal.Month().ok()? as u32, cal.Day().ok()? as u32)?,
+            date: Date::new(
+                cal.Year().ok()?,
+                cal.Month().ok()? as u32,
+                cal.Day().ok()? as u32,
+            )?,
             hour: cal.Hour().ok()? as u32,
             minute: cal.Minute().ok()? as u32,
             second: self.second,
             ..self
         })
     }
-    pub fn clock(self, format24: bool, seconds: bool) -> String {
-        let hour = if format24 {
-            self.hour
-        } else {
-            (self.hour + 11) % 12 + 1
-        };
-        let mut text = format!("{hour:02}:{:02}", self.minute);
-        if seconds {
-            text.push_str(&format!(":{:02}", self.second));
-        }
-        if !format24 {
-            let period = locale_time(self, "tt");
-            text.push(' ');
-            text.push_str(&period);
-        }
-        text
+    pub fn clock(self, prefs: &TimeConfig, seconds: bool) -> String {
+        clock::time_text(
+            prefs,
+            self.hour,
+            self.minute,
+            seconds.then_some(self.second),
+        )
     }
     pub fn midnight_after(self) -> i64 {
         local_epoch(self.date.add_days(1), 0, 0).unwrap_or(self.ms + 86_400_000)
@@ -203,32 +202,153 @@ pub fn greeting(hour: u32) -> &'static str {
         _ => ["Good morning", "Good afternoon", "Good evening", "Still up"][period],
     }
 }
-fn locale_time(stamp: Stamp, format: &str) -> String {
-    let mut buffer = [0u16; 64];
-    let time = SYSTEMTIME {
-        wHour: stamp.hour as u16,
-        wMinute: stamp.minute as u16,
-        wSecond: stamp.second as u16,
-        ..Default::default()
-    };
-    // SAFETY: NLS formatting into our local buffer.
-    let count = unsafe {
-        windows::Win32::Globalization::GetTimeFormatEx(
-            windows::core::PCWSTR::null(),
-            windows::Win32::Globalization::TIME_FORMAT_FLAGS(0),
-            Some(&time),
-            &windows::core::HSTRING::from(format),
-            Some(&mut buffer),
-        )
-    };
-    if count > 1 {
-        String::from_utf16_lossy(&buffer[..count as usize - 1])
-    } else if stamp.hour < 12 {
-        "AM".into()
+/// A clock face can override automatic hours. Forced hours apply to every face.
+pub fn clock_preferences(model: &super::model::Model) -> TimeConfig {
+    let mut time = clock::preferences();
+    if time.hours == Hours::Auto
+        && let Some(full) = model
+            .placed
+            .settings
+            .get("format24")
+            .and_then(|v| v.as_bool())
+    {
+        time.hours = if full {
+            Hours::TwentyFour
+        } else {
+            Hours::Twelve
+        };
+    }
+    time
+}
+
+/// Storage stays in 24-hour HH:MM independently of the editor and agenda.
+pub fn display_event_time(stored: &str) -> String {
+    display_event_time_with(&clock::preferences(), stored)
+}
+
+pub fn display_event_time_with(prefs: &TimeConfig, stored: &str) -> String {
+    if stored.len() == 5
+        && stored.as_bytes()[2] == b':'
+        && stored
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 2 || b.is_ascii_digit())
+        && let Some((h, m)) = stored.split_once(':')
+        && let (Ok(h @ 0..24), Ok(m @ 0..60)) = (h.parse::<u32>(), m.parse::<u32>())
+    {
+        return clock::time_text(prefs, h, m, None);
+    }
+    stored.to_owned()
+}
+
+pub fn parse_event_time(typed: &str) -> Option<String> {
+    let text = typed.trim().to_lowercase();
+    let mut digits = text.as_str();
+    let mut pm = None;
+    for (suffix, afternoon) in [
+        (clock::day_period(0).to_lowercase(), false),
+        (clock::day_period(12).to_lowercase(), true),
+        ("am".into(), false),
+        ("pm".into(), true),
+    ] {
+        if let Some(rest) = text.strip_suffix(&suffix) {
+            digits = rest.trim_end();
+            pm = Some(afternoon);
+            break;
+        }
+    }
+    let (hour, minute) = digits.split_once([':', '.']).unwrap_or((digits, "00"));
+    if !(1..=2).contains(&hour.len())
+        || minute.len() != 2
+        || !hour
+            .bytes()
+            .chain(minute.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut hour = hour.parse::<u32>().ok()?;
+    let minute = minute.parse::<u32>().ok()?;
+    if let Some(pm) = pm {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + if pm { 12 } else { 0 };
+    }
+    (hour < 24 && minute < 60).then(|| format!("{hour:02}:{minute:02}"))
+}
+
+// Week strips also appear when the month variant is too short for a full grid.
+pub const WEEK_DAY: u32 = super::views::ITEM + 32;
+pub const PREVIOUS_WEEK: u32 = WEEK_DAY + 7;
+pub const NEXT_WEEK: u32 = WEEK_DAY + 8;
+
+/// All month navigation, hit-testing and event lookup use Gregorian anchors.
+pub fn month_start(time: &TimeConfig, date: Date, delta: i32) -> Date {
+    if time.hijri == Hijri::Primary {
+        clock::method(time).shift_month(date, time.hijri_offset, delta)
     } else {
-        "PM".into()
+        date.shift_month(delta)
     }
 }
+
+pub fn month_grid(time: &TimeConfig, date: Date, start: u32) -> MonthGrid {
+    let first = month_start(time, date, 0);
+    let next = month_start(time, date, 1);
+    MonthGrid::starting(first, (next.ordinal() - first.ordinal()) as u32, start)
+}
+
+pub fn day_numbers(time: &TimeConfig, date: Date) -> (u32, Option<u32>) {
+    match time.hijri {
+        Hijri::Off => (date.day, None),
+        Hijri::Beside => (date.day, Some(clock::hijri_date(time, date).day)),
+        Hijri::Primary => (clock::hijri_date(time, date).day, Some(date.day)),
+    }
+}
+
+pub fn month_titles(time: &TimeConfig, date: Date) -> (&'static str, i32, Option<String>) {
+    let first = month_start(time, date, 0);
+    let last = month_start(time, date, 1).add_days(-1);
+    let span = |a: &str, start: i32, b: &str, end: i32| {
+        if a == b {
+            format!("{a} {end}")
+        } else if start == end {
+            format!("{a} – {b} {end}")
+        } else {
+            format!("{a} {start} – {b} {end}")
+        }
+    };
+    let name = MONTHS[first.month as usize - 1];
+    match time.hijri {
+        Hijri::Off => (name, first.year, None),
+        Hijri::Primary => {
+            let h = clock::hijri_date(time, first);
+            let subtitle = span(name, first.year, MONTHS[last.month as usize - 1], last.year);
+            (clock::month_name(h), h.year, Some(subtitle))
+        }
+        Hijri::Beside => {
+            let a = clock::hijri_date(time, first);
+            let b = clock::hijri_date(time, last);
+            let subtitle = span(clock::month_name(a), a.year, clock::month_name(b), b.year);
+            (name, first.year, Some(subtitle))
+        }
+    }
+}
+
+pub fn week_number(date: Date, start: u32) -> u32 {
+    if start == 1 {
+        return date.iso_week();
+    }
+    // Non-ISO weeks start with the one containing January 1.
+    let end = date.add_days(6 - i64::from((date.weekday() + 7 - start) % 7));
+    let jan = Date {
+        year: end.year,
+        month: 1,
+        day: 1,
+    };
+    ((end.ordinal() - jan.ordinal()) / 7 + 1) as u32
+}
+
 pub fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -272,24 +392,31 @@ pub fn remaining_boundary(remaining: i64, quantum: i64) -> Duration {
 
 /// Windows' locale uses Monday=0; our calendar uses Sunday=0.
 pub fn week_start() -> u32 {
-    use std::sync::OnceLock;
-    static START: OnceLock<u32> = OnceLock::new();
-    *START.get_or_init(|| {
-        let mut value = [0u16; 4];
-        // SAFETY: user-default locale and an owned UTF-16 output buffer.
-        let n = unsafe {
-            windows::Win32::Globalization::GetLocaleInfoEx(
-                windows::core::PCWSTR::null(),
-                windows::Win32::Globalization::LOCALE_IFIRSTDAYOFWEEK,
-                Some(&mut value),
-            )
-        };
-        if n > 1 {
-            (u32::from(value[0].saturating_sub(b'0' as u16)) + 1) % 7
-        } else {
-            1
+    week_start_with(&clock::preferences())
+}
+
+pub fn week_start_with(prefs: &TimeConfig) -> u32 {
+    match prefs.first_day {
+        FirstDay::Saturday => 6,
+        FirstDay::Sunday => 0,
+        FirstDay::Monday => 1,
+        FirstDay::Auto => {
+            let mut value = [0u16; 4];
+            // SAFETY: user-default locale and an owned UTF-16 output buffer.
+            let n = unsafe {
+                windows::Win32::Globalization::GetLocaleInfoEx(
+                    windows::core::PCWSTR::null(),
+                    windows::Win32::Globalization::LOCALE_IFIRSTDAYOFWEEK,
+                    Some(&mut value),
+                )
+            };
+            if n > 1 {
+                (u32::from(value[0].saturating_sub(b'0' as u16)) + 1) % 7
+            } else {
+                1
+            }
         }
-    })
+    }
 }
 
 /// Round waits upward. Flooring the final fraction of a millisecond makes the UI busy-spin.
@@ -314,5 +441,47 @@ mod tests {
             remaining_boundary(59_999, 60_000),
             Duration::from_millis(59_999)
         );
+    }
+
+    #[test]
+    fn editor_accepts_local_and_legacy_times() {
+        for (input, expected) in [
+            ("9", "09:00"),
+            ("9:30", "09:30"),
+            ("9.30", "09:30"),
+            ("21:30", "21:30"),
+            ("9pm", "21:00"),
+            ("9:30 PM", "21:30"),
+            ("12 AM", "00:00"),
+            ("12 PM", "12:00"),
+        ] {
+            assert_eq!(parse_event_time(input).as_deref(), Some(expected));
+            assert_eq!(
+                parse_event_time(&display_event_time(expected)).as_deref(),
+                Some(expected)
+            );
+        }
+        for bad in ["24:00", "13pm", "9:60", "0am", "9:", "noon"] {
+            assert!(parse_event_time(bad).is_none());
+        }
+    }
+
+    #[test]
+    fn ramadan_grid_keeps_gregorian_event_keys_across_months() {
+        let prefs = TimeConfig {
+            hijri: Hijri::Primary,
+            ..Default::default()
+        };
+        let date = Date::parse("2026-03-01").unwrap();
+        let grid = month_grid(&prefs, date, 6);
+        assert_eq!(grid.month.key(), "2026-02-18");
+        assert_eq!(grid.cells.iter().flatten().nth(11), Some(&date));
+        assert_eq!(day_numbers(&prefs, date), (12, Some(1)));
+        assert_eq!(
+            month_start(&prefs, month_start(&prefs, date, 1), -1),
+            grid.month
+        );
+        assert_eq!(week_number(Date::parse("2021-01-01").unwrap(), 1), 53);
+        assert_eq!(week_number(Date::parse("2021-01-01").unwrap(), 0), 1);
     }
 }

@@ -1485,20 +1485,21 @@ mod gallery_tests {
             .unwrap();
         assert!(outside < first_card);
         assert!(frame.targets[..outside].iter().all(|t| !matches!(&t.action, Action::Panel(Command::ApplyChoice(..)))));
-        let action = frame
-            .targets
-            .iter()
-            .find_map(|target| match &target.action {
-                Action::Panel(Command::ApplyChoice(id, action))
-                    if *id == disclosure
-                        && matches!(action.as_ref(), Action::Set(_, value) if value == "world") =>
-                {
-                    Some(target.action.clone())
-                }
-                _ => None,
-            })
-            .unwrap();
-        app.run(action);
+        let world = frame.targets.iter().find(|target| matches!(&target.action,
+            Action::Panel(Command::ApplyChoice(id, action)) if *id == disclosure
+                && matches!(action.as_ref(), Action::Set(_, value) if value == "world")
+        )).unwrap().key;
+        app.frame.targets = frame.targets;
+        let keys = (false, false, false);
+        for _ in 0..=app.frame.targets.len() {
+            app.key_with(0x09, keys);
+            let target = app.frame.targets.iter().find(|t| Some(t.key) == app.input.focus).unwrap();
+            assert!(target.group == Some(disclosure) || target.action == Action::More(disclosure));
+            if target.key == world { break; }
+        }
+        assert_eq!(app.input.focus, Some(world));
+        app.key_with(0x0D, keys);
+        assert_eq!(app.input.focus, Some(key(("chooser-button", disclosure))));
         assert!(!app.is_open(disclosure));
         assert_eq!(app.docs.undo_count(), 1);
         let layout = legacy::layout(&app);

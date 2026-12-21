@@ -171,6 +171,9 @@ fn fixture(id: &str, root: PathBuf) -> Model {
             })
             .collect(),
     }));
+    if matches!(m.kind, Widget::Steam | Widget::Epic) {
+        view::games::populate_fixture(&mut m);
+    }
     m
 }
 fn now() -> Stamp {
@@ -1439,4 +1442,94 @@ fn readme_scene_widgets() {
     golden::write(&image, &dir.join("widgets-editing.png")).unwrap();
     std::fs::write(dir.join("widgets.plates"), plates).unwrap();
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore = "run alone: sets process-wide clock preferences for the widget renders"]
+fn dual_calendar_widget_goldens() {
+    use glaze_config::time::{Hijri, Hours, TimeConfig};
+    use glaze_bars::clock;
+    let mut ui = Ui::new().unwrap();
+    let root = temp("dual-calendar");
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/widgets");
+    let original = clock::preferences();
+    for (mode, name, scale, dark) in [
+        (Hijri::Beside, "beside-dark", 1.0_f32, true),
+        (Hijri::Primary, "primary-light", 1.5, false),
+    ] {
+        clock::set_preferences(TimeConfig {
+            hijri: mode, hours: Hours::Twelve, week_numbers: true, ..Default::default()
+        });
+        let mut calendar = fixture("calendar", root.clone());
+        let calendar_tokens = tokens(&calendar.placed.appearance);
+        for variant in ["month", "strip", "agenda"] {
+            calendar.placed.settings.insert("variant".into(), json!(variant));
+            for (w, h) in [(158, 75), (200, 148), (252, 252), (304, 304), (512, 408)] {
+                let size = ((w as f32 * scale).round() as u32, (h as f32 * scale).round() as u32);
+                let list = view::view(&calendar, &calendar_tokens, view::Frame {
+                    size, scale, now: now(), instant: Instant::now(), editing: false,
+                }, &mut ui.text);
+                assert_eq!(overflow(&list, size), None, "{variant} at {size:?}");
+            }
+        }
+        let mut sheet = DisplayList::default();
+        for (id, variant, x, y, w, h) in [
+            ("calendar", "month", 0, 0, 304, 304),
+            ("calendar", "month", 320, 0, 356, 408),
+            ("calendar", "strip", 0, 320, 304, 200),
+            ("calendar", "month", 320, 424, 200, 96),
+            ("clock", "flip", 536, 424, 140, 96),
+            ("calendar", "agenda", 0, 536, 304, 252),
+            ("clock", "desk", 320, 536, 356, 252),
+        ] {
+            let mut m = fixture(id, root.clone());
+            m.placed.settings.insert("variant".into(), json!(variant));
+            m.placed.appearance.insert("text".into(), json!(if dark { "light" } else { "dark" }));
+            m.local_plate = true;
+            let px = |n: u32| (n as f32 * scale).round() as u32;
+            let size = (px(w), px(h));
+            let list = view::view(&m, &tokens(&m.placed.appearance), view::Frame {
+                size, scale, now: now(), instant: Instant::now(), editing: false,
+            }, &mut ui.text);
+            assert_eq!(overflow(&list, size), None, "{variant} at {size:?}");
+            if id == "clock" {
+                let pm = clock::day_period(now().hour);
+                assert!(list.ops.iter().any(|op| matches!(op, Op::Text { text, .. } if text.as_ref() == pm)));
+            }
+            let image = render(&mut ui, &list, size.0, size.1).unwrap();
+            sheet.ops.push(Op::Image {
+                rect: Rect::new(px(x) as f32, px(y) as f32, size.0 as f32, size.1 as f32),
+                image: Arc::new(image), opacity: 1.0, source: None,
+            });
+        }
+        let image = render(&mut ui, &sheet, (676.0 * scale) as u32, (788.0 * scale) as u32).unwrap();
+        golden::check(&image, &golden.join(format!("time-{name}.png"))).unwrap();
+    }
+    clock::set_preferences(original);
+}
+
+/// A second display that drops out while it wakes must not send its widgets across and back.
+#[test]
+fn widgets_wait_a_moment_for_a_display_that_left() {
+    let screen = |device: &str, x: i32| {
+        let rect = glaze_desktop::Rect { x, y: 0, width: 1920, height: 1080 };
+        Monitor { device: device.into(), rect, work: rect, dpi: 96, primary: x == 0 }
+    };
+    let (both, one) = ([screen("D1", 0), screen("D2", 1920)], [screen("D1", 0)]);
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut gone = None;
+    assert!(!wait_for_display(&both, &one, &mut gone, at(0)));
+    assert_eq!(gone, Some(at(1_000)));
+    assert!(!wait_for_display(&both, &both, &mut gone, at(400)), "it came back: nothing moved");
+    assert_eq!(gone, None);
+
+    assert!(!wait_for_display(&both, &one, &mut gone, at(2_000)));
+    assert!(!wait_for_display(&both, &one, &mut gone, at(2_900)));
+    assert!(wait_for_display(&both, &one, &mut gone, at(3_000)), "it stayed away");
+    assert_eq!(gone, None);
+    // A display that joins, or one that only changes its size, is taken at once.
+    assert!(wait_for_display(&one, &both, &mut gone, at(4_000)));
+    let moved = [screen("D1", 0), screen("D2", 2560)];
+    assert!(wait_for_display(&both, &moved, &mut gone, at(4_000)));
 }

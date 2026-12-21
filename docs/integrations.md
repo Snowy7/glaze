@@ -189,6 +189,40 @@ bounded current list. This avoids reconstructing counters from a potentially los
 Tailscale watches only mask 24582 (InitialState, InitialPrefs, NoNetMap, InitialStatus); unsupported
 versions fail visibly. No engine, peer-wireguard, stats or traffic watch is requested.
 
+## Steam and Epic Games
+
+Steam and Epic Games live in Program Files, ProgramData and the Windows registry — outside a
+WebAssembly plugin's file permissions — so discovery runs in `glaze-integrations::games`
+(`Provider::Games`) with shared widget views in `crates/shell/src/widgets/views/games.rs` and
+catalog schemas `steam` and `epic`.
+
+**Local, read-only sources.** Steam reads `HKCU\Software\Valve\Steam` (`SteamPath`, `RunningAppID`,
+with `HKLM` install-path fallback), `steamapps/libraryfolders.vdf`, each library's
+`steamapps/appmanifest_*.acf` (name, install state, active download/update progress),
+`userdata/<id>/config/localconfig.vdf` (extracting only `Software/Valve/Steam/apps/<id>/{LastPlayed,
+Playtime}` without retaining unrelated sections), and library artwork under `appcache/librarycache`
+(flat, per-app folder, and per-app hash-subfolder layouts). Epic reads
+`%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item` (skipping DLC, non-application
+entries and incomplete installs). Tokens, session files and friends lists are never read. A broken
+manifest drops only that single game.
+
+**Updates and network bounds.** The provider watches `HKCU\Software\Valve\Steam` with
+`RegNotifyChangeKeyValue` and watches Steam library, userdata config and Epic manifest directories
+with `FindFirstChangeNotificationW`; it sleeps indefinitely when idle and uses no polling timer.
+Epic's public weekly free-games feed (`freeGamesPromotions`) is cached on disk at
+`%LOCALAPPDATA%\glaze\cache\epic-free-games.json` and fetched over WinHTTP only while a visible Epic
+widget needs it and the cache has expired. Cover artwork is decoded off the UI thread at its drawn
+pixel size into a bounded 24-entry cache (remote free-game covers cache under
+`%LOCALAPPDATA%\glaze\cache\games-art\`).
+
+**Widgets and launcher.** Both `steam` and `epic` share Small (full-bleed cover tile with frosted
+scrim, name and Play), Medium ("Continue" with the last game and three recents), and Large
+(scrollable cover grid with running/updating state and playtime) layouts. Epic adds a `variant`
+face option (`library` / `free`) for "Free this week" and shows it automatically when Epic is
+installed with no games. Play actions run only on explicit clicks via `steam://rungameid/<id>` and
+`com.epicgames.launcher://apps/...`. Installed Steam and Epic games are also appended to the shell
+launcher (`launcher_entries`), deduplicated against Start Menu entries.
+
 ## Verification
 
 Qualification evidence and remaining gates are recorded in `crates/integrations/VERIFICATION.md`.

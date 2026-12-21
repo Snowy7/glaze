@@ -202,6 +202,7 @@ Choose one input source. In Windows PowerShell 5.1, prefer `--stdin` or `--file`
   `passwd`, `apikey`, `api_key`, `authorization`, `bearer`, `cookie`, `credential`, `privatekey`,
   or `private_key` is rejected on mutation (`credential_rejected`, exit `3`) and unconditionally
   redacted (`<redacted:secret>`) on output.
+- `glaze-ctl` never changes `privacy`: only the person at the PC chooses what is shared.
 - `glaze-ctl` refuses to write custom `desktop_menu` command
   objects, `bars.json` custom module `command`/`args`, `bars.json` click `exec`/`open` objects,
   `/version` fields, or `integrations.json` endpoints/pipes/webhooks/OAuth client IDs/appIds/`t3`

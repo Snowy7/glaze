@@ -1,0 +1,22 @@
+[package]
+name = "glaze-photos"
+description = "Glaze Photos: the picture library, viewer and editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "glaze-photos"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+glaze-app.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_Foundation", "Win32_UI_Shell"]
+
+[lints]
+workspace = true

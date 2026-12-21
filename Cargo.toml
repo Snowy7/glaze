@@ -11,6 +11,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+glaze-app = { path = "crates/app" }
 glaze-glass-ipc = { path = "crates/glass-ipc" }
 glaze-theme = { path = "crates/theme" }
 glaze-config = { path = "crates/config" }
@@ -23,6 +24,7 @@ glaze-bars = { path = "crates/bars" }
 # The UI library, its own repo since 2026-11-07. .cargo/config.toml patches it to the sibling
 # checkout at D:/Coding/projects/desktop/stillkit, so both change together on this PC.
 glaze-ui = { package = "stillkit", git = "https://github.com/Snowy7/stillkit", rev = "e70e41f3f5599e42eb9b80c29918a2da8f01a4c6" }
+stillkit-kit = { git = "https://github.com/Snowy7/stillkit", rev = "e70e41f3f5599e42eb9b80c29918a2da8f01a4c6" }
 stillkit-glass = { git = "https://github.com/Snowy7/stillkit", rev = "e70e41f3f5599e42eb9b80c29918a2da8f01a4c6" }
 
 anyhow = "1"

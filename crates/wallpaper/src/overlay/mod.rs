@@ -485,6 +485,7 @@ impl Overlays {
                 log::warn!(
                     "glass overlays: device lost during {operation}: {error:#}; GetDeviceRemovedReason D3D11={dx11:?}, DX12={dx12:?}; recovering"
                 );
+                glaze_telemetry::report(glaze_telemetry::Event::DeviceLost { hresult: recovery::code(&error) });
                 self.discard_device();
                 self.retry_at = Some(Instant::now() + self.retry_delay);
             }
@@ -492,6 +493,10 @@ impl Overlays {
             let message = format!("{operation}: {error:#}");
             if self.failure.as_ref() != Some(&message) {
                 log::warn!("glass overlays: {message}");
+                glaze_telemetry::report(glaze_telemetry::Event::SurfaceFailed {
+                    surface: glaze_telemetry::Surface::Glass,
+                    hresult: recovery::code(&error),
+                });
                 self.failure = Some(message);
             }
         }

@@ -66,6 +66,10 @@ impl Place {
             Place::BarsPanel(Panel::Sound) => "Bars › Sound",
             Place::BarsPanel(Panel::Tray) => "Bars › Tray",
             Place::BarsPanel(Panel::Notifications) => "Bars › Notifications",
+            Place::Settings(Section::Time) => "Settings › Time & calendar",
+            Place::Settings(Section::Files) => "Settings › Files and search",
+            Place::Settings(Section::Capture) => "Settings › Capture",
+            Place::Settings(Section::Privacy) => "Settings › Privacy",
             Place::Settings(Section::General) => "Settings › General",
             Place::Settings(Section::Performance) => "Settings › Performance and power",
             Place::Settings(Section::Desktop) => "Settings › Desktop",
@@ -251,6 +255,14 @@ const GENERAL: Place = Place::Settings(Section::General);
 const PERF: Place = Place::Settings(Section::Performance);
 const DESKTOP: Place = Place::Settings(Section::Desktop);
 
+const FILES: Place = Place::Settings(Section::Files);
+const TIME: Place = Place::Settings(Section::Time);
+const CAPTURE: Place = Place::Settings(Section::Capture);
+const PRIVACY: Place = Place::Settings(Section::Privacy);
+const WINDOWS_SWITCH: &[(&str, &str)] = &[
+    ("null", "Leave Windows alone"), ("true", "On"), ("false", "Off"),
+];
+
 const EDGES: &[(&str, &str)] = &[(r#""top""#, "Top"), (r#""bottom""#, "Bottom")];
 /// A bar's own style over Look's: the same five the shell draws.
 const ON_OFF_STYLE: &[(&str, &str)] = &[
@@ -339,6 +351,20 @@ pub static SETTINGS: &[Setting] = &[
         GENERAL,
     )
     .words("theme dark light mode"),
+    sw("booby_mode", "Booby mode", "Everything jiggles.", C, "/fun/booby_mode", false, GENERAL)
+        .words("just for fun jiggle bounce"),
+    sw("booby_sound", "Booby mode sound", "Play a boing when things jiggle", C, "/fun/booby_sound", true, GENERAL)
+        .words("just for fun boing audio"),
+    custom("windows_displays", "Windows display settings", "", GENERAL).words("displays resolution monitors scale"),
+    custom("windows_sound", "Windows sound settings", "", GENERAL).words("volume speakers output"),
+    custom("windows_settings", "Windows Settings", "", GENERAL),
+    // Files and search
+    sel("extensions", "File extensions", "", C, "/system/show_extensions", WINDOWS_SWITCH, "null", FILES)
+        .words("explorer show hide known file types"),
+    sel("hidden", "Hidden files", "", C, "/system/show_hidden", WINDOWS_SWITCH, "null", FILES)
+        .words("explorer show hidden folders"),
+    sel("separate_process", "Separate Explorer process", "", C, "/system/separate_process", WINDOWS_SWITCH, "null", FILES)
+        .words("launch folder windows separately"),
     // Experimental features (`config.json` › `experimental`): new or unproven, each its own switch.
     sw(
         "experimental_file_index",
@@ -347,9 +373,9 @@ pub static SETTINGS: &[Setting] = &[
         C,
         "/experimental/file_index",
         false,
-        GENERAL,
+        FILES,
     )
-    .words("experimental search files index folder size"),
+    .words("experimental search files index filenames folder size"),
     sw(
         "experimental_files_default",
         "Open folders in Glaze Files",
@@ -357,7 +383,7 @@ pub static SETTINGS: &[Setting] = &[
         C,
         "/experimental/files_default",
         false,
-        GENERAL,
+        FILES,
     )
     .words("experimental explorer files win+e default"),
     sw(
@@ -370,7 +396,49 @@ pub static SETTINGS: &[Setting] = &[
         GENERAL,
     )
     .words("experimental explorer settings styler restyle theme"),
+    // Time & calendar
+    sel("hours", "Time format", "", C, "/time/hours",
+        &[(r#""auto""#, "Like Windows"), (r#""12""#, "12 hour"), (r#""24""#, "24 hour")], r#""auto""#, TIME)
+        .words("12 hour 24 hour am pm clock"),
+    sel("hijri", "Hijri calendar", "", C, "/time/hijri",
+        &[(r#""off""#, "Off"), (r#""beside""#, "Beside Gregorian"), (r#""primary""#, "Primary")], r#""off""#, TIME)
+        .words("islamic calendar muslim gregorian date"),
+    ch("hijri_method", "Hijri method", "", C, "/time/hijri_method",
+        &[(r#""umm-al-qura""#, "Umm al-Qura"), (r#""civil""#, "Civil")], r#""umm-al-qura""#, TIME)
+        .words("islamic calendar umm al qura civil calculation"),
+    sel("hijri_offset", "Hijri day offset", "", C, "/time/hijri_offset",
+        &[("-2", "−2 days"), ("-1", "−1 day"), ("0", "No adjustment"), ("1", "+1 day"), ("2", "+2 days")], "0", TIME)
+        .words("islamic calendar moon sighting adjustment"),
+    sel("calendar_first_day", "Week starts on", "", C, "/time/first_day",
+        &[(r#""auto""#, "Automatic"), (r#""saturday""#, "Saturday"), (r#""sunday""#, "Sunday"), (r#""monday""#, "Monday")],
+        r#""auto""#, TIME).words("calendar week first day weekday"),
+    sw("week_numbers", "Week numbers", "", C, "/time/week_numbers", false, TIME),
+    // Capture
+    sw("capture_shortcuts", "Use Glaze for screenshots", "Print Screen and Win+Shift+S", C, "/capture/shortcuts", false, CAPTURE)
+        .words("print screen snipping tool prtsc win shift s hotkeys"),
+    sw("capture_copy", "Copy to clipboard", "", C, "/capture/copy", true, CAPTURE).words("screenshot"),
+    sw("capture_save", "Save screenshots as PNG", "", C, "/capture/save", true, CAPTURE),
+    txt("capture_folder", "Screenshot folder", C, "/capture/folder", r"Pictures\Screenshots", CAPTURE)
+        .words("save location path directory"),
+    sw("capture_cursor", "Include the pointer", "", C, "/capture/cursor", false, CAPTURE)
+        .words("screenshot mouse cursor"),
+    // Privacy
+    sw("usage", "Share usage reports", "Features used and display layout", C, "/privacy/usage", false, PRIVACY)
+        .words("tracking analytics telemetry statistics data"),
+    sw("errors", "Share error reports", "Crashes, errors and rendering problems", C, "/privacy/errors", false, PRIVACY)
+        .words("tracking diagnostics telemetry data"),
+    custom("reports", "See what was sent", "", PRIVACY).words("tracking telemetry reports"),
+    custom("forget", "Delete my data", "", PRIVACY).words("tracking telemetry forget clear"),
     // --- Settings › Performance and power ----------------------------------------------------
+    sel("power_mode", "Power mode", "", C, "/system/power_mode",
+        &[("null", "Leave Windows alone"), (r#""efficiency""#, "Efficient"),
+          (r#""balanced""#, "Balanced"), (r#""performance""#, "Performance")], "null", PERF)
+        .words("windows battery efficiency balanced"),
+    sel("game_mode", "Game Mode", "", C, "/system/game_mode", WINDOWS_SWITCH, "null", PERF)
+        .words("windows gaming"),
+    sel("idle_fps", "After 1 minute idle", "", C, "/engine/idle_fps",
+        &[("null", "No extra limit"), ("12", "12 fps"), ("24", "24 fps"), ("30", "30 fps")], "null", PERF)
+        .words("wallpaper frame rate cap limit inactive"),
     custom("gpu", "Graphics card", "Draws on the card your screens use", PERF)
         .words("gpu integrated discrete nvidia amd intel high performance"),
     sel(
@@ -391,7 +459,8 @@ pub static SETTINGS: &[Setting] = &[
         PERF,
     )
     .words("fps frame rate cap hz"),
-    custom("per_wallpaper", "Per wallpaper", "", PERF),
+    custom("per_wallpaper", "Per wallpaper", "Frame rate and graphics card for one wallpaper", Place::Page(Page::Wallpapers))
+        .words("gpu fps cap performance"),
     sw(
         "pause_on_battery",
         "Pause on battery",
@@ -1309,22 +1378,6 @@ pub static SETTINGS: &[Setting] = &[
         Place::BarsPanel(Panel::Start),
     )
     .words("windows key start"),
-    sel(
-        "calendar_first_day",
-        "Week starts on",
-        "",
-        B,
-        "/calendar/firstDay",
-        &[
-            ("null", "Like Windows"),
-            (r#""monday""#, "Monday"),
-            (r#""sunday""#, "Sunday"),
-            (r#""saturday""#, "Saturday"),
-        ],
-        "null",
-        Place::BarsPanel(Panel::Calendar),
-    )
-    .words("calendar week first day"),
     custom(
         "calendar_zones",
         "Other time zones",

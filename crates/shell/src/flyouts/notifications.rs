@@ -50,8 +50,6 @@ const TOGGLE_GROUP: HitId = 20_000;
 
 /// How often the open center reads the list again.
 const POLL: Duration = Duration::from_secs(4);
-/// The month's band under the list, design px.
-const MONTH: f32 = 276.0;
 
 thread_local! {
     /// Do not disturb as last read, so a reopen's bell shows it on its first frame.
@@ -331,7 +329,7 @@ impl Panel for Center {
         };
         let (left, right, top) = (kit.left, kit.right, kit.y);
         // The month takes a fixed band at the bottom; the list gets what is left.
-        let list_bottom = kit.limit - kit.px(MONTH);
+        let list_bottom = kit.limit - kit.px(self.calendar.band_height());
         let mut f = Frame::new(kit.text, &theme, kit.s, &input);
         let c = theme.color;
         let mut column = Stack::column(
@@ -491,7 +489,7 @@ impl Panel for Center {
         // The month, under a separator, in its fixed band.
         let line = (top + column.used()).round() + f.px(8.0);
         f.separator(left, right, line);
-        let month = Rect::new(left, line + f.px(8.0), right - left, f.px(MONTH));
+        let month = Rect::new(left, line + f.px(8.0), right - left, f.px(self.calendar.band_height()));
         kit.y = self.calendar.month(&mut f, month, true).round();
         let mut list = f.list;
         kit.list.ops.append(&mut list.ops);
@@ -757,6 +755,7 @@ impl Panel for Center {
     }
 
     fn refresh(&mut self, cx: &mut Cx) -> bool {
+        let calendar_changed = self.calendar.refresh_calendar(cx.look.first_day);
         let generation = crate::integrations::generation();
         if generation != self.generation {
             self.generation = generation;
@@ -772,10 +771,10 @@ impl Panel for Center {
             }
         }
         let Some(state) = self.lease.as_ref().map(Lease::snapshot) else {
-            return false;
+            return calendar_changed;
         };
         if state.revision == self.revision {
-            return false;
+            return calendar_changed;
         }
         self.revision = state.revision;
         self.availability = state.availability;

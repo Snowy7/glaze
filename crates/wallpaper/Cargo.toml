@@ -10,6 +10,7 @@ license.workspace = true
 hotpatch = ["dep:subsecond", "dep:dioxus-devtools"]
 
 [dependencies]
+glaze-telemetry = { path = "../telemetry" }
 glaze-glass-ipc.workspace = true
 glaze-config.workspace = true
 glaze-desktop.workspace = true

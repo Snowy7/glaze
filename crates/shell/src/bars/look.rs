@@ -59,6 +59,8 @@ pub struct Tokens {
     /// Only items whose hover/press has been animated; no timers or state allocation at rest.
     pub interaction: std::collections::HashMap<u32, (f32, f32)>,
     pub activation: std::collections::HashMap<usize, f32>,
+    /// Booby mode: how far each dock icon is squashed (above 0) or stretched right now.
+    pub squash: std::collections::HashMap<usize, f32>,
     colors: std::collections::HashMap<String, Rgba>,
 }
 
@@ -325,6 +327,7 @@ impl Tokens {
             styles,
             interaction: Default::default(),
             activation: Default::default(),
+            squash: Default::default(),
             colors,
         }
     }

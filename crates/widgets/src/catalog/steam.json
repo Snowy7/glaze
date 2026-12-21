@@ -1,0 +1,19 @@
+{
+  "id": "steam",
+  "name": "Steam",
+  "category": "Integrations",
+  "version": "1.0.0",
+  "author": "Glaze",
+  "description": "Recently played Steam games, active updates, playtime and one-click launch.",
+  "size": {
+    "default": [6, 4],
+    "min": [3, 3],
+    "max": [12, 8]
+  },
+  "resizable": true,
+  "permissions": [
+    "launch"
+  ],
+  "plugins": [],
+  "settings": []
+}

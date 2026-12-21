@@ -1527,6 +1527,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-app"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-bars",
+ "glaze-config",
+ "glaze-desktop",
+ "glaze-telemetry",
+ "glaze-theme",
+ "glaze-tweaks",
+ "log",
+ "stillkit",
+ "stillkit-kit",
+ "windows",
+]
+
+[[package]]
 name = "glaze-app-styler"
 version = "0.3.0"
 dependencies = [
@@ -1534,6 +1551,7 @@ dependencies = [
  "glaze-config",
  "glaze-desktop",
  "glaze-inject",
+ "glaze-telemetry",
  "glaze-theme",
  "glaze-tweaks",
  "log",
@@ -1554,9 +1572,23 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "stillkit",
  "windows",
  "windows-core",
  "windows-numerics",
+]
+
+[[package]]
+name = "glaze-capture"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-app",
+ "glaze-config",
+ "glaze-desktop",
+ "glaze-telemetry",
+ "log",
+ "windows",
 ]
 
 [[package]]
@@ -1578,6 +1610,7 @@ dependencies = [
  "glaze-config",
  "glaze-desktop",
  "glaze-integrations",
+ "glaze-telemetry",
  "glaze-theme",
  "glaze-tweaks",
  "glaze-widgets",
@@ -1608,9 +1641,11 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "glaze-app",
  "glaze-bars",
  "glaze-config",
  "glaze-index",
+ "glaze-telemetry",
  "glaze-theme",
  "glaze-tweaks",
  "log",
@@ -1647,6 +1682,7 @@ dependencies = [
  "bytemuck",
  "glaze-config",
  "glaze-fswatch",
+ "glaze-telemetry",
  "glaze-tweaks",
  "globset",
  "memchr",
@@ -1684,8 +1720,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-media"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-app",
+ "glaze-config",
+ "log",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "glaze-native-host"
 version = "0.3.0"
+dependencies = [
+ "glaze-telemetry",
+]
 
 [[package]]
 name = "glaze-perf"
@@ -1697,6 +1751,16 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "windows",
+]
+
+[[package]]
+name = "glaze-photos"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-app",
+ "log",
  "windows",
 ]
 
@@ -1747,12 +1811,26 @@ dependencies = [
  "glaze-native-host",
  "glaze-plugin-api",
  "glaze-plugin-sdk",
+ "glaze-telemetry",
  "log",
  "serde",
  "serde_json",
  "url",
  "wasmtime",
  "wasmtime-wasi",
+ "windows",
+]
+
+[[package]]
+name = "glaze-session"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-app",
+ "glaze-bars",
+ "glaze-config",
+ "glaze-desktop",
+ "glaze-theme",
  "windows",
 ]
 
@@ -1773,6 +1851,7 @@ dependencies = [
  "glaze-plugin-api",
  "glaze-plugin-sdk",
  "glaze-plugin-weather",
+ "glaze-telemetry",
  "glaze-theme",
  "glaze-tweaks",
  "glaze-widgets",
@@ -1797,6 +1876,7 @@ dependencies = [
  "glaze-integrations",
  "glaze-plugin-weather",
  "glaze-shell",
+ "glaze-telemetry",
  "glaze-theme",
  "glaze-widgets",
  "log",
@@ -1806,6 +1886,30 @@ dependencies = [
  "stillkit",
  "windows",
  "zeroize",
+]
+
+[[package]]
+name = "glaze-tasks"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-app",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "glaze-telemetry"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-config",
+ "glaze-desktop",
+ "glaze-fswatch",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -1846,6 +1950,7 @@ dependencies = [
  "glaze-desktop",
  "glaze-fswatch",
  "glaze-glass-ipc",
+ "glaze-telemetry",
  "glaze-theme",
  "glaze-tweaks",
  "gltf",
@@ -3938,6 +4043,13 @@ dependencies = [
  "glam",
  "slotmap",
  "wgpu",
+]
+
+[[package]]
+name = "stillkit-kit"
+version = "0.0.1"
+dependencies = [
+ "stillkit",
 ]
 
 [[package]]

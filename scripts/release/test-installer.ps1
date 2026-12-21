@@ -18,7 +18,7 @@ function Must-Refuse([scriptblock]$Action, [string]$Name) {
     try { & $Action } catch { $refused = $true; Write-Host "PASS $Name : $($_.Exception.Message)" }
     if (-not $refused) { throw "Failed to refuse $Name" }
 }
-foreach ($appName in 'glaze-desktop','glaze-capture','glaze-photos','glaze-settings','glaze-performance','glaze-tasks','glaze-studio','glaze-files') {
+foreach ($appName in 'glaze-desktop','glaze-capture','glaze-photos','glaze-media','glaze-settings','glaze-performance','glaze-tasks','glaze-studio','glaze-files') {
     Must-Refuse { Assert-GlazeSessionsClosed @([pscustomobject]@{ProcessName=$appName}) } "open app $appName"
 }
 Assert-GlazeSessionsClosed @([pscustomobject]@{ProcessName='glaze-core'}, [pscustomobject]@{ProcessName='glaze-shell'})
@@ -42,7 +42,7 @@ $config = Join-Path $data 'config.json'
 $badConfig = [Text.Encoding]::UTF8.GetBytes('{ malformed user config')
 [IO.File]::WriteAllBytes($config, $badConfig)
 & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
-foreach ($name in 'glaze-media.exe','glaze-photos.exe','glaze-tasks.exe','glaze-settings.exe','glaze-desktop.exe','glaze-capture.exe','glaze-ctl.exe','glaze-files.exe') {
+foreach ($name in 'glaze-media.exe','glaze-photos.exe','glaze-tasks.exe','glaze-studio.exe','glaze-desktop.exe','glaze-capture.exe','glaze-ctl.exe','glaze-files.exe') {
     if ((Get-FileHash -LiteralPath "$install\$name").Hash -ne (Get-FileHash -LiteralPath "$source\payload\$name").Hash) {
         throw "Missing or changed companion in installed files ($name)"
     }
@@ -53,13 +53,18 @@ $links = @(Get-ChildItem -LiteralPath "$testMenu\Glaze" -Filter '*.lnk')
 $ws = New-Object -ComObject WScript.Shell
 $targets = @($links | ForEach-Object { $ws.CreateShortcut($_.FullName).TargetPath } | Sort-Object -Unique)
 if ($targets.Count -ne 7) { throw "App shortcuts must point at seven distinct executables." }
-$retired = "$testMenu\Glaze\Glaze Performance.lnk"
-$legacy = $ws.CreateShortcut($retired)
-$legacy.TargetPath = "$install\glaze-performance.exe"
-$legacy.Description = 'Glaze Performance'
-$legacy.Save()
+# The two former apps' shortcuts: Performance goes, Settings now opens Studio's settings.
+foreach ($former in 'Performance','Settings') {
+    $legacy = $ws.CreateShortcut("$testMenu\Glaze\Glaze $former.lnk")
+    $legacy.TargetPath = "$install\glaze-$($former.ToLower()).exe"
+    $legacy.Arguments = ''
+    $legacy.Description = "Glaze $former"
+    $legacy.Save()
+}
 Sync-GlazeAppShortcuts $install $testMenu
-if (Test-Path -LiteralPath $retired) { throw 'Upgrade left the old Performance shortcut.' }
+if (Test-Path -LiteralPath "$testMenu\Glaze\Glaze Performance.lnk") { throw 'Upgrade left the old Performance shortcut.' }
+$settings = $ws.CreateShortcut("$testMenu\Glaze\Glaze Settings.lnk")
+if ($settings.TargetPath -ne "$install\glaze-studio.exe" -or $settings.Arguments -ne '--settings') { throw 'The Settings shortcut does not open Studio.' }
 Sync-GlazeAppShortcuts $install $testMenu -Remove
 if (Test-Path -LiteralPath "$testMenu\Glaze") { throw 'Shortcut cleanup failed.' }
 if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {

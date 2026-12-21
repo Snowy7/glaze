@@ -39,6 +39,7 @@ struct Weather {
     saved: Saved,
     faces: BTreeMap<String, SizeClass>,
     fahrenheit: bool,
+    periods: Option<[String; 2]>,
     locating: Option<u64>,
     fetching: Option<u64>,
     error: Option<String>,
@@ -78,6 +79,11 @@ impl Weather {
 
     fn open(&mut self, open: &FaceOpen) {
         let settings = guest::settings(open);
+        let time = &settings["$time"];
+        self.periods = (time["hours"] == 12).then(|| [
+            time["am"].as_str().unwrap_or("AM").to_owned(),
+            time["pm"].as_str().unwrap_or("PM").to_owned(),
+        ]);
         self.fahrenheit = settings["units"].as_str() == Some("fahrenheit");
         if let (Some(latitude), Some(longitude)) = (settings["latitude"].as_f64(), settings["longitude"].as_f64()) {
             let name = settings["name"].as_str().unwrap_or("").to_owned();
@@ -123,7 +129,13 @@ impl Weather {
     fn draw(&self, instance: &str, size: SizeClass) {
         let mut face = self.view(size).face();
         face.refresh = true;
-        face.footer = self.saved.forecast.as_ref().map(|f| format!("Updated {}", f.time.get(11..16).unwrap_or("")));
+        face.footer = self.saved.forecast.as_ref().and_then(|f| {
+            let raw = f.time.get(11..16)?;
+            let Some(periods) = &self.periods else { return Some(format!("Updated {raw}")) };
+            let (h, m) = raw.split_once(':')?;
+            let h = h.parse::<u32>().ok()?;
+            Some(format!("Updated {}:{m} {}", (h + 11) % 12 + 1, periods[usize::from(h >= 12)]))
+        });
         ui::set_view(instance, face);
     }
 
@@ -183,7 +195,7 @@ impl Plugin for Weather {
 
     fn on_event(&mut self, event: Event) {
         match event {
-            Event::Open(open) | Event::Resize(open) => self.open(&open),
+            Event::Open(open) | Event::Resize(open) | Event::Options(open) => self.open(&open),
             Event::Close(instance) => {
                 self.faces.remove(&instance);
                 if self.faces.is_empty() {

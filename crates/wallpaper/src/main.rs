@@ -79,6 +79,7 @@ struct Args {
 
 fn main() -> ExitCode {
     glaze_desktop::init_logging();
+    glaze_telemetry::init(glaze_telemetry::Process::Wallpaper);
     glaze_desktop::enable_dpi_awareness();
     glaze_desktop::quit_on_ctrl_c();
     #[cfg(feature = "hotpatch")]

@@ -2,6 +2,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 $GlazeVersion = '0.3.0'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
+# Programs of older versions that this one replaced: Studio has the settings, Task Manager the graphs.
+$GlazeFormerApps = 'glaze-settings.exe', 'glaze-performance.exe'
 
 function Get-FullPath([string]$Path) {
     [IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -26,36 +28,41 @@ function Assert-ChildPath([string]$Path, [string]$Parent) {
 }
 
 function Sync-GlazeAppShortcuts([string]$Directory, [string]$Menu, [switch]$Remove) {
+    # Settings live in Studio.
     $apps = [ordered]@{
         'Desktop Preview'='desktop'; 'Files'='files'; 'Photos'='photos'; 'Media'='media'; 'Capture'='capture'
-        'Task Manager'='tasks'; 'Settings'='settings'
+        'Task Manager'='tasks'; 'Settings'='studio --settings'
     }
     $group = Assert-ChildPath (Join-Path $Menu 'Glaze') $Menu
     if (-not $Remove) { [void][IO.Directory]::CreateDirectory($group) }
     if (-not (Test-Path -LiteralPath $group -PathType Container)) { return }
     $shell = New-Object -ComObject WScript.Shell
-    # Retire the old shortcut only if it is still the one setup wrote.
-    $retired = Assert-ChildPath (Join-Path $group 'Glaze Performance.lnk') $group
-    if (Test-Path -LiteralPath $retired -PathType Leaf) {
-        $legacy = $shell.CreateShortcut($retired)
-        if ($legacy.TargetPath -and (Get-FullPath $legacy.TargetPath) -eq (Join-Path $Directory 'glaze-performance.exe') -and
-            -not $legacy.Arguments -and $legacy.Description -eq 'Glaze Performance') {
-            Remove-Item -LiteralPath $retired
+    # Retire a former app's shortcut only if it is still the one setup wrote.
+    foreach ($former in 'Performance','Settings') {
+        $retired = Assert-ChildPath (Join-Path $group "Glaze $former.lnk") $group
+        if (Test-Path -LiteralPath $retired -PathType Leaf) {
+            $legacy = $shell.CreateShortcut($retired)
+            if ($legacy.TargetPath -and (Get-FullPath $legacy.TargetPath) -eq (Join-Path $Directory "glaze-$former.exe") -and
+                -not $legacy.Arguments -and $legacy.Description -eq "Glaze $former") {
+                Remove-Item -LiteralPath $retired
+            }
         }
     }
     foreach ($app in $apps.GetEnumerator()) {
         $label = 'Glaze ' + $app.Key
         $path = Assert-ChildPath (Join-Path $group "$label.lnk") $group
-        $target = Join-Path $Directory ("glaze-" + $app.Value + ".exe")
+        $exe, $arguments = $app.Value -split ' ', 2
+        $target = Join-Path $Directory "glaze-$exe.exe"
         $link = $shell.CreateShortcut($path)
         if (Test-Path -LiteralPath $path) {
             # Keep unrelated shortcuts and user customizations.
             if ($Remove -and $link.TargetPath -and (Get-FullPath $link.TargetPath) -eq $target -and
-                -not $link.Arguments -and $link.Description -eq $label) {
+                $link.Arguments -eq "$arguments" -and $link.Description -eq $label) {
                 Remove-Item -LiteralPath $path -Force
             }
         } elseif (-not $Remove -and (Test-Path -LiteralPath $target -PathType Leaf)) {
             $link.TargetPath = $target
+            $link.Arguments = "$arguments"
             $link.WorkingDirectory = $Directory
             $link.Description = $label
             $link.Save()
@@ -127,7 +134,8 @@ function Invoke-GlazeCommand([string]$Exe, [string[]]$Arguments, [int]$TimeoutSe
 
 # The single contract with core's recovery command. Failure preserves the install for recovery.
 function Assert-GlazeSessionsClosed([object[]]$Processes) {
-    $open = @($Processes | Where-Object { $_.ProcessName -in 'glaze-desktop','glaze-capture','glaze-photos','glaze-settings','glaze-performance','glaze-tasks','glaze-studio','glaze-files' })
+    $open = @($Processes | Where-Object { "$($_.ProcessName).exe" -in $GlazeFormerApps -or
+        $_.ProcessName -in 'glaze-desktop','glaze-capture','glaze-photos','glaze-media','glaze-tasks','glaze-studio','glaze-files' })
     if ($open.Count) {
         $names = ($open.ProcessName | Sort-Object -Unique) -join ', '
         throw "Save your work, end any Glaze desktop session and close these apps before continuing ($names)."

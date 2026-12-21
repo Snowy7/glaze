@@ -6,6 +6,7 @@ pub mod calendar_http;
 pub mod calendar_oauth;
 pub mod calendar_setup;
 pub mod credentials;
+pub mod games;
 pub mod launcher;
 pub mod media;
 pub mod notifications;
@@ -27,18 +28,21 @@ pub enum Provider {
     Notifications,
     Media,
     Calendar,
+    Games,
 }
 impl Provider {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::Notifications,
         Self::Media,
         Self::Calendar,
+        Self::Games,
     ];
     pub fn enabled(self, c: &config::Config) -> bool {
         match self {
             Self::Notifications => c.notifications.enabled,
             Self::Media => c.media.enabled,
             Self::Calendar => c.calendar.enabled,
+            Self::Games => true,
         }
     }
 }
@@ -56,6 +60,7 @@ pub enum Data {
     Notifications(notifications::Snapshot),
     Media(media::Snapshot),
     Calendar(calendar::Snapshot),
+    Games(games::Snapshot),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -81,6 +86,7 @@ pub enum Action {
     /// Refresh a cached toast snapshot while its center is visible.
     RefreshNotifications,
     Media(media::Action),
+    Games(games::GamesAction),
 }
 
 #[derive(Default)]
@@ -222,6 +228,7 @@ impl Hub {
                             Provider::Notifications => notifications::run(&config.notifications, &publish, &mut commands).await,
                             Provider::Media => media::run(&publish, &mut commands).await,
                             Provider::Calendar => calendar::run(&config.calendar, &publish, &mut commands).await,
+                            Provider::Games => games::run(&publish, &mut commands).await,
                         }
                     };
                     tokio::select! {
@@ -285,6 +292,7 @@ impl Lease {
                     Provider::Notifications,
                     Action::Dismiss(_) | Action::RefreshNotifications
                 ) | (Provider::Media, Action::Media(_))
+                    | (Provider::Games, Action::Games(_))
             ),
             "action does not belong to this provider"
         );

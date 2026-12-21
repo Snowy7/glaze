@@ -1,0 +1,28 @@
+[package]
+name = "glaze-capture"
+description = "Glaze Capture: screenshots of an area, a window or a display"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "glaze-capture"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+glaze-app.workspace = true
+glaze-config.workspace = true
+glaze-desktop.workspace = true
+glaze-telemetry = { path = "../telemetry" }
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Ole",
+  "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+]
+
+[lints]
+workspace = true

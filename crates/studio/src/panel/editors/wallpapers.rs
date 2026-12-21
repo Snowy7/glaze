@@ -421,6 +421,7 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
                 );
             });
         }
+        crate::ui::anchor(app, "per_wallpaper", c.view, c.y);
         group(b, c, "Performance", |b, c| {
             let base = format!("/engine/wallpapers/{}", token(&w.id));
             segments(

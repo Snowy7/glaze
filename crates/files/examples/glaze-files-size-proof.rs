@@ -7,12 +7,8 @@
 )]
 #[path = "../src/app.rs"]
 mod app;
-#[path = "../src/backdrop.rs"]
-mod backdrop;
 #[path = "../src/backend.rs"]
 mod backend;
-#[path = "../src/look.rs"]
-mod look;
 #[path = "../src/model.rs"]
 mod model;
 #[path = "../src/native.rs"]

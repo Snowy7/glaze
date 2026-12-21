@@ -76,6 +76,10 @@ pub enum Page {
     AddWallpaper,
     Connection,
     General,
+    Time,
+    Files,
+    Capture,
+    Privacy,
     Keyboard,
     Troubleshoot,
     About,
@@ -112,6 +116,10 @@ impl Page {
             Self::Wallpaper => "Wallpaper",
             Self::AddWallpaper => "Add a wallpaper",
             Self::Connection => "Connection",
+            Self::Time => "Time & calendar",
+            Self::Files => "Files and search",
+            Self::Capture => "Capture",
+            Self::Privacy => "Privacy",
             Self::General => "General",
             Self::Keyboard => "Keyboard",
             Self::Troubleshoot => "Troubleshoot",
@@ -130,6 +138,10 @@ impl Page {
         match self {
             Self::Root => None,
             Self::Performance
+            | Self::Time
+            | Self::Files
+            | Self::Capture
+            | Self::Privacy
             | Self::General
             | Self::Keyboard
             | Self::Troubleshoot
@@ -163,6 +175,8 @@ pub struct State {
     reclaim_heap: std::cell::Cell<bool>,
     raster: measure::Raster,
     pub page: Page,
+    reports: Option<Vec<String>>,
+    pub next_minute: std::cell::Cell<Option<std::time::Instant>>,
     pub first_run: std::cell::RefCell<Option<first_run::Baseline>>,
     /// When the full-screen onboarding opened: its intro animates from here. None shows it
     /// fully built (fixtures, the docked panel).
@@ -224,6 +238,9 @@ pub enum Command {
     UsePreset(usize),
     Restore,
     CancelRestore,
+    Reports,
+    Forget,
+    CaptureFolder,
     ClearHistory,
     RetryHistory,
     Disconnect(String),
@@ -254,6 +271,7 @@ pub enum Command {
     Design(Option<crate::actions::Bar>),
     SameBars,
     FirstRunBack,
+    FirstRunConsent(Option<bool>),
     ApplyChoice(u64, Box<Action>),
     /// Opens or closes a chooser's popover, focusing the given card when it opens.
     Chooser(u64, usize),
@@ -277,6 +295,7 @@ pub fn run(app: &mut App, command: Command) {
             | Command::SortRow(_, _)
             | Command::SortHandle(_, _)
             | Command::Chooser(..)
+            | Command::ApplyChoice(..)
             | Command::Preset(_)
     );
     match command {
@@ -293,15 +312,17 @@ pub fn run(app: &mut App, command: Command) {
         }
         Command::SameBars => editors::same_bars(app),
         Command::FirstRunBack => first_run::back(app),
+        Command::FirstRunConsent(choice) => first_run::consent(app, choice),
         Command::Chooser(id, focus) => choosers::toggle(app, id, focus),
         Command::ApplyChoice(disclosure, action) => {
             app.nav.more.remove(&disclosure);
             choosers::end(app);
             app.run(*action);
+            app.input.focus = Some(key(("chooser-button", disclosure)));
         }
         Command::Open(page) => {
             app.overlay = None;
-            // The window shows Settings as tabs, so it opens on the first one.
+            // The window shows a settings rail, so open its first section.
             let page = if page == Page::Settings && app.panel.as_ref().is_some_and(|state| state.windowed) { Page::General } else { page };
             if page == Page::FirstRun {
                 app.panel.as_ref().unwrap().first_run.borrow_mut().take();
@@ -339,6 +360,10 @@ pub fn run(app: &mut App, command: Command) {
                 | Page::BarPanel => crate::actions::Page::Bars,
                 Page::Connections | Page::Connection => crate::actions::Page::Integrations,
                 Page::Settings
+                | Page::Time
+                | Page::Files
+                | Page::Capture
+                | Page::Privacy
                 | Page::General
                 | Page::Performance
                 | Page::Keyboard
@@ -524,6 +549,19 @@ pub fn run(app: &mut App, command: Command) {
         Command::UsePreset(i) => presets::apply(app, i),
         Command::Restore => history::restore(app),
         Command::CancelRestore => history::cancel(app),
+        Command::Reports => {
+            let state = app.panel.as_mut().unwrap();
+            if state.reports.take().is_none() && glaze_telemetry::available() && !app.fixture {
+                state.reports = Some(glaze_telemetry::pending());
+            }
+        }
+        Command::Forget => editors::forget(app),
+        Command::CaptureFolder => {
+            if !app.fixture && let Some(folder) = crate::dialogs::pick(app.window, "Save screenshots in", true, &[]) {
+                let s = crate::settings::Setting::get("capture_folder").unwrap();
+                app.set(&crate::actions::Edit::new(s.doc, s.path, s.label), serde_json::json!(folder));
+            }
+        }
         Command::ClearHistory => history::clear(app),
         Command::RetryHistory => history::retry(app),
         Command::Side(left) => {
@@ -781,6 +819,7 @@ pub(crate) fn prepare_page(app: &App, text: &mut Text) -> Page {
     history::observe(app);
     let page = current_page(app);
     let state = app.panel.as_ref().unwrap();
+    state.next_minute.set(None);
     let previous = state.specimen_page.replace(Some(page));
     if previous != Some(page) {
         state.specimens.borrow_mut().clear();
@@ -944,6 +983,7 @@ pub fn before_action(app: &mut App, action: &Action) {
         app.panel.as_mut().unwrap().theme_retry = Some(action.clone());
     }
     if matches!(action, Action::Undo | Action::Redo) {
+        if let Some(state) = &mut app.panel { state.reports = None; }
         history::cancel(app);
         app.texts.retain(
             |id, _| !matches!(id, FieldId::Text(doc, _) if *doc != crate::docs::DocId::Studio),
@@ -1086,6 +1126,9 @@ pub fn after_action(app: &mut App) {
         state.save_errors.borrow_mut().remove(&doc);
         app.docs.saved = crate::docs::Saved::Done(std::time::Instant::now());
     }
+    if state.page != Page::Privacy {
+        state.reports = None;
+    }
     if matches!(app.overlay, Some(crate::app::Overlay::FirstRun { .. })) {
         state.page = Page::FirstRun;
     } else if state.page == Page::FirstRun {
@@ -1119,6 +1162,12 @@ pub fn record_edit(app: &mut App, label: &str, ops: &[crate::docs::Op], checkpoi
             state.save_errors.borrow_mut().remove(&op.doc);
         }
         app.texts.retain(|id,_| !matches!(id,FieldId::Text(doc,path) if ops.iter().any(|op| op.doc == *doc && (path.as_ref() == op.path || path.starts_with(&format!("{}/",op.path))))));
+    }
+    if ops.iter().any(|op| op.doc == crate::docs::DocId::Config && op.path.starts_with("/privacy/")) {
+        if let Some(state) = &mut app.panel { state.reports = None; }
+        if !app.fixture && let Err(e) = glaze_telemetry::consent_changed() {
+            app.alert(format!("Couldn't update queued reports: {e}"));
+        }
     }
     history::record_edit(app, label, ops, checkpoint);
 }

@@ -289,8 +289,46 @@ fn failed(e: String) -> WitError {
 impl glaze::plugin::types::Host for State {}
 impl glaze::plugin::view::Host for State {}
 
+/// A face from a plugin built before `avatar` and the kinds after it.
+fn upgrade(face: glaze::plugin::view::LegacyFace) -> glaze::plugin::view::Face {
+    use glaze::plugin::view::LegacyKind as Old;
+    let kind = |old| match old {
+        Old::Stack(v) => NodeKind::Stack(v),
+        Old::Row(v) => NodeKind::Row(v),
+        Old::List(v) => NodeKind::List(v),
+        Old::Grid(v) => NodeKind::Grid(v),
+        Old::Card(v) => NodeKind::Card(v),
+        Old::Text(v) => NodeKind::Text(v),
+        Old::Icon(v) => NodeKind::Icon(v),
+        Old::Button(v) => NodeKind::Button(v),
+        Old::IconButton(v) => NodeKind::IconButton(v),
+        Old::Select(v) => NodeKind::Select(v),
+        Old::Field(v) => NodeKind::Field(v),
+        Old::ListRow(v) => NodeKind::ListRow(v),
+        Old::Stat(v) => NodeKind::Stat(v),
+        Old::Metric(v) => NodeKind::Metric(v),
+        Old::Ring(v) => NodeKind::Ring(v),
+        Old::LimitBar(v) => NodeKind::LimitBar(v),
+        Old::SegmentedBar(v) => NodeKind::SegmentedBar(v),
+        Old::Sparkline(v) => NodeKind::Sparkline(v),
+        Old::AreaChart(v) => NodeKind::AreaChart(v),
+        Old::Empty(v) => NodeKind::Empty(v),
+        Old::Spacer => NodeKind::Spacer,
+        Old::Animated(v) => NodeKind::Animated(v),
+        Old::Canvas(v) => NodeKind::Canvas(v),
+        Old::Meter(v) => NodeKind::Meter(v),
+        Old::Item(v) => NodeKind::Item(v),
+        Old::Scroll(v) => NodeKind::Scroll(v),
+    };
+    let nodes = face.nodes.into_iter().map(|n| Node { kind: kind(n.kind), children: n.children }).collect();
+    glaze::plugin::view::Face { nodes, footer: face.footer, refresh: face.refresh }
+}
+
 impl glaze::plugin::ui::Host for State {
-    fn set_view(&mut self, instance: String, face: glaze::plugin::view::Face) {
+    fn set_view(&mut self, instance: String, face: glaze::plugin::view::LegacyFace) {
+        self.set_view_v2(instance, upgrade(face));
+    }
+    fn set_view_v2(&mut self, instance: String, face: glaze::plugin::view::Face) {
         match tree(&face.nodes) {
             Ok(body) => self.effects.push(Effect::View(instance, sdk::Face { body, footer: face.footer, refresh: face.refresh })),
             Err(e) => log::warn!("plugin {}: bad view for {instance}: {e}", self.id),
@@ -663,7 +701,24 @@ fn node(nodes: &[Node], at: &mut usize, depth: u32) -> Result<sdk::View, String>
         children.push(node(nodes, at, depth + 1)?);
     }
     let only = |mut children: Vec<V>| if children.len() == 1 { Ok(children.remove(0)) } else { Err("needs exactly one child".to_owned()) };
+    let command = |c: &glaze::plugin::view::Command| sdk::Command { label: c.label.clone(), action: c.action.clone() };
     Ok(match &n.kind {
+        NodeKind::Panel(p) => V::Panel {
+            title: p.title.clone(), note: p.note.clone(), link: p.link.as_ref().map(command), menu: p.menu.as_ref().map(command),
+            child: Box::new(only(children)?),
+        },
+        NodeKind::RoundButton(b) => V::RoundButton {
+            icon: b.button.icon.clone(), label: b.button.label.clone(), action: b.button.action.clone(),
+            enabled: b.button.enabled, selected: b.selected, color: tones(&b.color),
+        },
+        NodeKind::Portraits(g) => V::Portraits {
+            items: g.items.iter().map(|p| sdk::Portrait {
+                image: p.image, name: p.name.clone(), speaking: p.speaking, unread: p.unread,
+                action: p.action.as_ref().map(command), badge: p.badge.clone(), badge_action: p.badge_action.as_ref().map(command),
+            }).collect(),
+            size: g.size.max(16.0).min(96.0), overlap: g.overlap,
+        },
+        NodeKind::Paragraph(p) => V::Paragraph { text: p.text.clone(), centered: p.centered },
         NodeKind::Stack(gap) => V::Stack { children, gap: *gap },
         NodeKind::Row(gap) => V::Row { children, gap: *gap },
         NodeKind::List(gap) => V::List { children, gap: *gap },
@@ -709,6 +764,10 @@ fn node(nodes: &[Node], at: &mut usize, depth: u32) -> Result<sdk::View, String>
         NodeKind::Spacer => V::Spacer,
         NodeKind::Canvas(c) => V::Canvas { height: c.height, commands: c.commands.iter().map(draw).collect() },
         NodeKind::Meter(m) => V::Meter { value: m.value.clone(), label: m.label.clone(), note: m.note.clone(), fraction: m.fraction, color: tones(&m.color), mark: m.mark },
+        NodeKind::Avatar(a) => V::Avatar {
+            image: a.image, name: a.name.clone(), size: a.size.max(16.0).min(96.0), speaking: a.speaking,
+            detail: a.detail.clone(), note: a.note.clone(), unread: a.unread, action: a.action.clone(),
+        },
         NodeKind::Scroll(s) => V::Scroll { id: s.id.clone(), child: Box::new(only(children)?), on_reach_end: s.on_reach_end.clone() },
         NodeKind::Item(i) => V::Item { title: i.title.clone(), detail: i.detail.clone(), tag: i.tag.clone(), tone: tones(&i.tone), action: i.action.clone(), nested: i.nested },
     })

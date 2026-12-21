@@ -140,12 +140,9 @@ pub fn displays(app: &App, b: &mut B, c: &mut Col) {
     let order = display_order(app);
     let labels: Vec<_> = order.iter().map(|&i| display_name(app, i)).collect();
     let labels: Vec<_> = labels.iter().map(String::as_str).collect();
-    let style = b.font(Font::Caption);
-    let needed: f32 = labels
-        .iter()
-        .map(|label| b.measure(label, &style).0 + b.px(20.0))
-        .sum();
-    if labels.len() > 4 || needed > c.w - b.px(4.0) {
+    let caption = font(b, 13.0, 500);
+    let label_w = b.measure("Display", &caption).0 + b.px(12.0);
+    if labels.len() > 4 || b.segmented_width(&labels) > c.w - label_w {
         group(b, c, "", |b, c| {
             super::editors::select(
                 b,
@@ -163,8 +160,6 @@ pub fn displays(app: &App, b: &mut B, c: &mut Col) {
         return;
     }
     // "Display" says what Left and Right mean; the switch is as wide as its labels.
-    let caption = font(b, 13.0, 500);
-    let label_w = b.measure("Display", &caption).0 + b.px(12.0);
     let row = Rect::new(c.x, c.y + b.px(6.0), c.w, height(b, 30.0));
     text(b, Rect::new(row.left, row.top, label_w, row.height()), "Display", 13.0, 500, b.p.ink2, Align::Start);
     let w = b.segmented_width(&labels).max(b.px(200.0)).min(c.w - label_w);
@@ -378,6 +373,10 @@ pub fn relevant_docs(page: super::Page) -> &'static [crate::docs::DocId] {
         Page::Root
         | Page::Look
         | Page::Windows
+        | Page::Time
+        | Page::Files
+        | Page::Capture
+        | Page::Privacy
         | Page::Performance
         | Page::DesktopMenu
         | Page::Wallpapers
@@ -463,29 +462,9 @@ pub fn feedback(b: &mut B, c: &mut Col, message: &str, actions: Vec<(&str, Actio
 }
 
 pub fn title(b: &mut B, c: &mut Col, title: &str, subtitle: &str) {
-    let h = height(b, 28.0);
-    text(
-        b,
-        Rect::new(c.x, c.y, c.w, h),
-        title,
-        20.0,
-        700,
-        b.p.ink1,
-        Align::Start,
-    );
-    c.y += h;
+    c.y += b.paragraph(c.x, c.y, c.w, title, &font(b, 20.0, 700), height(b, 28.0), b.p.ink1);
     if !subtitle.is_empty() {
-        let h = height(b, 18.0);
-        text(
-            b,
-            Rect::new(c.x, c.y, c.w, h),
-            subtitle,
-            12.0,
-            400,
-            b.p.ink3,
-            Align::Start,
-        );
-        c.y += h;
+        c.y += b.paragraph(c.x, c.y, c.w, subtitle, &font(b, 12.0, 400), height(b, 18.0), b.p.ink3);
     }
     c.y += b.px(10.0);
 }
@@ -494,35 +473,15 @@ pub fn title(b: &mut B, c: &mut Col, title: &str, subtitle: &str) {
 pub fn page_title(app: &App, b: &mut B, c: &mut Col, heading: &str, subtitle: &str) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     let page = crate::panel::current_page(app);
-    // A tab or settings rail already names the page; the page starts with its content.
+    // A tab already names the page, so start with the content.
     if windowed && crate::view::tabbed(page) {
         return;
     }
     // Staged pages sit in a focused right inspector whose breadcrumb already names the page.
     if windowed && crate::view::has_stage(page) {
-        let h = height(b, 22.0);
-        text(
-            b,
-            Rect::new(c.x, c.y, c.w, h),
-            heading,
-            15.0,
-            600,
-            b.p.ink1,
-            Align::Start,
-        );
-        c.y += h;
+        c.y += b.paragraph(c.x, c.y, c.w, heading, &font(b, 15.0, 600), height(b, 22.0), b.p.ink1);
         if !subtitle.is_empty() {
-            let h = height(b, 17.0);
-            text(
-                b,
-                Rect::new(c.x, c.y, c.w, h),
-                subtitle,
-                12.0,
-                400,
-                b.p.ink3,
-                Align::Start,
-            );
-            c.y += h;
+            c.y += b.paragraph(c.x, c.y, c.w, subtitle, &font(b, 12.0, 400), height(b, 17.0), b.p.ink3);
         }
         c.y += b.px(8.0);
         return;
@@ -538,9 +497,7 @@ pub fn group(b: &mut B, c: &mut Col, heading: &str, content: impl FnOnce(&mut B,
 /// A section's heading with no plate under it, for picture cards that sit on the page.
 pub fn section(b: &mut B, c: &mut Col, heading: &str) {
     c.y += b.px(14.0);
-    let h = height(b, 18.0);
-    text(b, Rect::new(c.x, c.y, c.w, h), heading, 12.0, 600, b.p.ink3, Align::Start);
-    c.y += h + b.px(8.0);
+    c.y += b.paragraph(c.x, c.y, c.w, heading, &font(b, 12.0, 600), height(b, 18.0), b.p.ink3) + b.px(8.0);
 }
 
 /// Picture cards under a heading, straight on the page: cards bring no plate of their own.
@@ -557,16 +514,7 @@ fn group_heading(b: &mut B, c: &mut Col, heading: &str, icon: Option<Glyph>, con
             b.icon(Rect::new(c.x, c.y, b.px(16.0), h), icon, 14.0, b.p.ink3);
             b.px(22.0)
         } else { 0.0 };
-        text(
-            b,
-            Rect::new(c.x + inset, c.y, c.w - inset, h),
-            heading,
-            12.0,
-            600,
-            b.p.ink3,
-            Align::Start,
-        );
-        c.y += h;
+        c.y += b.paragraph(c.x + inset, c.y, c.w - inset, heading, &font(b, 12.0, 600), h, b.p.ink3);
     }
     c.y += b.px(6.0);
     let start = c.y;
@@ -618,7 +566,10 @@ pub fn button(
     action: Action,
 ) {
     // A disabled primary stays recognisably primary, only faded.
-    let k = key(("panel-button", label));
+    let k = match &action {
+        Action::Panel(super::Command::Chooser(id, _)) => key(("chooser-button", *id)),
+        _ => key(("panel-button", label)),
+    };
     let hot = b.hovered(k) || b.pressed(k);
     b.fill(
         r,
@@ -712,7 +663,50 @@ pub fn dropdown(b: &mut B, k: glaze_ui::controls::Key, x: f32, y: f32, label: &s
     w
 }
 
-/// A 52-DIP row, or 64 with a caption. Values yield space to the label and ellipsize.
+/// Measure both lines before placing the switch or trailing value. The returned height
+/// includes every wrapped line, even when Windows enlarges text independently of DPI.
+fn line_height(b: &mut B, text: &str, style: &TextStyle, width: f32, line: f32) -> f32 {
+    if text.is_empty() { return 0.0; }
+    line * b.text.lines(text, style, width.max(1.0), usize::MAX).len() as f32
+}
+
+pub fn switch_row(
+    b: &mut B, c: &mut Col, label: &str, caption: &str, on: bool, action: Option<Action>,
+) {
+    let width = c.w - b.px(50.0);
+    let title = font(b, 13.0, 400);
+    let hint = font(b, 12.0, 400);
+    let title_line = height(b, 20.0);
+    let hint_line = height(b, 16.0);
+    let title_h = line_height(b, label, &title, width, title_line);
+    let content = title_h + line_height(b, caption, &hint, width, hint_line);
+    let h = row_height(b, caption).max(content + b.px(12.0));
+    let y = c.y + (h - content) / 2.0;
+    let ink = if action.is_some() { b.p.ink1 } else { b.p.ink3 };
+    b.paragraph(c.x, y, width, label, &title, title_line, ink);
+    if !caption.is_empty() {
+        b.paragraph(c.x, y + title_h, width, caption, &hint, hint_line, b.p.ink3);
+    }
+    let at = Point::new(c.right() - b.px(36.0), c.y + (h - b.px(20.0)) / 2.0);
+    if let Some(action) = action {
+        let k = match &action {
+            Action::Toggle(edit, _) => key(("panel-toggle", c.view, edit.doc, edit.path.as_ref())),
+            _ => key(("panel-toggle", c.view, label)),
+        };
+        b.switch(k, at, on, label, action);
+    } else {
+        let track = Rect::new(at.x, at.y, b.px(36.0), b.px(20.0));
+        b.fill(track, b.px(10.0), b.p.fill);
+        let knob = Rect::new(at.x + b.px(if on { 19.0 } else { 3.0 }), at.y + b.px(3.0), b.px(14.0), b.px(14.0));
+        b.fill(knob, b.px(7.0), b.p.ink3);
+        b.list.hits.push(glaze_ui::Hit::new(u32::MAX - b.list.hits.len() as u32,
+            track, Role::Switch, label, false, Some(on)));
+    }
+    c.y += h;
+    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
+}
+
+/// Navigation, radio and select rows.
 pub fn row(
     b: &mut B,
     c: &mut Col,
@@ -748,7 +742,27 @@ fn row_content(
     b: &mut B, c: &mut Col, icon: Option<Glyph>, image: Option<&std::sync::Arc<glaze_ui::Image>>,
     boxed: bool, dot: Option<Rgba>, label: &str, value: &str, caption: &str, checked: Option<bool>, action: Action,
 ) {
-    let h = row_height(b, caption);
+    let choice = matches!(&action, Action::Choose(_) | Action::Menu(_));
+    let dropdown = choice && checked.is_none() && !value.is_empty();
+    let on = checked == Some(true);
+    let title = font(b, 13.0, if on { 600 } else { 500 });
+    let hint = font(b, 12.0, 400);
+    let value_style = font(b, 13.0, 400);
+    let tail_w = height(b, 16.0);
+    let leading = if icon.is_none() { 0.0 } else { b.px(if boxed { 44.0 } else { 28.0 }) };
+    let end = c.right() - tail_w - b.px(if dropdown { 18.0 } else { 8.0 });
+    let space = end - c.x - leading - if dot.is_some() { b.px(13.0) } else { 0.0 };
+    let value_w = if value.is_empty() { 0.0 } else { b.measure(value, &value_style).0 };
+    let gap = if value.is_empty() { 0.0 } else if dropdown { b.px(20.0) } else { b.px(12.0) };
+    let stack = !value.is_empty() && !dropdown && b.measure(label, &title).0 + gap + value_w > space;
+    let width = if stack { space } else { space - gap - value_w };
+    let title_line = height(b, 20.0);
+    let hint_line = height(b, 16.0);
+    let title_h = line_height(b, label, &title, width, title_line);
+    let hint_h = line_height(b, caption, &hint, width, hint_line);
+    let value_h = if stack { line_height(b, value, &value_style, space, title_line) } else { 0.0 };
+    let content = title_h + hint_h + value_h;
+    let h = row_height(b, caption).max(content + b.px(12.0));
     let r = Rect::new(c.x, c.y, c.w, h);
     // The same label can occur in several groups. Keep focus attached to
     // the edited field even when the row stacks at a larger text scale.
@@ -756,8 +770,6 @@ fn row_content(
         Action::Choose(choices) => key(("panel-select", c.view, choices.edit.doc, choices.edit.path.as_ref())),
         _ => key(("panel-row", c.view, label, caption)),
     };
-    let choice = matches!(&action, Action::Choose(_) | Action::Menu(_));
-    let on = checked == Some(true);
     let area = b.list_row_area(r);
     if on {
         b.fill(area, b.px(radius::CONTROL), b.p.selected);
@@ -781,25 +793,10 @@ fn row_content(
         }
         x += gw + b.px(if boxed { 12.0 } else { 10.0 });
     }
-    let tail_w = height(b, 16.0);
     let mut tail = Rect::new(r.right - tail_w, r.top, tail_w, h);
     // A select's value and chevron sit in a dropdown box at the row's end.
-    let dropdown = choice && checked.is_none() && !value.is_empty();
     if dropdown {
         tail = Rect::new(r.right - tail_w - b.px(10.0), r.top, tail_w, h);
-    }
-    let end = tail.left - b.px(8.0);
-    let value_w = if value.is_empty() {
-        0.0
-    } else {
-        // The label keeps its own width (up to 140 DIP); the value gets the rest.
-        let label_room = b.measure(label, &font(b, 13.0, 500)).0.min(b.px(140.0)) + b.px(12.0);
-        let style = font(b, 13.0, 400);
-        b.measure(value, &style)
-            .0
-            .min((end - x - label_room).max(0.0))
-    };
-    if dropdown {
         let left = end - value_w - b.px(12.0);
         let boxed = Rect::new(left, r.top + (h - height(b, 32.0)) / 2.0, r.right - left, height(b, 32.0));
         b.fill(boxed, b.px(radius::CONTROL), b.p.fill);
@@ -820,40 +817,17 @@ fn row_content(
             b.p.ink3,
         );
     }
-    let label_end = end - value_w - if value_w > 0.0 { b.px(12.0) } else { 0.0 };
-    let label_h = if caption.is_empty() {
-        h
-    } else {
-        height(b, 20.0)
-    };
-    let y = if caption.is_empty() {
-        c.y
-    } else {
-        c.y + (h - height(b, 36.0)) / 2.0
-    };
-    text(
-        b,
-        Rect::new(x, y, (label_end - x).max(0.0), label_h),
-        label,
-        13.0,
-        if on { 600 } else { 500 },
-        b.p.ink1,
-        Align::Start,
-    );
+    let y = c.y + (h - content) / 2.0;
+    b.paragraph(x, y, width, label, &title, title_line, b.p.ink1);
     if !caption.is_empty() {
-        text(
-            b,
-            Rect::new(x, y + label_h, end - x, height(b, 16.0)),
-            caption,
-            12.0,
-            400,
-            if on { b.p.ink2 } else { b.p.ink3 },
-            Align::Start,
-        );
+        b.paragraph(x, y + title_h, width, caption, &hint, hint_line, if on { b.p.ink2 } else { b.p.ink3 });
+    }
+    if stack {
+        b.paragraph(x, y + title_h + hint_h, space, value, &value_style, title_line, b.p.ink2);
     }
     if let Some(color) = dot {
         let size = b.px(7.0);
-        let dx = if value_w > 0.0 {
+        let dx = if value_w > 0.0 && !stack {
             end - value_w - size - b.px(6.0)
         } else {
             end - size
@@ -864,7 +838,7 @@ fn row_content(
             color,
         );
     }
-    if value_w > 0.0 {
+    if value_w > 0.0 && !stack {
         text(
             b,
             Rect::new(end - value_w, c.y, value_w, h),
@@ -910,20 +884,39 @@ pub fn differs(kind: Kind, own: Option<&serde_json::Value>) -> bool {
     }
 }
 
-/// ↺ just after a row's label, for a setting with a value of its own: it hands the setting
-/// back to its default (or what the wallpaper's look or the bar's design says) in one undo
-/// step. Every page's settings rows use it, so a reset is always in the same place. Call it
-/// after the row is drawn (`top` is where the row began), so it sits over the row's own hit.
+/// Edited controls get a separate reset target, clear of their label and hit area.
+/// Keep the slider track fixed during a drag by putting its reset beside the label.
+pub fn with_reset(
+    b: &mut B, c: &mut Col, label: &str, kind: Kind, reset: Option<Edit>,
+    draw: impl FnOnce(&mut B, &mut Col),
+) {
+    let top = c.y;
+    if let Some(edit) = reset {
+        let slider = matches!(kind, Kind::Slider { .. });
+        let reserve = if slider { 0.0 } else { b.px(38.0) };
+        c.w -= reserve;
+        draw(b, c);
+        c.w += reserve;
+        if slider {
+            reset_mark(b, c, top, label, Action::Unset(edit));
+        } else {
+            let center = top + (c.y - top) / 2.0;
+            reset_button(b, c, c.right() - b.px(24.0), center, label, Action::Unset(edit));
+        }
+    } else {
+        draw(b, c);
+    }
+}
+
 pub fn reset_mark(b: &mut B, c: &Col, top: f32, label: &str, reset: Action) {
     let line = row_height(b, "");
-    // A row whose control went under its label is taller than one line.
-    let center = if c.y - top > line + b.px(2.0) {
-        top + b.px(7.0) + height(b, 10.5)
-    } else {
-        top + line / 2.0
-    };
+    let center = top + if c.y - top > line + b.px(2.0) { height(b, 13.0) } else { (c.y - top) / 2.0 };
+    let x = c.x + b.measure(label, &font(b, 13.0, 500)).0 + b.px(4.0);
+    reset_button(b, c, x.min(c.right() - b.px(24.0)), center, label, reset);
+}
+
+fn reset_button(b: &mut B, c: &Col, x: f32, center: f32, label: &str, reset: Action) {
     let size = b.px(24.0);
-    let x = (c.x + b.measure(label, &font(b, 13.0, 500)).0 + b.px(4.0)).min(c.x + c.w * 0.55);
     let name = format!("Reset {}", label.to_lowercase());
     let k = match &reset {
         Action::Unset(edit) | Action::Set(edit, _) => key(("panel-reset", c.view, edit.doc, edit.path.as_ref())),
@@ -939,9 +932,8 @@ pub fn reset_mark(b: &mut B, c: &Col, top: f32, label: &str, reset: Action) {
 pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, caption: &str) {
     let s = Setting::get(id).expect("panel uses known settings");
     crate::ui::anchor(app, id, c.view, c.y);
-    let top = c.y;
     // The stored key, not the Studio-side alias Windows' fields edit through.
-    let own = differs(s.kind, app.docs.doc(s.doc).raw.pointer(s.path)).then(|| Edit::new(s.doc, s.path, format!("Reset {}", label.to_lowercase())));
+    let own = (!s.path.starts_with("/privacy/") && differs(s.kind, app.docs.doc(s.doc).raw.pointer(s.path))).then(|| Edit::new(s.doc, s.path, format!("Reset {}", label.to_lowercase())));
     let value = app.value(s);
     if id == "font" {
         crate::panel::pickers::font(
@@ -963,59 +955,12 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
     } else {
         Edit::new(s.doc, s.path, s.label)
     };
-    let h = row_height(b, caption);
-    let r = Rect::new(c.x, c.y, c.w, h);
-    let text_h = if caption.is_empty() {
-        h
-    } else {
-        height(b, 20.0)
-    };
-    let y = if caption.is_empty() {
-        c.y
-    } else {
-        c.y + (h - height(b, 36.0)) / 2.0
-    };
-    let label_w = match s.kind {
-        Kind::Switch { .. } => c.w - b.px(48.0),
-        Kind::Text { .. } => c.w,
-        _ if c.w < b.px(360.0) || b.t.text_scale > 1.0 => c.w,
-        _ => label_width(b, c),
-    };
-    let label_op = b.list.ops.len();
-    text(
-        b,
-        Rect::new(c.x, y, label_w, text_h),
-        label,
-        13.0,
-        400,
-        b.p.ink1,
-        Align::Start,
-    );
-    if !caption.is_empty() {
-        text(
-            b,
-            Rect::new(c.x, y + text_h, c.w - b.px(48.0), height(b, 18.0)),
-            caption,
-            12.0,
-            400,
-            b.p.ink3,
-            Align::Start,
-        );
-    }
-    match s.kind {
+    with_reset(b, c, label, s.kind, own, |b, c| match s.kind {
         Kind::Switch { .. } => {
             let on = value.as_bool().unwrap_or(false);
-            b.switch(
-                key(("panel-setting", id)),
-                Point::new(r.right - b.px(36.0), c.y + (h - b.px(20.0)) / 2.0),
-                on,
-                label,
-                Action::Toggle(edit, on),
-            );
-            c.y += h;
+            switch_row(b, c, label, caption, on, Some(Action::Toggle(edit, on)));
         }
         Kind::Select { options, .. } => {
-            b.list.ops.truncate(label_op);
             super::editors::select(
                 b,
                 c,
@@ -1036,7 +981,6 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
         Kind::Choice { options, .. } => {
             let mut options: Vec<_> = options.iter().collect();
             options.sort_by_key(|(_, label)| *label != "As is");
-            b.list.ops.truncate(label_op);
             super::editors::segments(
                 b,
                 c,
@@ -1063,10 +1007,15 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
             default,
         } => {
             let value = value.as_f64().unwrap_or(default);
-            let stacked = c.w < b.px(360.0) || b.t.text_scale > 1.0;
+            let style = font(b, 13.0, 400);
+            let label_w = label_width(b, c);
+            let stacked = c.w < b.px(360.0) || b.t.text_scale > 1.0 || b.measure(label, &style).0 + b.px(32.0) > label_w;
+            let h = row_height(b, "");
             let control = if stacked {
-                Rect::new(c.x, c.y + height(b, 28.0), c.w, height(b, 36.0))
+                c.y += b.paragraph(c.x, c.y, c.w - b.px(32.0), label, &style, height(b, 28.0), b.p.ink1);
+                Rect::new(c.x, c.y, c.w, height(b, 36.0))
             } else {
+                b.text_in(Rect::new(c.x, c.y, label_w, h), label, &style, b.p.ink1, Align::Start);
                 Rect::new(c.x + label_w + b.px(8.0), c.y, c.w - label_w - b.px(8.0), h)
             };
             b.slider(
@@ -1075,14 +1024,15 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
                 value,
                 (min, max, step),
                 &self::unit(value * factor, unit),
-                b.px(48.0),
+                height(b, 54.0),
                 label,
                 Action::Slider(edit),
             );
             c.y = control.bottom + if stacked { b.px(4.0) } else { 0.0 };
         }
         Kind::Text { placeholder } => {
-            let control = Rect::new(c.x, c.y + height(b, 28.0), c.w, height(b, 32.0));
+            c.y += b.paragraph(c.x, c.y, c.w, label, &font(b, 13.0, 400), height(b, 28.0), b.p.ink1);
+            let control = Rect::new(c.x, c.y, c.w, height(b, 32.0));
             crate::ui::text_field(
                 app,
                 b,
@@ -1096,11 +1046,10 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
             b.stroke(control, b.control_radius(control), b.px(1.0), b.p.edge);
             c.y = control.bottom + b.px(8.0);
         }
-        Kind::Custom => c.y += h,
-    }
-    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
-    if let Some(edit) = own {
-        reset_mark(b, c, top, label, Action::Unset(edit));
+        Kind::Custom => {}
+    });
+    if matches!(s.kind, Kind::Text { .. } | Kind::Slider { .. }) {
+        b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
     }
 }
 

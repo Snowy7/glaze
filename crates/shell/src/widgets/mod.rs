@@ -4,6 +4,7 @@ mod control;
 mod coverage;
 mod data;
 mod edit;
+pub mod health;
 mod markdown;
 mod menu;
 mod metrics;
@@ -22,6 +23,7 @@ pub(crate) use views as view;
 use crate::glass::{self, Material, Plate};
 use glaze_ui::theme::Knobs;
 use crate::inbox;
+use crate::jiggle::Jiggle;
 use crate::integrations::media::WidgetMedia as Media;
 use anyhow::Result;
 use base64::Engine;
@@ -92,6 +94,50 @@ struct Entry {
     /// The surface holds this widget's content at its current size. A hold (pause, battery,
     /// fullscreen) freezes content but never leaves a visible widget unpainted under its glass.
     painted: bool,
+    presence: Presence,
+    /// Booby mode: the whole face wobbles for a moment.
+    jiggle: Option<Jiggle>,
+    under_pointer: bool,
+}
+
+/// How long a display may be gone before its widgets move to the main one. A monitor that wakes,
+/// or a game that switches resolution, drops it for a moment, and every widget on it would jump
+/// across and back.
+const DISPLAY_GRACE: Duration = Duration::from_secs(1);
+
+/// Whether `current` replaces the `known` monitors now. `gone` is when the wait for a display
+/// that left ends.
+fn wait_for_display(known: &[Monitor], current: &[Monitor], gone: &mut Option<Instant>, now: Instant) -> bool {
+    let left = known.iter().any(|old| !current.iter().any(|m| m.device == old.device));
+    let waiting = left && known != current && now < *gone.get_or_insert(now + DISPLAY_GRACE);
+    if !waiting {
+        *gone = None;
+    }
+    !waiting && known != current
+}
+
+/// Whether a widget is on screen. A suspended one is only out of sight for now (its display is
+/// covered, or the session locked or the displays off): its window is hidden, but it keeps its
+/// glass plate. The engine draws no covered screen, so the plate costs nothing there; withdrawn,
+/// the engine dematerialized it and, on uncovering, materialized it again over 0.4 s under
+/// content that was already back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    Shown,
+    Suspended,
+    Off,
+}
+
+impl Presence {
+    /// `wanted`: the layout puts the widget on screen. `out_of_sight`: its display is covered,
+    /// locked or off.
+    fn of(wanted: bool, out_of_sight: bool) -> Self {
+        match (wanted, out_of_sight) {
+            (false, _) => Self::Off,
+            (true, true) => Self::Suspended,
+            (true, false) => Self::Shown,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkCosts {
@@ -244,6 +290,12 @@ pub struct Widgets {
     hidden: bool,
     reconcile_needed: bool,
     order_due: Option<Instant>,
+    /// One last desktop-band repair after a foreground change, once Explorer's asynchronous
+    /// Show Desktop reorder has settled.
+    order_final: Option<Instant>,
+    /// A display left: when its widgets stop waiting for it.
+    display_gone: Option<Instant>,
+    health: health::Counters,
     startup_release: Option<Instant>,
     foreground: HWND,
     plates: BTreeMap<String, Vec<Plate>>,
@@ -380,6 +432,9 @@ impl Widgets {
             hidden: false,
             reconcile_needed: true,
             order_due: None,
+            order_final: None,
+            display_gone: None,
+            health: health::Counters::default(),
             startup_release: Some(Instant::now() + Duration::from_secs(30)),
             foreground: HWND::default(),
             plates: BTreeMap::new(),
@@ -407,15 +462,11 @@ impl Widgets {
         if msg.message == WM_DISPLAY && msg.hwnd.is_invalid() {
             // The same display numbers may now refer to different monitor paths.
             self.names_checked.clear();
-            self.cancel_drag();
-            self.settling.clear();
-            self.finish_fields();
-            self.monitors = monitor_infos();
-            self.refresh_covered();
-            self.plates.clear();
-            self.edit_geometry_dirty = true;
             self.stats.refresh_devices();
+            // Icon spacing changes only the grid.
+            self.edit_geometry_dirty = true;
             self.reconcile_needed = true;
+            self.follow_monitors(monitor_infos(), Instant::now());
         } else if msg.message == WM_TIMECHANGE {
             for entry in self.entries.values_mut() {
                 entry.model.dirty = true;
@@ -528,7 +579,10 @@ impl Widgets {
                     self.reconcile_needed = true;
                 }
             }
-            inbox::WM_CONFIG | inbox::WM_PALETTE => self.follow_config(),
+            inbox::WM_CONFIG | inbox::WM_PALETTE => {
+                self.follow_config();
+                self.reopen_plugin_faces();
+            }
             _ => {}
         }
     }
@@ -736,7 +790,9 @@ impl Widgets {
                 self.stats.deadline(),
                 self.plugins.deadline(),
                 self.order_due,
+                self.order_final,
                 self.startup_release,
+                self.display_gone,
             ])
             .flatten()
             .min()
@@ -816,6 +872,9 @@ impl Widgets {
             self.startup_release = None;
             release_startup_heap();
         }
+        if self.display_gone.is_some_and(|at| at <= instant) {
+            self.follow_monitors(monitor_infos(), instant);
+        }
         self.costs.clock_us += instant.elapsed().as_micros() as u64;
         let measured = Instant::now();
         let mut plates_changed = false;
@@ -825,9 +884,12 @@ impl Widgets {
         let foreground = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         if foreground != self.foreground {
             self.foreground = foreground;
-            self.order_due = Some(instant + Duration::from_millis(250));
+            self.order_final = Some(instant + Duration::from_millis(250));
         }
         if self.desktop_events.take_lost() {
+            if !self.entries.is_empty() {
+                self.health.record(health::Cause::Recreations, instant, self.monitors.len());
+            }
             self.cancel_drag();
             self.settling.clear();
             self.finish_fields();
@@ -937,6 +999,7 @@ impl Widgets {
             plates_changed = true;
             if let Err(e) = self.reconcile(ui, now, instant) {
                 log::error!("native widgets: {e:#}");
+                crate::reports::surface_failed(glaze_telemetry::Surface::Widget, &e);
             }
             self.reconcile_needed = false;
         }
@@ -949,10 +1012,24 @@ impl Widgets {
         } else if std::mem::take(&mut self.pill_dirty) {
             self.repaint_palette(ui);
         }
-        if self.order_due.is_some_and(|at| at <= instant) {
+        // A band found broken is repaired now; the final pass after a foreground change still
+        // follows, so a pending one never postpones a repair the user would see as a blink.
+        let due = |at: Option<Instant>| at.is_some_and(|at| at <= instant);
+        if due(self.order_due) || due(self.order_final) {
             let measured = Instant::now();
             self.costs.orders += 1;
             self.order_due = None;
+            if due(self.order_final) {
+                self.order_final = None;
+            }
+            // One correction per pass, however many widgets the reorder displaced.
+            if self
+                .entries
+                .values()
+                .any(|e| e.model.visible && !e.topmost && !e.surface.desktop_order_valid())
+            {
+                self.health.record(health::Cause::ZOrder, instant, self.monitors.len());
+            }
             // Moving a paired glass window can displace an earlier member of the band.
             // A second pass converges the group; an already ordered surface is a no-op.
             for grid in &self.grids {
@@ -1046,7 +1123,7 @@ impl Widgets {
         // Plugin bar modules: open what the bars placed, hand their views over, route clicks.
         let modules = crate::bars::plugin_modules::sync(|instance| self.plugins.face_view(instance).cloned());
         for (instance, plugin, bar) in modules.open {
-            if let Err(e) = self.plugins.open_face(&instance, &plugin, &bar, glaze_plugin_sdk::SizeClass::Small, json!({}), instant) {
+            if let Err(e) = self.plugins.open_face(&instance, &plugin, &bar, glaze_plugin_sdk::SizeClass::Small, plugin_faces::options(Default::default()), instant) {
                 log::warn!("bar module {instance}: {e:?}");
             }
         }
@@ -1059,7 +1136,7 @@ impl Widgets {
         // Plugin panels on screen as flyouts: the same, as `panel:<plugin>--<panel>` instances.
         let (panels, _) = crate::bars::plugin_modules::sync_panels(|instance| self.plugins.face_view(instance).cloned());
         for (instance, plugin, panel) in panels.open {
-            if let Err(e) = self.plugins.open_face(&instance, &plugin, &panel, glaze_plugin_sdk::SizeClass::Large, json!({}), instant) {
+            if let Err(e) = self.plugins.open_face(&instance, &plugin, &panel, glaze_plugin_sdk::SizeClass::Large, plugin_faces::options(Default::default()), instant) {
                 log::warn!("plugin panel {instance}: {e:?}");
             }
         }
@@ -1077,8 +1154,9 @@ impl Widgets {
         let ids: Vec<_> = self.entries.keys().cloned().collect();
         for id in ids {
             let (save, fetch, photo, timer) = if let Some(entry) = self.entries.get_mut(&id) {
+                let (rect, scale) = (entry.rect, entry.dpi_scale * entry.tokens.scale);
                 let m = &mut entry.model;
-                crate::integrations::widgets::sync(m, m.visible && !self.held);
+                crate::integrations::widgets::sync(m, m.visible && !self.held, rect, scale);
                 if m.option_feedback.is_some_and(|(_, until)| until <= instant) {
                     m.option_feedback = None;
                     m.dirty = true;
@@ -1093,12 +1171,14 @@ impl Widgets {
                         || (self.motion_frame
                             && (m.photo.fade.is_some()
                                 || m.action_at.is_some()
-                                || m.flip_at.is_some())))
+                                || m.flip_at.is_some()
+                                || entry.jiggle.is_some())))
                 {
                     if m.kind == Widget::Clock {
                         let changed = m.last_clock.is_some_and(|old| {
-                            old.clock(m.flag("format24", true), m.flag("showSeconds", false))
-                                != now.clock(m.flag("format24", true), m.flag("showSeconds", false))
+                            let prefs = time::clock_preferences(m);
+                            old.clock(&prefs, m.flag("showSeconds", false))
+                                != now.clock(&prefs, m.flag("showSeconds", false))
                         });
                         if changed && m.str("variant", "desk") == "flip" {
                             m.previous_clock = m.last_clock;
@@ -1164,8 +1244,14 @@ impl Widgets {
                 && (!self.held || !entry.painted)
             {
                 let measured = Instant::now();
+                if !entry.surface.is_visible() {
+                    self.health.visibility(&id, true, instant, self.monitors.len());
+                }
                 match paint(entry, ui, now, instant, self.editing, self.host) {
-                    Err(e) => log::error!("drawing {id}: {e:#}"),
+                    Err(e) => {
+                        log::error!("drawing {id}: {e:#}");
+                        crate::reports::surface_failed(glaze_telemetry::Surface::Widget, &e);
+                    }
                     Ok(drawn) => {
                         if drawn {
                             self.presents += 1;
@@ -1210,10 +1296,44 @@ impl Widgets {
                         e.model.visible
                             && (e.model.photo.fade.is_some()
                                 || e.model.action_at.is_some()
-                                || e.model.flip_at.is_some())
+                                || e.model.flip_at.is_some()
+                                || e.jiggle.is_some())
                     })),
         );
         self.costs.poll_us += instant.elapsed().as_micros() as u64;
+    }
+
+    /// Windows repeats its broadcasts for one change (display, work area, settings). Only a
+    /// different monitor set ends a drag, a text field and the plates, and a display that left
+    /// gets [`DISPLAY_GRACE`] to come back first.
+    fn follow_monitors(&mut self, monitors: Vec<Monitor>, now: Instant) {
+        if !wait_for_display(&self.monitors, &monitors, &mut self.display_gone, now) {
+            return;
+        }
+        self.cancel_drag();
+        self.settling.clear();
+        self.finish_fields();
+        self.adopt_monitors(monitors);
+    }
+
+    /// Takes a different monitor set: coverage, plates and edit geometry follow it.
+    fn adopt_monitors(&mut self, monitors: Vec<Monitor>) {
+        let away = |on: &[Monitor], i: &layout::Instance| !on.iter().any(|m| m.device == i.monitor);
+        let count = |from: &[Monitor], to: &[Monitor]| {
+            self.layout.instances.iter().filter(|i| !away(from, i) && away(to, i)).count() as u32
+        };
+        glaze_telemetry::displays_changed(count(&self.monitors, &monitors), count(&monitors, &self.monitors));
+        self.monitors = monitors;
+        self.refresh_covered();
+        self.plates.clear();
+        self.edit_geometry_dirty = true;
+        self.reconcile_needed = true;
+        self.health.record(health::Cause::DisplayRebuilds, Instant::now(), self.monitors.len());
+    }
+
+    /// The last flicker episode the counters saw ([`health`]), once.
+    pub fn health(&mut self) -> Option<health::Health> {
+        self.health.take()
     }
 
     fn refresh_covered(&mut self) {
@@ -1308,15 +1428,16 @@ impl Widgets {
             let overlay = manifest.preset == glaze_widgets::manifest::Preset::Overlay;
             let lifted = self.studio_active && self.studio_lift.contains(&instance.instance);
             let topmost = (overlay && !self.editing) || lifted;
-            let visible = manifest
+            let wanted = manifest
                 .fit_size(instance.size.map(f64::from), [grid.cols, grid.rows])
                 .is_some()
-                && !self.hidden
-                && (self.editing || lifted
-                    || overlay
-                    || !self.covered.get(monitor).copied().unwrap_or(false))
                 && (self.editing || effective.overlay || !overlay);
-            if !self.entries.contains_key(&instance.instance) {
+            let covered = !(self.editing || lifted || overlay)
+                && self.covered.get(monitor).copied().unwrap_or(false);
+            let presence = Presence::of(wanted, self.hidden || covered);
+            let visible = presence == Presence::Shown;
+            let fresh = !self.entries.contains_key(&instance.instance);
+            if fresh {
                 match Model::new(placed.clone(), &mut self.storage, now) {
                     Ok(mut model) => {
                         plugin_faces::open_plugin_face(&mut self.plugins, &mut model);
@@ -1336,6 +1457,9 @@ impl Widgets {
                                 dpi_scale: screen.dpi as f32 / 96.0,
                                 presents: 0,
                                 painted: false,
+                                presence,
+                                jiggle: None,
+                                under_pointer: false,
                             },
                         );
                     }
@@ -1347,6 +1471,7 @@ impl Widgets {
             }
             let entry = self.entries.get_mut(&instance.instance).unwrap();
             if entry.topmost != topmost {
+                self.health.record(health::Cause::Recreations, instant, self.monitors.len());
                 let surface = widget_surface(topmost, host.icons_parent(), &instance.instance)?;
                 finish_field(entry, &mut self.storage);
                 entry.surface = surface;
@@ -1360,6 +1485,10 @@ impl Widgets {
             // With no Glaze background, supply a readable fill in the widget.
             let local_plate = !self.wallpaper_enabled && !entry.topmost;
             if entry.model.local_plate != local_plate {
+                // Its glass now comes from another place: the engine's plate or its own fill.
+                if !fresh {
+                    self.health.record(health::Cause::GlassFlips, instant, self.monitors.len());
+                }
                 entry.model.local_plate = local_plate;
                 entry.model.dirty = true;
             }
@@ -1428,6 +1557,7 @@ impl Widgets {
                 entry.dpi_scale = screen.dpi as f32 / 96.0;
             }
             entry.model.visible = visible;
+            entry.presence = presence;
             let selected = self.editing && self.selected.as_deref() == Some(instance.instance.as_str());
             if entry.model.edit_selected != selected {
                 entry.model.edit_selected = selected;
@@ -1444,6 +1574,9 @@ impl Widgets {
                     entry.model.generation += 1;
                     entry.model.fetching = false;
                     finish_field(entry, &mut self.storage);
+                    if entry.surface.is_visible() {
+                        self.health.visibility(&instance.instance, false, instant, self.monitors.len());
+                    }
                     entry.surface.hide();
                     entry.surface.release();
                     entry.painted = false;
@@ -1896,10 +2029,7 @@ impl Widgets {
             if monitors == self.monitors {
                 return;
             }
-            self.monitors = monitors;
-            self.refresh_covered();
-            self.plates.clear();
-            self.edit_geometry_dirty = true;
+            self.adopt_monitors(monitors);
             if self.drag.as_ref().is_none_or(|drag| drag.resize) {
                 self.cancel_drag();
                 self.settling.clear();
@@ -2116,6 +2246,10 @@ impl Widgets {
                 if !self.studio_active { entry.surface.take_focus(); }
                 let over = entry.surface.shown().hit_at(p.at).map(|h| h.id);
                 left_button(&mut entry.model.pressed, event, over, false);
+                // A text field's own caret and selection would stay still over a moving face.
+                if entry.model.field.is_none() {
+                    entry.jiggle = Jiggle::poke(Instant::now());
+                }
                 // A click focuses nothing (rings are for the keyboard); a field keeps its own.
                 entry.model.focus = entry.model.pressed.filter(|&h| h == view::FIELD);
                 entry.model.notice = None;
@@ -2125,13 +2259,22 @@ impl Widgets {
                 let entry = self.entries.get_mut(&id).unwrap();
                 let hit = entry.surface.shown().hit_at(p.at);
                 let hover = hit.map(|h| h.id);
+                if !std::mem::replace(&mut entry.under_pointer, true)
+                    && entry.model.field.is_none()
+                    && let Some(jiggle) = Jiggle::brush(Instant::now())
+                {
+                    entry.jiggle.get_or_insert(jiggle);
+                    entry.model.dirty = true;
+                }
                 if hover != entry.model.hover {
                     entry.model.hover = hover;
                     entry.model.dirty = true;
                 }
             }
             Event::Leave => {
-                let m = &mut self.entries.get_mut(&id).unwrap().model;
+                let entry = self.entries.get_mut(&id).unwrap();
+                entry.under_pointer = false;
+                let m = &mut entry.model;
                 m.dirty |= m.hover.take().is_some() | m.pressed.take().is_some();
             }
             Event::TextChanged => {
@@ -2388,33 +2531,24 @@ impl Widgets {
                     }
                 } else if hit == view::TODAY {
                     m.selected = now.date;
-                    m.month = now.date.shift_month(0);
+                    m.month = now.date;
                     m.scroll = 0.0;
+                } else if hit == time::PREVIOUS_WEEK || hit == time::NEXT_WEEK {
+                    m.selected = m.selected.add_days(if hit == time::PREVIOUS_WEEK { -7 } else { 7 });
+                    m.month = m.selected;
                 } else if hit == view::PREVIOUS || hit == view::NEXT {
                     let delta = if hit == view::PREVIOUS { -1 } else { 1 };
-                    if m.str("variant", "month") == "strip" {
-                        m.selected = m.selected.add_days(delta as i64 * 7);
-                        m.month = m.selected.shift_month(0);
-                    } else {
-                        m.month = m.month.shift_month(delta);
-                    }
+                    m.month = time::month_start(&glaze_bars::clock::preferences(), m.month, delta);
+                    m.selected = m.month;
+                } else if (time::WEEK_DAY..time::WEEK_DAY + 7).contains(&hit) {
+                    let first = m.selected.add_days(-i64::from(
+                        (m.selected.weekday() + 7 - calendar_start(m)) % 7,
+                    ));
+                    m.selected = first.add_days(i64::from(hit - time::WEEK_DAY));
+                    m.month = m.selected;
                 } else if hit > view::ITEM && hit <= view::ITEM + 31 {
-                    if m.str("variant", "month") == "strip" {
-                        let first = m.selected.add_days(-i64::from(
-                            (m.selected.weekday() + 7 - calendar_start(m)) % 7,
-                        ));
-                        if let Some(day) = (0..7)
-                            .map(|i| first.add_days(i))
-                            .find(|d| d.day == hit - view::ITEM)
-                        {
-                            m.selected = day;
-                        }
-                    } else {
-                        m.selected = glaze_ui::calendar::Date {
-                            day: hit - view::ITEM,
-                            ..m.month
-                        };
-                    }
+                    let first = time::month_start(&glaze_bars::clock::preferences(), m.month, 0);
+                    m.selected = first.add_days(i64::from(hit - view::ITEM - 1));
                 }
             }
             Widget::Timer => {
@@ -2568,7 +2702,7 @@ impl Widgets {
                     .and_then(|e| e["date"].as_str())
                     .map(str::to_owned)
                     .unwrap_or_else(|| m.selected.key()),
-                time: event.and_then(|e| e["time"].as_str()).unwrap_or("").into(),
+                time: time::display_event_time(event.and_then(|e| e["time"].as_str()).unwrap_or("")),
                 color: event.and_then(|e| e["color"].as_u64()).unwrap_or(0) as usize,
                 part: model::EventPart::Title,
             });
@@ -4075,6 +4209,10 @@ impl Widgets {
         if let Some((monitor, cell, size)) = drag.target {
             self.place_edit(&drag.id, monitor, cell, size, drag.resize);
         }
+        if let Some(entry) = self.entries.get_mut(&drag.id) {
+            entry.jiggle = Jiggle::poke(Instant::now());
+            entry.model.dirty |= entry.jiggle.is_some();
+        }
         if self.layout == before
             && let Some(entry) = self.entries.get_mut(&drag.id)
         {
@@ -4161,12 +4299,15 @@ impl Widgets {
             }
         }
     }
+    /// Publishes every monitor's plates as one snapshot, when any changed (or `force`).
+    /// Suspended widgets keep theirs ([`Presence`]).
     fn publish_plates(&mut self, force: bool) {
+        let mut sets = Vec::with_capacity(self.monitors.len());
         for (index, monitor) in self.monitors.iter().enumerate() {
             let plates: Vec<_> = self
                 .entries
                 .values()
-                .filter(|e| e.monitor == index && e.model.visible)
+                .filter(|e| e.monitor == index && e.presence != Presence::Off)
                 .filter_map(|e| {
                     let a = &e.model.placed.appearance;
                     let surface = a.get("surface").and_then(Value::as_str).unwrap_or("glass");
@@ -4201,10 +4342,18 @@ impl Widgets {
                     })
                 })
                 .collect();
-            if force || self.plates.get(&monitor.device) != Some(&plates) {
-                glass::publish(glass::Source::Widgets, monitor, &plates);
-                self.plates.insert(monitor.device.clone(), plates);
-            }
+            sets.push((monitor, plates));
+        }
+        let changed = self.plates.len() != sets.len()
+            || sets
+                .iter()
+                .any(|(monitor, plates)| self.plates.get(&monitor.device) != Some(plates));
+        if force || changed {
+            glass::publish_all(glass::Source::Widgets, &sets);
+            self.plates = sets
+                .into_iter()
+                .map(|(monitor, plates)| (monitor.device.clone(), plates))
+                .collect();
         }
     }
 }
@@ -4213,9 +4362,7 @@ impl Drop for Widgets {
         self.finish_fields();
         self.cancel_drag();
         self.end_edit_session();
-        for monitor in &self.monitors {
-            glass::publish(glass::Source::Widgets, monitor, &[]);
-        }
+        glass::publish_all(glass::Source::Widgets, &[]);
         log::info!(
             "native widgets stopped: presents={} clock_presents={}",
             self.counters().0,
@@ -4479,7 +4626,7 @@ fn paint(
     if entry.model.kind == Widget::Clock && entry.model.last_clock.is_none() {
         entry.model.last_clock = Some(now);
     }
-    let list = view::view(
+    let mut list = view::view(
         &entry.model,
         &entry.tokens,
         view::Frame {
@@ -4491,6 +4638,10 @@ fn paint(
         },
         &mut ui.text,
     );
+    if let Some(jiggle) = entry.jiggle {
+        jiggle.apply(&mut list, Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), (0.05, 0.07), instant);
+        entry.jiggle = (!jiggle.over(instant)).then_some(jiggle);
+    }
     let drawn = entry.surface.present_sparse(
         ui,
         (entry.rect.left.round() as i32, entry.rect.top.round() as i32),
@@ -4878,5 +5029,20 @@ mod left_button_tests {
         let mut pressed = None;
         left_button(&mut pressed, &press, Some(1), true);
         assert_eq!(left_button(&mut pressed, &release, Some(2), true), None, "released over another hit");
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::Presence;
+
+    #[test]
+    fn widgets_out_of_sight_keep_their_glass_and_only_the_layout_withdraws_it() {
+        // Covered by a maximized app, locked or displays off: hidden, plate kept.
+        assert_eq!(Presence::of(true, true), Presence::Suspended);
+        assert_eq!(Presence::of(true, false), Presence::Shown);
+        // Removed, too big for its display, or an overlay turned off: no window, no plate.
+        assert_eq!(Presence::of(false, false), Presence::Off);
+        assert_eq!(Presence::of(false, true), Presence::Off);
     }
 }

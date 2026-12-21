@@ -6,12 +6,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+glaze-telemetry = { path = "../telemetry" }
 anyhow.workspace = true
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 env_logger.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+glaze-app.workspace = true
 glaze-ui.workspace = true
 glaze-config.workspace = true
 glaze-theme.workspace = true

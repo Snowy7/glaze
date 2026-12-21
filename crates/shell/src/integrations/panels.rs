@@ -104,6 +104,7 @@ impl Integration {
             Provider::Notifications => "Notifications",
             Provider::Media => "Now playing",
             Provider::Calendar => "Calendar",
+            Provider::Games => "Games",
         }
     }
     fn action(&mut self, action: Action) -> Effect {
@@ -206,7 +207,7 @@ impl Panel for Integration {
                     f.text_in(title, &state.title, TextRole::Headline, c.label, Align::Start);
                     f.text_in(artist, &state.artist, TextRole::Callout, c.secondary, Align::Start);
                 }
-                Some(Data::Calendar(_)) | None => {}
+                Some(Data::Calendar(_) | Data::Games(_)) | None => {}
             }
             area.top + column.used()
         });

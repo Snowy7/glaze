@@ -70,6 +70,7 @@ fn main() -> ExitCode {
     // Before any thread: everything Glaze launches inherits this environment (clean_env.rs).
     clean_env::reset();
     glaze_desktop::init_logging();
+    glaze_telemetry::init(glaze_telemetry::Process::Core);
     glaze_desktop::quit_on_ctrl_c();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -154,6 +155,7 @@ fn run() -> Result<()> {
         restore_background();
     }
     startup::ready("core", "spawn_ms");
+    glaze_telemetry::start_core();
     // Detached guard outside core's live process tree: restores Explorer's taskbar from Glaze's
     // journal if both core and shell are killed together (docs/restore.md).
     let mut taskbar_guard = shell.as_ref().and_then(|_| {

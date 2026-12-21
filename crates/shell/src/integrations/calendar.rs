@@ -52,6 +52,27 @@ pub fn sync(widget: &mut WidgetModel) {
     }
 }
 
+/// Keep complete words on a one-line agenda row. Imported titles can include newlines.
+pub fn event_title(f: &mut glaze_ui::Frame, rect: glaze_ui::Rect, event: &serde_json::Value) {
+    use glaze_ui::{Align, TextRole};
+    let title = event["title"].as_str().unwrap_or("Event").replace(['\r', '\n'], " ");
+    let style = f.font(TextRole::Callout);
+    let fitted = f.text.fit(&title, &style, rect.width());
+    let text = if fitted.as_ref() == title {
+        fitted
+    } else {
+        let kept = fitted.trim_end_matches('…');
+        if title.strip_prefix(kept).is_some_and(|rest| rest.starts_with(char::is_whitespace)) {
+            fitted
+        } else if let Some((words, _)) = kept.rsplit_once(char::is_whitespace) {
+            format!("{}…", words.trim_end()).into()
+        } else {
+            "…".into()
+        }
+    };
+    f.text_in(rect, &text, TextRole::Callout, f.theme.color.label, Align::Start);
+}
+
 /// Local event indices keep referring to local storage; imported rows never acquire edit actions.
 pub fn events(widget: &WidgetModel) -> impl Iterator<Item = (usize, &serde_json::Value)> {
     widget.events.iter().enumerate().chain(

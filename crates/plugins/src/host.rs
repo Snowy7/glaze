@@ -609,6 +609,7 @@ impl<W: Write> Host<W> {
     fn strike(&mut self, plugin: &str, why: &str, now: Instant) {
         let entry = self.plugins.get_mut(plugin).expect("delivering to it");
         entry.instance = None; // a trapped instance can't be re-entered
+        glaze_telemetry::report(glaze_telemetry::Event::PluginTrapped { plugin: glaze_telemetry::Plugin::from_id(plugin) });
         entry.strikes.retain(|t| now.duration_since(*t) < STRIKE_WINDOW);
         entry.strikes.push(now);
         let reason = if why.contains("interrupt") { "used too much CPU (one event ran over 1 s)".to_owned() } else { why.lines().next().unwrap_or(why).to_owned() };

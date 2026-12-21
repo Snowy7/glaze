@@ -6,6 +6,7 @@ pub mod widgets;
 mod grok_plugin_tests;
 pub mod calendar;
 pub mod custom;
+pub mod games;
 mod panels;
 #[cfg(test)]
 mod tests;
@@ -415,6 +416,62 @@ pub fn launcher_entries(apps: &mut Vec<glaze_bars::flyouts::index::App>) {
         "Discord: open direct messages".into(),
         "https://discord.com/channels/@me".into(),
     );
+    // Installed Steam and Epic games (reuses live provider snapshot if active, never duplicates).
+    let discovered = STATE
+        .with_borrow(|s| {
+            s.bars.get(&Provider::Games).and_then(|lease| {
+                lease.with_snapshot(|snap| {
+                    games::snapshot_from(snap.data.as_ref()).map(|g| {
+                        g.steam
+                            .games
+                            .iter()
+                            .chain(&g.epic.games)
+                            .map(|game| glaze_integrations::games::LauncherGame {
+                                platform: game.platform,
+                                id: game.id.clone(),
+                                name: game.name.clone(),
+                                launch_url: game.launch_url.clone(),
+                                icon: game.icon_path.clone(),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+            })
+        })
+        .unwrap_or_else(glaze_integrations::games::launcher_games);
+    append_launcher_games(apps, discovered);
+}
+
+pub(crate) fn append_launcher_games(
+    apps: &mut Vec<glaze_bars::flyouts::index::App>,
+    games: Vec<glaze_integrations::games::LauncherGame>,
+) {
+    for game in games {
+        let already = apps.iter().any(|existing| {
+            existing.name.eq_ignore_ascii_case(&game.name)
+                || existing.path.eq_ignore_ascii_case(&game.launch_url)
+        });
+        if already {
+            continue;
+        }
+        let (prefix, keywords) = match game.platform {
+            glaze_integrations::games::Platform::Steam => {
+                ("game:steam", vec!["steam".into(), "game".into()])
+            }
+            glaze_integrations::games::Platform::Epic => (
+                "game:epic",
+                vec!["epic".into(), "epic games".into(), "game".into()],
+            ),
+        };
+        apps.push(glaze_bars::flyouts::index::App {
+            id: format!("{prefix}:{}", game.id),
+            name: game.name,
+            path: game.launch_url,
+            icon: game.icon.map(|p| p.to_string_lossy().into_owned()),
+            keywords,
+            packaged: false,
+        });
+    }
 }
 
 /// One bounded worker result; the panel holds it, so late replies cannot affect a replacement panel.

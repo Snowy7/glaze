@@ -31,7 +31,25 @@ pub(super) fn open_plugin_face(_plugins: &mut Plugins, m: &mut Model) {
     // in sync_plugin_faces, which also updates the variant after a resize or scale change.
 }
 
+/// What a face is opened with: the person's options for it and, under `$time`, how this PC
+/// writes hours, so a plugin's times match every other clock (docs/plugins.md, "Options").
+pub(super) fn options(mut own: serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    use glaze_bars::clock;
+    let hours = if clock::uses_24_hours() { 24 } else { 12 };
+    let time = json!({ "hours": hours, "am": clock::day_period(0), "pm": clock::day_period(12) });
+    own.insert("$time".into(), time);
+    own.into()
+}
+
 impl Widgets {
+    /// The settings changed: faces whose options depend on them get theirs again. The plugin
+    /// host passes on only what is different.
+    pub(super) fn reopen_plugin_faces(&mut self) {
+        for entry in self.entries.values_mut().filter(|e| e.model.kind == Widget::Plugin) {
+            entry.model.data["opened_settings"] = serde_json::Value::Null;
+        }
+        self.sync_plugin_faces();
+    }
 
     /// Copies changed views and statuses from the plugin host into their models.
     pub(super) fn sync_plugin_faces(&mut self) {
@@ -49,13 +67,13 @@ impl Widgets {
                 && m.data["opened_widget"].as_str() == Some(&m.placed.widget)
             { continue; }
             let Some(face) = plugin_face(&m.placed) else { continue };
-            let settings = serde_json::Value::Object(m.placed.settings.clone());
+            let settings = m.placed.settings.clone();
             m.data["opened_size"] = size_key.into();
             m.data["opened_widget"] = m.placed.widget.clone().into();
-            m.data["opened_settings"] = settings.clone();
+            m.data["opened_settings"] = settings.clone().into();
             m.data["title"] = face.title.into();
             m.data["icon"] = face.icon.into();
-            if let Err(e) = self.plugins.open_face(&m.placed.instance, &face.plugin, &face.face, size, settings, Instant::now()) {
+            if let Err(e) = self.plugins.open_face(&m.placed.instance, &face.plugin, &face.face, size, options(settings), Instant::now()) {
                 log::warn!("{}: {}", m.placed.instance, e.message);
                 m.data["status"] = "failed".into();
                 m.data["why"] = e.message.into();

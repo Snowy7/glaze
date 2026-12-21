@@ -10,5 +10,6 @@ mod agent;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    glaze_telemetry::init(glaze_telemetry::Process::Ctl);
     agent::cli::run_from_env()
 }

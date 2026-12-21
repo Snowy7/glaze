@@ -2,6 +2,7 @@
 //! **world** (cities). Every face sizes itself from the box, as the web clock's container
 //! queries did: big numerals, a quiet date under them, nothing else.
 use super::Ctx;
+use glaze_bars::clock;
 use crate::widgets::time;
 use glaze_ui::calendar::{Date, MONTHS, WEEKDAYS};
 use glaze_ui::{Align, Op, Point, Rect, Rgba, TextRole};
@@ -31,7 +32,7 @@ pub fn long_weekday(date: Date) -> &'static str {
 
 /// "14:37" (or "2:37") and "PM" apart.
 fn split_time(value: &str, format24: bool) -> (String, Option<String>) {
-    match value.rsplit_once(' ') {
+    match value.split_once(' ') {
         Some((digits, period)) if !format24 => (digits.to_owned(), Some(period.to_owned())),
         _ => (value.to_owned(), None),
     }
@@ -43,10 +44,11 @@ fn split_time(value: &str, format24: bool) -> (String, Option<String>) {
 fn digital(c: &mut Ctx, r: Rect, flip: bool) {
     let m = c.m;
     let now = c.now;
-    let format24 = m.flag("format24", true);
+    let prefs = time::clock_preferences(m);
+    let format24 = clock::uses_24_hours_with(&prefs);
     let seconds = m.flag("showSeconds", false);
     let show_date = m.flag("showDate", true);
-    let (digits, period) = split_time(&now.clock(format24, false), format24);
+    let (digits, period) = split_time(&now.clock(&prefs, false), format24);
     let s = c.s();
     let narrow = r.width() <= c.px(130.0);
     let short = r.height() <= c.px(124.0);
@@ -120,6 +122,7 @@ fn digital(c: &mut Ctx, r: Rect, flip: bool) {
     let top = r.top + ((r.height() - line - date_h) / 2.0).max(0.0).round();
     // A wide strip centres the numerals and the date column beside them as one group.
     let weekday = long_weekday(now.date);
+    let hijri = clock::hijri_text(&prefs, now.date.year, now.date.month, now.date.day);
     let wide_date = (wide && show_date).then(|| {
         let big = c.display((size * 0.26).clamp(12.0, 26.0), 600);
         let small = c.display((size * 0.2).clamp(11.0, 20.0), 500);
@@ -131,7 +134,11 @@ fn digital(c: &mut Ctx, r: Rect, flip: bool) {
         };
         let date = format!("{} {}", now.date.day, MONTHS[now.date.month as usize - 1]);
         let w = c.f.text.measure(name, &big).0.max(c.f.text.measure(&date, &small).0);
-        (big, small, name, date, w.min(room))
+        let other = hijri.as_deref().filter(|h| {
+            big.size * 1.25 + small.size * 2.6 <= r.height() && c.f.text.measure(h, &small).0 <= room
+        });
+        let w = other.map_or(w, |h| w.max(c.f.text.measure(h, &small).0));
+        (big, small, name, date, w.min(room), other)
     });
     let group = time_w + wide_date.as_ref().map_or(0.0, |d| c.px(18.0) + d.4);
     let left = r.left + ((r.width() - group) / 2.0).max(0.0).round();
@@ -166,11 +173,16 @@ fn digital(c: &mut Ctx, r: Rect, flip: bool) {
     }
     let color = c.color();
     let month = MONTHS[now.date.month as usize - 1];
-    if let Some((big, small, weekday, date, w)) = wide_date {
+    if let Some((big, small, weekday, date, w, other)) = wide_date {
         // A column beside the numerals: the weekday over the date.
         let col = Rect::new((left + time_w + c.px(18.0)).min(r.right), r.top, w + 1.0, r.height());
         let lines = (big.size * 1.25, small.size * 1.3);
-        let y = r.top + ((r.height() - lines.0 - lines.1) / 2.0).round();
+        let height = lines.0 + lines.1 * if other.is_some() { 2.0 } else { 1.0 };
+        let y = r.top + ((r.height() - height) / 2.0).round();
+        if let Some(other) = other {
+            c.styled(Rect::new(col.left, y + lines.0 + lines.1, col.width(), lines.1),
+                other, &small, color.secondary, Align::Start, Align::Center);
+        }
         c.styled(
             Rect::new(col.left, y, col.width(), lines.0),
             weekday,
@@ -206,9 +218,19 @@ fn digital(c: &mut Ctx, r: Rect, flip: bool) {
         return;
     }
     let big = c.display((size * 0.24).clamp(12.0, 30.0), 600);
-    let small = c.display((size * 0.19).clamp(11.0, 24.0), 500);
+    let small = if hijri.is_some() {
+        c.display((below.height() / s / 5.0).clamp(11.0, 22.0), 500)
+    } else {
+        c.display((size * 0.19).clamp(11.0, 24.0), 500)
+    };
     let (a, b) = (big.size * 1.3, small.size * 1.3);
-    let y = below.top + ((below.height() - a - b) / 2.0).max(0.0).round();
+    let other = hijri.filter(|h| a + b * 2.0 <= below.height() && c.f.text.measure(h, &small).0 <= r.width());
+    let height = a + b * if other.is_some() { 2.0 } else { 1.0 };
+    let y = below.top + ((below.height() - height) / 2.0).max(0.0).round();
+    if let Some(other) = other {
+        c.styled(Rect::new(r.left, y + a + b, r.width(), b), &other, &small,
+            color.secondary, Align::Center, Align::Center);
+    }
     c.styled(
         Rect::new(r.left, y, r.width(), a),
         weekday,
@@ -262,13 +284,14 @@ fn flip_digits(c: &mut Ctx, at: Rect, digits: &str, size: f32, style: &glaze_ui:
     let color = c.color();
     let m = c.m;
     let s = c.s();
-    let format24 = m.flag("format24", true);
+    let prefs = time::clock_preferences(m);
+    let format24 = clock::uses_24_hours_with(&prefs);
     let phase = m
         .flip_at
         .map(|at| (c.instant.saturating_duration_since(at).as_secs_f32() / 0.5).clamp(0.0, 1.0));
     let previous = m
         .previous_clock
-        .map(|old| split_time(&old.clock(format24, false), format24).0);
+        .map(|old| split_time(&old.clock(&prefs, false), format24).0);
     let count = digits.chars().count() as f32;
     let cell = at.width() / count.max(1.0);
     let card_style = glaze_ui::TextStyle {
@@ -436,15 +459,22 @@ fn words(c: &mut Ctx, r: Rect) {
         .to_owned();
     let greeting = time::greeting(now.hour);
     let s = c.s();
-    let footer = if m.flag("showDate", true) || r.height() > c.px(124.0) {
+    let mut footer = if m.flag("showDate", true) || r.height() > c.px(124.0) {
         format!(
             "{} · {}",
-            now.clock(m.flag("format24", true), false),
+            now.clock(&time::clock_preferences(m), false),
             time::date_label(now.date, false)
         )
     } else {
         String::new()
     };
+    if !footer.is_empty() && let Some(h) = clock::hijri_text(&clock::preferences(), now.date.year, now.date.month, now.date.day) {
+        let both = format!("{footer} · {h}");
+        let probe = c.display(20.0, 500);
+        if c.f.text.measure(&both, &probe).0 <= r.width() {
+            footer = both;
+        }
+    }
     if r.height() <= c.px(124.0) || name.is_empty() {
         // One line that fills the width: "Good afternoon, Ada".
         let text = if name.is_empty() {
@@ -494,7 +524,7 @@ fn world(c: &mut Ctx, r: Rect) {
         return;
     }
     let now = c.now;
-    let format24 = c.m.flag("format24", true);
+    let prefs = time::clock_preferences(c.m);
     let utc = now.zone("UTC");
     let info = |zone: &serde_json::Value| {
         let tz = zone["tz"].as_str().unwrap_or("UTC").to_owned();
@@ -582,7 +612,7 @@ fn world(c: &mut Ctx, r: Rect) {
             if let Some(time) = time {
                 dial(c, dial_box.center(), d / 2.0, time, false, false);
             }
-            let value = time.map(|t| t.clock(format24, false)).unwrap_or_default();
+            let value = time.map(|t| t.clock(&prefs, false)).unwrap_or_default();
             let style = c.display((row / s * 0.4).clamp(17.0, 26.0), 500);
             let value_w = c.f.text.measure(&value, &style).0;
             let (value_box, text) = rest.take_right(value_w + 1.0, c.px(8.0));

@@ -15,7 +15,7 @@ mod settings;
 pub use look::windows_summary;
 pub(super) use look::style_name;
 pub use settings::add_menu_item;
-pub use settings::frame_cap;
+pub use settings::{forget, frame_cap};
 mod wallpapers;
 pub(crate) mod widgets;
 pub use widgets::{can_add_widget, pick_asset};
@@ -110,6 +110,10 @@ pub fn view(app: &App, b: &mut B, c: &mut Col, page: Page) {
         Page::AddWallpaper => wallpapers::add(app, b, c),
         Page::Connections => connections::list(app, b, c),
         Page::Connection => connections::details(app, b, c),
+        Page::Time => settings::time(app, b, c),
+        Page::Files => settings::files(app, b, c),
+        Page::Capture => settings::capture(app, b, c),
+        Page::Privacy => settings::privacy(app, b, c),
         Page::General => settings::general(app, b, c),
         Page::Keyboard => settings::keyboard(app, b, c),
         Page::Troubleshoot => settings::troubleshoot(app, b, c),
@@ -213,16 +217,8 @@ pub fn field(
     placeholder: &str,
     value: &str,
 ) {
-    let h = height(b, 22.0);
-    text(
-        b,
-        Rect::new(c.x, c.y, c.w, h),
-        label,
-        13.0,
-        400,
-        b.p.ink1,
-        Align::Start,
-    );
+    let style = super::controls::font(b, 13.0, 400);
+    let h = b.paragraph(c.x, c.y, c.w, label, &style, height(b, 22.0), b.p.ink1);
     let r = Rect::new(c.x, c.y + h, c.w, height(b, 32.0));
     crate::ui::text_field(app, b, r, id, None, placeholder, value, label);
     b.stroke(r, b.control_radius(r), b.px(1.0), b.p.edge);
@@ -263,7 +259,7 @@ pub fn select(
         c.y += b.px(4.0);
         let chevron = height(b, 16.0);
         let inner = c.w - b.px(24.0) - chevron - b.px(8.0);
-        let lines = b.text.lines(&shown, &style, inner, 3).len().max(1) as f32;
+        let lines = b.text.lines(&shown, &style, inner, usize::MAX).len().max(1) as f32;
         let field = Rect::new(c.x, c.y, c.w, (line * lines + b.px(11.0)).max(height(b, 32.0)));
         b.fill(field, b.px(radius::CONTROL), if b.hovered(k) { b.p.hover } else { b.p.fill });
         b.paragraph(field.left + b.px(12.0), field.top + (field.height() - line * lines) / 2.0, inner, &shown, &style, line, b.p.ink1);
@@ -292,7 +288,10 @@ pub fn segments(
         .iter()
         .map(|label| b.measure(label, &style).0 + b.px(20.0))
         .sum();
-    if options.len() > 2 || needed > c.w - b.px(4.0) {
+    if options.len() > 2 || needed > c.w - b.px(4.0)
+        || b.measure(label, &super::controls::font(b, 13.0, 500)).0 > c.w
+        || !options.iter().any(|(option, _)| *option == value)
+    {
         select(b, c, label, value, edit, options);
         return;
     }
@@ -309,43 +308,7 @@ pub fn segments(
 }
 
 pub fn toggle(b: &mut B, c: &mut Col, label: &str, caption: &str, on: bool, action: Action) {
-    let h = super::controls::row_height(b, caption);
-    let label_h = if caption.is_empty() { h } else { height(b, 20.0) };
-    let y = if caption.is_empty() {
-        c.y
-    } else {
-        c.y + (h - height(b, 36.0)) / 2.0
-    };
-    text(
-        b,
-        Rect::new(c.x, y, c.w - b.px(50.0), label_h),
-        label,
-        13.0,
-        400,
-        b.p.ink1,
-        Align::Start,
-    );
-    if !caption.is_empty() {
-        text(
-            b,
-            Rect::new(c.x, y + label_h, c.w - b.px(50.0), height(b, 16.0)),
-            caption,
-            12.0,
-            400,
-            b.p.ink3,
-            Align::Start,
-        );
-    }
-    let point = glaze_ui::Point::new(c.right() - b.px(36.0), c.y + (h - b.px(20.0)) / 2.0);
-    b.switch(
-        key(("panel-toggle", c.view, label)),
-        point,
-        on,
-        label,
-        action,
-    );
-    b.hline(c.x, c.right(), c.y + h - 1.0, b.p.line.with_alpha(0.45));
-    c.y += h;
+    super::controls::switch_row(b, c, label, caption, on, Some(action));
 }
 
 pub fn action_button(b: &mut B, c: &mut Col, label: &str, action: Action) {
@@ -901,8 +864,12 @@ fn legacy_page(page: crate::actions::Page) -> Page {
     }
 }
 
-fn section_page(section: crate::actions::Section) -> Page {
+pub(crate) fn section_page(section: crate::actions::Section) -> Page {
     match section {
+        crate::actions::Section::Time => Page::Time,
+        crate::actions::Section::Files => Page::Files,
+        crate::actions::Section::Capture => Page::Capture,
+        crate::actions::Section::Privacy => Page::Privacy,
         crate::actions::Section::General => Page::General,
         crate::actions::Section::Performance => Page::Performance,
         crate::actions::Section::Desktop => Page::DesktopMenu,

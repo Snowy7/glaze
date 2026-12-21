@@ -1,17 +1,21 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 pub const MAX_FRAME: usize = 512 * 1024;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Participant {
     pub id: String,
     pub name: String,
+    pub avatar: String,
+    pub image: Option<u32>,
     pub speaking: bool,
     pub muted: bool,
     pub deafened: bool,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Call {
     pub channel_id: String,
     pub channel: String,
@@ -20,65 +24,154 @@ pub struct Call {
     pub deafened: bool,
     pub can_control: bool,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     pub channel_id: String,
     pub author: String,
+    pub author_id: String,
+    pub avatar: String,
+    pub image: Option<u32>,
+    pub received: u64,
+    pub unread: bool,
     pub content: String,
-    pub timestamp: String,
 }
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Saved {
+    pub client_id: String,
+    pub account: String,
     pub expiry: u64,
-    pub faces: std::collections::BTreeMap<String, Choice>,
+    pub pins: Vec<String>,
+    pub recent: Vec<String>,
 }
-#[derive(Default, Clone, Serialize, Deserialize)]
-pub struct Choice {
-    pub voice: bool,
-    pub channel: String,
-    pub reply: Option<String>,
-    #[serde(skip)]
-    pub setup: bool,
-}
+pub const MAX_PINS: usize = 8;
+pub const MAX_RECENT: usize = 12;
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Config {
     pub client_id: String,
-    pub channels: Vec<String>,
-    pub rpc: bool,
-    pub voice_controls: bool,
 }
 impl Config {
     pub fn parse(value: &Value) -> Result<Self, String> {
-        let client_id = text(value, "clientId");
+        let client_id = option_env!("GLAZE_DISCORD_APP_ID")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| value["clientId"].as_str().unwrap_or(""))
+            .to_owned();
         if !client_id.is_empty() {
-            snowflake(&client_id)?;
+            snowflake(&client_id).map_err(|_| "Invalid application ID")?;
         }
-        let channels = match &value["channelIds"] {
-            Value::Array(ids) => ids
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect(),
-            Value::String(ids) => ids
-                .split([',', ' ', '\n', ';'])
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            _ => Vec::new(),
+        Ok(Self { client_id })
+    }
+}
+pub fn avatar(user: &Value) -> String {
+    let id = text(user, "id");
+    let hash = text(user, "avatar");
+    if snowflake(&id).is_err()
+        || hash.is_empty()
+        || hash.len() > 64
+        || !hash.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return String::new();
+    }
+    format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64")
+}
+pub fn preview(m: &Value) -> String {
+    if m["blocked"] == true {
+        return "Preview hidden".into();
+    }
+    let content = text(m, "content");
+    if !content.trim().is_empty() {
+        content
+    } else if m["attachments"].as_array().is_some_and(|v| !v.is_empty()) {
+        "Attachment".into()
+    } else if m["embeds"].as_array().is_some_and(|v| !v.is_empty()) {
+        "Shared a link".into()
+    } else {
+        "New message".into()
+    }
+}
+pub fn upsert(messages: &mut Vec<Message>, message: Message) {
+    if messages.iter().any(|m| {
+        m.channel_id == message.channel_id
+            && m.id.parse::<u64>().unwrap_or(0) >= message.id.parse::<u64>().unwrap_or(0)
+    }) {
+        return;
+    }
+    messages.retain(|m| m.channel_id != message.channel_id);
+    messages.push(message);
+    messages.sort_by_cached_key(|m| std::cmp::Reverse(m.id.parse::<u64>().unwrap_or(0)));
+    messages.truncate(30);
+}
+
+// Keep toast IDs until dismissal. Removing a sender's newest card reveals their previous one.
+#[derive(Default)]
+pub struct Toasts(Vec<Message>);
+impl Toasts {
+    pub fn update(&mut self, payload: &str) {
+        let Ok(event) = serde_json::from_str::<Value>(payload) else {
+            return;
         };
-        if channels.len() > 8 {
-            return Err("Choose at most eight Discord channels".into());
+        let c = &event["card"];
+        let Some(id) = event["id"].as_u64().or_else(|| c["id"].as_u64()) else {
+            return;
+        };
+        let id = id.to_string();
+        self.0.retain(|m| m.id != id);
+        if event["kind"] != "added" {
+            return;
         }
-        for id in &channels {
-            snowflake(id)?;
+        let app = text(c, "appId").to_ascii_lowercase();
+        if !matches!(
+            app.as_str(),
+            "com.squirrel.discord.discord"
+                | "com.squirrel.discordptb.discordptb"
+                | "com.squirrel.discordcanary.discordcanary"
+        ) && !(app.starts_with("discordinc.") && app.contains("!discord"))
+        {
+            return;
         }
-        Ok(Self {
-            client_id,
-            channels,
-            rpc: value["rpc"].as_bool().unwrap_or(false),
-            voice_controls: value["voiceControls"].as_bool().unwrap_or(false),
-        })
+        let title = text(c, "title");
+        let body = text(c, "body");
+        let hidden = c["blocked"] == true
+            || body.trim().is_empty()
+            || title.trim().is_empty()
+            || title == "Notification";
+        let at = c["at"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_sub(116_444_736_000_000_000);
+        self.0.push(Message {
+            id,
+            author: if hidden { "Discord".into() } else { title },
+            content: if hidden {
+                "Preview hidden".into()
+            } else {
+                body
+            },
+            received: at / 10_000_000,
+            ..Default::default()
+        });
+        self.0
+            .sort_by_key(|m| std::cmp::Reverse((m.received, m.id.parse::<u64>().unwrap_or(0))));
+        self.0.truncate(64);
+    }
+    pub fn grouped(&self) -> Vec<Message> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.0
+            .iter()
+            .filter(|m| seen.insert(&m.author))
+            .take(30)
+            .cloned()
+            .collect()
+    }
+}
+pub fn relative(at: u64, now: u64) -> String {
+    let seconds = now.saturating_sub(at);
+    match seconds {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
     }
 }
 pub fn text(value: &Value, key: &str) -> String {
@@ -140,7 +233,7 @@ pub fn parse_call(
     can_control: bool,
     previous: Option<&Call>,
 ) -> Option<Call> {
-    if channel.is_null() {
+    if snowflake(&text(channel, "id")).is_err() {
         return None;
     }
     let participants = channel["voice_states"]
@@ -151,8 +244,12 @@ pub fn parse_call(
         .map(|p| {
             let id = text(&p["user"], "id");
             Participant {
-                speaking: previous
-                    .is_some_and(|c| c.participants.iter().any(|v| v.id == id && v.speaking)),
+                speaking: previous.is_some_and(|c| {
+                    c.channel_id == channel["id"]
+                        && c.participants.iter().any(|v| v.id == id && v.speaking)
+                }),
+                avatar: avatar(&p["user"]),
+                image: None,
                 id,
                 name: p["nick"]
                     .as_str()
@@ -179,41 +276,35 @@ pub fn parse_call(
         can_control,
     })
 }
-pub fn messages(channel: &str, value: &Value) -> Result<Vec<Message>, String> {
-    let items = value
-        .as_array()
-        .ok_or("Discord did not return channel messages")?;
-    Ok(items
-        .iter()
-        .take(30)
-        .map(|m| Message {
-            id: text(m, "id"),
-            channel_id: channel.into(),
-            author: m["author"]["global_name"]
+pub fn message(channel: &str, m: &Value, live: bool) -> Option<Message> {
+    snowflake(channel).ok()?;
+    let id = text(m, "id").parse::<u64>().ok()?;
+    let blocked = m["blocked"] == true;
+    Some(Message {
+        id: id.to_string(),
+        channel_id: channel.into(),
+        author: if blocked {
+            "Discord".into()
+        } else {
+            m["author"]["global_name"]
                 .as_str()
                 .or(m["author"]["username"].as_str())
                 .unwrap_or("Discord")
                 .chars()
-                .take(200)
-                .collect(),
-            content: text(m, "content"),
-            timestamp: text(m, "timestamp"),
-        })
-        .collect())
-}
-pub fn send_body(channel: &str, content: &str, reply: Option<&str>) -> Result<Value, String> {
-    snowflake(channel)?;
-    if content.trim().is_empty() || content.chars().count() > 2000 {
-        return Err("Message must contain 1–2000 characters".into());
-    }
-    let mut body =
-        json!({"content": content, "allowed_mentions": {"parse": [], "replied_user": false}});
-    if let Some(id) = reply {
-        snowflake(id)?;
-        body["message_reference"] =
-            json!({"message_id":id,"channel_id":channel,"fail_if_not_exists":true});
-    }
-    Ok(body)
+                .take(100)
+                .collect()
+        },
+        content: preview(m),
+        author_id: text(&m["author"], "id"),
+        avatar: if blocked {
+            String::new()
+        } else {
+            avatar(&m["author"])
+        },
+        received: (id >> 22) / 1000 + 1420070400,
+        unread: live,
+        image: None,
+    })
 }
 pub fn form(fields: &[(&str, &str)]) -> Vec<u8> {
     fn encode(s: &str) -> String {
@@ -256,23 +347,28 @@ mod tests {
         assert!(decoder.push(&invalid).is_err());
     }
     #[test]
-    fn safe_bot_sending_and_ids() {
-        assert!(send_body("42/evil", "hi", None).is_err());
-        assert!(send_body("42", " ", None).is_err());
-        assert!(send_body("42", &"a".repeat(2001), None).is_err());
-        let body = send_body("42", "@everyone hello", Some("99")).unwrap();
-        assert_eq!(body["allowed_mentions"]["parse"], json!([]));
-        assert_eq!(body["allowed_mentions"]["replied_user"], false);
-        assert_eq!(body["message_reference"]["fail_if_not_exists"], true);
+    fn previews_and_grouping() {
+        assert_eq!(preview(&json!({"embeds":[{}]})), "Shared a link");
+        assert_eq!(preview(&json!({"attachments":[{}]})), "Attachment");
+        assert_eq!(preview(&json!({"content":"👋"})), "👋");
         assert_eq!(
-            form(&[("secret", "a&b=+ /é")]),
-            b"secret=a%26b%3D%2B%20%2F%C3%A9"
+            preview(&json!({"blocked":true,"content":"private"})),
+            "Preview hidden"
         );
+        let mut toasts = Toasts::default();
+        for id in [2, 1] {
+            toasts.update(&json!({"kind":"added","id":id,"card":{"title":"Ada","body":"Hello","appId":"com.squirrel.Discord.Discord"}}).to_string());
+        }
+        assert_eq!(toasts.grouped().len(), 1);
+        assert_eq!(toasts.grouped()[0].id, "2");
+        toasts.update(r#"{"kind":"removed","id":2}"#);
+        assert_eq!(toasts.grouped()[0].id, "1");
     }
     #[test]
     fn voice_states_keep_speaking_and_control_grants() {
         let channel = json!({"id":"42","name":"Design room","voice_states":[{"user":{"id":"7","username":"Alex"},"voice_state":{"self_mute":true,"deaf":false}}]});
         let old = Call {
+            channel_id: "42".into(),
             participants: vec![Participant {
                 id: "7".into(),
                 speaking: true,
@@ -284,22 +380,5 @@ mod tests {
         assert!(call.participants[0].speaking && call.participants[0].muted && call.deafened);
         assert!(!call.can_control);
         assert!(parse_call(&Value::Null, &json!({}), true, None).is_none());
-    }
-    #[test]
-    fn saved_choices_exclude_credentials_and_setup() {
-        let saved = Saved {
-            expiry: 123,
-            faces: [(
-                "x".into(),
-                Choice {
-                    setup: true,
-                    ..Default::default()
-                },
-            )]
-            .into(),
-        };
-        let value = serde_json::to_value(saved).unwrap();
-        assert!(value["faces"]["x"].get("setup").is_none());
-        assert_eq!(value.as_object().unwrap().len(), 2);
     }
 }

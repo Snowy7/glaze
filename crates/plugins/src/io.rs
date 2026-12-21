@@ -79,6 +79,15 @@ fn size(message: &Message) -> usize {
 }
 
 impl Conn {
+    /// Scripted peers consume writes without starting the OS pipe worker.
+    #[cfg(test)]
+    pub(crate) fn take_frame(&self) -> Option<Vec<u8>> {
+        let mut queue = self.0.lock();
+        let Message::Binary(bytes) = queue.out.pop_front()? else { panic!("expected binary IPC") };
+        queue.bytes -= bytes.len();
+        Some(bytes)
+    }
+
     /// Freeze queued polling writes without disconnecting. Reads remain event-driven and
     /// bounded by the normal credit. WinHTTP's transport keepalive is independent.
     pub fn set_game_activity(&self, active: bool) {

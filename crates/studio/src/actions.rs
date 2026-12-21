@@ -74,6 +74,10 @@ impl Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     General,
+    Time,
+    Files,
+    Capture,
+    Privacy,
     Performance,
     Desktop,
     Keyboard,
@@ -82,9 +86,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 10] = [
         Section::General,
+        Section::Time,
         Section::Performance,
+        Section::Files,
+        Section::Capture,
+        Section::Privacy,
         Section::Desktop,
         Section::Keyboard,
         Section::Troubleshoot,
@@ -93,6 +101,10 @@ impl Section {
 
     pub fn title(self) -> &'static str {
         match self {
+            Section::Time => "Time & calendar",
+            Section::Files => "Files and search",
+            Section::Capture => "Capture",
+            Section::Privacy => "Privacy",
             Section::General => "General",
             Section::Performance => "Performance and power",
             Section::Desktop => "Desktop",
@@ -105,6 +117,10 @@ impl Section {
     pub fn glyph(self) -> Glyph {
         use crate::theme::glyph;
         match self {
+            Section::Time => glyph::CALENDAR,
+            Section::Files => glyph::FOLDER,
+            Section::Capture => glyph::IMAGE,
+            Section::Privacy => glyph::EYE,
             Section::General => glyph::SLIDERS,
             Section::Performance => glyph::GAUGE,
             Section::Desktop => glyph::DESKTOP,

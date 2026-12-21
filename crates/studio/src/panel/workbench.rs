@@ -99,9 +99,11 @@ fn stage_chip(
 }
 
 /// Draw the display picker strip at the left of a stage header; returns its right edge.
-fn display_chips(app: &App, b: &mut B, x: f32, y: f32, h: f32, show_counts: bool) -> f32 {
+fn display_chips(app: &App, b: &mut B, area: Rect, show_counts: bool) -> f32 {
+    if app.monitors.len() < 2 { return area.left; }
     let order = display_order(app);
-    let mut cx = x;
+    let mut chips = Vec::new();
+    let mut cx = area.left;
     let style = font(b, 12.0, 600);
     let layout = show_counts.then(|| crate::editing::widgets::layout(app));
     let devices: Vec<String> = app.monitors.iter().map(|m| m.device.clone()).collect();
@@ -130,7 +132,23 @@ fn display_chips(app: &App, b: &mut B, x: f32, y: f32, h: f32, show_counts: bool
             )
         };
         let w = b.measure(&label, &style).0 + b.px(22.0);
-        let r = Rect::new(cx, y, w, h);
+        let r = Rect::new(cx, area.top, w, area.height());
+        chips.push((index, label, r));
+        cx = r.right + b.px(6.0);
+    }
+    if cx - b.px(6.0) > area.right {
+        let selected = display_name(app, app.nav.display);
+        let width = super::controls::dropdown(
+            b, key("stage-displays"), area.left, area.top, "Display", &selected,
+            Action::Choose(crate::actions::Choices {
+                edit: crate::actions::Edit::new(DocId::Studio, "/panel/display", "Display"),
+                current: Some(serde_json::json!(app.nav.display)),
+                options: chips.into_iter().map(|(i, label, _)| (serde_json::json!(i), label)).collect(),
+            }),
+        );
+        return area.left + width;
+    }
+    for (index, label, r) in chips {
         stage_chip(
             b,
             r,
@@ -140,7 +158,6 @@ fn display_chips(app: &App, b: &mut B, x: f32, y: f32, h: f32, show_counts: bool
             None,
             Action::Panel(Command::Display(index)),
         );
-        cx = r.right + b.px(6.0);
     }
     cx
 }
@@ -163,7 +180,7 @@ fn home_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     let p = *b.p;
     let bar_h = height(b, 30.0);
     let header_y = viewport.top;
-    let left_end = display_chips(app, b, viewport.left, header_y, bar_h, false);
+    let left_end = display_chips(app, b, Rect::new(viewport.left, header_y, viewport.width() - b.px(12.0), bar_h), false);
 
     // Quick glance badges on the right of the header: current Look and Bar preset.
     let look_name = super::editors::style_name(
@@ -726,10 +743,10 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     let p = *b.p;
     let bar_h = height(b, 30.0);
     let header_y = viewport.top;
-    let _ = display_chips(app, b, viewport.left, header_y, bar_h, true);
 
     let add_label = "Add widget";
     let add_w = b.measure(add_label, &font(b, 13.0, 500)).0 + b.px(48.0);
+    display_chips(app, b, Rect::new(viewport.left, header_y, viewport.width() - add_w - b.px(12.0), bar_h), true);
     button(
         b,
         Rect::new(viewport.right - add_w, header_y, add_w, bar_h),
@@ -996,7 +1013,7 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
     }
 
     // Right: Display scope chips (All displays | Left | Right) when multiple monitors exist.
-    if app.monitors.len() > 1 {
+    if app.monitors.len() > 1 && !matches!(page, Page::Panels | Page::BarPanel) {
         let split = app.docs.split_bars();
         let scopes: Vec<_> = std::iter::once(None)
             .chain(display_order(app).into_iter().map(Some))
@@ -1197,6 +1214,37 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_picker_reserves_space_for_add_and_only_shows_real_choices() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1000, 700));
+        let mut monitor = app.monitors[0].clone();
+        app.run(Action::Panel(Command::Open(Page::Widgets)));
+        app.monitors.clear();
+        for count in 0..=6 {
+            if count > 0 {
+                monitor.device = format!("Display {count}");
+                monitor.primary = count == 1;
+                monitor.rect.x = (count - 1) * 1920;
+                app.monitors.push(monitor.clone());
+            }
+            let built = crate::view::build(&app, &mut ui);
+            let stage = key("window-stage");
+            let add = built.targets.iter().find(|t| t.scroll == Some(stage)
+                && t.action == Action::Panel(Command::Open(Page::AddWidget))).unwrap();
+            let mut choices = 0;
+            for target in built.targets.iter().filter(|t| t.scroll == Some(stage)) {
+                choices += match &target.action {
+                    Action::Panel(Command::Display(_)) => 1,
+                    Action::Choose(menu) if menu.edit.path.as_ref() == "/panel/display" => menu.options.len(),
+                    _ => continue,
+                };
+                assert!(target.rect.right < add.rect.left);
+            }
+            assert_eq!(choices, if count < 2 { 0 } else { count as usize });
+        }
+    }
 
     #[test]
     fn bar_scopes_and_outer_card_rings_fit_beside_the_scrollbar() {

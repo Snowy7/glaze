@@ -371,4 +371,42 @@ mod tests {
         assert!(pass.take_dirty(1), "arrived on screen 1");
         assert!(pass.screens[0].ids.is_empty());
     }
+
+    /// A covered screen draws nothing, so its glass rests where it was. When the shell withdrew
+    /// a covered widget's plate and published it again on uncovering, the engine replaced the
+    /// glass with new glass that materializes over 0.4 s (and fades the old one out over it):
+    /// the widget was back at once, its glass blinked and grew in. A plate kept through the
+    /// cover changes nothing.
+    #[test]
+    fn a_plate_withdrawn_while_covered_rematerializes_but_a_kept_one_rests() {
+        let monitor = Rect { x: 0, y: 0, width: 2560, height: 1440 };
+        let plate = (
+            Plate {
+                id: 7,
+                rect: [40.0, 40.0, 300.0, 300.0],
+                radius: 22.0,
+                material: glaze_glass_ipc::Material::default(),
+            },
+            Style::default(),
+        );
+        let resting = || {
+            let mut screen = Screen::new(monitor, 1.0);
+            screen.apply(vec![plate]);
+            while screen.scene.update(1.0 / 60.0) {}
+            screen.dirty = false;
+            screen
+        };
+
+        let mut withdrawn = resting();
+        let glass = withdrawn.ids[&7];
+        withdrawn.apply(vec![]); // covered: the plate left; no frame is drawn
+        withdrawn.apply(vec![plate]); // uncovered
+        assert_ne!(withdrawn.ids[&7], glass, "new glass under the returning widget");
+        assert!(withdrawn.scene.update(1.0 / 60.0), "its glass animates in");
+
+        let mut kept = resting();
+        kept.apply(vec![plate]); // covered and uncovered with the plate kept
+        assert!(!kept.dirty, "nothing to draw");
+        assert!(!kept.scene.update(1.0 / 60.0), "its glass rests");
+    }
 }

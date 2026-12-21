@@ -1,7 +1,14 @@
 //! Windows' short date/time, including the user's Regional format overrides. Formatting in
 //! Windows also preserves localized day periods, calendars and literals the token clock lacks.
 
+use glaze_config::time::{Hijri, HijriMethod, Hours, TimeConfig};
+use glaze_ui::calendar::{
+    Date,
+    hijri::{HijriDate, Method},
+};
 use std::borrow::Cow;
+use std::sync::{LazyLock, RwLock};
+use windows::Win32::Globalization::{LOCALE_S1159, LOCALE_S2359, LOCALE_SISO639LANGNAME};
 
 use serde::Serialize;
 use windows::Win32::Globalization::{
@@ -10,6 +17,87 @@ use windows::Win32::Globalization::{
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::core::{HSTRING, PCWSTR};
+
+static TIME: LazyLock<RwLock<TimeConfig>> = LazyLock::new(Default::default);
+
+pub fn set_preferences(time: TimeConfig) {
+    *TIME.write().unwrap() = time;
+}
+
+pub fn preferences() -> TimeConfig {
+    TIME.read().unwrap().clone()
+}
+
+pub fn uses_24_hours() -> bool {
+    uses_24_hours_with(&preferences())
+}
+
+pub fn uses_24_hours_with(time: &TimeConfig) -> bool {
+    match time.hours {
+        Hours::TwentyFour => true,
+        Hours::Twelve => false,
+        Hours::Auto => pattern(LOCALE_SSHORTTIME).is_none_or(|fmt| {
+            let mut quoted = false;
+            for c in fmt.to_string_lossy().chars() {
+                match c {
+                    '\'' => quoted = !quoted,
+                    'H' | 'h' if !quoted => return c == 'H',
+                    _ => {}
+                }
+            }
+            true
+        }),
+    }
+}
+
+pub fn day_period(hour: u32) -> String {
+    let (kind, fallback) = if hour < 12 {
+        (LOCALE_S1159, "AM")
+    } else {
+        (LOCALE_S2359, "PM")
+    };
+    pattern(kind).map_or_else(|| fallback.into(), |p| p.to_string_lossy())
+}
+
+pub fn time_text(time: &TimeConfig, hour: u32, minute: u32, second: Option<u32>) -> String {
+    let full = uses_24_hours_with(time);
+    let mut text = if full {
+        format!("{hour:02}:{minute:02}")
+    } else {
+        format!("{}:{minute:02}", (hour + 11) % 12 + 1)
+    };
+    if let Some(second) = second {
+        text.push_str(&format!(":{second:02}"));
+    }
+    if !full {
+        text.push(' ');
+        text.push_str(&day_period(hour));
+    }
+    text
+}
+
+pub fn method(time: &TimeConfig) -> Method {
+    match time.hijri_method {
+        HijriMethod::UmmAlQura => Method::UmmAlQura,
+        HijriMethod::Civil => Method::Civil,
+    }
+}
+
+pub fn hijri_date(time: &TimeConfig, date: Date) -> HijriDate {
+    method(time).from_date(date, time.hijri_offset)
+}
+
+pub fn month_name(date: HijriDate) -> &'static str {
+    date.month_name(pattern(LOCALE_SISO639LANGNAME).is_some_and(|s| s.to_string_lossy() == "ar"))
+}
+
+pub fn hijri_text(time: &TimeConfig, year: i32, month: u32, day: u32) -> Option<String> {
+    if time.hijri == Hijri::Off {
+        return None;
+    }
+    let h = hijri_date(time, Date::new(year, month, day)?);
+    Some(format!("{} {} {}", h.day, month_name(h), h.year))
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,8 +176,16 @@ pub fn format(
     config: &crate::config::ClockConfig,
     local: &windows::Win32::Foundation::SYSTEMTIME,
 ) -> String {
+    format_with(&preferences(), config, local)
+}
+
+fn format_with(
+    time: &TimeConfig,
+    config: &crate::config::ClockConfig,
+    local: &windows::Win32::Foundation::SYSTEMTIME,
+) -> String {
     let Some(pattern) = &config.format else {
-        return system_at(local).map_or_else(String::new, |s| {
+        return system_at(time, local).map_or_else(String::new, |s| {
             format!(
                 "{}\n{}",
                 if config.seconds {
@@ -102,12 +198,14 @@ pub fn format(
         });
     };
     const TOKENS: &[&str] = &[
-        "dddd", "MMMM", "yyyy", "ddd", "MMM", "dd", "MM", "yy", "HH", "hh", "mm", "ss", "tt", "d",
-        "M", "H", "h",
+        "iMMMM", "iYYYY", "iD", "iM", "dddd", "MMMM", "yyyy", "ddd", "MMM", "dd", "MM", "yy", "HH",
+        "hh", "mm", "ss", "tt", "d", "M", "H", "h",
     ];
     let effective = effective_pattern(pattern, config.seconds);
     let mut rest = effective.as_ref();
     let mut result = String::new();
+    let mut period_at = None;
+    let mut has_period = false;
     let mut quoted = false;
     while !rest.is_empty() {
         if rest.starts_with("''") {
@@ -121,6 +219,37 @@ pub fn format(
             continue;
         }
         if !quoted && let Some(&token) = TOKENS.iter().find(|&&t| rest.starts_with(t)) {
+            rest = &rest[token.len()..];
+            if token.starts_with('i') {
+                if let Some(date) =
+                    Date::new(local.wYear.into(), local.wMonth.into(), local.wDay.into())
+                {
+                    let h = hijri_date(time, date);
+                    result.push_str(&match token {
+                        "iMMMM" => month_name(h).to_owned(),
+                        "iYYYY" => h.year.to_string(),
+                        "iD" => h.day.to_string(),
+                        _ => h.month.to_string(),
+                    });
+                }
+                continue;
+            }
+            if token == "tt" {
+                has_period = true;
+                if time.hours != Hours::TwentyFour {
+                    result.push_str(&day_period(local.wHour.into()));
+                } else if result.ends_with(' ') {
+                    result.pop();
+                } else {
+                    rest = rest.strip_prefix(' ').unwrap_or(rest);
+                }
+                continue;
+            }
+            let token = match (time.hours, token) {
+                (Hours::Twelve, "HH" | "H") => "h",
+                (Hours::TwentyFour, "h" | "hh") => "HH",
+                _ => token,
+            };
             let mut buffer = [0u16; 128];
             let pattern = HSTRING::from(token);
             // SAFETY: local time, pattern and output buffer remain valid throughout the call.
@@ -147,12 +276,21 @@ pub fn format(
             if len > 1 {
                 result.push_str(&String::from_utf16_lossy(&buffer[..len as usize - 1]));
             }
-            rest = &rest[token.len()..];
+            if matches!(token, "h" | "hh") || (period_at.is_some() && matches!(token, "mm" | "ss"))
+            {
+                period_at = Some(result.len());
+            }
         } else {
             let c = rest.chars().next().unwrap();
             result.push(c);
             rest = &rest[c.len_utf8()..];
         }
+    }
+    if time.hours == Hours::Twelve
+        && !has_period
+        && let Some(at) = period_at
+    {
+        result.insert_str(at, &format!(" {}", day_period(local.wHour.into())));
     }
     result
 }
@@ -168,11 +306,14 @@ fn pattern(kind: u32) -> Option<HSTRING> {
 pub fn system() -> Option<SystemClock> {
     // SAFETY: read-only OS clock query.
     let local = unsafe { GetLocalTime() };
-    system_at(&local)
+    system_at(&preferences(), &local)
 }
 
 /// Formats `local` using Windows' regional short time, long time and short date patterns.
-fn system_at(local: &windows::Win32::Foundation::SYSTEMTIME) -> Option<SystemClock> {
+fn system_at(
+    prefs: &TimeConfig,
+    local: &windows::Win32::Foundation::SYSTEMTIME,
+) -> Option<SystemClock> {
     let (short_time, long_time, short_date) = (
         pattern(LOCALE_SSHORTTIME)?,
         pattern(LOCALE_STIMEFORMAT)?,
@@ -180,7 +321,15 @@ fn system_at(local: &windows::Win32::Foundation::SYSTEMTIME) -> Option<SystemClo
     );
     // SAFETY: read-only OS queries, with valid patterns and buffers that outlive each call.
     unsafe {
-        let time = |format: &HSTRING| {
+        let time = |format: &HSTRING, seconds: bool| {
+            if prefs.hours != Hours::Auto {
+                return Some(time_text(
+                    prefs,
+                    local.wHour.into(),
+                    local.wMinute.into(),
+                    seconds.then_some(local.wSecond.into()),
+                ));
+            }
             let mut buffer = [0u16; 256];
             let len = GetTimeFormatEx(
                 PCWSTR::null(),
@@ -201,8 +350,8 @@ fn system_at(local: &windows::Win32::Foundation::SYSTEMTIME) -> Option<SystemClo
             PCWSTR::null(),
         );
         Some(SystemClock {
-            time: time(&short_time)?,
-            time_with_seconds: time(&long_time)?,
+            time: time(&short_time, false)?,
+            time_with_seconds: time(&long_time, true)?,
             date: (len > 1).then(|| String::from_utf16_lossy(&buffer[..len as usize - 1]))?,
         })
     }
@@ -227,7 +376,10 @@ mod tests {
         assert!(shows_seconds(&clock(true, Some("ddd d MMM  HH:mm"))));
         assert!(shows_seconds(&clock(true, Some("h:mm tt"))));
         assert!(!shows_seconds(&clock(false, Some("HH:mm"))));
-        assert!(!shows_seconds(&clock(false, Some("'ss' HH:mm"))), "quoted text is literal");
+        assert!(
+            !shows_seconds(&clock(false, Some("'ss' HH:mm"))),
+            "quoted text is literal"
+        );
         assert!(shows_seconds(&clock(true, Some("'ss' HH:mm"))));
         assert!(
             !shows_seconds(&clock(true, Some("ddd d MMM"))),
@@ -250,24 +402,72 @@ mod tests {
             wMilliseconds: 0,
         };
         assert_eq!(
-            format(&ClockConfig { seconds: true, format: Some("HH:mm".into()) }, &at),
+            format(
+                &ClockConfig {
+                    seconds: true,
+                    format: Some("HH:mm".into())
+                },
+                &at
+            ),
             "14:17:08"
         );
         assert_eq!(
-            format(&ClockConfig { seconds: false, format: Some("HH:mm".into()) }, &at),
+            format(
+                &ClockConfig {
+                    seconds: false,
+                    format: Some("HH:mm".into())
+                },
+                &at
+            ),
             "14:17"
         );
         assert_eq!(
-            format(&ClockConfig { seconds: true, format: Some("'ss' HH:mm".into()) }, &at),
+            format(
+                &ClockConfig {
+                    seconds: true,
+                    format: Some("'ss' HH:mm".into())
+                },
+                &at
+            ),
             "ss 14:17:08"
         );
+        assert_eq!(effective_pattern("h:mm tt", true), "h:mm:ss tt");
+        assert_eq!(effective_pattern("HH:mm:ss", true), "HH:mm:ss");
+    }
+
+    #[test]
+    fn forced_hours_and_hijri_tokens_preserve_literals_and_dates() {
+        let time = TimeConfig {
+            hours: Hours::Twelve,
+            ..Default::default()
+        };
+        for hour in [0, 12] {
+            assert_eq!(
+                time_text(&time, hour, 0, None),
+                format!("12:00 {}", day_period(hour))
+            );
+        }
+        let at = windows::Win32::Foundation::SYSTEMTIME {
+            wYear: 2026,
+            wMonth: 2,
+            wDay: 18,
+            wHour: 14,
+            wMinute: 5,
+            ..Default::default()
+        };
+        let mut config = ClockConfig {
+            seconds: true,
+            format: Some("HH:mm 'iM' iD/iM/iYYYY".into()),
+        };
         assert_eq!(
-            effective_pattern("h:mm tt", true),
-            "h:mm:ss tt"
+            format_with(&time, &config, &at),
+            format!("2:05:00 {} iM 1/9/1447", day_period(14))
         );
-        assert_eq!(
-            effective_pattern("HH:mm:ss", true),
-            "HH:mm:ss"
-        );
+        config.format = Some("h:mm tt 'tt'".into());
+        let time = TimeConfig {
+            hours: Hours::TwentyFour,
+            ..time
+        };
+        assert_eq!(format_with(&time, &config, &at), "14:05:00 tt");
     }
 }

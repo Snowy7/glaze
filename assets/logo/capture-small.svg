@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Glaze Capture (small)</title>
+  <!-- Hand-tuned for 16-24 px like mark-small.svg: no tilt or shadow, edges on even units. -->
+  <rect width="32" height="32" rx="7.5" fill="#121212"/>
+  <g fill="none" stroke="#f4f4f4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6.5 12 V8.5 Q6.5 6.5 8.5 6.5 H12"/>
+    <path d="M20 6.5 H23.5 Q25.5 6.5 25.5 8.5 V12"/>
+    <path d="M25.5 20 V23.5 Q25.5 25.5 23.5 25.5 H20"/>
+    <path d="M12 25.5 H8.5 Q6.5 25.5 6.5 23.5 V20"/>
+  </g>
+  <circle cx="16" cy="16" r="4.6" fill="#f4f4f4"/>
+</svg>

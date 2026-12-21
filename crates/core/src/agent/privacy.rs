@@ -113,6 +113,11 @@ pub fn check_pointer_mutation(
 
 fn check_config_mutation(tokens: &[String], value: Option<&Value>) -> Result<(), PolicyError> {
     let head = tokens.first().map(String::as_str).unwrap_or("");
+    if head == "privacy" {
+        return Err(PolicyError::denied(
+            "only the person at the PC can choose what is shared, in Studio > Settings > Privacy",
+        ));
+    }
     if head == "desktop_menu" {
         if tokens.len() == 1 {
             if let Some(val) = value

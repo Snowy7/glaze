@@ -91,7 +91,7 @@ pub mod ui {
     pub fn set_view(instance: &str, face: Face) {
         let mut nodes = Vec::new();
         flatten(&face.body, &mut nodes);
-        wit::set_view(instance, &wit::Face { nodes, footer: face.footer, refresh: face.refresh });
+        wit::set_view_v2(instance, &wit::Face { nodes, footer: face.footer, refresh: face.refresh });
     }
 
     pub fn clear(instance: &str) {
@@ -172,8 +172,12 @@ fn role(role: Role) -> t::TextRole {
 /// The tree as the WIT pre-order node list.
 fn flatten(view: &View, out: &mut Vec<v::Node>) {
     use v::NodeKind as K;
+    let command = |c: &crate::view::Command| v::Command { label: c.label.clone(), action: c.action.clone() };
     let leaf = |kind| v::Node { kind, children: 0 };
     let (kind, children): (K, &[View]) = match view {
+        View::Panel { title, note, link, menu, child } => (K::Panel(v::Panel {
+            title: title.clone(), note: note.clone(), link: link.as_ref().map(command), menu: menu.as_ref().map(command),
+        }), std::slice::from_ref(child)),
         View::Stack { children, gap } => (K::Stack(*gap), children),
         View::Row { children, gap } => (K::Row(*gap), children),
         View::List { children, gap } => (K::List(*gap), children),
@@ -236,6 +240,22 @@ fn flatten(view: &View, out: &mut Vec<v::Node>) {
                     action: action.clone(),
                     nested: *nested,
                 }),
+                View::Avatar { image, name, size, speaking, detail, note, unread, action } => K::Avatar(v::Avatar {
+                    image: *image, name: name.clone(), size: *size, speaking: *speaking,
+                    detail: detail.clone(), note: note.clone(), unread: *unread, action: action.clone(),
+                }),
+                View::RoundButton { icon, label, action, enabled, selected, color } => K::RoundButton(v::RoundButton {
+                    button: v::IconButton { icon: icon.clone(), label: label.clone(), action: action.clone(), enabled: *enabled },
+                    selected: *selected, color: tones(color),
+                }),
+                View::Portraits { items, size, overlap } => K::Portraits(v::Portraits {
+                    items: items.iter().map(|p| v::Portrait {
+                        image: p.image, name: p.name.clone(), speaking: p.speaking, unread: p.unread,
+                        action: p.action.as_ref().map(command), badge: p.badge.clone(), badge_action: p.badge_action.as_ref().map(command),
+                    }).collect(),
+                    size: *size, overlap: *overlap,
+                }),
+                View::Paragraph { text, centered } => K::Paragraph(v::Paragraph { text: text.clone(), centered: *centered }),
                 _ => K::Spacer,
             };
             out.push(leaf(kind));

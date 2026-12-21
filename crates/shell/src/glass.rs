@@ -95,8 +95,27 @@ thread_local! {
 /// Replace `source`'s plates on `monitor` (including `[]` when its surfaces disappear) and
 /// republish the merged snapshot.
 pub fn publish(source: Source, monitor: &Monitor, plates: &[Plate]) {
+    MERGER.with_borrow_mut(|m| {
+        m.set(source, monitor, plates);
+        m.flush();
+    });
+}
+
+/// Replace all of `source`'s plates, every monitor's at once, in one snapshot. Monitors not
+/// listed lose the source's plates: a display that left (or came back under another GDI name)
+/// keeps no stale glass, and a plate moving between monitors is never published on both or
+/// neither.
+pub fn publish_all(source: Source, sets: &[(&Monitor, Vec<Plate>)]) {
+    MERGER.with_borrow_mut(|m| {
+        m.replace(source, sets);
+        m.flush();
+    });
+}
+
+/// Monitor-local plates as the wire's virtual-screen plates.
+fn convert(monitor: &Monitor, plates: &[Plate]) -> Vec<ipc::Plate> {
     let (ox, oy) = (monitor.rect.x as f32, monitor.rect.y as f32);
-    let converted = plates
+    plates
         .iter()
         .map(|p| ipc::Plate {
             id: p.id,
@@ -120,18 +139,27 @@ pub fn publish(source: Source, monitor: &Monitor, plates: &[Plate]) {
                 ],
             },
         })
-        .collect();
-    MERGER.with_borrow_mut(|m| {
-        m.styles.insert(
-            (source, monitor.device.clone()),
-            plates.iter().map(|p| p.style).collect(),
-        );
-        m.sets.insert((source, monitor.device.clone()), converted);
-        m.flush();
-    });
+        .collect()
 }
 
 impl Merger {
+    fn set(&mut self, source: Source, monitor: &Monitor, plates: &[Plate]) {
+        let key = (source, monitor.device.clone());
+        self.styles.insert(key.clone(), plates.iter().map(|p| p.style).collect());
+        self.sets.insert(key, convert(monitor, plates));
+    }
+
+    fn replace(&mut self, source: Source, sets: &[(&Monitor, Vec<Plate>)]) {
+        let listed = |(s, device): &(Source, String)| {
+            *s != source || sets.iter().any(|(m, _)| m.device == *device)
+        };
+        self.sets.retain(|key, _| listed(key));
+        self.styles.retain(|key, _| listed(key));
+        for (monitor, plates) in sets {
+            self.set(source, monitor, plates);
+        }
+    }
+
     fn flush(&mut self) {
         if self.writer.is_none() && !self.failed {
             match ipc::Writer::open() {
@@ -221,6 +249,51 @@ mod tests {
         assert_eq!(
             remaining[0].rect, plate.rect,
             "geometry is used without interpolation"
+        );
+    }
+
+    /// Two displays, one widget (plate id 9) moving from the second to the first, then the
+    /// second display leaving. Each `set` stands for one `publish`, which flushed one snapshot.
+    #[test]
+    fn a_whole_source_replaces_at_once_and_forgets_displays_that_left() {
+        let monitor = |device: &str, x: i32| Monitor {
+            device: device.into(),
+            rect: glaze_desktop::Rect { x, y: 0, width: 2560, height: 1440 },
+            work: glaze_desktop::Rect { x, y: 0, width: 2560, height: 1440 },
+            dpi: 96,
+            primary: x == 0,
+        };
+        let (one, two) = (monitor("DISPLAY1", 0), monitor("DISPLAY2", 2560));
+        let plate = Plate {
+            id: 9,
+            rect: Rect::new(40.0, 40.0, 240.0, 240.0),
+            radius: 12.0,
+            material: liquid_material(glaze_theme::Color([30, 30, 30])),
+            style: ipc::Style::default(),
+        };
+        let ids = |m: &Merger| merged(&m.sets).iter().map(|p| p.id).collect::<Vec<_>>();
+        let mut per_monitor = Merger::default();
+        per_monitor.set(Source::Widgets, &one, &[]);
+        per_monitor.set(Source::Widgets, &two, &[plate]);
+        // Monitor by monitor, the snapshot between the two publishes shows the plate twice.
+        per_monitor.set(Source::Widgets, &one, &[plate]);
+        assert_eq!(ids(&per_monitor), [9, 9], "the flushed in-between snapshot");
+        // The second display leaves: nobody publishes for it again, so its glass stays.
+        assert_eq!(ids(&per_monitor), [9, 9]);
+
+        let mut whole = Merger::default();
+        whole.replace(Source::Widgets, &[(&one, vec![]), (&two, vec![plate])]);
+        whole.set(Source::Bars, &two, &[Plate { id: 0, ..plate }]);
+        whole.replace(Source::Widgets, &[(&one, vec![plate]), (&two, vec![])]);
+        assert_eq!(merged(&whole.sets).iter().filter(|p| p.id == 9).count(), 1);
+        whole.replace(Source::Widgets, &[(&one, vec![plate])]);
+        let left = merged(&whole.sets);
+        let moved: Vec<_> = left.iter().filter(|p| p.id == 9).collect();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].rect[0], 40.0, "on the first display");
+        assert!(
+            whole.sets.contains_key(&(Source::Bars, "DISPLAY2".into())),
+            "another source's plates are its own business"
         );
     }
 }

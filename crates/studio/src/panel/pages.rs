@@ -1087,6 +1087,10 @@ fn settings(_app: &App, b: &mut B, c: &mut Col) {
             open(Page::Performance),
         );
         for (icon, page, caption) in [
+            (glyph::CALENDAR, Page::Time, "Hours, Hijri dates and weeks"),
+            (glyph::FOLDER, Page::Files, "Explorer, folders and the file index"),
+            (glyph::IMAGE, Page::Capture, "Screenshot shortcuts and saving"),
+            (glyph::EYE, Page::Privacy, "Usage and error reports"),
             (glyph::KEYBOARD, Page::Keyboard, "All shortcuts"),
             (
                 glyph::WRENCH,
@@ -1133,6 +1137,7 @@ fn performance(app: &App, b: &mut B, c: &mut Col) {
         c,
         |b, c| {
             group(b, c, "", |b, c| {
+                crate::ui::anchor(app, "gpu", c.view, c.y);
                 super::editors::segments(
                     b,
                     c,
@@ -1150,7 +1155,13 @@ fn performance(app: &App, b: &mut B, c: &mut Col) {
                 }
             });
             group(b, c, "Frame rate", |b, c| {
-                super::editors::frame_cap(app, b, c, "/engine/fps", "Wallpaper's frame rate")
+                crate::ui::anchor(app, "fps", c.view, c.y);
+                super::editors::frame_cap(app, b, c, "/engine/fps", "Wallpaper's frame rate");
+                setting(app, b, c, "idle_fps", "After 1 minute idle", "");
+            });
+            group(b, c, "Windows", |b, c| {
+                setting(app, b, c, "power_mode", "Power mode", "");
+                setting(app, b, c, "game_mode", "Game Mode", "");
             });
         },
         |b, c| {
@@ -1171,6 +1182,7 @@ fn performance(app: &App, b: &mut B, c: &mut Col) {
                     "Behind fullscreen",
                     "Off keeps visible screens animating",
                 );
+                crate::ui::anchor(app, "during_games", c.view, c.y);
                 let pause_during_games = app
                     .get(DocId::Config, "/engine/during_games")
                     .and_then(Value::as_str)

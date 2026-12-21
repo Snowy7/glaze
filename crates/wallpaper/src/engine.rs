@@ -69,6 +69,7 @@ pub struct Engine {
     monitors: Option<Vec<Rect>>,
     /// True while `monitors()` temporarily returns empty during a display topology switch.
     display_unavailable: bool,
+    layout_change: LayoutChange,
     /// Animation clock: advances only while some screen is visible.
     clock: Duration,
     last_tick: Option<Instant>,
@@ -175,6 +176,7 @@ impl Engine {
             host,
             monitors,
             display_unavailable: false,
+            layout_change: LayoutChange::default(),
             clock: Duration::ZERO,
             last_tick: None,
             step_limit: MAX_STEP,
@@ -557,7 +559,7 @@ impl Engine {
             self.recheck_at = None;
             if let Some(known) = &self.monitors {
                 let current = monitors();
-                match classify_monitors(known, &current) {
+                let same = match classify_monitors(known, &current) {
                     DisplayTransition::Unavailable => {
                         if !self.display_unavailable {
                             log::info!("no active displays; waiting for displays to return");
@@ -568,17 +570,29 @@ impl Engine {
                         return Flow::Wait(self.deadline(None));
                     }
                     DisplayTransition::Changed => {
-                        log::info!("monitor layout changed; restarting");
-                        return Flow::Exit(EXIT_RESTART);
+                        if self.layout_change.settled(&current, now) {
+                            log::info!("monitor layout changed; restarting");
+                            return Flow::Exit(EXIT_RESTART);
+                        }
+                        // Until then the old layout keeps drawing, and widgets keep their glass.
+                        self.recheck_at = Some(now + LAYOUT_SETTLE);
+                        false
                     }
                     DisplayTransition::Unchanged => {
+                        if self.layout_change.take() {
+                            log::info!("the monitor layout came back; nothing to restart");
+                            self.mark_dirty();
+                        }
                         if std::mem::take(&mut self.display_unavailable) {
                             log::info!("displays returned with the same layout");
                             self.mark_dirty();
                         }
+                        true
                     }
-                }
-                for (screen, covered) in self.screens.iter_mut().zip(covered_monitors(&current)) {
+                };
+                // Coverage is per display, so only for the layout being drawn.
+                let coverage = if same { covered_monitors(&current) } else { Vec::new() };
+                for (screen, covered) in self.screens.iter_mut().zip(coverage) {
                     if screen.paused != covered {
                         let (w, h) = screen.size();
                         let verb = if covered { "pausing" } else { "resuming" };
@@ -1300,6 +1314,33 @@ enum DisplayTransition {
     Changed,
 }
 
+/// How long a new monitor layout must stay the same before the engine restarts for it. A monitor
+/// that wakes, or a game that switches resolution, passes through layouts that last a moment;
+/// each restart would take the glass off every widget for over a second.
+const LAYOUT_SETTLE: Duration = Duration::from_millis(900);
+
+/// The monitor layout seen last while it differs from the one being drawn, and since when.
+#[derive(Default)]
+struct LayoutChange(Option<(Vec<Rect>, Instant)>);
+
+impl LayoutChange {
+    /// Whether `current` has now stayed the same for [`LAYOUT_SETTLE`].
+    fn settled(&mut self, current: &[Rect], now: Instant) -> bool {
+        match &self.0 {
+            Some((seen, since)) if seen == current => now.duration_since(*since) >= LAYOUT_SETTLE,
+            _ => {
+                self.0 = Some((current.to_vec(), now));
+                false
+            }
+        }
+    }
+
+    /// Forgets a change that went back; whether there was one.
+    fn take(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+}
+
 fn classify_monitors(known: &[Rect], current: &[Rect]) -> DisplayTransition {
     if current.is_empty() {
         DisplayTransition::Unavailable
@@ -1411,6 +1452,23 @@ mod renderer_tests {
             cap_redraw(Redraw::At(Duration::from_secs(5)), Some(30)),
             Redraw::At(Duration::from_secs(5))
         );
+    }
+
+    #[test]
+    fn only_a_monitor_layout_that_stays_restarts_the_engine() {
+        let screen = |x: i32| Rect { x, y: 0, width: 1920, height: 1080 };
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut change = LayoutChange::default();
+        assert!(!change.settled(&[screen(0)], at(0)), "the second display just left");
+        assert!(!change.settled(&[screen(0)], at(500)));
+        assert!(change.take(), "it came back in time");
+        assert!(!change.take());
+
+        assert!(!change.settled(&[screen(0)], at(1_000)));
+        assert!(!change.settled(&[screen(0), screen(2560)], at(1_800)), "a different layout starts over");
+        assert!(!change.settled(&[screen(0), screen(2560)], at(2_600)));
+        assert!(change.settled(&[screen(0), screen(2560)], at(2_700)));
     }
 
     #[test]

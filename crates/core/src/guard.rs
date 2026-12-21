@@ -23,6 +23,7 @@ const CORE: PCWSTR = w!("Local\\glaze-core");
 const SHELL: PCWSTR = w!("Local\\glaze-shell");
 
 fn main() -> Result<()> {
+    glaze_telemetry::init(glaze_telemetry::Process::Guard);
     match std::env::args().nth(1).as_deref() {
         Some("--launch") => {
             // Keep recovery independent of core's process tree. The reader inherits
@@ -39,6 +40,7 @@ fn main() -> Result<()> {
         Some("--watch") => {
             if unexpected_exit(io::stdin().lock())? {
                 glaze_desktop::init_logging();
+                glaze_telemetry::init(glaze_telemetry::Process::Guard);
                 if let Err(error) = recover() {
                     log::error!("taskbar recovery: {error:#}");
                     return Err(error);

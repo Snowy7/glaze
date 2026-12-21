@@ -1,65 +1,103 @@
 # Glaze desktop apps
 
-Open an app from the Glaze folder in Windows Start or type its name in the Glaze launcher. Each runs in its own process with its own window and icon. Closing one leaves the others open. The preview keeps your Windows shell and default file associations.
+Open an app from the Glaze folder in Windows Start, or type its name in the Glaze launcher. Each has its own process, window and icon, and closing one leaves the others open. Your default apps for pictures, music and folders stay as they are.
 
-The desktop apps follow the same Glaze theme as Files. Changes to the accent, light or dark appearance, wallpaper tint, font family and corners apply to open windows. Task Manager keeps its current page, sort order and selection when the theme changes. Windows High Contrast takes precedence.
-
-The companion apps use `glaze-files.exe --print-theme` to resolve the theme at startup and after settings change. This command writes only display values to standard output and exits without opening a folder. Keep Files beside the tools when testing a build.
+The apps are native and share one window, one set of controls and one theme with Files (`crates/app` over stillkit). Accent, light or dark appearance, wallpaper tint, font and corners apply to open windows when you change them in Studio. Windows High Contrast takes precedence.
 
 | Search for | What you can do |
 | --- | --- |
-| Glaze Desktop Preview | Choose **Start session** to enter a separate desktop. Search Start Menu shortcuts and running windows. Use arrows and Enter, Page Up and Page Down, or F5 to refresh. |
-| Glaze Task Manager | Find apps by name, PID, user or window title. Sort processes, open file locations, switch windows or run a new task. Request close gives apps a chance to save. End task requires confirmation and is limited to eligible windowed apps. |
-| Glaze Settings | Search for power, game, folder routing, filename indexing, file visibility and wallpaper preferences. Preview changes before applying them. |
-| Glaze Capture | Pick a monitor, a delay of 0, 3, 5 or 10 seconds, then choose the entire display or a region. Esc cancels the countdown or selection. Copy, save or send the result to Photos through an in-memory pipe. |
-| Glaze Photos | Drop an image, browse with arrows, zoom with Ctrl and the wheel, rotate or select a crop. Enter applies the crop. Reset returns to the original. Save as writes a PNG copy. |
-| Glaze Media | Play local audio and video through installed Windows codecs. Drop files to queue them, double-click a queue entry, press Space to play or pause and use Left or Right to seek five seconds. |
-| Glaze Files | Manage tabs, search the current folder with Ctrl+Shift+F, create or extract ZIP files and send supported files to Glaze Photos or Media. See [Files](files.md). |
+| [Glaze Photos](#photos) | Browse folders of pictures, look at one, crop, adjust the light and draw on it. |
+| [Glaze Capture](#capture) | Take an area, a window, a display or all displays. |
+| [Glaze Media](#media) | Play music and video, with a queue, subtitles and a small always-on-top player. |
+| [Glaze Task Manager](#task-manager) | Processes, graphs, startup apps, services and what Glaze itself uses. |
+| Glaze Files | Tabs, search, previews and archives. See [Files](files.md). |
+| Glaze Settings | Opens Studio at its settings. |
+| [Glaze Desktop Preview](#desktop-preview) | Experimental: a second Windows desktop with only Glaze on it. |
 
-## Phase 4 · Separate desktop
+## Photos
 
-Starting a session creates a new Win32 desktop on the current window station. Only after the Glaze window has rendered and registered its return shortcut can the original window switch input. Windows Explorer remains running on the original desktop. There is no change to sign-in or shell registration. The new desktop has its own Glaze window switcher and launch surface, with return controls on secondary screens. This is an experiment in running without an Explorer shell on that desktop. It is neither a security boundary nor an independent Windows login.
+Opens on your Pictures library. `glaze-photos <file or folder>` opens one, and `--edit <file>` goes straight to the editor.
 
-- **Ctrl+Alt+Home** brings Glaze forward.
-- **Ctrl+Alt+End** or **Return to Windows** switches back. Choose **Resume session** to return to your apps.
-- Close your apps on the separate desktop, return to Windows, then close Desktop Preview to end it. The host refuses to end while ordinary application windows remain open.
-- A watchdog requests a return if the session stops responding. The original host also requests a return if the shell exits. A lock screen, simultaneous failure or Windows denying a desktop switch can prevent recovery. Save work first.
+- **Looking**: arrows, Home and End move between pictures. The wheel or + and − zoom, **0** fits, **1** shows actual pixels, **F** or F11 fills the screen, **I** shows details, Delete moves the picture to the Recycle Bin.
+- **Editing** (**E**): crop to a shape, turn and mirror, adjust the light, or draw with an arrow, box, pen, highlighter, text and blur. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+C copies the result.
+- **Ctrl+S saves a copy** beside the original. The file you opened is never written over.
 
-Some apps redirect activation to an existing window on the original desktop. The session uses the Windows file dialogs, shell extensions and codecs. It does not reproduce Explorer's notification area, virtual desktops or all system shortcuts.
+It opens JPEG, PNG, WebP, GIF, HEIC, AVIF, BMP, TIFF, ICO, JPEG XL and camera raw files where Windows has the decoder.
 
-## Phase 5 · Native apps
+## Capture
 
-These are per-user Windows apps. The installer creates a separate Start shortcut for each and leaves default media associations alone. Settings offers an explicit option to route folder launches to Files. System settings outside Glaze's supported controls remain in Windows Settings. Photos decodes the first frame of PNG, JPEG, BMP, GIF or TIFF images up to 64 megapixels. Media supports local WAV, MP3, M4A, MP4, M4V, AVI, MOV, WMA and WMV files when Windows can decode them. Neither app writes over the open file in normal use.
+The screen freezes. Drag an area, or click a window. Enter takes the display, Ctrl+A takes every display, and Esc cancels. The bar at the top also has a 3, 5 or 10 second delay and whether the pointer is in the picture. A magnifier shows the exact pixel while you drag.
 
-### Inside Task Manager
+A card then offers to edit it in Photos, copy it, show it in its folder or delete it. In **Studio → Settings → Capture** you choose whether captures are copied, saved, and where: `Pictures\Screenshots` unless you pick another folder.
 
-**Performance** graphs CPU, memory, physical disk and network activity. Open it directly with `glaze-tasks.exe --performance`. **Process** I/O includes pipes and network operations, so it can differ from the physical disk graph.
+**Use Glaze for screenshots** gives it Print Screen and Win+Shift+S. It's off until you turn it on. Alt+Print Screen and Win+Print Screen stay with Windows.
 
-**Details** lists threads, handles and CPU time. **Users** groups processes by owner. **Services** links to host processes. **Startup apps** lists Run keys and Startup folders. Open Windows Startup settings to check enabled status or change what starts at sign-in.
+`glaze-capture --display` takes the display the pointer is on at once, and `--delay <seconds>` waits first.
 
-### Keeping your background
+## Media
 
-New installs leave your current wallpaper in place. In Studio, switch **Glaze wallpaper** on or off under **Wallpapers** or **Settings → General**. Choosing a wallpaper to apply turns the engine on. Turning it off stops the wallpaper process, keeps the saved selection and leaves bars and widgets running. Widgets that normally use wallpaper glass draw a local surface while the engine is off. Upgrading preserves your existing choice.
+Drop files on the window, or press Ctrl+O. Opening one file brings the others in its folder into the queue, and videos over ten minutes resume where you stopped.
 
-## Phase 6 · Measured resource changes
+| Keys | |
+| --- | --- |
+| Space | Play or pause |
+| Left, Right | 5 seconds, or 30 with Ctrl |
+| 0 to 9 | Jump to a tenth of the length |
+| Up, Down, M | Volume, mute |
+| N, P, Q | Next, previous, queue |
+| [ and ], \ | Slower and faster, normal speed |
+| , and . | One frame back and on |
+| C, V | Subtitles, audio track |
+| F, I | Full screen, small player on top |
 
-1. In Task Manager → Glaze, choose **Measure 10 s** and note the foreground workload and visible screens. The tool counts its own process. Working sets include shared pages. Private commit includes paged-out memory. The service measurement counts each readable shared host once and reports the number sampled. It cannot attribute cost to one service inside a shared process.
-2. Review one change and keep the workload steady. **Compare 10 s** shows the change in private memory and CPU percentage points. Repeat trials before drawing conclusions. The Services page refreshes its inventory every 10 seconds while active.
-3. **Review efficiency mode** proposes a 24 FPS cap, battery, fullscreen and game pauses and efficient power mode. **Undo last edit** or [CLI history](agent-control.md) restores config values if they still match.
-4. In Settings, **After 1 minute idle** adds an optional cap of 12, 24 or 30 FPS. It only lowers continuous wallpaper frame rates. It leaves static, timestamped and native sources alone. Normal rates resume on input. No extra limit is the default.
-5. **Reduce indexing** reviews a local folder and up to 2,048 immediate files. After confirmation Glaze applies the Windows [not-content-indexed attribute](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileattributesw) to eligible items. This can remove content matches. Use it for generated data. Subfolders, existing exclusions, links and system files are skipped. The actual benefit depends on Windows Search scope and activity. Glaze never stops the service or changes its startup settings.
-6. **Restore content indexing** reads the single outstanding journal in `%LOCALAPPDATA%\glaze\performance\indexing.json`. It restores only matching file identities at their original locations. Moved, deleted or replaced files are skipped. Restore before moving a folder or uninstalling. A failed write attempts immediate rollback. An incomplete rollback leaves the journal for retry.
+Subtitles are `.srt` files beside the video. Formats are the ones Windows can decode. When a decoder is missing, Media names it.
 
-The Glaze index worker waits below 384 MiB of Windows commit headroom and resumes above 640 MiB. Performance samples under Glaze do not establish a comparison against stock Windows.
+## Task Manager
 
-## Launcher design references
+**Processes** lists apps first, one row each, and opens to show the processes inside. **Details** adds the PID, status, user, command line, threads and handles. Type to search, or press Ctrl+F.
 
-The [Tinycast demo](https://tinycast.dev/), [palette dimensions](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/DesignSystem/Theme.swift#L71) and [hover behavior](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/Palette/HoverArming.swift#L3) informed the stable search surface and deliberate pointer movement after keyboard input. The [Raycast Windows demos](https://www.raycast.com/windows) informed type labels and the contextual Enter action. Glaze uses its own native renderer and Windows shortcut artwork.
+- **End task** asks the app to close, so it can save. If it stays open, **Force quit** ends it after a question. A process without a window goes straight to the question. Critical Windows processes, other accounts' processes and the parts that run the Glaze desktop can't be ended here.
+- **Efficiency mode**, priority, file location, properties and a web search for the program's name are in the row's menu.
+- **Performance** graphs the last minute of CPU (or each core), memory, disks, network and GPU. `glaze-tasks --performance` opens it directly.
+- **Startup apps** can be switched on and off. **Services** can be started, stopped and restarted. Windows asks for permission where that's needed.
+- **Users** adds up each account's processes.
 
-## Developer check
+Ctrl+1 to Ctrl+7 switch pages, Ctrl+P pauses, F5 refreshes, Ctrl+N runs a program, Ctrl+C copies a process's details and Delete ends it. It samples once a second, and only while its window is visible. A process's I/O includes files, pipes and network traffic, so it can differ from the disk graph.
 
-Release packaging compiles seven independent apps using the Windows .NET Framework compiler. To verify them separately, run the following from a Glaze checkout with a built CLI. The test creates a temporary desktop without switching the input desktop, writes fixture renders to a new directory, checks independent window lifetimes, the Capture to Photos handoff and live process sampling and tests settings in a disposable profile. It uses a rendered fixture for image operations and leaves the clipboard alone.
+### What Glaze uses
+
+1. On the **Glaze** page, choose **Measure 10 s** with a steady workload. The measurement counts Task Manager itself. Resident memory includes shared pages, and private memory includes what's paged out. The service measurement counts each readable shared host once, and can't attribute cost to one service inside it.
+2. Change one thing, then measure again to see the difference in private memory and CPU. Repeat before drawing conclusions.
+3. **Review efficiency** proposes a 24 FPS cap, pauses on battery, during games and in full screen, and the efficient power mode. Undo it there, or through the [CLI history](agent-control.md), as long as the values still match.
+4. **Reduce indexing** reviews one folder and up to 2,048 files directly in it, then sets the Windows [not-content-indexed attribute](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileattributesw) on them. Their contents may disappear from Windows Search, so use it for generated files. Subfolders, existing exclusions, links and system files are skipped, and the service itself is left alone.
+5. **Restore indexing** reads the journal in `%LOCALAPPDATA%\glaze\performance\indexing.json` and restores only files that are still the same ones in the same place. Restore before you move the folder or uninstall. After a failed write the journal stays for another try.
+
+In Studio, **After 1 minute idle** adds a lower wallpaper frame rate while nobody is using the PC. The Glaze file index waits when Windows has less than 384 MiB of memory left to commit, and resumes above 640 MiB. Measurements under Glaze don't compare it to Windows without it.
+
+## Your background
+
+New installs leave your wallpaper as it is. **Glaze wallpaper** under **Wallpapers** or **Settings → General** in Studio switches the engine on and off, and applying a wallpaper switches it on. Off stops its process and keeps your choice, with bars and widgets still running. Widgets that use the wallpaper's glass draw their own surface meanwhile.
+
+## Desktop Preview
+
+**Start session** opens a second Windows desktop with Glaze's launcher and window switcher, and nothing of Explorer. Explorer keeps running on your normal desktop, and nothing about signing in changes. It is neither a security boundary nor a separate login.
+
+- **Ctrl+Alt+End** or **Return to Windows** goes back. **Resume session** returns to your apps.
+- **Ctrl+Alt+Home** brings Glaze forward. **Ctrl+K** goes to the search, arrows and Page Up and Page Down choose, Enter opens and F5 refreshes.
+- To end it, close its apps, return, and choose **End session**. It refuses while windows are still open there.
+
+The switch happens only after the other desktop has drawn, registered both shortcuts and answered a separate watchdog process. The watchdog returns you to Windows if the session stops answering, and the first window does if the session's process exits. A lock screen, both failing at once, or Windows refusing the switch can still prevent the return, so save your work first.
+
+Some apps open their existing window on your normal desktop instead. There is no notification area, no virtual desktops and not every system shortcut.
+
+## For developers
+
+`crates/{photos,capture,media,tasks,session}` are the apps, and `crates/app` is their shared frame. Every app can draw itself without a window:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File windows/tools/test.ps1 -OutputDirectory C:\glaze-targets\tools -Control C:\glaze-targets\main\release\glaze-ctl.exe
+glaze-tasks.exe --fixture --snap out.png --tree out.json --size 1120x740 --dark --scale 1.5
 ```
+
+`--script <json>` adds clicks and typing. The fixtures use made-up data and never touch the system. The window flags are described at the top of `crates/app/src/lib.rs`, and each app's fixtures at the top of its `main.rs` or `app.rs`.
+
+The launcher took its stable search surface from the [Tinycast demo](https://tinycast.dev/) ([dimensions](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/DesignSystem/Theme.swift#L71), [hover behaviour](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/Palette/HoverArming.swift#L3)) and its type labels from the [Raycast demos](https://www.raycast.com/windows).

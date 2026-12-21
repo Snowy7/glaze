@@ -1,0 +1,691 @@
+//! One picture at a time: zoom, pan, the strip of what is around it, and what the file knows.
+use crate::{
+    app::{Message, Photos},
+    library::{Photo, Small, Thumbs},
+};
+use anyhow::Result;
+use glaze_app::{
+    Handle, Pool, Window, files,
+    glaze_ui::{
+        Cursor, Image, Point, Rect, Role, TextRole,
+        el::{
+            self, Align, El, Justify, PointerEvent, PointerPhase, Transition, Tx, WheelEvent, col, el, icon, row,
+            text, token,
+        },
+        icons::Icon,
+    },
+    icons,
+    kit::{Button, ButtonKind},
+    parts::{self, TITLE, TitleBar},
+    picture::{self, Details},
+    when,
+};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+const STRIP: f32 = 68.0;
+const INFO: f32 = 284.0;
+const MARGIN: f32 = 12.0;
+/// The strip's tiles, and how many go either side of the current one.
+const SMALL: f32 = 44.0;
+const SMALL_STEP: f32 = SMALL + 4.0;
+const AROUND: usize = 28;
+/// The most a picture is enlarged, in screen pixels per picture pixel.
+const CLOSEST: f32 = 16.0;
+const ANIMATION: usize = 160 << 20;
+
+/// An opened picture.
+pub struct Opened {
+    /// Large enough to fill the window it was opened for.
+    pub image: Arc<Image>,
+    /// The file's own size.
+    pub size: (u32, u32),
+    pub details: Details,
+    /// Its moving pictures, when it is an animation.
+    steps: Vec<(Arc<Image>, Duration)>,
+}
+
+pub struct Job {
+    path: PathBuf,
+    /// Device pixels it has to fill.
+    stage: (u32, u32),
+    /// All of its pixels, for looking closely.
+    whole: bool,
+}
+
+/// Opens a file for a stage of that size.
+fn open(job: &Job) -> Result<Opened> {
+    let steps = picture::steps(&job.path, ANIMATION).unwrap_or_default();
+    let picture = picture::open(&job.path)?;
+    let (w, h) = (picture.size.0 as f32, picture.size.1 as f32);
+    let k = (job.stage.0 as f32 / w).min(job.stage.1 as f32 / h).min(1.0);
+    let image = if job.whole {
+        picture.image
+    } else {
+        picture::fitted(picture.image, (w * k).ceil() as u32, (h * k).ceil() as u32)
+    };
+    Ok(Opened {
+        image: Arc::new(image),
+        size: picture.size,
+        details: picture.details,
+        steps: steps.into_iter().map(|s| (Arc::new(s.image), s.shown)).collect(),
+    })
+}
+
+pub fn pool(handle: &Handle<Message>) -> Pool<Job> {
+    Pool::new(handle, "glaze-open", 2, |job: Job, handle| {
+        let result = open(&job).map_err(|e| format!("{e:#}"));
+        handle.send(Message::Opened { path: job.path, whole: job.whole, result });
+    })
+}
+
+/// How a picture lies on the stage.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Zoom {
+    /// Design pixels per picture pixel; `None` fits it to the stage.
+    scale: Option<f32>,
+    /// The picture's point in the stage's middle, while it is larger than the stage.
+    middle: (f32, f32),
+}
+
+impl Zoom {
+    /// The largest scale that shows all of it without enlarging it.
+    fn fit(stage: (f32, f32), size: (f32, f32), pixel: f32) -> f32 {
+        let (w, h) = ((stage.0 - MARGIN * 2.0).max(1.0), (stage.1 - MARGIN * 2.0).max(1.0));
+        (w / size.0).min(h / size.1).min(pixel)
+    }
+    /// Where the picture goes, and its scale. `pixel` is one screen pixel in design pixels.
+    fn place(self, stage: (f32, f32), size: (f32, f32), pixel: f32) -> (Rect, f32) {
+        let k = self.scale.unwrap_or_else(|| Self::fit(stage, size, pixel));
+        let axis = |stage: f32, length: f32, middle: f32| {
+            if length <= stage {
+                (stage - length) / 2.0
+            } else {
+                (stage / 2.0 - middle * k).clamp(stage - length, 0.0)
+            }
+        };
+        let (w, h) = (size.0 * k, size.1 * k);
+        let (x, y) = (axis(stage.0, w, self.middle.0), axis(stage.1, h, self.middle.1));
+        (Rect::new(x, y, w, h), k)
+    }
+    /// Keeps the stored middle where the picture really is, so a drag back moves at once.
+    fn settle(&mut self, stage: (f32, f32), size: (f32, f32), pixel: f32) {
+        let (rect, k) = self.place(stage, size, pixel);
+        self.middle = ((stage.0 / 2.0 - rect.left) / k, (stage.1 / 2.0 - rect.top) / k);
+    }
+    /// Goes to scale `to` with the picture's point under `at` staying under it.
+    fn go(&mut self, to: f32, at: Point, stage: (f32, f32), size: (f32, f32), pixel: f32) {
+        let fit = Self::fit(stage, size, pixel);
+        let to = to.clamp(fit, (pixel * CLOSEST).max(fit));
+        let (rect, k) = self.place(stage, size, pixel);
+        if to <= fit * 1.001 {
+            *self = Self::default();
+            return;
+        }
+        let under = ((at.x - rect.left) / k, (at.y - rect.top) / k);
+        self.middle = (under.0 + (stage.0 / 2.0 - at.x) / to, under.1 + (stage.1 / 2.0 - at.y) / to);
+        self.scale = Some(to);
+        self.settle(stage, size, pixel);
+    }
+}
+
+pub struct Viewer {
+    pub photos: Vec<Photo>,
+    pub at: usize,
+    /// Pictures from the library go back to it; one opened from elsewhere is all there is.
+    pub from_library: bool,
+    zoom: Zoom,
+    pub info: bool,
+    opened: Vec<(PathBuf, Arc<Opened>)>,
+    asked: HashSet<(PathBuf, bool)>,
+    failed: Option<(PathBuf, String)>,
+    /// The current one takes long enough to say so.
+    slow: bool,
+    step: usize,
+    /// In full screen, the controls show while the pointer moves.
+    awake: bool,
+    moved: u32,
+}
+
+impl Viewer {
+    pub fn new(photos: Vec<Photo>, at: usize, from_library: bool) -> Self {
+        Self {
+            photos,
+            at,
+            from_library,
+            zoom: Zoom::default(),
+            info: false,
+            opened: Vec::new(),
+            asked: HashSet::new(),
+            failed: None,
+            slow: false,
+            step: 0,
+            awake: true,
+            moved: 0,
+        }
+    }
+    pub fn photo(&self) -> Option<&Photo> {
+        self.photos.get(self.at)
+    }
+    pub fn current(&self) -> Option<&Arc<Opened>> {
+        let path = &self.photo()?.path;
+        self.opened.iter().find(|(p, _)| p == path).map(|(_, opened)| opened)
+    }
+    fn stage(&self, window: &Window) -> (f32, f32) {
+        let (w, h) = window.size();
+        if window.is_fullscreen() {
+            return (w, h);
+        }
+        let info = if self.info { INFO } else { 0.0 };
+        ((w - info).max(1.0), (h - TITLE - STRIP).max(1.0))
+    }
+    /// Asks for what the current picture still needs, then for its neighbours.
+    pub fn load(&mut self, window: &Window, pool: &Pool<Job>) {
+        let stage = self.stage(window);
+        let scale = window.scale();
+        let device = ((stage.0 * scale) as u32, (stage.1 * scale) as u32);
+        // The newest job goes first, so the current picture is asked for last.
+        for at in [self.at.wrapping_sub(1), self.at + 1, self.at] {
+            let Some(photo) = self.photos.get(at) else { continue };
+            let opened = self.opened.iter().find(|(p, _)| *p == photo.path);
+            let whole = match opened {
+                None => false,
+                Some((_, opened)) if at == self.at => {
+                    let size = (opened.size.0 as f32, opened.size.1 as f32);
+                    let drawn = self.zoom.place(stage, size, 1.0 / scale).0.width() * scale;
+                    if opened.image.width as f32 >= drawn.min(size.0) * 0.98 {
+                        continue;
+                    }
+                    true
+                }
+                Some(_) => continue,
+            };
+            let failed = self.failed.as_ref().is_some_and(|(p, _)| *p == photo.path);
+            if !failed && self.asked.insert((photo.path.clone(), whole)) {
+                pool.push(Job { path: photo.path.clone(), stage: device, whole });
+            }
+        }
+        for job in pool.keep(4) {
+            self.asked.remove(&(job.path, job.whole));
+        }
+    }
+    pub fn take(&mut self, path: PathBuf, whole: bool, result: Result<Opened, String>) {
+        self.asked.remove(&(path.clone(), whole));
+        match result {
+            Ok(opened) => {
+                self.opened.retain(|(p, _)| *p != path);
+                self.opened.push((path, Arc::new(opened)));
+            }
+            Err(why) => self.failed = Some((path, why)),
+        }
+        let near = self.at.saturating_sub(1)..(self.at + 2).min(self.photos.len());
+        let near = &self.photos[near];
+        self.opened.retain(|(p, _)| near.iter().any(|photo| photo.path == *p));
+    }
+    pub fn go(&mut self, to: usize) {
+        if to < self.photos.len() && to != self.at {
+            self.at = to;
+            self.zoom = Zoom::default();
+            self.failed = None;
+            self.slow = false;
+            self.step = 0;
+        }
+    }
+    /// Takes a picture out of the strip. Returns whether any are left.
+    pub fn remove(&mut self, path: &Path) -> bool {
+        if let Some(index) = self.photos.iter().position(|p| p.path == path) {
+            self.photos.remove(index);
+            if index < self.at || self.at == self.photos.len() {
+                self.at = self.at.saturating_sub(1);
+            }
+            self.zoom = Zoom::default();
+            self.step = 0;
+        }
+        !self.photos.is_empty()
+    }
+    fn size(&self) -> Option<(f32, f32)> {
+        self.current().map(|o| (o.size.0 as f32, o.size.1 as f32))
+    }
+    /// Zooms by `factor`, around a point on the stage or its middle.
+    pub fn zoom(&mut self, factor: f32, at: Option<Point>, window: &Window) {
+        let Some(size) = self.size() else { return };
+        let (stage, pixel) = (self.stage(window), 1.0 / window.scale());
+        let k = self.zoom.place(stage, size, pixel).1;
+        let at = at.unwrap_or(Point::new(stage.0 / 2.0, stage.1 / 2.0));
+        self.zoom.go(k * factor, at, stage, size, pixel);
+    }
+    pub fn fit(&mut self) {
+        self.zoom = Zoom::default();
+    }
+    /// One picture pixel to one screen pixel; again, back to fitting.
+    pub fn actual(&mut self, at: Option<Point>, window: &Window) {
+        if self.zoom.scale.is_some() {
+            return self.fit();
+        }
+        let Some(size) = self.size() else { return };
+        let (stage, pixel) = (self.stage(window), 1.0 / window.scale());
+        let at = at.unwrap_or(Point::new(stage.0 / 2.0, stage.1 / 2.0));
+        // Already at full size: look closer instead, so a double click always does something.
+        let to = if Zoom::fit(stage, size, pixel) >= pixel * 0.99 { pixel * 2.0 } else { pixel };
+        self.zoom.go(to, at, stage, size, pixel);
+    }
+    fn pan(&mut self, dx: f32, dy: f32, window: &Window) {
+        let Some(size) = self.size() else { return };
+        let (stage, pixel) = (self.stage(window), 1.0 / window.scale());
+        let k = self.zoom.place(stage, size, pixel).1;
+        self.zoom.middle.0 -= dx / k;
+        self.zoom.middle.1 -= dy / k;
+        self.zoom.settle(stage, size, pixel);
+    }
+    fn wake(&mut self) -> bool {
+        self.moved = self.moved.wrapping_add(1);
+        !std::mem::replace(&mut self.awake, true)
+    }
+}
+
+pub fn view(m: &Photos, viewer: &Viewer) -> El<Photos> {
+    let full = m.window.is_fullscreen();
+    let stage = stage(m, viewer, full);
+    if !full {
+        let mut body = row().h_full().child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .child(stage.h(0.0).grow(1.0))
+                .child(footer(m, viewer).w_full().h(STRIP)),
+        );
+        if viewer.info {
+            body = body.child(info(viewer));
+        }
+        return parts::page(&m.window, title(viewer), body);
+    }
+    if !viewer.awake {
+        return stage.w_full().h_full().cursor(Cursor::Arrow);
+    }
+    // Over the picture, on the theme's own surface, and gone again when the pointer rests.
+    let over = |bar: El<Photos>| {
+        bar.fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.88))).transition(Transition::fade())
+    };
+    let (w, h) = m.window.size();
+    stage
+        .w_full()
+        .h_full()
+        .child(over(leave_bar(viewer)).key("over/top").absolute(0.0, 0.0).w(w).h(TITLE))
+        .child(over(footer(m, viewer)).key("over/strip").absolute(0.0, h - STRIP).w(w).h(STRIP))
+        .child(
+            el().key(format!("rest/{}", viewer.moved))
+                .absolute(0.0, 0.0)
+                .on_timeout(Duration::from_secs(2), |m: &mut Photos| {
+                    if let Some(viewer) = &mut m.viewer {
+                        viewer.awake = false;
+                    }
+                }),
+        )
+}
+
+fn position(viewer: &Viewer) -> String {
+    format!("{} of {}", viewer.at + 1, viewer.photos.len())
+}
+
+fn title(viewer: &Viewer) -> TitleBar<Photos> {
+    let name = viewer.photo().map(Photo::name).unwrap_or_default();
+    let mut title = TitleBar::new(name);
+    title = if viewer.from_library {
+        title.leading(parts::tool(Icon::ChevronLeft, "Back to the library (Esc)", Photos::leave))
+    } else {
+        title.leading(parts::tool(Icon::Grid, "Show the library", Photos::leave))
+    };
+    if viewer.photos.len() > 1 {
+        title = title.detail(position(viewer));
+    }
+    let ready = viewer.current().is_some_and(|o| o.steps.is_empty());
+    let edit = Button::new("Edit")
+        .key("edit")
+        .kind(ButtonKind::Gray)
+        .icon(Icon::Edit)
+        .disabled(!ready)
+        .on_press(Photos::edit)
+        .build();
+    title
+        .trailing(edit)
+        .trailing(parts::chosen(
+            parts::tool(Icon::Info, "Details (I)", Photos::toggle_info),
+            viewer.info,
+        ))
+        .trailing(parts::tool(icons::FULL_SCREEN, "Full screen (F11)", |m: &mut Photos| {
+            m.window.toggle_fullscreen();
+        }))
+        .trailing(parts::tool(Icon::Delete, "Move to the Recycle Bin (Delete)", Photos::delete_current))
+        .trailing(parts::tool(Icon::More, "More", |m: &mut Photos| {
+            let at = (m.window.size().0 - 300.0, TITLE);
+            m.menu = m.viewer.as_ref().and_then(Viewer::photo).map(|p| (p.path.clone(), at));
+        }))
+}
+
+fn leave_bar(viewer: &Viewer) -> El<Photos> {
+    let name = viewer.photo().map(Photo::name).unwrap_or_default();
+    row()
+        .pad_x(12.0)
+        .gap(10.0)
+        .align(Align::Center)
+        .child(text(name).font(TextRole::Headline))
+        .child(text(position(viewer)).font(TextRole::Footnote).color(token::SECONDARY).grow(1.0))
+        .child(parts::tool(icons::LEAVE_FULL_SCREEN, "Leave full screen (Esc)", |m: &mut Photos| {
+            m.window.toggle_fullscreen();
+        }))
+}
+
+fn stage(m: &Photos, viewer: &Viewer, full: bool) -> El<Photos> {
+    let mut stage = el()
+        .key("stage")
+        .clip()
+        .fill(if full {
+            el::Paint::Theme(|_| glaze_app::glaze_ui::Rgba::new(0.0, 0.0, 0.0, 1.0))
+        } else {
+            parts::STAGE
+        })
+        .on_pointer(pointer)
+        .on_wheel(wheel)
+        .on_context_menu(|m: &mut Photos, x, y| {
+            m.menu = m.viewer.as_ref().and_then(Viewer::photo).map(|p| (p.path.clone(), (x, y)));
+        });
+    let Some(photo) = viewer.photo() else { return stage };
+    if let Some((_, why)) = viewer.failed.as_ref().filter(|(p, _)| *p == photo.path) {
+        return stage.child(parts::empty(Icon::Photo, "This picture can't be shown", why.clone(), None));
+    }
+    let Some(opened) = viewer.current() else {
+        return stage.child(if viewer.slow {
+            col()
+                .w_full()
+                .h_full()
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .child(text("Opening…").color(token::SECONDARY))
+        } else {
+            el().key(format!("wait/{}", photo.path.display()))
+                .on_timeout(Duration::from_millis(400), |m: &mut Photos| {
+                    if let Some(viewer) = &mut m.viewer {
+                        viewer.slow = true;
+                    }
+                })
+        });
+    };
+    let size = (opened.size.0 as f32, opened.size.1 as f32);
+    let room = viewer.stage(&m.window);
+    let (rect, _) = viewer.zoom.place(room, size, 1.0 / m.window.scale());
+    let image = match opened.steps.get(viewer.step) {
+        Some((image, _)) => image.clone(),
+        None => opened.image.clone(),
+    };
+    if rect.width() > room.0 || rect.height() > room.1 {
+        stage = stage.cursor(Cursor::Grab);
+    }
+    stage = stage.child(
+        el::image(image)
+            .key(format!("picture/{}", photo.path.display()))
+            .role(Role::Image)
+            .label(photo.name())
+            .absolute(rect.left, rect.top)
+            .w(rect.width())
+            .h(rect.height())
+            .animate()
+            .transition(Transition::fade()),
+    );
+    if let Some((_, shown)) = opened.steps.get(viewer.step) {
+        let next = (viewer.step + 1) % opened.steps.len();
+        stage = stage.child(
+            el().key(format!("step/{}", viewer.step)).absolute(0.0, 0.0).on_timeout(*shown, move |m: &mut Photos| {
+                if let Some(viewer) = &mut m.viewer {
+                    viewer.step = next;
+                }
+            }),
+        );
+    }
+    let side = |glyph, label, x: f32, by: isize, there: bool| {
+        there.then(|| {
+            parts::tool(glyph, label, move |m: &mut Photos| m.step(by))
+                .size(44.0)
+                .radius(22.0)
+                .fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.72)))
+                .absolute(x, room.1 / 2.0 - 22.0)
+        })
+    };
+    stage
+        .children(side(Icon::ChevronLeft, "Previous (Left)", 14.0, -1, viewer.at > 0))
+        .children(side(Icon::ChevronRight, "Next (Right)", room.0 - 58.0, 1, viewer.at + 1 < viewer.photos.len()))
+}
+
+fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
+    let full = m.window.is_fullscreen();
+    let Some(viewer) = &mut m.viewer else { return false };
+    match e.phase {
+        PointerPhase::Hover => full && viewer.wake(),
+        PointerPhase::Down if e.clicks == 2 => {
+            viewer.actual(Some(e.local), &m.window);
+            m.load_viewer();
+            true
+        }
+        PointerPhase::Move => {
+            tx.instant();
+            viewer.pan(e.delta.x, e.delta.y, &m.window);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn wheel(m: &mut Photos, w: &WheelEvent, _: &mut Tx) -> bool {
+    let Some(viewer) = &mut m.viewer else { return false };
+    viewer.zoom(1.2f32.powf(w.delta), Some(w.local), &m.window);
+    m.load_viewer();
+    true
+}
+
+/// The strip, with the zoom beside it.
+fn footer(m: &Photos, viewer: &Viewer) -> El<Photos> {
+    let k = viewer
+        .size()
+        .map(|size| viewer.zoom.place(viewer.stage(&m.window), size, 1.0 / m.window.scale()).1 * m.window.scale());
+    let percent = k.map_or(String::new(), |k| format!("{:.0}%", k * 100.0));
+    let zoom = row()
+        .w(152.0)
+        .justify(Justify::End)
+        .align(Align::Center)
+        .child(parts::tool(Icon::Remove, "Zoom out (−)", |m: &mut Photos| m.zoom(1.0 / 1.4)))
+        .child(
+            row()
+                .key("zoom")
+                .w(58.0)
+                .h(34.0)
+                .radius(8.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .role(Role::Button)
+                .label("Fit or full size")
+                .tooltip("Fit or full size (0, 1)")
+                .on_press(|m: &mut Photos| m.actual())
+                .child(text(percent).font(TextRole::Callout).color(token::SECONDARY)),
+        )
+        .child(parts::tool(Icon::Add, "Zoom in (+)", |m: &mut Photos| m.zoom(1.4)));
+    let info = if viewer.info && !m.window.is_fullscreen() { INFO } else { 0.0 };
+    let width = (m.window.size().0 - info - 152.0 * 2.0 - 24.0).max(0.0);
+    row()
+        .pad_x(12.0)
+        .align(Align::Center)
+        .child(el().w(152.0))
+        .child(strip(&m.small, viewer, width).w(width).h(SMALL + 8.0))
+        .child(if k.is_some() { zoom } else { el().w(152.0) })
+}
+
+fn strip(small: &Thumbs, viewer: &Viewer, width: f32) -> El<Photos> {
+    if viewer.photos.len() < 2 {
+        return el();
+    }
+    small.tick();
+    let first = viewer.at.saturating_sub(AROUND);
+    let last = (viewer.at + AROUND + 1).min(viewer.photos.len());
+    // The current picture stays in the middle; the strip slides under it.
+    let left = width / 2.0 - SMALL / 2.0 - viewer.at as f32 * SMALL_STEP;
+    let tiles = (first..last).map(|index| {
+        let photo = &viewer.photos[index];
+        let here = index == viewer.at;
+        let mut tile = el()
+            .key(format!("strip/{}", photo.path.display()))
+            .absolute(index as f32 * SMALL_STEP, 4.0)
+            .size(SMALL)
+            .radius(6.0)
+            .fill(token::FILL)
+            .role(Role::Button)
+            .label(photo.name())
+            .selected(here)
+            .skip_tab()
+            .opacity(if here { 1.0 } else { 0.62 })
+            .hovered(|e| e.opacity(1.0))
+            .on_press(move |m: &mut Photos| m.show(index));
+        if let Small::Ready(image) = small.get(&photo.path) {
+            tile = tile.child(el::image(image).size(SMALL).radius(6.0));
+        }
+        if here { tile.border(2.0, token::ACCENT) } else { tile }
+    });
+    el().clip().child(
+        el().key("strip")
+            .absolute(left, 0.0)
+            .h_full()
+            .w(viewer.photos.len() as f32 * SMALL_STEP)
+            .animate()
+            .children(tiles),
+    )
+}
+
+fn info(viewer: &Viewer) -> El<Photos> {
+    let mut panel = col()
+        .key("info")
+        .w(INFO)
+        .h_full()
+        .fill(parts::SIDE)
+        .pad(20.0)
+        .gap(16.0)
+        .scroll(el::Axis::Vertical)
+        .child(text("Details").font(TextRole::Title3).role(Role::Heading).label("Details"));
+    let Some(photo) = viewer.photo() else { return panel };
+    let line = |glyph: Icon, main: String, more: String| {
+        row()
+            .gap(12.0)
+            .child(icon(glyph).size(18.0).color(token::SECONDARY))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text(main).wrap(3).selectable())
+                    .children((!more.is_empty()).then(|| {
+                        text(more).wrap(3).font(TextRole::Footnote).color(token::SECONDARY).selectable()
+                    })),
+            )
+    };
+    let at = when::local(photo.changed);
+    panel = panel
+        .child(line(Icon::Photo, photo.name(), files::size(photo.bytes)))
+        .child(line(Icon::Calendar, when::date(&at), when::time(&at)));
+    if let Some(opened) = viewer.current() {
+        let (w, h) = opened.size;
+        let millions = f64::from(w) * f64::from(h) / 1e6;
+        let more = if millions >= 0.95 { format!("{millions:.1} megapixels") } else { String::new() };
+        panel = panel.child(line(Icon::Resize, format!("{w} × {h}"), more));
+        if let Some((camera, settings)) = camera(&opened.details) {
+            panel = panel.child(line(Icon::Camera, camera, settings));
+        }
+    }
+    let folder = photo.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let path = photo.path.clone();
+    panel.child(line(Icon::Folder, folder, String::new())).child(
+        Button::new("Show in folder")
+            .key("show-in-folder")
+            .kind(ButtonKind::Gray)
+            .on_press(move |m: &mut Photos| m.reveal(path.clone()))
+            .build(),
+    )
+}
+
+/// What took it, and how: "ƒ/1.8 · 1/120 s · ISO 64 · 24 mm".
+fn camera(d: &Details) -> Option<(String, String)> {
+    let exposure = d.exposure.filter(|s| *s > 0.0).map(|s| {
+        if s < 0.5 { format!("1/{:.0} s", 1.0 / s) } else { format!("{s:.1} s") }
+    });
+    let settings: Vec<String> = [
+        d.aperture.map(|f| format!("ƒ/{f:.1}")),
+        exposure,
+        d.iso.map(|iso| format!("ISO {iso}")),
+        d.focal.map(|mm| format!("{mm:.0} mm")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if d.camera.is_none() && settings.is_empty() {
+        return None;
+    }
+    Some((d.camera.clone().unwrap_or_else(|| "Camera".into()), settings.join(" · ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STAGE: (f32, f32) = (1000.0, 600.0);
+    const SIZE: (f32, f32) = (4000.0, 3000.0);
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer_and_out_ends_at_the_fit() {
+        let mut zoom = Zoom::default();
+        let (rect, fit) = zoom.place(STAGE, SIZE, 1.0);
+        assert!(rect.top >= MARGIN - 0.01 && (rect.center().x - 500.0).abs() < 0.01);
+        let at = Point::new(620.0, 250.0);
+        let under = |zoom: Zoom| {
+            let (rect, k) = zoom.place(STAGE, SIZE, 1.0);
+            ((at.x - rect.left) / k, (at.y - rect.top) / k)
+        };
+        let before = under(zoom);
+        for _ in 0..5 {
+            let k = zoom.place(STAGE, SIZE, 1.0).1;
+            zoom.go(k * 1.5, at, STAGE, SIZE, 1.0);
+        }
+        let after = under(zoom);
+        assert!((before.0 - after.0).abs() < 1.0 && (before.1 - after.1).abs() < 1.0, "{before:?} {after:?}");
+        zoom.go(0.0001, at, STAGE, SIZE, 1.0);
+        assert_eq!(zoom, Zoom::default());
+        assert_eq!(zoom.place(STAGE, SIZE, 1.0).1, fit);
+        // Small pictures are never enlarged to fit.
+        assert_eq!(Zoom::fit(STAGE, (32.0, 32.0), 0.5), 0.5);
+    }
+
+    #[test]
+    fn a_picture_never_leaves_a_gap_at_the_edge_and_drags_back_at_once() {
+        let mut zoom = Zoom::default();
+        zoom.go(1.0, Point::new(0.0, 0.0), STAGE, SIZE, 1.0);
+        zoom.middle = (-9000.0, 9000.0);
+        zoom.settle(STAGE, SIZE, 1.0);
+        let (rect, _) = zoom.place(STAGE, SIZE, 1.0);
+        assert_eq!((rect.left, rect.bottom), (0.0, 600.0));
+        zoom.middle.0 += 10.0;
+        assert_eq!(zoom.place(STAGE, SIZE, 1.0).0.left, -10.0);
+    }
+
+    #[test]
+    fn deleting_moves_on_to_the_next_picture() {
+        let photo = |name: &str| Photo { path: name.into(), changed: std::time::SystemTime::UNIX_EPOCH, bytes: 0 };
+        let mut viewer = Viewer::new(["a", "b", "c"].map(photo).into(), 1, true);
+        assert!(viewer.remove(Path::new("b")));
+        assert_eq!(viewer.photo().unwrap().name(), "c");
+        assert!(viewer.remove(Path::new("c")));
+        assert_eq!(viewer.photo().unwrap().name(), "a");
+        assert!(!viewer.remove(Path::new("a")));
+        let details = Details { exposure: Some(1.0 / 120.0), iso: Some(64), ..Details::default() };
+        assert_eq!(camera(&details), Some(("Camera".into(), "1/120 s · ISO 64".into())));
+        assert_eq!(camera(&Details::default()), None);
+    }
+}

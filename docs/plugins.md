@@ -110,7 +110,7 @@ fails with `error::denied` and the plugin keeps running.
 | interface | functions | permission |
 |---|---|---|
 | `lifecycle` (export) | `init(info) -> result<_, string>`, `on-event(event)`, `save() -> list<u8>` | — |
-| `ui` | `set-view(instance, face)`, `clear(instance)`, `put-image(width, height, bgra) -> result<u32, error>`, `drop-image(id)` | — |
+| `ui` | `set-view-v2(instance, face)` (`set-view` in older components), `clear(instance)`, `put-image(width, height, bgra) -> result<u32, error>`, `drop-image(id)` | — |
 | `style` | `apply(patch) -> result<_, error>`, `reset(surface)` | the surface in `styles` |
 | `timers` | `after(id, ms)`, `every(id, ms)`, `cancel(id)` | — |
 | `events` | `subscribe(list<topic>)`, `unsubscribe(list<topic>)` | `windows` for window topics; `notifications` for notification topics |
@@ -269,6 +269,13 @@ clean bar, an optional faint pace tick) and `item` (a whole-row target: title, q
 status pill, `nested` under the row above), then `scroll` (see [Scroll](#scroll)). A kind the WIT lacks never reaches the shell: the
 guest SDK lowers it to `spacer`, so a new SDK `View` needs its `node-kind` case too.
 
+Added 2026-12-22 for people and conversations: `avatar` (a round portrait with initials until its
+image arrives; with `detail` it is a contact row with a note and an unread dot), `portraits` (a
+wrapping group with captions, or an overlapping pile), `panel` (a root with its own heading, a link
+and an entry for the widget menu), `round-button` and `paragraph` (wrapped text). They come through
+`set-view-v2`. `set-view` stays for components built before them, so those keep working; a component
+built with this SDK needs a Glaze that has `set-view-v2`.
+
 Colors are `tone`: a theme **role** (`label`, `secondary`, `tertiary`, `accent`, `warning`,
 `destructive`, `positive`) or `hex("#rrggbb")` for brand fills. Sizes are kit points, and the
 shell applies DPI. A face describes only its body. The shell adds the integration chrome
@@ -377,6 +384,10 @@ on the face:
   fills each missing one with its `default` (`Manifest::with_defaults`). When only the options
   change, the shell sends `HostMsg::Options` and the plugin gets **`event::options(face-open)`**
   with all of them, live: the face stays open at its size, and a plugin just redraws it.
+- **The user's hours come along** as `$time`, on every face: `{ "hours": 12 | 24, "am": "AM",
+  "pm": "PM" }`, with Windows' own names for the two halves of the day. Draw every time of day
+  with it. A change arrives as `event::options` like any other option; `$` keeps the name apart
+  from a plugin's own keys, and it is never saved.
 - **Edited from the widget**: right-click a plugin widget, and its widget menu (docs/widgets.md,
   "The widget menu") lists rows built from the schema (`crates/shell/src/widgets/plugin_options.rs`):
   toggles are check rows, choices radio rows, numbers a few presets between `min` and `max`.

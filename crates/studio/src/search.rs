@@ -43,6 +43,9 @@ const MAX: usize = 9;
 fn all(app: &App) -> Vec<Entry> {
     let mut out = Vec::new();
     for s in SETTINGS {
+        if matches!(s.id, "reports" | "forget") && !glaze_telemetry::available() { continue; }
+        if matches!(s.id, "top_displays" | "dock_displays")
+            && (app.monitors.len() < 2 || app.docs.split_bars()) { continue; }
         out.push(Entry {
             title: s.label.into(),
             section: s.place.crumb().into(),
@@ -50,7 +53,8 @@ fn all(app: &App) -> Vec<Entry> {
             group: "Settings",
             action: Action::PaletteRun(usize::MAX),
             reveal: None,
-            toggle: matches!(s.kind, Kind::Switch { .. }).then_some(s),
+            toggle: (matches!(s.kind, Kind::Switch { .. })
+                && (!s.path.starts_with("/privacy/") || glaze_telemetry::available())).then_some(s),
             id: format!("setting:{}", s.id),
         });
     }
@@ -367,11 +371,16 @@ pub fn results(app: &App) -> Vec<Entry> {
     let mut scored: Vec<(usize, u32, Entry)> = entries
         .into_iter()
         .filter_map(|e| {
-            let keywords = e.toggle.map_or("", |s| s.keywords).to_owned()
-                + SETTINGS
-                    .iter()
-                    .find(|s| e.id == format!("setting:{}", s.id))
-                    .map_or("", |s| s.keywords);
+            let mut keywords = String::new();
+            if let Some(s) = e.id.strip_prefix("setting:").and_then(Setting::get) {
+                keywords = format!("{} {}", s.keywords, s.hint.to_lowercase());
+                if let Kind::Choice { options, .. } | Kind::Select { options, .. } = s.kind {
+                    for (_, label) in options {
+                        keywords.push(' ');
+                        keywords.push_str(&label.to_lowercase());
+                    }
+                }
+            }
             let mut total = 0;
             for w in &words {
                 total += score(&e, &keywords, w)?;

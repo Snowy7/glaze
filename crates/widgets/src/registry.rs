@@ -123,6 +123,12 @@ pub fn builtins() -> Registry {
     let manifest = WidgetManifest::parse(include_str!("catalog/weather.json"), "weather")
         .expect("built-in schema");
     widgets.insert("weather".into(), Installed { manifest });
+    let manifest = WidgetManifest::parse(include_str!("catalog/steam.json"), "steam")
+        .expect("built-in schema");
+    widgets.insert("steam".into(), Installed { manifest });
+    let manifest = WidgetManifest::parse(include_str!("catalog/epic.json"), "epic")
+        .expect("built-in schema");
+    widgets.insert("epic".into(), Installed { manifest });
     for (id, definition) in crate::custom::catalog() {
         match definition.manifest(&id) {
             Ok(manifest) => { widgets.insert(id, Installed { manifest }); }
