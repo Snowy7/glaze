@@ -848,6 +848,7 @@ mod control_tests {
             y: 10.0,
             w: 360.0,
             view: key("swatch-test"),
+            mark: 0.0,
         };
         swatches(
             &app,
@@ -945,6 +946,7 @@ mod control_tests {
                         y: 200.0 * scale,
                         w: 340.0 * scale,
                         view: key("colors-review"),
+                        mark: 0.0,
                     };
                     swatches(
                         &app,

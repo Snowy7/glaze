@@ -119,5 +119,10 @@ function Install-GlazeUpdate([string]$Directory, [string]$Payload, [string]$Work
         }
         throw
     }
+    # The Start folder names the apps this version has. A failure here leaves a working update.
+    if ((Test-Path -LiteralPath "$Payload\identity") -and $Directory -eq (Get-GlazeInstallDirectory)) {
+        try { Sync-GlazeAppShortcuts $Directory ([Environment]::GetFolderPath('Programs')) }
+        catch { Write-Warning "Could not update the app shortcuts: $_" }
+    }
     Write-Host "Updated $($changed.Count) files in $Directory"
 }

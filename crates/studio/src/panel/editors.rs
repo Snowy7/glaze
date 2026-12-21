@@ -245,7 +245,7 @@ pub fn select(
         current: Some(value),
     });
     let style = super::controls::font(b, 13.0, 400);
-    let available = c.w - height(b, 16.0) - b.px(8.0);
+    let available = c.w - height(b, 16.0) - b.px(8.0) - c.mark;
     let value_width = b.measure(&shown, &style).0;
     let label_width = b.measure(label, &super::controls::font(b, 13.0, 500)).0;
     // A row whenever the label and the whole value fit side by side (the row's own gaps and
@@ -289,7 +289,7 @@ pub fn segments(
         .map(|label| b.measure(label, &style).0 + b.px(20.0))
         .sum();
     if options.len() > 2 || needed > c.w - b.px(4.0)
-        || b.measure(label, &super::controls::font(b, 13.0, 500)).0 > c.w
+        || b.measure(label, &super::controls::font(b, 13.0, 500)).0 + c.mark > c.w
         || !options.iter().any(|(option, _)| *option == value)
     {
         select(b, c, label, value, edit, options);
@@ -376,7 +376,8 @@ pub fn footer(app: &App, b: &mut B, r: Rect) {
     if r.height() <= 0.0 {
         return;
     }
-    b.fill(r, 0.0, b.p.chrome);
+    // Pages end above the footer, so a frosted window needs nothing behind it.
+    if app.frost.is_none() { b.fill(r, 0.0, b.p.chrome); }
     b.hline(r.left, r.right, r.top, b.p.line.with_alpha(0.45));
     let state = app.panel.as_ref().unwrap();
     let (secondary, cancel, primary, commit, enabled) = match state.page {
@@ -933,6 +934,7 @@ mod tests {
             y: 0.0,
             w: 304.0,
             view: key("select-test"),
+            mark: 0.0,
         };
         let value = "Follow the wallpaper's appearance and motion";
         select(

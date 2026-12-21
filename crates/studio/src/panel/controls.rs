@@ -524,7 +524,7 @@ fn group_heading(b: &mut B, c: &mut Col, heading: &str, icon: Option<Glyph>, con
         x: c.x + b.px(b.kit.metrics.pad),
         y: start + pad_y,
         w: c.w - b.px(b.kit.metrics.pad * 2.0),
-        view: c.view,
+        ..*c
     };
     b.group(key(("panel-group", c.view, heading, start as i32)), |b| {
         content(b, &mut inner)
@@ -673,7 +673,7 @@ fn line_height(b: &mut B, text: &str, style: &TextStyle, width: f32, line: f32) 
 pub fn switch_row(
     b: &mut B, c: &mut Col, label: &str, caption: &str, on: bool, action: Option<Action>,
 ) {
-    let width = c.w - b.px(50.0);
+    let width = c.w - b.px(50.0) - c.mark;
     let title = font(b, 13.0, 400);
     let hint = font(b, 12.0, 400);
     let title_line = height(b, 20.0);
@@ -884,38 +884,35 @@ pub fn differs(kind: Kind, own: Option<&serde_json::Value>) -> bool {
     }
 }
 
-/// Edited controls get a separate reset target, clear of their label and hit area.
-/// Keep the slider track fixed during a drag by putting its reset beside the label.
+/// Draws a setting's row and, when it has a value of its own, a reset button right after its
+/// label. The control keeps its place, so switches and dropdowns stay in one column and a
+/// slider's track doesn't move during a drag.
 pub fn with_reset(
     b: &mut B, c: &mut Col, label: &str, kind: Kind, reset: Option<Edit>,
     draw: impl FnOnce(&mut B, &mut Col),
 ) {
+    let Some(edit) = reset else { return draw(b, c) };
     let top = c.y;
-    if let Some(edit) = reset {
-        let slider = matches!(kind, Kind::Slider { .. });
-        let reserve = if slider { 0.0 } else { b.px(38.0) };
-        c.w -= reserve;
-        draw(b, c);
-        c.w += reserve;
-        if slider {
-            reset_mark(b, c, top, label, Action::Unset(edit));
-        } else {
-            let center = top + (c.y - top) / 2.0;
-            reset_button(b, c, c.right() - b.px(24.0), center, label, Action::Unset(edit));
-        }
-    } else {
-        draw(b, c);
-    }
+    c.mark = b.px(28.0);
+    draw(b, c);
+    c.mark = 0.0;
+    let line = match kind {
+        Kind::Switch { .. } | Kind::Select { .. } => 17.5,
+        Kind::Choice { options, .. } if options.len() > 2 => 17.5,
+        _ => 13.0,
+    };
+    // A label too long for its line ends where the switch's column starts.
+    let column = Col { w: c.w - if matches!(kind, Kind::Switch { .. }) { b.px(50.0) } else { 0.0 }, ..*c };
+    reset_mark(b, &column, top, line, label, Action::Unset(edit));
 }
 
-pub fn reset_mark(b: &mut B, c: &Col, top: f32, label: &str, reset: Action) {
-    let line = row_height(b, "");
-    let center = top + if c.y - top > line + b.px(2.0) { height(b, 13.0) } else { (c.y - top) / 2.0 };
-    let x = c.x + b.measure(label, &font(b, 13.0, 500)).0 + b.px(4.0);
-    reset_button(b, c, x.min(c.right() - b.px(24.0)), center, label, reset);
-}
-
-fn reset_button(b: &mut B, c: &Col, x: f32, center: f32, label: &str, reset: Action) {
+/// The reset button after the label of the row that started at `top`. `line` is the centre of
+/// the label's line in a row taller than one line. Call it after the row, so it sits over the
+/// row's own hit area.
+pub fn reset_mark(b: &mut B, c: &Col, top: f32, line: f32, label: &str, reset: Action) {
+    let one = row_height(b, "");
+    let center = top + if c.y - top > one + b.px(2.0) { height(b, line) } else { (c.y - top) / 2.0 };
+    let x = (c.x + b.measure(label, &font(b, 13.0, 500)).0 + b.px(4.0)).min(c.right() - b.px(24.0));
     let size = b.px(24.0);
     let name = format!("Reset {}", label.to_lowercase());
     let k = match &reset {
@@ -1031,7 +1028,7 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
             c.y = control.bottom + if stacked { b.px(4.0) } else { 0.0 };
         }
         Kind::Text { placeholder } => {
-            c.y += b.paragraph(c.x, c.y, c.w, label, &font(b, 13.0, 400), height(b, 28.0), b.p.ink1);
+            c.y += b.paragraph(c.x, c.y, c.w - c.mark, label, &font(b, 13.0, 400), height(b, 28.0), b.p.ink1);
             let control = Rect::new(c.x, c.y, c.w, height(b, 32.0));
             crate::ui::text_field(
                 app,

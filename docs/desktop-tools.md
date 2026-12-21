@@ -2,7 +2,7 @@
 
 Open an app from the Glaze folder in Windows Start, or type its name in the Glaze launcher. Each has its own process, window and icon, and closing one leaves the others open. Your default apps for pictures, music and folders stay as they are.
 
-The apps are native and share one window, one set of controls and one theme with Files (`crates/app` over stillkit). Accent, light or dark appearance, wallpaper tint, font and corners apply to open windows when you change them in Studio. Windows High Contrast takes precedence.
+The apps are native and share one window, one set of controls and one theme with Files (`crates/app` over stillkit). Accent, light or dark appearance, wallpaper tint, font and corners apply to open windows when you change them in Studio. Studio wears the same theme; **Settings → General → Appearance** can keep it light or dark. Windows High Contrast takes precedence.
 
 | Search for | What you can do |
 | --- | --- |

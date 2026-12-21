@@ -274,7 +274,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                 .unwrap_or_default();
             number(app, b, c, DocId::Widgets, &path, "Corners", (0.0, 48.0, 1.0), f64::from(radius));
             if instance.appearance.radius.is_some() {
-                crate::panel::controls::reset_mark(b, c, top, "Corners",
+                crate::panel::controls::reset_mark(b, c, top, 13.0, "Corners",
                     Action::Unset(Edit::new(DocId::Widgets, path, "Reset widget corners")));
             }
         }

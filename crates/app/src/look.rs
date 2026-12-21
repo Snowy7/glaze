@@ -7,18 +7,27 @@ pub fn files() -> impl Iterator<Item = std::path::PathBuf> {
     [
         glaze_config::path(),
         glaze_bars::config::path(),
-        glaze_tweaks::palette::path(),
+        colors_file(),
     ]
     .into_iter()
     .flatten()
 }
 
+/// The colours the wallpaper engine found in the current wallpaper.
+pub fn colors_file() -> anyhow::Result<std::path::PathBuf> {
+    glaze_tweaks::palette::path()
+}
+
 /// The person's current look, in their scheme or `override_scheme`.
 pub fn load(override_scheme: Option<Scheme>) -> Theme {
-    let config = Config::load().unwrap_or_default();
     let bars = glaze_bars::config::path()
         .and_then(|path| glaze_bars::BarsConfig::load(&path))
         .unwrap_or_default();
+    resolve(&Config::load().unwrap_or_default(), &bars, override_scheme)
+}
+
+/// The look these settings describe.
+pub fn resolve(config: &Config, bars: &glaze_bars::BarsConfig, override_scheme: Option<Scheme>) -> Theme {
     let system = glaze_bars::accent::read();
     let wallpaper = glaze_theme::locate(Some(&config.theme))
         .and_then(glaze_theme::LoadedTheme::load)

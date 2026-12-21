@@ -69,7 +69,9 @@ fn queued_shortcut_keeps_modifiers_until_studio_handles_the_key() {
     .unwrap();
     app.window = Some(surface.hwnd());
     let hwnd = surface.hwnd();
+    let glass = glaze_app::glass::Glass::new(&surface).unwrap();
     let studio = Rc::new(RefCell::new(Studio {
+        glass,
         app,
         ui,
         surface,

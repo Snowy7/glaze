@@ -1,14 +1,12 @@
 //! The window host: one surface, one runtime, the person's look, and nothing running while
 //! nothing happens. Headless flags drive the same view without a window (see the crate docs).
-use crate::{backdrop, look, native};
+use crate::{glass::{self, Glass}, look, native};
 use anyhow::{Context, Result, bail};
 use glaze_ui::{
-    AnimationFrames, Chrome, Cursor, DisplayList, Event, FileWatch, Kind, Op, Rect, Rgba, Role,
+    AnimationFrames, Chrome, Cursor, Event, FileWatch, Kind, Rect, Rgba, Role,
     Scheme, Surface, Theme,
     el::{self, El, Popups, Runtime, Script},
-    glass::Shape,
     instance::Instance,
-    layered_app::LayeredApp,
     next_event,
     platform::windows::host as system,
 };
@@ -370,16 +368,12 @@ fn runtime<M: Model>(
     Runtime::new(model, view, theme, size, scale)
 }
 
-/// The surface over live frost. A uniformly bright window behind stays bright however far it is
-/// blurred, so enough of the surface stays for text to be read on it.
+/// The surface over live frost.
 fn frost(theme: &Theme) -> Rgba {
     let Some(glass) = theme.glass else {
         return theme.color.surface;
     };
-    let base = if theme.dark() { 0.56 } else { 0.40 };
-    glass
-        .tint
-        .with_alpha(base + (1.0 - base) * 0.6 * glass.tint.a)
+    glass::wash(theme.dark(), glass.tint)
 }
 
 fn device((w, h): (f32, f32), scale: f32) -> (u32, u32) {
@@ -488,55 +482,6 @@ fn write_png(path: &std::path::Path, image: &glaze_ui::Image) -> Result<()> {
     std::fs::write(path, el::png(image)).with_context(|| path.display().to_string())
 }
 
-/// The frosted window: the alpha canvas and the blur Windows draws under it.
-struct Glass {
-    canvas: LayeredApp,
-    client: backdrop::Client,
-    on: bool,
-}
-impl Glass {
-    /// Puts the frost under the window as it is now, or falls back to the opaque window.
-    /// Returns whether content may let it through.
-    fn prepare(&mut self, surface: &mut Surface, theme: &Theme, underlay: Option<HWND>, keep_layered: bool) -> bool {
-        let hwnd = surface.hwnd();
-        // SAFETY: a query of our own window.
-        let shown = surface.is_visible() && !unsafe { IsIconic(hwnd) }.as_bool();
-        let Some(mut material) = theme.glass.filter(|_| self.client.available()) else {
-            self.client.close(hwnd);
-            self.set(surface, keep_layered && shown);
-            return false;
-        };
-        // The layered style changes the client area, so measure after it.
-        self.set(surface, true);
-        let (width, height) = surface.client_size();
-        if !shown || width == 0 || height == 0 {
-            self.client.close(hwnd);
-            return false;
-        }
-        let (x, y) = native::origin(hwnd);
-        let shape = Shape {
-            x,
-            y,
-            width: width as i32,
-            height: height as i32,
-        };
-        let scale = surface.scale();
-        material.blur *= scale;
-        let radius = glaze_ui::app_window::corner_radius(hwnd);
-        self.client.sync_below(hwnd, underlay, shape, radius, scale, material)
-    }
-
-    fn set(&mut self, surface: &mut Surface, on: bool) {
-        if self.on != on {
-            self.on = on;
-            self.canvas.set_enabled(on);
-            if !on {
-                surface.release();
-            }
-        }
-    }
-}
-
 struct Host<M: Model> {
     surface: Surface,
     rt: Runtime<M>,
@@ -638,7 +583,7 @@ impl<M: Model> Host<M> {
         if std::mem::take(&mut self.moved) {
             let theme = self.rt.theme().clone();
             let keep_layered = !self.rt.natives().is_empty();
-            let frosted = self.glass.prepare(&mut self.surface, &theme, self.underlay.hwnd(), keep_layered);
+            let frosted = self.glass.prepare(&mut self.surface, theme.glass, self.underlay.hwnd(), keep_layered);
             self.underlay.restack(self.surface.hwnd());
             let size = self.surface.client_size();
             if size.0 > 0 && size.1 > 0 {
@@ -648,7 +593,7 @@ impl<M: Model> Host<M> {
                 self.rt.update_instant(|_| {});
             }
             self.rt
-                .set_background((!frosted && !self.glass.on).then_some(theme.color.surface));
+                .set_background((!frosted && !self.glass.on()).then_some(theme.color.surface));
             let (maximized, fullscreen) =
                 (self.surface.is_maximized(), self.surface.is_fullscreen());
             let placed = self.surface.placed();
@@ -711,7 +656,7 @@ impl<M: Model> Host<M> {
         let shown = self.surface.is_visible() && !unsafe { IsIconic(hwnd) }.as_bool();
         let hole = self.rt.natives().into_iter().next().map(|(_, rect)| rect);
         let want_layered = self.frosted.get() || (hole.is_some() && shown);
-        if want_layered != self.glass.on {
+        if want_layered != self.glass.on() {
             self.glass.set(&mut self.surface, want_layered);
             let theme = self.rt.theme().clone();
             self.rt
@@ -741,17 +686,16 @@ impl<M: Model> Host<M> {
         if self.rt.size() != self.surface.client_size() && self.surface.client_size() == (0, 0) {
             return Ok(()); // minimized
         }
-        if !self.glass.on {
+        if !self.glass.on() {
             let origin = self.surface.origin();
             self.rt.present(&mut self.surface, origin)?;
             return Ok(());
         }
-        let radius = glaze_ui::app_window::corner_radius(self.surface.hwnd());
-        let (w, h) = self.rt.size();
-        let canvas = &mut self.glass.canvas;
+        let size = self.rt.size();
+        let glass = &mut self.glass;
         self.rt
             .present_with(&mut self.surface, |surface, ui, list| {
-                canvas.present(surface, ui, rounded(list, w, h, radius))
+                glass.present(surface, ui, list, size)
             })?;
         Ok(())
     }
@@ -785,16 +729,6 @@ impl<M: Model> Host<M> {
         }
         modal
     }
-}
-
-/// Everything in the window, its caption hover included, shares the window's contour.
-fn rounded(mut list: DisplayList, w: u32, h: u32, radius: f32) -> DisplayList {
-    list.ops = vec![Op::RoundedClipped {
-        rect: Rect::new(0.0, 0.0, w as f32, h as f32),
-        radius,
-        ops: list.ops.into(),
-    }];
-    list
 }
 
 /// Where Windows drags, minimizes, maximizes (with its snap layouts) and closes the window.
@@ -872,11 +806,7 @@ fn window<M: Model>(
     let mut rt = runtime(model, theme.clone(), surface.client_size(), scale, frosted.clone())?;
     rt.set_background(Some(theme.color.surface));
     rt.set_clipboard(el::SystemClipboard);
-    let glass = Glass {
-        canvas: LayeredApp::new(&surface)?,
-        client: backdrop::Client::new(),
-        on: false,
-    };
+    let glass = Glass::new(&surface)?;
     let stale_look = Arc::new(AtomicBool::new(false));
     let waker = glaze_ui::waker();
     let _watches = look::files()
@@ -935,12 +865,9 @@ fn window<M: Model>(
             let Ok(mut host) = host.try_borrow_mut() else {
                 return;
             };
-            let (size, scale, below) = (host.surface.client_size(), host.surface.scale(), host.underlay.hwnd());
-            if host
-                .glass
-                .client
-                .follow_move_below(hwnd, below, size, scale)
-            {
+            let below = host.underlay.hwnd();
+            let host = &mut *host;
+            if host.glass.follow_move(&host.surface, below) {
                 host.underlay.follow_move(hwnd, native::origin(hwnd));
                 return;
             }

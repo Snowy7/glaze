@@ -1,9 +1,13 @@
-//! Studio's own look: the monochrome grays in light or dark (following Windows unless the user
-//! chose), a Windows contrast theme mapped onto system colours, Windows' text size, and the icon
-//! glyphs (Segoe Fluent Icons).
+//! Studio's look: the person's Glaze theme on Studio's planes, a Windows contrast theme mapped
+//! onto system colours, Windows' text size, and the icon glyphs (Segoe Fluent Icons).
 
+use crate::docs::{DocId, Docs};
+use crate::panel::tokens;
+use glaze_bars::BarsConfig;
+use glaze_config::Config;
 use glaze_ui::controls::{Palette, Type};
-use glaze_ui::{Rgba, Text};
+use glaze_ui::{Rgba, Scheme};
+use serde_json::Value;
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
 };
@@ -14,90 +18,55 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-/// Studio's appearance setting (Settings › General).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Appearance {
-    MatchWindows,
-    Light,
-    Dark,
-}
-
-impl Appearance {
-    pub fn parse(value: &str) -> Self {
-        match value {
-            "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::MatchWindows,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     pub palette: Palette,
     pub ty: Type,
+    /// The machine's own families, for when the theme names none.
+    fonts: Type,
+    /// The blur under the window, when the theme is glass.
+    pub glass: Option<glaze_ui::GlassMaterial>,
     /// A Windows contrast theme is on: previews keep their colours inside a 1 px outline.
     pub contrast: bool,
 }
 
 impl Theme {
-    /// The look for `appearance`, reading Windows' mode, contrast theme and text size.
-    pub fn resolve(appearance: Appearance, text: &Text) -> Self {
-        let mut ty = Type::new(text);
+    /// The person's theme from their open settings, like every other Glaze app, in Studio's own
+    /// light or dark if they chose one. A Windows contrast theme wins over all of it.
+    pub fn resolve(docs: &Docs, fonts: Type) -> Self {
+        let mut ty = fonts.clone();
         ty.text_scale = text_scale();
         if let Some(palette) = contrast() {
-            return Self {
-                palette,
-                ty,
-                contrast: true,
-            };
+            return Self { palette, ty, fonts, glass: None, contrast: true };
         }
-        let dark = match appearance {
-            Appearance::Light => false,
-            Appearance::Dark => true,
-            Appearance::MatchWindows => !windows_light(),
+        let scheme = match docs.get(DocId::Studio, "/appearance").and_then(Value::as_str) {
+            Some("light") => Some(Scheme::Light),
+            Some("dark") => Some(Scheme::Dark),
+            _ => None,
         };
-        Self {
-            palette: if dark {
-                Palette::dark()
-            } else {
-                Palette::light()
-            },
-            ty,
-            contrast: false,
+        // An unreadable file keeps the default look here; its page says what is wrong with it.
+        let config = Config::parse(&docs.doc(DocId::Config).raw.to_string()).unwrap_or_default();
+        let bars = BarsConfig::parse(&docs.doc(DocId::Bars).raw.to_string()).unwrap_or_default();
+        let look = glaze_app::look::resolve(&config, &bars, scheme);
+        // Studio measured the kit's own family with the right optical sizes; take only another one.
+        if !look.font.family.starts_with("Segoe UI Variable") {
+            ty.text = look.font.family.clone();
+            ty.display = look.font.family.clone();
         }
+        ty.text_scale = (ty.text_scale * config.look.text.size.unwrap_or(1.0)).clamp(1.0, 2.25);
+        Self { palette: tokens::themed(&look), ty, fonts, glass: look.glass, contrast: false }
     }
 
-    /// [`resolve`](Self::resolve) with the families already known.
-    pub fn resolve_with(appearance: Appearance, mut ty: Type) -> Self {
-        ty.text_scale = text_scale();
-        if let Some(palette) = contrast() {
-            return Self { palette, ty, contrast: true };
-        }
-        let dark = match appearance {
-            Appearance::Light => false,
-            Appearance::Dark => true,
-            Appearance::MatchWindows => !windows_light(),
-        };
-        Self {
-            palette: if dark { Palette::dark() } else { Palette::light() },
-            ty,
-            contrast: false,
-        }
+    /// This theme read again, after a setting or Windows changed.
+    pub fn again(&self, docs: &Docs) -> Self {
+        Self::resolve(docs, self.fonts.clone())
     }
 
     /// A fixed look for golden images: no machine settings.
     #[cfg(test)]
-    pub fn fixed(dark: bool, text: &Text) -> Self {
-        Self {
-            palette: if dark {
-                Palette::dark()
-            } else {
-                Palette::light()
-            },
-            ty: Type::new(text),
-            contrast: false,
-        }
+    pub fn fixed(dark: bool, text: &glaze_ui::Text) -> Self {
+        let ty = Type::new(text);
+        Self { palette: tokens::palette(dark), fonts: ty.clone(), ty, glass: None, contrast: false }
     }
 }
 

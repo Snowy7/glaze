@@ -289,10 +289,10 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
     b.fill(
         Rect::new(0.0, 0.0, app.size.0 as f32, app.size.1 as f32),
         0.0,
-        p.chrome,
+        app.frost.unwrap_or(p.chrome),
     );
-    b.fill(r.sidebar, 0.0, p.chrome);
-    b.fill(r.main, 0.0, p.bg);
+    let workspace = if app.frost.is_some() { crate::panel::tokens::lift(p.dark) } else { p.bg };
+    b.fill(r.main, 0.0, workspace);
     // Crisp 1px structural divider between sidebar and main workspace.
     b.vline(r.sidebar.right - 1.0, 0.0, r.sidebar.bottom, p.line);
     sidebar(app, &mut b, r);
@@ -336,7 +336,6 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         }
     }
     if let Some(inspector) = r.inspector {
-        b.fill(inspector, 0.0, p.bg);
         b.vline(inspector.left, inspector.top, inspector.bottom, p.line);
     }
     if is_settings(page) {
@@ -651,7 +650,7 @@ fn settings_items(b: &mut B, rect: Rect, top: f32, open: Page) -> f32 {
             b.fill(
                 Rect::new(r.left, r.top + b.px(7.0), b.px(3.0), r.height() - b.px(14.0)),
                 b.px(1.5),
-                p.ink1,
+                p.solid,
             );
         } else {
             b.wash(k, r, rad);
@@ -679,7 +678,7 @@ fn nav_item(app: &App, b: &mut B, rect: Rect, page: Page, rail: bool) {
             b.fill(
                 Rect::new(rect.left, rect.top + b.px(7.0), b.px(3.0), rect.height() - b.px(14.0)),
                 b.px(1.5),
-                p.ink1,
+                p.solid,
             );
         }
     } else {

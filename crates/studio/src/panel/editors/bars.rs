@@ -1340,7 +1340,7 @@ fn blur_control(app: &App, b: &mut B, c: &mut Col, bar: Bar) {
     );
     if app.docs.doc(DocId::Bars).raw.pointer(&path).is_some() {
         let edit = Edit::new(DocId::Bars, path, format!("Reset {}", label.to_lowercase()));
-        crate::panel::controls::reset_mark(b, c, top, label, Action::Unset(edit));
+        crate::panel::controls::reset_mark(b, c, top, 13.0, label, Action::Unset(edit));
     }
 }
 
@@ -1456,7 +1456,7 @@ fn background(app: &App, b: &mut B, c: &mut Col, bar: Bar, label: &str) {
         notice(b, c, &line);
     } else if has_local {
         crate::panel::controls::reset_mark(
-            b, c, top, label,
+            b, c, top, 17.5, label,
             Action::Set(Edit::new(DocId::Studio, format!("/panel/bar-body/{}", bar.key()), "Reset background"), json!("reset")),
         );
     } else {
@@ -2887,9 +2887,9 @@ mod tests {
                     );
                     app.theme.ty.text_scale = text_scale;
                     app.theme.palette = if dark {
-                        glaze_ui::controls::Palette::dark()
+                        crate::panel::tokens::palette(true)
                     } else {
-                        glaze_ui::controls::Palette::light()
+                        crate::panel::tokens::palette(false)
                     };
                     app.nav.bar = Some(Bar::Top);
                     app.panel.as_mut().unwrap().page = Page::AddModule;

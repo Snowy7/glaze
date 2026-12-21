@@ -376,6 +376,7 @@ fn render_gallery_countdown_fits_and_taskbar_choices() {
             y: 16.0,
             w: 448.0,
             view: key("fit-review"),
+            mark: 0.0,
         };
         if let Some(image) = crate::panel::specimens::wallpaper(&app) {
             crate::panel::specimens::fit_tiles(

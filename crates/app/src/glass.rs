@@ -1,0 +1,100 @@
+//! The frosted window: an alpha canvas over the blur Windows draws under it. The shared host
+//! uses it, and so does Studio, which has a window loop of its own.
+use crate::{backdrop, native};
+use anyhow::Result;
+use glaze_ui::{
+    DisplayList, GlassMaterial, Op, Rect, Rgba, Surface, Ui, glass::Shape, layered_app::LayeredApp,
+};
+use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
+
+pub struct Glass {
+    canvas: LayeredApp,
+    client: backdrop::Client,
+    on: bool,
+}
+
+impl Glass {
+    pub fn new(surface: &Surface) -> Result<Self> {
+        Ok(Self {
+            canvas: LayeredApp::new(surface)?,
+            client: backdrop::Client::new(),
+            on: false,
+        })
+    }
+
+    /// Whether the window is an alpha canvas now, so frames go through [`Self::present`].
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Puts the frost under the window as it is now, or falls back to the opaque window.
+    /// Returns whether content may let it through. Measure the client area after this.
+    pub fn prepare(
+        &mut self,
+        surface: &mut Surface,
+        material: Option<GlassMaterial>,
+        underlay: Option<HWND>,
+        keep_layered: bool,
+    ) -> bool {
+        let hwnd = surface.hwnd();
+        // SAFETY: a query of our own window.
+        let shown = surface.is_visible() && !unsafe { IsIconic(hwnd) }.as_bool();
+        let Some(mut material) = material.filter(|_| self.client.available()) else {
+            self.client.close(hwnd);
+            self.set(surface, keep_layered && shown);
+            return false;
+        };
+        // The layered style changes the client area, so measure after it.
+        self.set(surface, true);
+        let (width, height) = surface.client_size();
+        if !shown || width == 0 || height == 0 {
+            self.client.close(hwnd);
+            return false;
+        }
+        let (x, y) = native::origin(hwnd);
+        let shape = Shape {
+            x,
+            y,
+            width: width as i32,
+            height: height as i32,
+        };
+        let scale = surface.scale();
+        material.blur *= scale;
+        let radius = glaze_ui::app_window::corner_radius(hwnd);
+        self.client.sync_below(hwnd, underlay, shape, radius, scale, material)
+    }
+
+    pub(crate) fn set(&mut self, surface: &mut Surface, on: bool) {
+        if self.on != on {
+            self.on = on;
+            self.canvas.set_enabled(on);
+            if !on {
+                surface.release();
+            }
+        }
+    }
+
+    /// On a pure move the window keeps its picture and only the frost follows. False when the
+    /// window needs a new frame.
+    pub fn follow_move(&mut self, surface: &Surface, underlay: Option<HWND>) -> bool {
+        self.client
+            .follow_move_below(surface.hwnd(), underlay, surface.client_size(), surface.scale())
+    }
+
+    /// Shows a frame of `size` on the alpha canvas, cut to the window's round corners.
+    pub fn present(&mut self, surface: &mut Surface, ui: &mut Ui, mut list: DisplayList, size: (u32, u32)) -> Result<bool> {
+        list.ops = vec![Op::RoundedClipped {
+            rect: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
+            radius: glaze_ui::app_window::corner_radius(surface.hwnd()),
+            ops: list.ops.into(),
+        }];
+        self.canvas.present(surface, ui, list)
+    }
+}
+
+/// The surface colour over the frost. A uniformly bright window stays bright even when fully
+/// blurred, so enough of the surface stays behind text.
+pub fn wash(dark: bool, tint: Rgba) -> Rgba {
+    let base = if dark { 0.56 } else { 0.40 };
+    tint.with_alpha(base + (1.0 - base) * 0.6 * tint.a)
+}

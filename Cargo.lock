@@ -1870,6 +1870,7 @@ name = "glaze-studio"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "glaze-app",
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",

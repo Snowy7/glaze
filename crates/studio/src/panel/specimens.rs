@@ -1015,12 +1015,7 @@ fn windows_dark(app: &App) -> bool {
     if app.fixture {
         true
     } else {
-        crate::theme::Theme::resolve_with(
-            crate::theme::Appearance::MatchWindows,
-            app.theme.ty.clone(),
-        )
-        .palette
-        .dark
+        !crate::theme::windows_light()
     }
 }
 

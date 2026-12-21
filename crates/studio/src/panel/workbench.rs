@@ -1206,6 +1206,7 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         y,
         w: content_w,
         view: key("window-stage"),
+        mark: 0.0,
     };
     super::editors::design_gallery(app, b, &mut col, target_bar, "stage-bar-designs");
     col.y.max(viewport.bottom)

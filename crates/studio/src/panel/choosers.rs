@@ -532,7 +532,7 @@ fn popover(
     );
     let close = Rect::new(rect.right - pad - header, rect.top + pad, header, header);
     super::controls::icon_button(b, close, glaze_ui::icons::Icon::Close.into(), &format!("Close {label}"), true, Action::More(id));
-    let mut inner = Col { x: rect.left + pad, y: rect.top + pad + header + b.px(6.0), w: inner_w, view: c.view };
+    let mut inner = Col { x: rect.left + pad, y: rect.top + pad + header + b.px(6.0), w: inner_w, ..*c };
     let start = b.targets.len();
     draw(app, b, &mut inner, id, 0.0, choices, picture);
     // A pick applies and closes the popover in one step.

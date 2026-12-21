@@ -737,7 +737,7 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
     y += b.paragraph(left, y, copy_w, heading, &title_style, b.px(50.0), b.p.ink1) + b.px(14.0);
     let style = super::controls::font(b, 15.0, 400);
     y += b.paragraph(left, y, copy_w, sentence, &style, b.px(24.0), b.p.ink2) + b.px(16.0);
-    let mut banners = Col { x: left, y, w: copy_w, view: key("first-run-feedback") };
+    let mut banners = Col { x: left, y, w: copy_w, view: key("first-run-feedback"), mark: 0.0 };
     super::saving::write_banners(app, b, &mut banners);
     let pane = if stacked {
         Rect::new(left, banners.y + b.px(8.0), width, (top + height - banners.y - b.px(8.0)).max(b.px(120.0)))
@@ -748,7 +748,7 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
     let view = key(("first-run-step", step));
     b.scroll(view, pane, app.nav.scroll(view), Action::None, |b, y| {
         // Leave room for selection rings and focus outlines inside the clip.
-        let mut c = Col { x: pane.left + b.px(6.0), y: y + b.px(6.0), w: pane.width() - b.px(16.0), view };
+        let mut c = Col { x: pane.left + b.px(6.0), y: y + b.px(6.0), w: pane.width() - b.px(16.0), view, mark: 0.0 };
         super::controls::save_banner(app, b, &mut c, super::Page::FirstRun);
         choices(app, b, &mut c);
         super::controls::boundaries(b);

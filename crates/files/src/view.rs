@@ -202,11 +202,7 @@ pub(crate) fn compose(
     let color = theme.color;
     let mut f = Frame::new(&mut ui.text, theme, s, &app.interaction);
     if let Some(surface) = f.surface_shaped(bounds, radius, ready) {
-        // A uniformly bright window stays bright even when fully blurred. Keep
-        // enough of the Files surface behind text, including during DWM moves.
-        let base = if theme.dark() { 0.56 } else { 0.40 };
-        let strength = base + (1.0 - base) * 0.6 * surface.material.tint.a;
-        f.fill(bounds, radius, surface.material.tint.with_alpha(strength));
+        f.fill(bounds, radius, glaze_app::glass::wash(theme.dark(), surface.material.tint));
     }
     let (title, rest) = bounds.take_top(px(50.0), 0.0);
     let (navigation, rest) = rest.take_top(px(56.0), 0.0);

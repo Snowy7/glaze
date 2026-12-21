@@ -607,9 +607,9 @@ mod tests {
                 app.size.0 = width;
                 app.theme.ty.text_scale = scale;
                 app.theme.palette = if dark {
-                    glaze_ui::controls::Palette::dark()
+                    crate::panel::tokens::palette(true)
                 } else {
-                    glaze_ui::controls::Palette::light()
+                    crate::panel::tokens::palette(false)
                 };
                 app.panel.as_mut().unwrap().page = super::super::Page::Top;
                 app.nav.bar = Some(Bar::Top);

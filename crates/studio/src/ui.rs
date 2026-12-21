@@ -32,6 +32,8 @@ pub fn builder<'a>(
     b.kit.radius.small = radius::SMALL;
     // Kit icons use a 24-unit grid: 2.4 gives crisp strokes at 14-16 DIP.
     b.kit.icon_weight = 2.4;
+    // Sliders and glyphs take the accent when the theme has one.
+    b.kit.color.monochrome = palette.solid == palette.ink1;
     b
 }
 
@@ -43,6 +45,8 @@ pub struct Col {
     pub w: f32,
     /// The scroll view it's in (for deep links to its rows).
     pub view: Key,
+    /// Room the next row keeps after its label for a reset button.
+    pub mark: f32,
 }
 
 impl Col {

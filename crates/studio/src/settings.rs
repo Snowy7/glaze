@@ -343,7 +343,7 @@ pub static SETTINGS: &[Setting] = &[
         S,
         "/appearance",
         &[
-            (r#""match""#, "Match Windows"),
+            (r#""match""#, "Match theme"),
             (r#""light""#, "Light"),
             (r#""dark""#, "Dark"),
         ],

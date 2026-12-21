@@ -729,11 +729,7 @@ pub fn on_key(app: &mut App, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) ->
 }
 
 pub fn palette_for(app: &App) -> glaze_ui::controls::Palette {
-    if app.panel.is_some() && !app.theme.contrast {
-        tokens::palette(app.theme.palette.dark)
-    } else {
-        app.theme.palette
-    }
+    app.theme.palette
 }
 
 pub(crate) fn save_status(app: &App, page: Page) -> &'static str {
@@ -837,7 +833,7 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
     let footer = editors::footer_height(app);
     let mut failures = crate::ui::Col {
         x: area.left + b.px(16.0), y: area.top,
-        w: area.width() - b.px(32.0), view: key("panel-save-feedback"),
+        w: area.width() - b.px(32.0), view: key("panel-save-feedback"), mark: 0.0,
     };
     saving::write_banners(app, b, &mut failures);
     let body = Rect::new(
@@ -855,7 +851,7 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
         (area.left + b.px(16.0), body.width() - b.px(32.0))
     };
     b.scroll(view, body, app.nav.scroll(view), Action::None, |b, top| {
-        let mut c = crate::ui::Col { x, y: top + b.px(16.0), w, view };
+        let mut c = crate::ui::Col { x, y: top + b.px(16.0), w, view, mark: 0.0 };
         controls::save_banner(app, b, &mut c, page);
         // The window says it in its page bar; the docked panel has no room there.
         if !app.panel.as_ref().is_some_and(|state| state.windowed) && page != Page::Root {
@@ -886,7 +882,7 @@ pub(crate) fn pane(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) {
     b.stroke(area, b.px(tokens::radius::CARD), b.px(1.0), b.p.line);
     let view = key(("studio-pane", page));
     b.scroll(view, area, app.nav.scroll(view), Action::None, |b, top| {
-        let mut c = crate::ui::Col { x: area.left + b.px(16.0), y: top + b.px(16.0), w: area.width() - b.px(32.0), view };
+        let mut c = crate::ui::Col { x: area.left + b.px(16.0), y: top + b.px(16.0), w: area.width() - b.px(32.0), view, mark: 0.0 };
         pages::view(app, b, &mut c, page);
         controls::boundaries(b);
         c.y + b.px(16.0)

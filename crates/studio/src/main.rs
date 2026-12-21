@@ -100,6 +100,8 @@ struct Studio {
     edit: Option<edit_mode::Session>,
     /// The DWM frame last set: dark, border colour.
     frame: Option<(bool, glaze_ui::Rgba)>,
+    /// The blur under the window, when the theme is glass.
+    glass: glaze_app::glass::Glass,
     /// The full-screen first run, while it covers the displays.
     onboarding: Option<onboarding::Session>,
 }
@@ -137,7 +139,8 @@ impl Studio {
             return;
         }
         self.sync_frame();
-        let Studio { app, ui, surface, .. } = self;
+        self.sync_frost();
+        let Studio { app, ui, surface, glass, .. } = self;
         let size = surface.client_size();
         if size.0 == 0 || size.1 == 0 {
             return;
@@ -165,7 +168,12 @@ impl Studio {
             overlay_from: built.overlay_from,
         };
         surface.set_accessibility_semantics(built.semantics);
-        if let Err(e) = surface.present(ui, (0, 0), size, built.list) {
+        let shown = if glass.on() {
+            glass.present(surface, ui, built.list, size)
+        } else {
+            surface.present(ui, (0, 0), size, built.list)
+        };
+        if let Err(e) = shown {
             log::error!("drawing: {e:#}");
         }
         app.dirty = false;
@@ -195,6 +203,17 @@ impl Studio {
             self.surface.set_frame(frame.0, frame.1);
             self.frame = Some(frame);
         }
+    }
+
+    /// Puts Windows' blur under the window. Edit mode and first run cover the desktop
+    /// themselves, so they stay opaque.
+    fn sync_frost(&mut self) {
+        let window = self.edit.is_none() && self.onboarding.is_none()
+            && self.app.panel.as_ref().is_some_and(|state| state.windowed);
+        let material = self.app.theme.glass.filter(|_| window);
+        let ready = self.glass.prepare(&mut self.surface, material, None, false);
+        self.app.frost = material.filter(|_| ready)
+            .map(|material| glaze_app::glass::wash(self.app.theme.palette.dark, material.tint));
     }
 
     /// Opens the kit's menu under the select that asked for it.
@@ -289,6 +308,10 @@ impl Studio {
                 self.app.dirty = true;
                 continue;
             }
+            // The frost follows the window when it shows, hides or comes to the front.
+            if matches!(event, glaze_ui::Event::Activated | glaze_ui::Event::VisibilityChanged) {
+                self.app.dirty = true;
+            }
             let accessibility = if let glaze_ui::Event::Invoke(hit) = event {
                 self.surface.take_accessibility_action(hit).map(|action| (hit, action))
             } else { None };
@@ -308,6 +331,8 @@ impl Studio {
         if self.app.fixture || on == self.app.panel.as_ref().unwrap().editing {
             return;
         }
+        // The frosted window's client area includes its resize frame: leave that before placing it.
+        self.glass.prepare(&mut self.surface, None, None, false);
         if on {
             let state = self.app.panel.as_mut().unwrap();
             // Settings pages have nothing on the desktop: start at its overview.
@@ -449,7 +474,9 @@ fn run() -> Result<()> {
         app.images.borrow_mut().set_budget(ONBOARDING_IMAGES);
         app.scale = surface.scale();
     }
-    let studio = Rc::new(RefCell::new(Studio { app, ui, surface, menu: None, picking: None, edit: None, frame: None, onboarding }));
+    let hwnd = surface.hwnd();
+    let glass = glaze_app::glass::Glass::new(&surface)?;
+    let studio = Rc::new(RefCell::new(Studio { app, ui, surface, menu: None, picking: None, edit: None, frame: None, glass, onboarding }));
     {
         let mut s = studio.borrow_mut();
         s.sync_frame();
@@ -464,6 +491,14 @@ fn run() -> Result<()> {
     }
     // `READY component=studio open_ms=…`, counted from process creation (the ≤300 ms gate).
     glaze_desktop::startup::ready("studio", "open_ms");
+    let look = tx.clone();
+    let _colors = glaze_app::look::colors_file().ok().and_then(|path| {
+        glaze_ui::FileWatch::new(&path, move || {
+            let _ = look.send(Msg::Look);
+            // SAFETY: a message without pointers to our own thread.
+            let _ = unsafe { PostThreadMessageW(thread, WM_STUDIO, WPARAM(0), LPARAM(0)) };
+        }).inspect_err(|e| log::warn!("not following the wallpaper's colours: {e:#}")).ok()
+    });
     let _watch = watch::start(tx, thread).inspect_err(|e| log::warn!("not following outside edits: {e:#}"));
     // While Windows' size/move loop runs, the app's stops: render from inside it.
     let hook = Rc::downgrade(&studio);
@@ -476,7 +511,20 @@ fn run() -> Result<()> {
             s.render();
         }
     })));
+    let hook = Rc::downgrade(&studio);
+    glaze_app::native::on_moved(hwnd, Some(Box::new(move || {
+        let Some(s) = hook.upgrade() else { return };
+        // Studio's own calls move it too; the frame that made them finishes the work.
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        let s = &mut *s;
+        if s.glass.on() && !s.glass.follow_move(&s.surface, None) {
+            s.drain();
+            s.app.dirty = true;
+            s.render();
+        }
+    })));
     let result = pump(&studio, &rx);
+    glaze_app::native::on_moved(hwnd, None);
     glaze_ui::set_modal_hook(None);
     let mut s = studio.borrow_mut();
     // Closing mid-edit: windows come back and Studio's own place is the window's, not the panel's.

@@ -15,7 +15,7 @@ use crate::docs::{DocId, Docs, Op, Saved};
 use crate::library::Library;
 use crate::settings::{Kind, Place, Setting};
 use crate::system::System;
-use crate::theme::{Appearance, Theme};
+use crate::theme::Theme;
 
 /// Everything the views read about where the user is.
 #[derive(Debug, Clone, Default)]
@@ -119,6 +119,8 @@ pub enum Msg {
     Image(crate::images::Loaded),
     Places(u64, Result<Vec<serde_json::Value>, String>),
     PeekEnded,
+    /// The wallpaper has new colours.
+    Look,
 }
 
 /// What the image workers post back to wake the loop.
@@ -130,6 +132,8 @@ pub struct App {
     pub plugins: crate::editing::plugins::State,
     pub docs: Docs,
     pub theme: Theme,
+    /// The window's surface while Windows blurs what is behind it; opaque without it.
+    pub frost: Option<glaze_ui::Rgba>,
     pub scale: f32,
     pub size: (u32, u32),
     pub nav: Nav,
@@ -178,12 +182,7 @@ impl App {
     pub fn new(text: &glaze_ui::Text, scale: f32, size: (u32, u32)) -> Self {
         let docs = Docs::load();
         let docked = crate::panel::enabled();
-        let appearance = Appearance::parse(
-            docs.get(DocId::Studio, "/appearance")
-                .and_then(Value::as_str)
-                .unwrap_or("match"),
-        );
-        let theme = Theme::resolve(appearance, text);
+        let theme = Theme::resolve(&docs, glaze_ui::controls::Type::new(text));
         let library = Library::scan(theme_name(&docs).as_deref());
         let mut app = Self::with(docs, theme, library, scale, size, false);
         app.monitors = glaze_desktop::monitor_infos();
@@ -250,6 +249,7 @@ impl App {
             plugins: Default::default(),
             docs,
             theme,
+            frost: None,
             scale,
             size,
             nav: Nav::default(),
@@ -1236,7 +1236,7 @@ impl App {
             for dir in themes { crate::panel::theme_saved(self, &dir); }
         }
         if docs.contains(&DocId::Plugins) { crate::panel::sync_connections(self); }
-        if docs.contains(&DocId::Studio) {
+        if docs.iter().any(|id| matches!(id, DocId::Studio | DocId::Config | DocId::Bars | DocId::Theme(_))) {
             self.retheme();
         }
         if docs.contains(&DocId::Config) {
@@ -1264,19 +1264,10 @@ impl App {
         }
     }
 
-    /// Re-reads Windows' appearance and Studio's own choice.
+    /// Reads the theme again: its settings, the wallpaper's colours or Windows changed.
     pub fn retheme(&mut self) {
-        // The text measure needs no Ui: Type::new only reads families, which stay the same.
-        let appearance = Appearance::parse(
-            self.get(DocId::Studio, "/appearance")
-                .and_then(Value::as_str)
-                .unwrap_or("match"),
-        );
-        let ty = self.theme.ty.clone();
-        let mut theme = crate::theme::Theme::resolve_with(appearance, ty);
-        if self.fixture {
-            theme = self.theme.clone();
-        }
+        if self.fixture { return; }
+        let theme = self.theme.again(&self.docs);
         if theme != self.theme {
             self.theme = theme;
             self.dirty = true;
@@ -1505,6 +1496,7 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Msg::Look => self.retheme(),
             Msg::PeekEnded => {
                 crate::peek::end(self);
             }

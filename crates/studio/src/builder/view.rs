@@ -489,7 +489,7 @@ fn layers(app: &App, b: &mut B, c: &mut Col, value: &Value) {
     let list = super::layers(app);
     let top = c.y;
     let at = b.list.ops.len();
-    let mut inner = Col { x: c.x + b.px(6.0), y: c.y + b.px(6.0), w: c.w - b.px(12.0), view: c.view };
+    let mut inner = Col { x: c.x + b.px(6.0), y: c.y + b.px(6.0), w: c.w - b.px(12.0), ..*c };
     if list.is_empty() {
         let r = Rect::new(inner.x, inner.y, inner.w, b.px(64.0));
         text(b, Rect::new(r.left, r.top + b.px(12.0), r.width(), b.px(20.0)), "Nothing on top yet", 13.0, 600, b.p.ink1, Align::Center);
@@ -573,7 +573,7 @@ fn layer_row(app: &App, b: &mut B, c: &mut Col, i: usize, layer: &Value, selecte
 /// The selected layer's settings, in plain words, directly under its row.
 fn layer_settings(app: &App, b: &mut B, c: &mut Col, i: usize, layer: &Value) {
     let prefix = format!("/wallpaper/layers/{i}");
-    let mut inner = Col { x: c.x + b.px(12.0), y: c.y + b.px(6.0), w: c.w - b.px(24.0), view: c.view };
+    let mut inner = Col { x: c.x + b.px(12.0), y: c.y + b.px(6.0), w: c.w - b.px(24.0), ..*c };
     let c2 = &mut inner;
     if let Some(effect) = effect_of(app, layer) {
         if !effect.description.is_empty() {
