@@ -32,7 +32,7 @@ try {
         [IO.File]::WriteAllText("$work\$key.cs",("[assembly: System.Reflection.AssemblyTitle(""Glaze $name"")]`r`n[assembly: System.Reflection.AssemblyProduct(""Glaze"")]"))
         $sources=@($app[4..($app.Length-1)]|ForEach-Object { "$PSScriptRoot\$_.cs" })
         $exe=Join-Path $OutputDirectory "glaze-$key.exe"
-        & $compiler @common "/out:$exe" "/win32icon:$work\$key.ico" "/win32manifest:$work\$key.manifest" "$work\$key.cs" "$PSScriptRoot\Window.cs" @sources
+        & $compiler @common "/out:$exe" "/win32icon:$work\$key.ico" "/win32manifest:$work\$key.manifest" "$work\$key.cs" "$PSScriptRoot\Window.cs" "$PSScriptRoot\Theme.cs" @sources
         if ($LASTEXITCODE) { throw "Glaze $name did not compile." }
     }
     if ($Tests) {

@@ -2,6 +2,10 @@
 
 Open an app from the Glaze folder in Windows Start or type its name in the Glaze launcher. Each runs in its own process with its own window and icon. Closing one leaves the others open. The preview keeps your Windows shell and default file associations.
 
+The desktop apps follow the same Glaze theme as Files. Changes to the accent, light or dark appearance, wallpaper tint, font family and corners apply to open windows. Task Manager keeps its current page, sort order and selection when the theme changes. Windows High Contrast takes precedence.
+
+The companion apps use `glaze-files.exe --print-theme` to resolve the theme at startup and after settings change. This command writes only display values to standard output and exits without opening a folder. Keep Files beside the tools when testing a build.
+
 | Search for | What you can do |
 | --- | --- |
 | Glaze Desktop Preview | Choose **Start session** to enter a separate desktop. Search Start Menu shortcuts and running windows. Use arrows and Enter, Page Up and Page Down, or F5 to refresh. |

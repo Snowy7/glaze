@@ -111,12 +111,12 @@ sealed partial class TaskManager {
         internal double Ceiling {get{return Percent?100:Math.Max(1,Values.Count==0?1:Values.Max()*1.12);}}
         internal string Value {get{return Values.Count==0?Snapshot.Unavailable:Format(Values.Last());}}
     }
-    readonly Series cpu=new Series("CPU",Accent,Snapshot.Percent,true);
-    readonly Series memory=new Series("Memory",Violet,Snapshot.Percent,true);
-    readonly Series storage=new Series("Disk",Mint,Snapshot.Rate);
-    readonly Series network=new Series("Network",Amber,Snapshot.Rate);
-    readonly Series localCpu=new Series("Glaze CPU",Accent,Snapshot.Percent);
-    readonly Series resident=new Series("Glaze working set",Violet,n=>n.ToString("N1")+" MiB");
+    readonly Series cpu=new Series("CPU",AccentInk,Snapshot.Percent,true);
+    readonly Series memory=new Series("Memory",MemoryInk,Snapshot.Percent,true);
+    readonly Series storage=new Series("Disk",Success,Snapshot.Rate);
+    readonly Series network=new Series("Network",Warning,Snapshot.Rate);
+    readonly Series localCpu=new Series("Glaze CPU",AccentInk,Snapshot.Percent);
+    readonly Series resident=new Series("Glaze working set",MemoryInk,n=>n.ToString("N1")+" MiB");
     void History(Snapshot sample) {
         cpu.Add(sample.Cpu);
         memory.Add(sample.MemoryLoad);

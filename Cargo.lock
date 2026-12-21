@@ -3924,6 +3924,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-numerics",
  "xkbcommon-dl",

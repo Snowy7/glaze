@@ -40,7 +40,7 @@ sealed class TaskTable<T> : DataGrid where T:class {
         HeadersVisibility=DataGridHeadersVisibility.Column;
         SelectionMode=DataGridSelectionMode.Single;
         GridLinesVisibility=DataGridGridLinesVisibility.Horizontal;
-        HorizontalGridLinesBrush=GlazeWindow.Paint("24262C",SystemColors.WindowTextBrush);
+        HorizontalGridLinesBrush=GlazeWindow.Separator;
         BorderThickness=new Thickness(0);
         FontSize=13;
         Foreground=GlazeWindow.Ink;
@@ -50,24 +50,24 @@ sealed class TaskTable<T> : DataGrid where T:class {
         if(!GlazeWindow.Contrast) {
             RowStyle=(Style)XamlReader.Parse(
                 @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='DataGridRow'>
-                    <Setter Property='Background' Value='#141518'/>
+                    <Setter Property='Background' Value='{DynamicResource Glaze.Base}'/>
                     <Style.Triggers>
-                      <Trigger Property='IsMouseOver' Value='True'><Setter Property='Background' Value='#242830'/></Trigger>
-                      <Trigger Property='IsSelected' Value='True'><Setter Property='Background' Value='#2B3B54'/></Trigger>
+                      <Trigger Property='IsMouseOver' Value='True'><Setter Property='Background' Value='{DynamicResource Glaze.Hover}'/></Trigger>
+                      <Trigger Property='IsSelected' Value='True'><Setter Property='Background' Value='{DynamicResource Glaze.Chosen}'/></Trigger>
                     </Style.Triggers>
                   </Style>");
             CellStyle=(Style)XamlReader.Parse(
                 @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='DataGridCell'>
-                  <Setter Property='Background' Value='Transparent'/><Setter Property='Foreground' Value='#F5F5F7'/>
+                  <Setter Property='Background' Value='Transparent'/><Setter Property='Foreground' Value='{DynamicResource Glaze.Ink}'/>
                   <Setter Property='BorderBrush' Value='Transparent'/>
                   <Style.Triggers>
-                    <Trigger Property='IsKeyboardFocusWithin' Value='True'><Setter Property='BorderBrush' Value='#B5D2FF'/></Trigger>
+                    <Trigger Property='IsKeyboardFocusWithin' Value='True'><Setter Property='BorderBrush' Value='{DynamicResource Glaze.Accent}'/></Trigger>
                   </Style.Triggers>
                 </Style>");
             ColumnHeaderStyle=(Style)XamlReader.Parse(
                 @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
                         xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='DataGridColumnHeader'>
-                  <Setter Property='Background' Value='#212328'/><Setter Property='Foreground' Value='#C3C7D2'/>
+                  <Setter Property='Background' Value='{DynamicResource Glaze.Card}'/><Setter Property='Foreground' Value='{DynamicResource Glaze.Soft}'/>
                   <Setter Property='FontWeight' Value='SemiBold'/>
                   <Setter Property='Focusable' Value='True'/>
                   <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='DataGridColumnHeader'>
@@ -81,8 +81,8 @@ sealed class TaskTable<T> : DataGrid where T:class {
                   </ControlTemplate></Setter.Value></Setter>
                   <Setter Property='BorderBrush' Value='Transparent'/>
                   <Style.Triggers>
-                    <Trigger Property='IsMouseOver' Value='True'><Setter Property='Background' Value='#33353C'/></Trigger>
-                    <Trigger Property='IsKeyboardFocused' Value='True'><Setter Property='BorderBrush' Value='#A9C8FF'/></Trigger>
+                    <Trigger Property='IsMouseOver' Value='True'><Setter Property='Background' Value='{DynamicResource Glaze.Line}'/></Trigger>
+                    <Trigger Property='IsKeyboardFocused' Value='True'><Setter Property='BorderBrush' Value='{DynamicResource Glaze.Accent}'/></Trigger>
                   </Style.Triggers>
                 </Style>");
         }
@@ -103,8 +103,8 @@ sealed class TaskTable<T> : DataGrid where T:class {
         readonly Brush[] levels=new Brush[21];
         public UsageTint(Brush color) {
             for(int i=0;i<levels.Length;i++) {
-                var brush=color.Clone();
-                brush.Opacity=i/75.0;brush.Freeze();
+                var brush=new SolidColorBrush { Opacity=i/75.0 };
+                BindingOperations.SetBinding(brush,SolidColorBrush.ColorProperty,new Binding("Color"){Source=color});
                 levels[i]=brush;
             }
         }
@@ -171,7 +171,7 @@ sealed class TaskTable<T> : DataGrid where T:class {
             var label=(TextBlock)pair.Key.Header;
             pair.Key.SortDirection=active?(ListSortDirection?)order:null;
             label.Text=(active && !GlazeWindow.Contrast?(descending?"\u2193  ":"\u2191  "):"")+pair.Value;
-            if(!GlazeWindow.Contrast)label.Foreground=active?GlazeWindow.Accent:GlazeWindow.Soft;
+            if(!GlazeWindow.Contrast)label.Foreground=active?GlazeWindow.AccentInk:GlazeWindow.Soft;
             AutomationProperties.SetName(label,pair.Value+(active?(descending?" descending":" ascending"):""));
         }
     }

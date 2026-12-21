@@ -50,7 +50,6 @@ sealed partial class TaskManager : EditableWindow {
     Button pause;
     bool paused,sampling,compact;
     int pauseVersion;
-    static readonly Brush Mint=Paint("78DEBB",Ink), Violet=Paint("C2ACFF",Ink), Amber=Paint("FFBE85",Ink);
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int command);
@@ -126,7 +125,7 @@ sealed partial class TaskManager : EditableWindow {
     void Status() {
         int interval=section==Section.Services?10:section==Section.Startup?30:2;
         status.Text=paused?"Paused":"Live  \u00b7  "+interval+" s";
-        status.Foreground=paused?Amber:Mint;
+        status.Foreground=paused?Warning:Success;
         var label=paused?"Resume updates (Ctrl+P)":"Pause updates (Ctrl+P)";
         pause.ToolTip=label;
         pause.Content=Symbol(paused?"\uE768":"\uE769",16,null);
@@ -178,7 +177,7 @@ sealed partial class TaskManager : EditableWindow {
         sidebar.Children.Add(rail);
         var brand=Row();
         brand.Margin=new Thickness(12,5,0,27);
-        brand.Children.Add(Symbol("\uE9D9",21,Accent));
+        brand.Children.Add(Symbol("\uE9D9",21,AccentInk));
         var name=Text("Task Manager",16,Ink,12,0,true);
         brand.Children.Add(name);
         Attach(rail,brand,Dock.Top);
@@ -252,7 +251,7 @@ sealed partial class TaskManager : EditableWindow {
             var active=(int)section==i;
             var label=Row();
             label.Children.Add(Symbol(Icons[i],17,null));
-            var foreground=active?(Contrast?SystemColors.HighlightTextBrush:Accent):Ink;
+            var foreground=active?(Contrast?SystemColors.HighlightTextBrush:AccentInk):Ink;
             if(!compact)label.Children.Add(Text(Titles[i],14,foreground,13,0,active));
             nav[i].Background=active?Chosen:Brushes.Transparent;
             nav[i].Foreground=foreground;
@@ -311,6 +310,8 @@ sealed partial class TaskManager : EditableWindow {
         var dialog=new Window {Owner=this,Title="Run new task",Width=490,SizeToContent=SizeToContent.Height,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Base,Foreground=Ink,FontSize=14,
             ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false};
+        dialog.SetResourceReference(FontFamilyProperty,"Glaze.Font");
+        dialog.SourceInitialized+=delegate {StyleFrame(dialog);};
         var form=new StackPanel {Margin=new Thickness(22)};
         dialog.Content=form;
         var path=Input("Program");
@@ -366,8 +367,9 @@ sealed partial class TaskManager : EditableWindow {
         var input=search=Input(hint);
         input.BorderThickness=new Thickness(0);input.Background=Brushes.Transparent;
         input.Padding=new Thickness(0);input.FontSize=14;
-        var frame=new Border {CornerRadius=new CornerRadius(7),BorderBrush=Line,BorderThickness=new Thickness(1),
+        var frame=new Border {BorderBrush=Line,BorderThickness=new Thickness(1),
             Background=Card,Padding=new Thickness(11,0,4,0),Height=36};
+        frame.SetResourceReference(Border.CornerRadiusProperty,"Glaze.ControlRadius");
         var row=new DockPanel();frame.Child=row;
         Attach(row,Symbol("\uE721",15,Soft),Dock.Left);
         var clear=IconButton("Clear search (Esc)","\uE711",()=>{input.Clear();input.Focus();});
@@ -438,7 +440,7 @@ sealed partial class TaskManager : EditableWindow {
         grid.Column("Private","Commit",111,true,"PrivateBytes","Private committed memory, including paged-out data");
         grid.Column("I/O","Rate",113,true,"IO","Read and write traffic, including files, pipes and network");
         grid.Tint(3,"Cpu",Accent);
-        grid.Tint(4,"MemoryShare",Violet);
+        grid.Tint(4,"MemoryShare",MemoryInk);
         grid.Sort(grid.Columns[4],true);
         grid.SizeChanged+=delegate {
             grid.Columns[2].Visibility=grid.ActualWidth<690?Visibility.Collapsed:Visibility.Visible;
@@ -494,8 +496,8 @@ sealed partial class TaskManager : EditableWindow {
             summary();
             details();
             all.Background=appsOnly?Card:Chosen;apps.Background=appsOnly?Chosen:Card;
-            all.Foreground=appsOnly?Ink:(Contrast?SystemColors.HighlightTextBrush:Accent);
-            apps.Foreground=appsOnly?(Contrast?SystemColors.HighlightTextBrush:Accent):Ink;
+            all.Foreground=appsOnly?Ink:(Contrast?SystemColors.HighlightTextBrush:AccentInk);
+            apps.Foreground=appsOnly?(Contrast?SystemColors.HighlightTextBrush:AccentInk):Ink;
             owner.Visibility=ownerFilter==null?Visibility.Collapsed:Visibility.Visible;
             owner.ToolTip=ownerFilter;
             if(latest==null) { count.Text="Loading\u2026";return; }

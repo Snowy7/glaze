@@ -75,6 +75,11 @@ static class Checks {
         }
         return data;
     }
+    static string ThemeFile(string root) {
+        return Path.Combine(root,"profile","Roaming","glaze","config.json");
+    }
+    const string warm=@"{""look"":{""appearance"":""dark"",""style"":""liquid"",""accent"":""#B85E2E"",""material"":{""tint"":""#211F21""},""shape"":{""corners"":9}}}";
+    const string light=@"{""look"":{""appearance"":""light"",""style"":""fluent"",""accent"":""#22665C"",""material"":{""tint"":""#F4F5F2""},""shape"":{""corners"":3}}}";
     static void CheckTasks(TaskManager tasks,string root) {
         var grid=tasks.processes;
         Require(grid.Items.Count==16 && grid.At(0).Id==1024,"numeric working set sort");
@@ -86,6 +91,17 @@ static class Checks {
         PumpUntil(()=>grid.At(0).Id==selected.Id,"live sort after refresh");
         Require(grid.Selected.Same(selected) && grid.Selected.Bytes==2000L<<20,"selection followed the same process");
         Render(tasks,root,"ProcessDetails");
+        if(!GlazeWindow.Contrast) {
+            Require(GlazeWindow.Base.Color.ToString()=="#FF211F21" && GlazeWindow.Accent.Color.ToString()=="#FFB85E2E","Files theme on startup "+GlazeWindow.Base.Color+" "+GlazeWindow.Accent.Color);
+            var config=ThemeFile(root);
+            File.WriteAllText(config+".tmp",light);
+            File.Replace(config+".tmp",config,null);
+            PumpUntil(()=>GlazeWindow.Base.Color.ToString()=="#FFF4F5F2","live light theme");
+            Require(grid==tasks.processes && grid.Selected.Same(selected) && GlazeWindow.Accent.Color.ToString()=="#FF22665C","selection and live accent");
+            Render(tasks,root,"LightTasks");
+            File.WriteAllText(config,warm);
+            PumpUntil(()=>GlazeWindow.Base.Color.ToString()=="#FF211F21","live dark theme");
+        }
         var reused=TaskSample(31);
         reused.Rows[1].Born++;
         tasks.Publish(reused);
@@ -118,6 +134,12 @@ static class Checks {
     }
     static int Verify(string root) {
         if (!Directory.Exists(root) || Directory.GetFileSystemEntries(root).Length!=0) return 2;
+        Directory.CreateDirectory(Path.GetDirectoryName(ThemeFile(root)));
+        var local=Directory.CreateDirectory(Path.Combine(root,"profile","Local"));
+        Directory.CreateDirectory(Path.Combine(local.FullName,"glaze"));
+        Environment.SetEnvironmentVariable("APPDATA",Path.Combine(root,"profile","Roaming"));
+        Environment.SetEnvironmentVariable("LOCALAPPDATA",local.FullName);
+        File.WriteAllText(ThemeFile(root),warm);
         var app=GlazeWindow.StartApplication();
         app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
         app.DispatcherUnhandledException += (sender,e) => {

@@ -50,6 +50,13 @@ fn run() -> anyhow::Result<()> {
             "--light" => scheme = Some(Scheme::Light),
             "--dark" => scheme = Some(Scheme::Dark),
             "--no-activate" => no_activate = true,
+            "--print-theme" => {
+                let palette = look::tool_theme(&look::load(scheme));
+                // SAFETY: balance the successful OleInitialize on this early return.
+                unsafe { OleUninitialize() };
+                serde_json::to_writer(std::io::stdout().lock(), &palette)?;
+                return Ok(());
+            }
             "--restore-routing" => {
                 let mut config = glaze_config::Config::load()?;
                 config.experimental.files_default = false;

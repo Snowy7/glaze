@@ -24,7 +24,6 @@ sealed class Desktop : GlazeWindow {
     Action updateWindows;
     internal Desktop(bool testing,string active=null) : base(active==null?"Glaze Desktop Preview":"Glaze Desktop",1160,766,testing,30) {
         session=active;
-        if(!Contrast) Background=new LinearGradientBrush(Color.FromRgb(24,35,53),Color.FromRgb(11,12,17),72);
         if(session!=null) {
             WindowStyle=WindowStyle.None;WindowState=WindowState.Maximized;
             Loaded+=delegate { ArrangeScreens(); };

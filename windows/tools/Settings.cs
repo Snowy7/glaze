@@ -48,7 +48,7 @@ sealed class Settings : EditableWindow {
             var b = Button(label, () => Apply(title + "  /  " + label, Set(path, selected)));
             bool active = Object.Equals(value, selected);
             b.Background = active ? Chosen : Brushes.Transparent;
-            b.Foreground = active ? (Contrast ? SystemColors.HighlightTextBrush : Accent) : Soft;
+            b.Foreground = active ? (Contrast ? SystemColors.HighlightTextBrush : AccentInk) : Soft;
             System.Windows.Automation.AutomationProperties.SetName(b, title + " " + label + (active ? " selected" : ""));
             controls.Children.Add(b);
         }

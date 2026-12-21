@@ -145,7 +145,7 @@ sealed class CaptureWindow : ImageWindow {
             int i=0;
             foreach(var s in attached) {
                 var b=Button("Display "+(++i),()=>{screen=s; Rebuild();},"\uE7F4");
-                if(s.DeviceName==screen.DeviceName) { b.Background=Chosen; b.Foreground=Accent; }
+                if(s.DeviceName==screen.DeviceName) { b.Background=Chosen; b.Foreground=AccentInk; }
                 monitors.Children.Add(b);
             }
             var row=new DockPanel();

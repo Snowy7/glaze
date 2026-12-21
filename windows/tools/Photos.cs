@@ -17,7 +17,6 @@ sealed class Photos : ImageWindow {
         return Launch(() => new Photos(false,args.Length>0 ? args[0] : null));
     }
     internal Photos(bool testing,string initial=null) : base("Glaze Photos",1060,728,testing,14) {
-        Background=Paint("0D0E11",SystemColors.WindowBrush);
         AllowDrop=true;
         Drop+=(s,e)=>{
             var paths=e.Data.GetData(DataFormats.FileDrop) as string[];

@@ -14,24 +14,9 @@ using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace Glaze {
-abstract class GlazeWindow : Window {
+abstract partial class GlazeWindow : Window {
     internal static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
     internal static readonly bool Contrast = SystemParameters.HighContrast;
-    internal static Brush Paint(string rgb, Brush fallback) {
-        if (Contrast) return fallback;
-        var b = (SolidColorBrush)new BrushConverter().ConvertFromString("#" + rgb);
-        b.Freeze();
-        return b;
-    }
-    internal static readonly Brush Base = Paint("141518", SystemColors.WindowBrush);
-    internal static readonly Brush Rail = Paint("101114", SystemColors.WindowBrush);
-    internal static readonly Brush Card = Paint("202126", SystemColors.ControlBrush);
-    internal static readonly Brush Line = Paint("33353C", SystemColors.WindowTextBrush);
-    internal static readonly Brush Ink = Paint("F5F5F7", SystemColors.WindowTextBrush);
-    internal static readonly Brush Soft = Paint("B3B6C1", SystemColors.WindowTextBrush);
-    internal static readonly Brush Accent = Paint("A9C8FF", SystemColors.HotTrackBrush);
-    internal static readonly Brush Chosen = Paint("2B3445", SystemColors.HighlightBrush);
-    internal static readonly Brush Danger = Paint("FFAAAB", SystemColors.WindowTextBrush);
     internal readonly DockPanel page = new DockPanel();
     internal readonly TextBlock message = Text("", 12, Soft);
     internal readonly DispatcherTimer pulse = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -49,6 +34,7 @@ abstract class GlazeWindow : Window {
         var app = new Application();
         System.Threading.SynchronizationContext.SetSynchronizationContext(
             new DispatcherSynchronizationContext(app.Dispatcher));
+        StartTheme(app);
         return app;
     }
 
@@ -67,7 +53,7 @@ abstract class GlazeWindow : Window {
         fixture = testing;
         Background = Base;
         Foreground = Ink;
-        FontFamily = new FontFamily("Segoe UI");
+        SetResourceReference(FontFamilyProperty,"Glaze.Font");
         FontSize = 14;
         Width = Math.Min(width, SystemParameters.WorkArea.Width);
         Height = Math.Min(height, SystemParameters.WorkArea.Height);
@@ -75,10 +61,7 @@ abstract class GlazeWindow : Window {
         MinHeight = Math.Min(Math.Min(height,480), Height);
         UseLayoutRounding = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        SourceInitialized += delegate {
-            int dark = 1;
-            if (!Contrast) DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref dark, sizeof(int));
-        };
+        SourceInitialized += delegate { StyleFrame(this); };
         if (!Contrast) Resources.Add(typeof(System.Windows.Controls.Primitives.ScrollBar), ScrollStyle);
         body = new DockPanel { Margin = new Thickness(inset,inset,inset,10) };
         Content = body;
@@ -121,7 +104,7 @@ abstract class GlazeWindow : Window {
     internal Button Primary(string label,Action action,string glyph=null) {
         var b=Button(label,action,glyph);
         b.Background=Accent;
-        b.Foreground=Contrast ? SystemColors.HighlightTextBrush : Rail;
+        b.Foreground=OnAccent;
         return b;
     }
     internal static void Attach(DockPanel panel, UIElement item, Dock dock) {
@@ -140,8 +123,10 @@ abstract class GlazeWindow : Window {
         return t;
     }
     internal static Border Panel(UIElement content, double pad = 16) {
-        return new Border { Background = Card, Padding = new Thickness(pad), CornerRadius = new CornerRadius(12),
+        var panel=new Border { Background = Card, Padding = new Thickness(pad),
             Child = content, Margin = new Thickness(0, 0, 0, 12) };
+        panel.SetResourceReference(Border.CornerRadiusProperty,"Glaze.CardRadius");
+        return panel;
     }
     internal static readonly Style ScrollStyle = (Style)System.Windows.Markup.XamlReader.Parse(
         @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
@@ -151,10 +136,10 @@ abstract class GlazeWindow : Window {
             <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ScrollBar'>
               <Track x:Name='PART_Track' IsDirectionReversed='True' Orientation='Vertical'>
                 <Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0'/></Track.DecreaseRepeatButton>
-                <Track.Thumb><Thumb Background='#555962'><Thumb.Template><ControlTemplate TargetType='Thumb'>
+                <Track.Thumb><Thumb Background='{DynamicResource Glaze.Thumb}'><Thumb.Template><ControlTemplate TargetType='Thumb'>
                   <Border Background='{TemplateBinding Background}' Margin='3,2' CornerRadius='3'/>
                   <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'>
-                    <Setter Property='Background' Value='#999DA8'/>
+                    <Setter Property='Background' Value='{DynamicResource Glaze.Soft}'/>
                   </Trigger></ControlTemplate.Triggers>
                 </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
                 <Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0'/></Track.IncreaseRepeatButton>
@@ -164,13 +149,13 @@ abstract class GlazeWindow : Window {
         </Style>");
     internal static readonly ControlTemplate ButtonShape = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(
         @"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
-        <Border Background='{TemplateBinding Background}' BorderThickness='1' BorderBrush='Transparent' CornerRadius='8' x:Name='frame' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
+        <Border Background='{TemplateBinding Background}' BorderThickness='1' BorderBrush='Transparent' CornerRadius='{DynamicResource Glaze.ControlRadius}' x:Name='frame' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
           <ContentPresenter Margin='{TemplateBinding Padding}' HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='Center'/>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='frame' Property='BorderBrush' Value='#858997'/></Trigger>
+          <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='frame' Property='BorderBrush' Value='{DynamicResource Glaze.Soft}'/></Trigger>
           <Trigger Property='IsPressed' Value='True'><Setter TargetName='frame' Property='Opacity' Value='0.65'/></Trigger>
-          <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='frame' Property='BorderBrush' Value='#91B7FF'/></Trigger>
+          <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='frame' Property='BorderBrush' Value='{DynamicResource Glaze.Accent}'/></Trigger>
           <Trigger Property='IsEnabled' Value='False'><Setter TargetName='frame' Property='Opacity' Value='0.5'/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate>");
     internal Button Button(string label, Action action, string glyph = null) {

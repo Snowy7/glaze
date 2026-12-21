@@ -1398,10 +1398,7 @@ impl Flyouts {
             LAUNCHER_CLOSE_MS,
             glaze_ui::transition::Easing::Bezier([0.25, 0.0, 0.4, 1.0]),
         );
-        let glass = self.look.glass.map(|material| glaze_ui::GlassMaterial {
-            blur: material.blur * open.scale,
-            ..material
-        });
+        let glass = self.look.glass.map(|material| self.look.panel_material(material, open.scale));
         self.surface.set_click_through(true);
         self.closing = Some(Closing {
             origin: open.origin,
@@ -1498,10 +1495,7 @@ impl Flyouts {
         self.surface.set_glass(glass.map(|material| Glass {
             body: Rect::new(0.0, 0.0, width, height),
             radius,
-            material: glaze_ui::GlassMaterial {
-                blur: material.blur * s,
-                ..material
-            },
+            material: self.look.panel_material(material, s),
         }));
         let at = position(open, Instant::now());
         match self.surface.present(ui, at, size, list) {
@@ -1566,10 +1560,7 @@ impl Flyouts {
                         body,
                         radius: (self.look.radius_px(open.scale) * body.width() / full.width())
                             .round(),
-                        material: glaze_ui::GlassMaterial {
-                            blur: material.blur * open.scale,
-                            ..material
-                        },
+                        material: self.look.panel_material(material, open.scale),
                     }),
             );
             let _ = self.surface.present(ui, at, open.size, list);

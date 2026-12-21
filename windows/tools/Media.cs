@@ -21,7 +21,6 @@ sealed class Player : GlazeWindow {
     internal bool Opened {get;private set;}
     Action refreshTrack;
     internal Player(bool testing,params string[] files) : base("Glaze Media",980,658,testing,18) {
-        Background=Paint("101114",SystemColors.WindowBrush);
         AllowDrop=true;
         Drop+=(s,e)=>Guard(()=>Enqueue(e.Data.GetData(DataFormats.FileDrop) as string[]));
         Closed+=delegate {screen.Close();};

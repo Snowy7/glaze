@@ -6,6 +6,7 @@ $folder=Join-Path $OutputDirectory ("test-"+[Guid]::NewGuid().ToString('N'))
 $folder=(Resolve-Path -LiteralPath $folder).Path
 & "$PSScriptRoot\build.ps1" -OutputDirectory $folder -Tests
 Copy-Item -LiteralPath $Control -Destination (Join-Path $folder 'glaze-ctl.exe')
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Control) 'glaze-files.exe') -Destination $folder
 $results=Join-Path $folder 'results'
 [void][IO.Directory]::CreateDirectory($results)
 Add-Type -TypeDefinition @'

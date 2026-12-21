@@ -47,6 +47,18 @@ pub struct Look {
 }
 
 impl Look {
+    /// White pages behind the tray can wash out white icons even with a large
+    /// blur radius. Back the panel with its own surface while preserving tint.
+    pub(super) fn panel_material(&self, mut material: GlassMaterial, scale: f32) -> GlassMaterial {
+        let tint = material.tint;
+        let backing = (1.0 - tint.a) * if self.resolved.dark() { 0.56 } else { 0.40 };
+        let alpha = tint.a + backing;
+        let surface = self.resolved.color.surface.with_alpha(backing / alpha);
+        material.tint = glaze_ui::theme::over(surface, tint).with_alpha(alpha);
+        material.blur *= scale;
+        material
+    }
+
     /// Reads `bars.json` and the theme now (the shell calls this when either changes).
     pub fn load(text: &Text) -> Self {
         let bars = config::path()
@@ -399,6 +411,22 @@ pub fn fixed_system() -> System {
 mod tests {
     use super::*;
     use glaze_bars::style::NativeStyle;
+
+    #[test]
+    fn tray_material_preserves_contrast_over_a_white_window_without_changing_the_user_setting() {
+        let look = Look::resolve(&BarLook::default(), &Appearance::default(), &fixed_system());
+        let mut glass = look.glass.unwrap();
+        glass.tint.a = 0.17;
+        glass.blur = 6.0;
+        let panel = look.panel_material(glass, 1.5);
+        let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
+        let background = glaze_ui::theme::over(panel.tint, white);
+        assert!(glaze_ui::theme::contrast(look.ink, background) >= 4.5);
+        assert_eq!(panel.blur, 9.0);
+        assert_eq!(glass.tint.a, 0.17);
+        glass.tint.a = 0.5;
+        assert!(look.panel_material(glass, 1.5).tint.a > panel.tint.a);
+    }
 
     #[test]
     fn only_the_blurred_style_has_glass() {

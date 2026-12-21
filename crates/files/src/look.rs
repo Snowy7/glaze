@@ -145,8 +145,7 @@ pub fn load(override_scheme: Option<Scheme>) -> Theme {
     }
     // The fallback frame must be opaque even when a panel preset has a translucent fill.
     theme.color.surface = theme.color.surface.with_alpha(1.0);
-    // Windows supplies the frost. Only its on/off switch and the tint are
-    // supported on app windows, which have no wallpaper capture or lens.
+    // Windows composites the blur and tint. App windows don't capture the desktop.
     if theme.glass.is_some() {
         let base = glaze_ui::GlassMaterial {
             clarity: 0.14,
@@ -169,6 +168,56 @@ pub fn load(override_scheme: Option<Scheme>) -> Theme {
         theme.glass = Some(glass);
     }
     theme
+}
+
+/// The WPF companions consume only the final display values. Keep scheme,
+/// wallpaper, style and per-user override precedence here, alongside Files.
+pub fn tool_theme(theme: &Theme) -> serde_json::Value {
+    use glaze_ui::theme::over;
+    let c = theme.color;
+    let hex = |color: Rgba| {
+        let p = over(color, c.surface);
+        let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("#{:02X}{:02X}{:02X}", byte(p.r), byte(p.g), byte(p.b))
+    };
+    // Accent fills stay exact. Small text and chart labels also sit on cards
+    // and selection washes, which can be much closer to the original accent.
+    let readable = |mut ink: Rgba| {
+        let backgrounds = [c.card, c.accent_wash, c.well, c.surface].map(|b| over(b, c.surface));
+        for _ in 0..16 {
+            if backgrounds.iter().all(|&bg| glaze_ui::theme::contrast(ink, bg) >= 4.5) {
+                break;
+            }
+            ink = over(c.label.with_alpha(0.12), ink);
+        }
+        hex(ink)
+    };
+    let radius = theme.radius.surface;
+    serde_json::json!({
+        "dark": theme.scheme == Scheme::Dark,
+        "font": theme.font.family.as_ref(),
+        "radius": radius,
+        "control": theme.radius.control.unwrap_or(18.0).min(radius),
+        "colors": {
+            "Base": hex(c.surface),
+            "Rail": hex(c.well.with_alpha(c.well.a * 0.65)),
+            "Card": hex(c.card),
+            "Line": hex(c.fill),
+            "Separator": hex(c.separator),
+            "Hover": hex(c.hover),
+            "Ink": hex(c.label),
+            "Soft": hex(c.secondary),
+            "Accent": hex(c.accent),
+            "AccentInk": readable(c.accent),
+            "OnAccent": hex(over(c.on_accent, c.accent)),
+            "Chosen": hex(c.accent_wash),
+            "Danger": readable(c.destructive),
+            "Success": readable(c.success),
+            "Warning": readable(c.warning),
+            "Memory": readable(over(c.accent.with_alpha(0.48), c.label)),
+            "Thumb": hex(c.scrollbar)
+        }
+    })
 }
 
 fn parse_color(value: &str) -> Option<Rgba> {
