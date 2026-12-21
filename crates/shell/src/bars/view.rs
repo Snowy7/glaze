@@ -135,7 +135,12 @@ fn panel(f: &mut kit::Frame, out: &mut Out, rect: Rect, radius: f32, tokens: &To
         });
     }
     if let Some(gradient) = &tokens.styles.background {
-        f.push(Op::Gradient { rect, radius, width: 0.0, gradient: gradient.clone() });
+        f.push(Op::Gradient {
+            rect,
+            radius,
+            width: 0.0,
+            gradient: gradient.clone(),
+        });
     } else if !glass {
         f.fill_continuous(
             rect,
@@ -299,7 +304,12 @@ fn measure_spans(
             max_h = max_h.max(pill_h);
         } else {
             if span.icon.is_some() {
-                total_w += inline_icon + if span.text.is_empty() { 0.0 } else { inline_gap };
+                total_w += inline_icon
+                    + if span.text.is_empty() {
+                        0.0
+                    } else {
+                        inline_gap
+                    };
                 max_h = max_h.max(inline_icon);
             }
             total_w += tw;
@@ -585,9 +595,9 @@ fn contents(
             && let Some(bv) = super::plugin_modules::bar_view(id)
         {
             // A plugin's bar module (`custom:<plugin>--<bar>`): leading icon + structured spans.
-            let glyph = bv
-                .icon
-                .map_or(Glyph::None, |i| themed(i, color, icon_px, ui, images, false));
+            let glyph = bv.icon.map_or(Glyph::None, |i| {
+                themed(i, color, icon_px, ui, images, false)
+            });
             let spans = if explicit_color {
                 vec![]
             } else {
@@ -670,12 +680,18 @@ fn contents(
         Module::Window => {
             if !model.window_title.is_empty() {
                 let has_app = if kind == BarKind::Top {
-                    config.top.left.iter()
+                    config
+                        .top
+                        .left
+                        .iter()
                         .chain(&config.top.center)
                         .chain(&config.top.right)
                         .any(|m| *m == ModuleRef::Builtin(Module::App))
                 } else {
-                    config.dock.left.iter()
+                    config
+                        .dock
+                        .left
+                        .iter()
                         .chain(&config.dock.right)
                         .any(|m| *m == ModuleRef::Builtin(Module::App))
                 };
@@ -701,14 +717,22 @@ fn contents(
                         Span::icon(
                             Icon::ArrowDown,
                             down,
-                            if down_active { color } else { theme.color.secondary },
+                            if down_active {
+                                color
+                            } else {
+                                theme.color.secondary
+                            },
                             (!explicit_weight).then_some(if down_active { 500 } else { 400 }),
                         ),
                         Span::scaled(" · ", theme.color.tertiary, None, 0.88),
                         Span::icon(
                             Icon::ArrowUp,
                             up,
-                            if up_active { color } else { theme.color.secondary },
+                            if up_active {
+                                color
+                            } else {
+                                theme.color.secondary
+                            },
                             (!explicit_weight).then_some(if up_active { 500 } else { 400 }),
                         ),
                     ]
@@ -796,14 +820,13 @@ fn contents(
                     .icon
                     .as_deref()
                     .and_then(|source| images.sized(ui, source, None, icon_px));
-                let (glyph, tint) = if let Some(resolved) =
-                    super::tray_icons::resolve(item, bitmap.as_deref())
-                {
-                    let tint = super::tray_icons::color(resolved.state, theme, color);
-                    (Glyph::Icon(resolved.icon), Some(tint))
-                } else {
-                    (bitmap.map_or(Glyph::Icon(Icon::Apps), Glyph::Image), None)
-                };
+                let (glyph, tint) =
+                    if let Some(resolved) = super::tray_icons::resolve(item, bitmap.as_deref()) {
+                        let tint = super::tray_icons::color(resolved.state, theme, color);
+                        (Glyph::Icon(resolved.icon), Some(tint))
+                    } else {
+                        (bitmap.map_or(Glyph::Icon(Icon::Apps), Glyph::Image), None)
+                    };
                 add(
                     String::new(),
                     glyph,
@@ -1002,24 +1025,23 @@ fn contents(
                     i + 1,
                     model.workspaces.count
                 )),
-                Target::Workspace(i) => {
-                    Some(format!("Switch to Desktop {} of {}", i + 1, model.workspaces.count))
-                }
+                Target::Workspace(i) => Some(format!(
+                    "Switch to Desktop {} of {}",
+                    i + 1,
+                    model.workspaces.count
+                )),
                 _ => None,
             },
-            Module::App => Some(
-                if model.app_name.is_empty() {
-                    "Desktop".into()
-                } else if !model.window_title.is_empty()
-                    && !model.window_title.eq_ignore_ascii_case(&model.app_name)
-                {
-                    format!("{} — {}", model.app_name, model.window_title)
-                } else {
-                    model.app_name.clone()
-                },
-            ),
-            Module::Window => (!model.window_title.is_empty())
-                .then(|| model.window_title.clone()),
+            Module::App => Some(if model.app_name.is_empty() {
+                "Desktop".into()
+            } else if !model.window_title.is_empty()
+                && !model.window_title.eq_ignore_ascii_case(&model.app_name)
+            {
+                format!("{} — {}", model.app_name, model.window_title)
+            } else {
+                model.app_name.clone()
+            }),
+            Module::Window => (!model.window_title.is_empty()).then(|| model.window_title.clone()),
             Module::NetworkSpeed => model.network_speed.as_ref().map(|s| {
                 format!(
                     "Download {} · Upload {} · click for network",
@@ -1079,7 +1101,10 @@ fn contents(
                 let used = s.memory.used as f64 / gib;
                 let total = s.memory.total as f64 / gib;
                 let pct = 100.0 * s.memory.used as f64 / s.memory.total.max(1) as f64;
-                format!("CPU {:.0}% · Memory {used:.1} / {total:.1} GB ({pct:.0}%)", s.cpu)
+                format!(
+                    "CPU {:.0}% · Memory {used:.1} / {total:.1} GB ({pct:.0}%)",
+                    s.cpu
+                )
             }),
             Module::Quick => Some("Control Center (Win+A)".into()),
             Module::Power => Some("Power menu".into()),
@@ -1092,30 +1117,21 @@ fn contents(
                     _ => format!("Keyboard layout: {lang}"),
                 })
             }
-            Module::Notifications => {
-                Some(match notif_count {
-                    Some(n) if n > 0 => format!(
-                        "{n} notification{} (Win+N)",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                    _ => "Notifications (Win+N)".into(),
-                })
-            }
-            Module::Tray => match &c.target {
-                Target::Tray(id) if id == glaze_bars::tray::OVERFLOW => {
-                    Some("Hidden icons".into())
+            Module::Notifications => Some(match notif_count {
+                Some(n) if n > 0 => {
+                    format!("{n} notification{} (Win+N)", if n == 1 { "" } else { "s" })
                 }
-                Target::Tray(id) => model
-                    .tray
-                    .iter()
-                    .find(|i| &i.id == id)
-                    .map(|i| {
-                        if i.name.is_empty() {
-                            "System tray icon".into()
-                        } else {
-                            i.name.clone()
-                        }
-                    }),
+                _ => "Notifications (Win+N)".into(),
+            }),
+            Module::Tray => match &c.target {
+                Target::Tray(id) if id == glaze_bars::tray::OVERFLOW => Some("Hidden icons".into()),
+                Target::Tray(id) => model.tray.iter().find(|i| &i.id == id).map(|i| {
+                    if i.name.is_empty() {
+                        "System tray icon".into()
+                    } else {
+                        i.name.clone()
+                    }
+                }),
                 _ => None,
             },
         };
@@ -1128,7 +1144,11 @@ fn contents(
 /// take the warning state colour.
 fn plugin_spans(text: &str, theme: &glaze_ui::Theme, label_color: Rgba) -> Vec<Span> {
     let c = theme.color;
-    let parts: Vec<&str> = text.split(" · ").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = text
+        .split(" · ")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
     if parts.is_empty() {
         return vec![];
     }
@@ -1177,6 +1197,47 @@ fn svg(source: &str) -> bool {
     source.to_ascii_lowercase().ends_with(".svg")
 }
 
+// A hit position is visual. In a right-to-left run it can point near the END of
+// the string even when there is almost no room. Fit logical grapheme prefixes by
+// measuring their actual shaped width, including the ellipsis.
+fn bar_label(text: &mut glaze_ui::Text, value: &str, style: &TextStyle, room: f32) -> Arc<str> {
+    use unicode_segmentation::UnicodeSegmentation;
+    if room <= 0.0 {
+        return "".into();
+    }
+    if text.measure(value, style).0 <= room {
+        return value.into();
+    }
+    if text.measure("…", style).0 > room {
+        return "".into();
+    }
+    if value.is_ascii() {
+        let quick = text.fit(value, style, room);
+        if text.measure(&quick, style).0 <= room {
+            return quick;
+        }
+    }
+    let rtl = value.chars().find(|c| c.is_alphabetic()).is_some_and(
+        |c| matches!(c,'\u{590}'..='\u{8ff}'|'\u{fb1d}'..='\u{fdff}'|'\u{fe70}'..='\u{feff}'),
+    );
+    let suffix = if rtl { "…\u{200f}" } else { "…" };
+    let ends: Vec<_> = value.grapheme_indices(true).map(|(i, _)| i).collect();
+    let mut best: Arc<str> = "…".into();
+    let mut lo = 1;
+    let mut hi = ends.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = format!("{}{suffix}", value[..ends[mid]].trim_end());
+        if text.measure(&candidate, style).0 <= room {
+            best = candidate.into();
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    best
+}
+
 /// One bar item in `rect`: its wash (always in the list, transparent at rest), its glyph and
 /// text centred as one line, its focus ring and its hit. `shadow` puts a soft copy under the
 /// text and glyph, for a bar drawn with no surface straight on the wallpaper.
@@ -1199,7 +1260,9 @@ fn item(
     // Consistent highlight pill height: 20 px in a 24 px menu bar, 24 px in a 32 px bar,
     // 26 px in a 34 px islands bar, capped at 32 px in tall 48 px taskbars.
     let inset = ((rect.height() / f.s - 20.0) / 3.0).round().clamp(2.0, 4.0);
-    let inset_px = f.px(inset).max(((rect.height() - f.px(32.0)) / 2.0).floor());
+    let inset_px = f
+        .px(inset)
+        .max(((rect.height() - f.px(32.0)) / 2.0).floor());
     let wash = rect.inset(Insets::xy(f.px(1.0), inset_px));
     let radius = options
         .and_then(|o| o.style.radius)
@@ -1290,15 +1353,21 @@ fn item(
         _ if content.text.is_empty() => icon_px,
         _ => icon_px + f.px(theme.metrics.item),
     };
-    let text_budget = (rect.width() - lead).max(0.0);
+    let inset = if content.flexible {
+        f.px(options.and_then(|o| o.style.padding).unwrap_or(6.0))
+    } else {
+        0.0
+    };
+    let text_budget = (rect.width() - lead - 2.0 * inset).max(0.0);
+    let mut plain: Arc<str> = "".into();
     let (text_w, text_h) = if content.text.is_empty() {
         (0.0, 0.0)
     } else if !content.spans.is_empty() {
         let (total_w, max_h) = measure_spans(f.text, &content.spans, &content.font, icon_px, f.s);
         (total_w.min(text_budget), max_h)
     } else {
-        let fitted = f.text.fit(&content.text, &content.font, text_budget.max(1.0));
-        f.text.measure(&fitted, &content.font)
+        plain = bar_label(f.text, &content.text, &content.font, text_budget);
+        f.text.measure(&plain, &content.font)
     };
     let line = rect.place(
         (lead + text_w.ceil()).min(rect.width()),
@@ -1347,12 +1416,20 @@ fn item(
             });
         }
     }
-    if !content.text.is_empty() {
+    if !content.text.is_empty() && text_budget > 0.0 {
         let mut x = line.left + lead;
+        // Clip ink overhang and shadows too. Keep focus, background and the full hover hint outside.
+        let clip = Rect::new(
+            x.round(),
+            rect.top,
+            (rect.right - inset - x.round()).max(0.0),
+            rect.height(),
+        );
+        f.push(Op::Clip { rect: clip });
         let base_h = f.text.measure("Ag", &content.font).1;
         let base_y = (rect.top + (rect.height() - base_h) / 2.0).round();
         let y = (rect.top + (rect.height() - text_h) / 2.0).round();
-        let right = line.right;
+        let right = line.right.min(clip.right);
         if !content.spans.is_empty() {
             let inline_icon = (icon_px * 0.76).round();
             let inline_gap = f.px(2.5);
@@ -1378,9 +1455,16 @@ fn item(
                         pill_h,
                     );
                     f.fill(pr, pill_h / 2.0, fill);
+                    let fitted = bar_label(
+                        f.text,
+                        &span.text,
+                        &style,
+                        (pr.width() - pill_pad * 2.0).max(0.0),
+                    );
+                    let tw = f.text.measure(&fitted, &style).0;
                     let tx = (pr.left + (pr.width() - tw) / 2.0).round();
                     let ty = (pr.top + (pr.height() - th) / 2.0).round();
-                    f.label_styled(tx, ty, &span.text, &style, span.color, pr.width());
+                    f.label_styled(tx, ty, &fitted, &style, span.color, pr.width());
                     x += pw;
                     continue;
                 }
@@ -1398,13 +1482,18 @@ fn item(
                         f.icon(ir.offset(0.0, drop), icon, inline_icon / f.s, shadow_ink);
                     }
                     f.icon(ir, icon, inline_icon / f.s, span.color);
-                    x += inline_icon + if span.text.is_empty() { 0.0 } else { inline_gap };
+                    x += inline_icon
+                        + if span.text.is_empty() {
+                            0.0
+                        } else {
+                            inline_gap
+                        };
                 }
                 let text_room = right - x;
                 if span.text.is_empty() || text_room < 4.0 {
                     continue;
                 }
-                let fitted = f.text.fit(&span.text, &style, text_room);
+                let fitted = bar_label(f.text, &span.text, &style, text_room);
                 let (w, h) = f.text.measure(&fitted, &style);
                 // Smaller label spans sit on the primary baseline instead of floating high.
                 let sy = if span.size_scale.is_some() {
@@ -1422,12 +1511,13 @@ fn item(
                 }
             }
         } else {
-            let room = (right - x).max(1.0);
+            let room = (right - x).max(0.0);
             if shadow {
-                f.label_styled(x, y + drop, &content.text, &content.font, shadow_ink, room);
+                f.label_styled(x, y + drop, &plain, &content.font, shadow_ink, room);
             }
-            f.label_styled(x, y, &content.text, &content.font, content.color, room);
+            f.label_styled(x, y, &plain, &content.font, content.color, room);
         }
+        f.push(Op::Unclip);
     }
     f.focus_ring(id, ring_rect, ring_radius);
     let hint = content.tooltip.as_deref().unwrap_or(&label);
@@ -1642,7 +1732,13 @@ pub fn top(
                 }
                 let drawn_gw = gw.min(limit_x - x);
                 if drawn_gw > pad * 2.0 {
-                    panel(&mut f, &mut out, Rect::new(x, m, drawn_gw, h), radius, tokens);
+                    panel(
+                        &mut f,
+                        &mut out,
+                        Rect::new(x, m, drawn_gw, h),
+                        radius,
+                        tokens,
+                    );
                 }
                 let item_limit = (x + drawn_gw - pad).max(x);
                 x += pad;
@@ -1913,11 +2009,10 @@ pub(super) fn dock_with_drag(
     } else {
         size
     };
-    let base = apps.len() as f32 * (length + gap)
-        + d.extras.len() as f32 * (size + gap)
-        + 2.0 * side_pad
-        - gap
-        + dividers;
+    let base =
+        apps.len() as f32 * (length + gap) + d.extras.len() as f32 * (size + gap) + 2.0 * side_pad
+            - gap
+            + dividers;
     // Off unless asked for: no zoom, no room kept for one.
     let magnified = if d.magnify.enabled {
         d.magnify.scale as f32
@@ -1984,8 +2079,7 @@ pub(super) fn dock_with_drag(
             + split.filter(|&s| i >= s).map_or(0.0, |_| divider)
     };
     let count = apps.len();
-    let first_extra =
-        along_at(count, 0.0) - gap + if extras_divider { divider } else { 0.0 } + gap;
+    let first_extra = along_at(count, 0.0) - gap + if extras_divider { divider } else { 0.0 } + gap;
     // The magnifiable slots' resting centres: the apps, then the extras. `zoom` gives each its
     // scale and the shift of its centre, so a magnified icon pushes its neighbours (and the
     // dividers between them) along instead of growing over them.
@@ -2366,7 +2460,11 @@ pub(super) fn dock_with_drag(
             if d.indicator == IndicatorStyle::Glow && active {
                 for (spread, alpha) in [(3.0, 0.10), (1.5, 0.22)] {
                     let spread = px(spread);
-                    f.fill(dot.inflate(spread), radius + spread, color.with_alpha(color.a * alpha));
+                    f.fill(
+                        dot.inflate(spread),
+                        radius + spread,
+                        color.with_alpha(color.a * alpha),
+                    );
                 }
             }
             f.fill(dot, radius, color);
@@ -2396,14 +2494,7 @@ pub(super) fn dock_with_drag(
             f.badge(x, y, &count, Some(c.accent));
         }
         f.focus_ring(id, wash, radius);
-        f.hit(
-            id,
-            rect.union(icon_rect),
-            Role::Button,
-            label,
-            true,
-            None,
-        );
+        f.hit(id, rect.union(icon_rect), Role::Button, label, true, None);
     }
     // Live pin-drag insertion bar between dock pins (only while actively dragging).
     let mut drag_at_split = false;

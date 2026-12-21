@@ -14,6 +14,8 @@ mod model;
 mod native;
 #[path = "../src/preview.rs"]
 mod preview;
+#[path = "../src/archive.rs"]
+mod archive;
 #[path = "../src/shell.rs"]
 mod shell;
 #[path = "../src/tabs.rs"]

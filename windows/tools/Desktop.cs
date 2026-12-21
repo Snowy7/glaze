@@ -14,23 +14,103 @@ using System.Windows.Media.Imaging;
 
 namespace Glaze {
 sealed class Desktop : GlazeWindow {
-    [STAThread] static int Main() {return Launch(()=>new Desktop(false));}
-    internal Desktop(bool testing) : base("Glaze Desktop Preview",1160,766,testing,30) {
-        if(!Contrast) Background=new LinearGradientBrush(Color.FromRgb(24,35,53),Color.FromRgb(11,12,17),72);
+    [STAThread] static int Main(string[] args) {
+        if(args.Length>0 && args[0]=="--workspace")return Workspace.Run(args);
+        return Launch(()=>new Desktop(false));
     }
-    sealed class Target {public int Id; public long Born;}
+    readonly string session;
+    Workspace workspace;
+    bool starting;
+    Action updateWindows;
+    internal Desktop(bool testing,string active=null) : base(active==null?"Glaze Desktop Preview":"Glaze Desktop",1160,766,testing,30) {
+        session=active;
+        if(!Contrast) Background=new LinearGradientBrush(Color.FromRgb(24,35,53),Color.FromRgb(11,12,17),72);
+        if(session!=null) {
+            WindowStyle=WindowStyle.None;WindowState=WindowState.Maximized;
+            Loaded+=delegate { ArrangeScreens(); };
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=DisplayChanged;
+            Closed+=delegate { Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplayChanged; };
+        }
+        Activated+=delegate {if(updateWindows!=null)updateWindows();};
+        Closing+=(s,e)=>{
+            if(starting){e.Cancel=true;return;}
+            if(session!=null && Windows().Count>0) {
+                e.Cancel=true;
+                Workspace.Return(session);
+                return;
+            }
+            if(workspace!=null) {
+                if(!workspace.End()) {
+                    e.Cancel=true;
+                    message.Text="Close the apps on the other desktop before ending the session.";
+                    return;
+                }
+                workspace.Dispose(); workspace=null;
+            }
+        };
+    }
+    readonly List<Window> sideScreens=new List<Window>();
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr order,int x,int y,int width,int height,uint flags);
+    void DisplayChanged(object sender,EventArgs e) {
+        Dispatcher.BeginInvoke(new Action(()=>{if(IsVisible) ArrangeScreens();}));
+    }
+    void ArrangeScreens() {
+        foreach(var old in sideScreens)old.Close();
+        sideScreens.Clear();
+        foreach(var screen in System.Windows.Forms.Screen.AllScreens) {
+            if(screen.Primary)continue;
+            var commands=Row();
+            commands.Children.Add(Primary("Show desktop",()=>{Activate();FocusSearch();},"\uE7F4"));
+            commands.Children.Add(Button("Return to Windows",()=>Workspace.Return(session),"\uE72B"));
+            commands.HorizontalAlignment=HorizontalAlignment.Center;
+            commands.VerticalAlignment=VerticalAlignment.Bottom;
+            commands.Margin=new Thickness(0,0,0,32);
+            var surface=new Window {Title="Glaze Desktop",Background=Background,
+                WindowStyle=WindowStyle.None,ShowInTaskbar=false,ShowActivated=false,
+                ResizeMode=ResizeMode.NoResize,Content=commands};
+            var bounds=screen.Bounds;
+            surface.Show();
+            SetWindowPos(new WindowInteropHelper(surface).Handle,new IntPtr(1),
+                bounds.X,bounds.Y,bounds.Width,bounds.Height,0x10);
+            sideScreens.Add(surface);
+        }
+    }
+    internal void FocusSearch() {
+        if(search!=null){search.Focus();search.SelectAll();}
+    }
+    async void StartSession(Button trigger) {
+        if(fixture || starting || !Workspace.OnDefault)return;
+        if(workspace==null && MessageBox.Show(this,
+            "Open a separate Windows desktop without the Explorer shell? Your original windows will stay open.\n\nCtrl+Alt+Home shows Glaze. Ctrl+Alt+End returns here. Some apps may open on their existing desktop.",
+            "Glaze Desktop",MessageBoxButton.OKCancel,MessageBoxImage.Information,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
+        starting=true;trigger.IsEnabled=false;
+        try {
+            if(workspace==null)workspace=new Workspace();
+            await Task.Run(()=>workspace.Prepare());
+            if(!IsActive) {message.Text="The session is ready. Click Resume when you are ready to switch.";return;}
+            workspace.Enter();
+        } catch(Exception ex){message.Text=ex.Message;}
+        finally {starting=false;trigger.IsEnabled=true;trigger.Content=workspace!=null && workspace.Running?"Resume session":"Start session";}
+    }
+    sealed class Target {public int Id; public IntPtr Handle;}
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,int cmd);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd,int index);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd,System.Text.StringBuilder text,int capacity);
+    delegate bool Callback(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback visit,IntPtr data);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window,int command);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
     void ActivateWindow(Target d) {
-        using(var p=Process.GetProcessById(d.Id)) {
-            var h=p.MainWindowHandle;
-            if(p.StartTime.ToUniversalTime().Ticks!=d.Born || h==IntPtr.Zero) {
-                message.Text="Window has closed. Press F5 to refresh.";return;
-            }
-            if(IsIconic(h))ShowWindowAsync(h,9);
-            if(!SetForegroundWindow(h))message.Text="Windows declined the switch.";
+        var h=d.Handle;
+        int id;
+        if(GetWindowThreadProcessId(h,out id)==0 || id!=d.Id || !IsWindowVisible(h)) {
+            message.Text="Window has closed. Press F5 to refresh.";return;
         }
+        if(IsIconic(h))ShowWindowAsync(h,9);
+        if(!SetForegroundWindow(h))message.Text="Windows declined the switch.";
     }
     // The experiment uses its own surface, shortcut inventory and foreground switching.
     // It never registers itself as the OS shell or depends on Progman/WorkerW.
@@ -87,16 +167,17 @@ sealed class Desktop : GlazeWindow {
 
     static List<Destination> Windows() {
         var result = new List<Destination>();
-        var ownId = Process.GetCurrentProcess().Id;
-        foreach (var p in Process.GetProcesses()) using (p) {
-            try {
-                if (p.Id == ownId || p.MainWindowHandle == IntPtr.Zero) continue;
-                var title = p.MainWindowTitle;
-                if (title.Length > 0) result.Add(new Destination {Name=title,
-                    Window=new Target {Id=p.Id,Born=p.StartTime.ToUniversalTime().Ticks}});
-            } catch (InvalidOperationException) { }
-              catch (System.ComponentModel.Win32Exception) { }
-        }
+        int own;
+        using(var p=Process.GetCurrentProcess())own=p.Id;
+        EnumWindows(delegate(IntPtr h,IntPtr unused) {
+            int id;
+            GetWindowThreadProcessId(h,out id);
+            if(id==own || !IsWindowVisible(h) || GetWindow(h,4)!=IntPtr.Zero || (GetWindowLong(h,-20)&0x80)!=0)return true;
+            var text=new System.Text.StringBuilder(512);
+            if(GetWindowText(h,text,text.Capacity)>0)
+                result.Add(new Destination {Name=text.ToString(),Window=new Target{Id=id,Handle=h}});
+            return true;
+        },IntPtr.Zero);
         return result;
     }
 
@@ -131,12 +212,15 @@ sealed class Desktop : GlazeWindow {
     }
     protected override async void LayoutContent() {
         int current=generation;
+        updateWindows=null;
         var dock=Row();
         dock.Children.Add(DockIcon("Files","\uE8B7","glaze-files.exe"));
         dock.Children.Add(DockIcon("Capture","\uE722","glaze-capture.exe"));
         dock.Children.Add(DockIcon("Photos","\uEB9F","glaze-photos.exe"));
+        dock.Children.Add(DockIcon("Media","\uE768","glaze-media.exe"));
         dock.Children.Add(DockIcon("Task Manager","\uE9D9","glaze-tasks.exe"));
         dock.Children.Add(DockIcon("Settings","\uE713","glaze-settings.exe"));
+        dock.Children.Add(DockIcon("Performance","\uE9D2","glaze-performance.exe"));
         var shelf=Panel(dock,7);shelf.HorizontalAlignment=HorizontalAlignment.Center;
         shelf.Margin=new Thickness(0,18,0,0);
         Attach(page,shelf,Dock.Bottom);
@@ -152,6 +236,14 @@ sealed class Desktop : GlazeWindow {
         if (!fixture)pulse.Start();
         Attach(title,clock,Dock.Left);
         Attach(title,Button("Refresh",Rebuild,"\uE72C"),Dock.Right);
+        if(session!=null) {
+            Attach(title,Primary("Return to Windows",()=>Workspace.Return(session),"\uE72B"),Dock.Right);
+            date.ToolTip="Ctrl+Alt+Home for Glaze    /    Ctrl+Alt+End for Windows";
+        } else if(fixture || Workspace.OnDefault) {
+            var start=Primary(workspace!=null && workspace.Running?"Resume session":"Start session",delegate{});
+            start.Click+=delegate{StartSession(start);};
+            Attach(title,start,Dock.Right);
+        }
         title.Children.Add(date);
         Attach(page,title,Dock.Top);
         var grid=new System.Windows.Controls.Primitives.UniformGrid {Columns=3,VerticalAlignment=VerticalAlignment.Top};
@@ -227,9 +319,17 @@ sealed class Desktop : GlazeWindow {
         }
         message.Text="Loading programs\u2026";
         try {
-            var entries=await Task.Run(()=>Windows().Concat(Programs()).ToList());
-            if (current!=generation)return;
-            destinations.AddRange(entries);draw();
+            var programs=await Task.Run(()=>Programs());
+            if(current!=generation)return;
+            updateWindows=()=>{
+                destinations.Clear();
+                destinations.AddRange(Windows());
+                destinations.AddRange(programs);
+                draw();
+            };
+            updateWindows();
+            FocusSearch();
+            if(session!=null)message.Text="Ctrl+Alt+Home   Show desktop      /      Ctrl+Alt+End   Return to Windows";
         } catch(Exception ex) {if(current==generation)message.Text=ex.Message;}
     }
 }

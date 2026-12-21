@@ -251,6 +251,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/system/power_mode": { "type": "enum", "values": ["efficiency", "balanced", "performance"] },
                 "/system/game_activity": { "type": "boolean", "default": true },
                 "/engine/gpu": { "type": "enum", "values": ["auto", "integrated", "high-performance"] },
+                "/engine/idle_fps": { "type": "integer|null", "range": [5, 60], "note": "Additional limit after 60 seconds without input." },
                 "/engine/fps": { "type": "integer|null", "range": [1, 360] },
                 "/engine/during_games": { "type": "enum", "values": ["pause", "keep"] },
                 "/engine/wallpapers/<theme_id>/gpu": { "type": "enum", "values": ["auto", "integrated", "high-performance"] },

@@ -45,7 +45,7 @@ namespace Glaze {
             bool upgrade = File.Exists(Path.Combine(folder, "glaze-install.json"));
             window.Text = "Glaze Setup";
             window.Stage(upgrade ? "Update Glaze" : "Install Glaze",
-                upgrade ? "Glaze will close and reopen with your settings and widgets. Save any open edits in Studio and Files before continuing."
+                upgrade ? "Save your work, end desktop sessions and close open Glaze apps. Setup restarts the bars and widgets and keeps your settings."
                         : "Install Glaze for your Windows account. Glaze will start at sign-in. Setup opens automatically so you can choose your desktop.",
                 folder, upgrade ? "Update" : "Install", async delegate {
                     string work = Path.Combine(Path.GetTempPath(), "GlazeSetup-" + Guid.NewGuid().ToString("N"));

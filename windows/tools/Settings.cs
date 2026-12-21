@@ -17,6 +17,7 @@ sealed class Settings : EditableWindow {
     internal Settings(bool testing) : base("Glaze Settings",820,754,testing) {}
     readonly List<Tuple<FrameworkElement,string>> rows = new List<Tuple<FrameworkElement,string>>();
     TextBlock group;
+    string lastQuery="";
     void Group(StackPanel list,string label) {
         group=Text(label,16,Ink,0,10,true);
         list.Children.Add(group);
@@ -38,6 +39,8 @@ sealed class Settings : EditableWindow {
     void Preference(StackPanel list, Json config, string title, string path, string[] labels, object[] options) {
         var row = new DockPanel();
         object value = Get(config,path);
+        if(value==null && path=="/engine/during_games")value="pause";
+        if(value==null && path.StartsWith("/experimental/"))value=false;
         var controls = Row();
         for (int i=0; i<labels.Length; i++) {
             var selected = options[i];
@@ -61,7 +64,9 @@ sealed class Settings : EditableWindow {
         Attach(page,header,Dock.Top);
         header.Margin=new Thickness(0,0,0,16);
         rows.Clear();
-        Search("Find a setting",Filter);
+        var query=Search("Find a setting",q=>{lastQuery=q;Filter(q);});
+        query.Text=lastQuery;
+        query.CaretIndex=query.Text.Length;
         var list = new StackPanel();
         page.Children.Add(Scroller(list));
         var current = generation;
@@ -79,9 +84,16 @@ sealed class Settings : EditableWindow {
             Preference(list,config,"Game Mode","/system/game_mode",yn,tri);
             Preference(list,config,"File extensions","/system/show_extensions",yn,tri);
             Preference(list,config,"Hidden files","/system/show_hidden",yn,tri);
+            Preference(list,config,"Separate Explorer process","/system/separate_process",yn,tri);
+            Group(list,"Files and search");
+            Preference(list,config,"Open folders in Glaze Files","/experimental/files_default",new[]{"On","Off"},new object[]{true,false});
+            Preference(list,config,"Index filenames in Glaze","/experimental/file_index",new[]{"On","Off"},new object[]{true,false});
             Group(list,"Wallpaper");
             Preference(list,config,"Frame limit","/engine/fps",new[]{"Default","24","30","60","120"},
                 new object[]{ null,24,30,60,120 });
+            Preference(list,config,"After 1 minute idle","/engine/idle_fps",new[]{"No extra limit","12 FPS","24 FPS","30 FPS"},new object[]{null,12,24,30});
+            Preference(list,config,"During games","/engine/during_games",new[]{"Pause","Keep playing"},new object[]{"pause","keep"});
+            Preference(list,config,"Keep a still on Windows","/static_snapshot",new[]{"On","Off"},new object[]{true,false});
             Preference(list,config,"Pause on battery","/pause_on_battery",new[]{"On","Off"},new object[]{true,false});
             Preference(list,config,"Pause in fullscreen","/pause_on_fullscreen",new[]{"On","Off"},new object[]{true,false});
             Group(list,"Open in another app");

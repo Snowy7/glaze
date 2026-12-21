@@ -4,23 +4,40 @@ Open an app from the Glaze folder in Windows Start or type its name in the Glaze
 
 | Search for | What you can do |
 | --- | --- |
-| Glaze Desktop Preview | Search Start Menu shortcuts and switch to running applications. Use arrows and Enter, Page Up and Page Down, F5 to refresh, and F11 to toggle full screen. Esc leaves full screen. |
-| Glaze Task Manager | Filter by name or PID, sort by working set, private commit or CPU, switch to a main window or request a normal close with confirmation. Some protected processes omit metrics. |
-| Glaze Performance | Measure twice with the same foreground workload. Compare system and Glaze CPU over each ten-second interval and the final Glaze working set. Open Windows services to group running services by host process. |
-| Glaze Settings | Review Windows power mode, Game Mode, file visibility and wallpaper playback. Each change uses the local configuration preview, apply and undo flow. Other pages link to Studio or Windows Settings. |
-| Glaze Capture | Choose a monitor and either the full screen or an area. During area selection, press Esc to cancel. Review the selection in Capture and choose Copy, Save as or Open in Photos. The viewer receives the PNG through a pipe. |
-| Glaze Photos | Open or drop an image, step through nearby images with arrow keys, fit, zoom with Ctrl and the wheel, rotate, copy or save a PNG. Ctrl+O opens an image, Ctrl+C copies it and Ctrl+S saves a copy. Close image discards the in-memory view. |
-| Glaze Files | Right-click a tab to duplicate, detach, close or reopen. Ctrl+Shift+K duplicates and Ctrl+Shift+T reopens. Right-click supported images to open them in Glaze Photos. |
+| Glaze Desktop Preview | Choose **Start session** to enter a separate desktop. Search Start Menu shortcuts and running windows. Use arrows and Enter, Page Up and Page Down, or F5 to refresh. |
+| Glaze Task Manager | Filter by name or PID, sort by CPU, working set or private commit, open a file location and switch to a window. Request close gives apps a chance to save. End task discards unsaved work after confirmation and is restricted to windowed apps. |
+| Glaze Performance | Measure twice, compare CPU and memory, inspect Windows service hosts, review efficiency mode or adjust content indexing for a build folder. |
+| Glaze Settings | Search for power, game, folder routing, filename indexing, file visibility and wallpaper preferences. Preview changes before applying them. |
+| Glaze Capture | Pick a monitor, a delay of 0, 3, 5 or 10 seconds, then choose the entire display or a region. Esc cancels the countdown or selection. Copy, save or send the result to Photos through an in-memory pipe. |
+| Glaze Photos | Drop an image, browse with arrows, zoom with Ctrl and the wheel, rotate or select a crop. Enter applies the crop. Reset returns to the original. Save as writes a PNG copy. |
+| Glaze Media | Play local audio and video through installed Windows codecs. Drop files to queue them, double-click a queue entry, press Space to play or pause and use Left or Right to seek five seconds. |
+| Glaze Files | Manage tabs, search the current folder with Ctrl+Shift+F, create or extract ZIP files and send supported files to Glaze Photos or Media. See [Files](files.md). |
 
-## Scope and limits
+## Phase 4 · Separate desktop
 
-The desktop experiment runs as a regular window and can initialize on an isolated Windows desktop without an Explorer taskbar. It is not a sign-in shell. It finds ordinary Start Menu shortcuts and one main window per process. Windows still supplies system dialogs, application activation, file associations and shell extensions.
+Starting a session creates a new Win32 desktop on the current window station. Only after the Glaze window has rendered and registered its return shortcut can the original window switch input. Windows Explorer remains running on the original desktop. There is no change to sign-in or shell registration. The new desktop has its own Glaze window switcher and launch surface, with return controls on secondary screens. This is an experiment in running without an Explorer shell on that desktop. It is neither a security boundary nor an independent Windows login.
 
-The performance readings include this tool while it is running. Working sets include shared pages. The service roster is a snapshot of Windows service names when you open that view. Resource totals update by host PID. Reopen the view to refresh the roster. Glaze does not stop or reconfigure services. The optional efficiency preset requests efficient power mode, sets the wallpaper frame limit to 24 and enables pauses on battery, fullscreen and games. It takes effect only after review. Use Undo last edit in the same window or the [CLI history](agent-control.md) to revert a change.
+- **Ctrl+Alt+Home** brings Glaze forward.
+- **Ctrl+Alt+End** or **Return to Windows** switches back. Choose **Resume session** to return to your apps.
+- Close your apps on the separate desktop, return to Windows, then close Desktop Preview to end it. The host refuses to end while ordinary application windows remain open.
+- A watchdog requests a return if the session stops responding. The original host also requests a return if the shell exits. A lock screen, simultaneous failure or Windows denying a desktop switch can prevent recovery. Save work first.
 
-Screenshots are user-initiated and limited to one display at a time. Photos reads the first frame of PNG, JPEG, BMP, GIF and TIFF images up to 64 megapixels. Folder navigation scans up to 10,000 neighboring supported images. Files remembers up to twelve recently closed tabs in memory per window, including their search text, sort and navigation history. Reopening reads the folder again.
+Some apps redirect activation to an existing window on the original desktop. The session uses the Windows file dialogs, shell extensions and codecs. It does not reproduce Explorer's notification area, virtual desktops or all system shortcuts.
 
-When Windows commit headroom falls below 384 MiB, the background index worker waits for 640 MiB of headroom before resuming. A temporary failure to map a snapshot leaves the saved index in place for a retry.
+## Phase 5 · Native apps
+
+These are per-user Windows apps. The installer creates a separate Start shortcut for each and leaves default media associations alone. Settings offers an explicit option to route folder launches to Files. System settings outside Glaze's supported controls remain in Windows Settings. Photos decodes the first frame of PNG, JPEG, BMP, GIF or TIFF images up to 64 megapixels. Media supports local WAV, MP3, M4A, MP4, M4V, AVI, MOV, WMA and WMV files when Windows can decode them. Neither app writes over the open file in normal use.
+
+## Phase 6 · Measured resource changes
+
+1. In Performance, choose **Measure 10 s** and note the foreground workload and visible screens. The tool counts its own process. Working sets include shared pages. Private commit includes paged-out memory. The service measurement counts each readable shared host once and reports the number sampled. It cannot attribute cost to one service inside a shared process.
+2. Review one change and keep the workload steady. **Compare 10 s** shows the change in private memory and CPU percentage points. Repeat trials before drawing conclusions. The service roster in the live list refreshes when you reopen Windows services.
+3. **Review efficiency mode** proposes a 24 FPS cap, battery, fullscreen and game pauses and efficient power mode. **Undo last edit** or [CLI history](agent-control.md) restores config values if they still match.
+4. In Settings, **After 1 minute idle** adds an optional cap of 12, 24 or 30 FPS. It only lowers continuous wallpaper frame rates. It leaves static, timestamped and native sources alone. Normal rates resume on input. No extra limit is the default.
+5. **Reduce indexing** reviews a local folder and up to 2,048 immediate files. After confirmation Glaze applies the Windows [not-content-indexed attribute](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileattributesw) to eligible items. This can remove content matches. Use it for generated data. Subfolders, existing exclusions, links and system files are skipped. The actual benefit depends on Windows Search scope and activity. Glaze never stops the service or changes its startup settings.
+6. **Restore content indexing** reads the single outstanding journal in `%LOCALAPPDATA%\glaze\performance\indexing.json`. It restores only matching file identities at their original locations. Moved, deleted or replaced files are skipped. Restore before moving a folder or uninstalling. A failed write attempts immediate rollback. An incomplete rollback leaves the journal for retry.
+
+The Glaze index worker waits below 384 MiB of Windows commit headroom and resumes above 640 MiB. Performance samples under Glaze do not establish a comparison against stock Windows.
 
 ## Launcher design references
 
@@ -28,7 +45,7 @@ The [Tinycast demo](https://tinycast.dev/), [palette dimensions](https://github.
 
 ## Developer check
 
-Release packaging compiles six independent apps using the Windows .NET Framework compiler. To verify them separately, run the following from a Glaze checkout with a built CLI. The test creates a temporary desktop without switching the input desktop, writes fixture renders to a new directory, checks independent window lifetimes, the Capture to Photos handoff and live process sampling and tests settings in a disposable profile. It uses a rendered fixture for image operations and leaves the clipboard alone.
+Release packaging compiles seven independent apps using the Windows .NET Framework compiler. To verify them separately, run the following from a Glaze checkout with a built CLI. The test creates a temporary desktop without switching the input desktop, writes fixture renders to a new directory, checks independent window lifetimes, the Capture to Photos handoff and live process sampling and tests settings in a disposable profile. It uses a rendered fixture for image operations and leaves the clipboard alone.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File windows/tools/test.ps1 -OutputDirectory C:\glaze-targets\tools -Control C:\glaze-targets\main\release\glaze-ctl.exe

@@ -1,0 +1,251 @@
+//! ZIP operations run on the Files operation worker. Never merge into an existing folder.
+use anyhow::{Context, Result, bail, ensure};
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+const MAX_ITEMS: usize = 50_000;
+const MAX_BYTES: u64 = 8 << 30;
+
+fn relative(name: &str) -> Result<PathBuf> {
+    let mut path = PathBuf::new();
+    for (n, part) in name
+        .strip_suffix('/')
+        .unwrap_or(name)
+        .split('/')
+        .enumerate()
+    {
+        ensure!(
+            n < 96 && !part.is_empty() && !part.contains(['\\', ':']),
+            "Invalid ZIP path"
+        );
+        crate::shell::validate_name(part)?;
+        path.push(part);
+    }
+    ensure!(
+        !path.as_os_str().is_empty() && path.is_relative(),
+        "Invalid ZIP path"
+    );
+    Ok(path)
+}
+
+fn plain(path: &Path) -> Result<fs::Metadata> {
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.file_attributes() & 0x400 == 0,
+        "Links and junctions are not supported"
+    );
+    Ok(meta)
+}
+
+fn compress(paths: &[String], file: File) -> Result<()> {
+    let mut zip = ZipWriter::new(file);
+    let mut pending = Vec::new();
+    let mut seen = HashSet::new();
+    for path in paths {
+        let path = Path::new(path);
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Select files or folders, not a drive")?;
+        pending.push((path.to_owned(), name.to_owned()));
+    }
+    let mut bytes = 0;
+    let options = SimpleFileOptions::default();
+    while let Some((path, name)) = pending.pop() {
+        relative(&name)?;
+        ensure!(
+            seen.insert(name.to_lowercase()),
+            "Duplicate name in selection"
+        );
+        ensure!(
+            seen.len() + pending.len() <= MAX_ITEMS,
+            "Too many items for a ZIP"
+        );
+        if plain(&path)?.is_dir() {
+            zip.add_directory(format!("{name}/"), options)?;
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?;
+                let leaf = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("Invalid filename"))?;
+                pending.push((entry.path(), format!("{name}/{leaf}")));
+                ensure!(
+                    pending.len() + seen.len() <= MAX_ITEMS,
+                    "Too many items for a ZIP"
+                );
+            }
+        } else {
+            let reader = File::open(path)?;
+            let len = reader.metadata()?.len();
+            ensure!(len <= MAX_BYTES - bytes, "ZIP input exceeds 8 GiB");
+            zip.start_file(name, options)?;
+            let written = io::copy(&mut reader.take(len + 1), &mut zip)?;
+            ensure!(written == len, "A file changed during compression");
+            bytes += written;
+        }
+    }
+    zip.finish()?.sync_all()?;
+    Ok(())
+}
+
+fn unpack(source: &Path, root: &Path) -> Result<()> {
+    plain(source)?;
+    let mut zip = ZipArchive::new(File::open(source)?)?;
+    ensure!(zip.len() <= MAX_ITEMS, "Too many ZIP entries");
+    let zone = match File::open(format!("{}:Zone.Identifier", source.display())) {
+        Ok(input) => {
+            let mut data = Vec::new();
+            input.take(65537).read_to_end(&mut data)?;
+            ensure!(data.len() <= 65536, "Invalid zone information");
+            Some(data)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = 0;
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i)?;
+        ensure!(!entry.is_symlink(), "Links are not supported");
+        let target = root.join(relative(entry.name())?);
+        if entry.is_dir() {
+            fs::create_dir_all(target)?;
+            continue;
+        }
+        let len = entry.size();
+        ensure!(len <= MAX_BYTES - bytes, "Expanded ZIP exceeds 8 GiB");
+        fs::create_dir_all(target.parent().context("Missing parent")?)?;
+        let mut output = File::create_new(&target)?;
+        if let Some(mark) = &zone {
+            fs::write(format!("{}:Zone.Identifier", target.display()), mark)?;
+        }
+        let actual = io::copy(&mut entry.take(len + 1), &mut output)?;
+        ensure!(actual == len, "Invalid ZIP entry size");
+        bytes += actual;
+    }
+    Ok(())
+}
+
+pub fn run(paths: &[String], extract: bool) -> Result<PathBuf> {
+    use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
+    let first = Path::new(paths.first().context("Select a file or folder")?);
+    let parent = first
+        .parent()
+        .filter(|_| first.is_absolute())
+        .context("Choose a local folder")?;
+    ensure!(
+        paths.iter().all(|p| Path::new(p).parent() == Some(parent)),
+        "Choose items in one folder"
+    );
+    let base = if paths.len() > 1 {
+        "Archive"
+    } else if !extract && first.is_dir() {
+        first
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Missing folder name")?
+    } else {
+        first
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context("Missing filename")?
+    };
+    crate::shell::validate_name(base)?;
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let stage = parent.join(format!(".glaze-{}-{id}.part", std::process::id()));
+    let result = if extract {
+        ensure!(paths.len() == 1, "Choose one ZIP");
+        fs::create_dir(&stage)?;
+        unpack(first, &stage)
+    } else {
+        compress(paths, File::create_new(&stage)?)
+    };
+    let publish = || -> Result<PathBuf> {
+        result?;
+        // Archives made from a single folder already contain their enclosing directory.
+        let inner = stage.join(base);
+        let unwrap = extract && inner.is_dir() && fs::read_dir(&stage)?.nth(1).is_none();
+        let item = if unwrap { &inner } else { &stage };
+        let ext = if extract { "" } else { ".zip" };
+        for i in 1..=999 {
+            let target = parent.join(if i == 1 {
+                format!("{base}{ext}")
+            } else {
+                format!("{base} ({i}){ext}")
+            });
+            if target.try_exists()? {
+                continue;
+            }
+            // SAFETY: both strings live through the call. MoveFileW refuses existing targets.
+            unsafe {
+                MoveFileW(
+                    &HSTRING::from(item.as_os_str()),
+                    &HSTRING::from(target.as_os_str()),
+                )
+            }?;
+            if unwrap {
+                let _ = fs::remove_dir(&stage);
+            }
+            return Ok(target);
+        }
+        bail!("No unused output name")
+    };
+    let done = publish();
+    if done.is_err() {
+        if extract {
+            let _ = fs::remove_dir_all(&stage);
+        } else {
+            let _ = fs::remove_file(&stage);
+        }
+    }
+    done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn zip_roundtrip_preserves_empty_folders_and_existing_targets() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "glaze-zip-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let folder = root.join("Example.v1");
+        fs::create_dir_all(folder.join("empty"))?;
+        fs::write(folder.join("notes.txt"), "one")?;
+        let zip = run(&[folder.display().to_string()], false)?;
+        fs::write(folder.join("notes.txt"), "two")?;
+        let restored = run(&[zip.display().to_string()], true)?;
+        assert!(restored.join("empty").is_dir());
+        assert_eq!(fs::read_to_string(restored.join("notes.txt"))?, "one");
+        assert_eq!(fs::read_to_string(folder.join("notes.txt"))?, "two");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn paths_are_confined_to_the_new_folder() {
+        for name in [
+            "/absolute",
+            "../x",
+            "a/../b",
+            "a/./b",
+            "NUL.txt",
+            "x:y",
+            "C:/file",
+            "\\root",
+            "a//b",
+        ] {
+            assert!(relative(name).is_err(), "{name}");
+        }
+    }
+}

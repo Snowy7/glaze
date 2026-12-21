@@ -119,7 +119,12 @@ even when it moves between displays.
 The Menu key opens the Files menu near the focused item. Right-click a folder to pin it,
 open it in a tab or window, or start Terminal there. `Alt+Enter` opens Windows Properties.
 **Show in File Explorer** reveals a single item in its parent folder. **Open folder in File
-Explorer** opens the current folder directly for features such as archive management.
+Explorer** opens the current folder directly. **Compress to ZIP** accepts files and folders from
+one parent. **Extract to new folder** writes to a fresh directory and preserves existing targets
+by adding a numeric suffix. Both operations run on the Files worker with a 50,000-entry and
+8 GiB expanded-data limit. Links, junctions and encrypted entries are unsupported. Extraction
+propagates the Windows zone marker when present. These operations create new output and
+do not add Windows undo entries.
 **Show more options** or `Shift+F10` opens the actual shell
 `IContextMenu`, with dynamic submenus and owner-drawn extensions. For search results from
 different parent folders, the desktop shell folder receives the full selection.
@@ -138,6 +143,11 @@ Pins, the chosen view, column widths, tabs, active tab and preview preference ar
 ```
 
 ## Search and folder sizes
+
+**Ctrl+Shift+F** starts a search with `here:` in the current tab. It only filters the listed
+folder, even when the global index is available. Combine filename terms with `kind:file`,
+`kind:folder`, `ext:pdf` or `*.pdf`. For example, `here: design ext:pdf` finds PDFs
+whose names contain design. Ctrl+E selects the query so you can replace it for global search.
 
 Files calls only the bounded [index pipe client](index.md), from a background worker:
 `glaze_index::pipe::request(&Request::Search { query, limit: 2000 }, 250)` and

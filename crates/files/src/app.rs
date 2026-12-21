@@ -55,7 +55,9 @@ pub const ITEM: u32 = 10_000;
 pub enum Command {
     Open,
     OpenTab,
-    Photos,
+    Viewer,
+    Compress,
+    Extract,
     DuplicateTab(usize),
     CloseTab(usize),
     DetachTab(usize),
@@ -995,22 +997,24 @@ impl App {
             .or_else(|| self.location.as_ref().map(|l| l.path.as_str()))
     }
 
-    fn photo_viewer(&self) -> Option<(std::path::PathBuf, &str)> {
+    fn viewer(&self) -> Option<(std::path::PathBuf, &str, &'static str)> {
         let entry = self.single_item().filter(|e| !e.directory)?;
         let file = Path::new(&entry.path);
         let ext = file.extension()?.to_str()?.to_ascii_lowercase();
-        if !file.is_absolute()
-            || !matches!(
-                ext.as_str(),
-                "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" | "gif"
-            )
-        {
+        if !file.is_absolute() {
             return None;
         }
-        let viewer = std::env::current_exe()
-            .ok()?
-            .with_file_name("glaze-photos.exe");
-        viewer.is_file().then_some((viewer, &entry.path))
+        let (name, label) = match ext.as_str() {
+            "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" | "gif" => {
+                ("glaze-photos.exe", "Open in Glaze Photos")
+            }
+            "mp4" | "m4v" | "mp3" | "wma" | "wmv" | "wav" | "m4a" | "avi" | "mov" => {
+                ("glaze-media.exe", "Play in Glaze Media")
+            }
+            _ => return None,
+        };
+        let viewer = std::env::current_exe().ok()?.with_file_name(name);
+        viewer.is_file().then_some((viewer, &entry.path, label))
     }
 
     pub fn command(&mut self, command: Command) -> Result<()> {
@@ -1028,8 +1032,16 @@ impl App {
                 self.preferences.widths.clear();
                 self.preferences.save()?;
             }
-            Command::Photos => {
-                if let Some((exe, path)) = self.photo_viewer() {
+            Command::Compress | Command::Extract => {
+                if self.can_modify_selection() && !self.busy {
+                    self.operation(Operation::Archive {
+                        paths: self.selected_paths(),
+                        extract: matches!(command, Command::Extract),
+                    })?;
+                }
+            }
+            Command::Viewer => {
+                if let Some((exe, path, _)) = self.viewer() {
                     std::process::Command::new(exe).arg(path).spawn()?;
                 }
             }
@@ -1208,7 +1220,7 @@ impl App {
                 }
                 dirs.push(destination.clone());
             }
-            Operation::Delete { paths, .. } => {
+            Operation::Delete { paths, .. } | Operation::Archive { paths, .. } => {
                 for path in paths {
                     push_parent(path);
                 }
@@ -1349,13 +1361,20 @@ impl App {
         };
         if selection == 1 {
             items.push(action("Open", Command::Open, '\u{E8E5}', true));
-            if self.photo_viewer().is_some() {
+            if !folder
+                && self
+                    .single_item()
+                    .is_some_and(|e| e.path.to_ascii_lowercase().ends_with(".zip"))
+            {
                 items.push(action(
-                    "Open in Glaze Photos",
-                    Command::Photos,
-                    '\u{EB9F}',
-                    true,
+                    "Extract to new folder",
+                    Command::Extract,
+                    '\u{E8B7}',
+                    !self.busy,
                 ));
+            }
+            if let Some((_, _, label)) = self.viewer() {
+                items.push(action(label, Command::Viewer, '\u{EB9F}', true));
             }
             if folder {
                 items.push(action(
@@ -1375,6 +1394,14 @@ impl App {
         }
         if selection > 0 {
             let modifiable = self.can_modify_selection() && !self.busy;
+            if modifiable {
+                items.push(action(
+                    "Compress to ZIP",
+                    Command::Compress,
+                    '\u{F012}',
+                    true,
+                ));
+            }
             items.extend([
                 action("Cut", Command::Cut, '\u{E8C6}', modifiable),
                 action("Copy", Command::Copy, Icon::Copy.glyph(), !self.busy),
@@ -1686,6 +1713,14 @@ impl App {
                     self.switch_tab(next)?;
                 }
                 0x4c => self.focus(Field::Address)?,
+                0x46 if modifiers.shift => {
+                    self.focus(Field::Search)?;
+                    if !self.query_text.starts_with("here:") {
+                        self.search
+                            .set_text(&format!("here: {}", self.query_text))?;
+                        self.run_search();
+                    }
+                }
                 0x45 | 0x46 => {
                     self.focus(Field::Search)?;
                     self.search.select_all();

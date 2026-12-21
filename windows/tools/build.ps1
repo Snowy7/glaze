@@ -16,11 +16,12 @@ $work=Join-Path ([IO.Path]::GetTempPath()) ("glaze-art-"+[guid]::NewGuid().ToStr
 [void][IO.Directory]::CreateDirectory($work)
 $manifest=[IO.File]::ReadAllText("$PSScriptRoot\app.manifest")
 $apps = @(
-    @('desktop','Desktop','579DF8','353AB0','Desktop'),
+    @('desktop','Desktop','579DF8','353AB0','Desktop','Workspace'),
     @('tasks','Task Manager','5398EA','1663AA','Activity','Processes'),
-    @('performance','Performance','20BFA5','056B60','Performance','Preferences','Processes'),
+    @('performance','Performance','20BFA5','056B60','Performance','Preferences','Processes','Indexing'),
     @('settings','Settings','8194B6','384260','Settings','Preferences'),
     @('capture','Capture','FB8072','AE2A54','Capture','Images'),
+    @('media','Media','F17B50','8B2C70','Media'),
     @('photos','Photos','AF78EB','5C35C1','Photos','Images')
 )
 try {

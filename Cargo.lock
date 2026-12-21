@@ -1619,6 +1619,7 @@ dependencies = [
  "stillkit",
  "windows",
  "windows-core",
+ "zip",
 ]
 
 [[package]]
@@ -1780,6 +1781,7 @@ dependencies = [
  "serde",
  "serde_json",
  "stillkit",
+ "unicode-segmentation",
  "windows",
  "windows-core",
 ]

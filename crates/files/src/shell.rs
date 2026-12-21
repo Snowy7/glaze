@@ -537,6 +537,10 @@ pub fn terminal(path: &str) -> Result<()> {
 
 #[derive(Debug, Clone)]
 pub enum Operation {
+    Archive {
+        paths: Vec<String>,
+        extract: bool,
+    },
     Copy {
         paths: Vec<String>,
         destination: String,
@@ -595,6 +599,9 @@ pub fn same_parent(path: &str, destination: &str) -> bool {
 /// Windows owns progress, elevation, conflict handling, recycle semantics and the undo record.
 pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
     let operation = match operation {
+        Operation::Archive { paths, extract } => {
+            return crate::archive::run(&paths, extract).map(|_| ());
+        }
         Operation::Copy {
             paths,
             destination,
@@ -694,6 +701,7 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
             Operation::Rename { path, name } => {
                 file.RenameItem(&item(&path)?, &HSTRING::from(name), None)?;
             }
+            Operation::Archive { .. } => unreachable!(),
             Operation::NewFolder { destination, name } => {
                 file.NewItem(
                     &item(&destination)?,

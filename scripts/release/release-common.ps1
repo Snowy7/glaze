@@ -27,7 +27,7 @@ function Assert-ChildPath([string]$Path, [string]$Parent) {
 
 function Sync-GlazeAppShortcuts([string]$Directory, [string]$Menu, [switch]$Remove) {
     $apps = [ordered]@{
-        'Desktop Preview'='desktop'; 'Files'='files'; 'Photos'='photos'; 'Capture'='capture'
+        'Desktop Preview'='desktop'; 'Files'='files'; 'Photos'='photos'; 'Media'='media'; 'Capture'='capture'
         'Task Manager'='tasks'; 'Performance'='performance'; 'Settings'='settings'
     }
     $group = Assert-ChildPath (Join-Path $Menu 'Glaze') $Menu
@@ -117,7 +117,16 @@ function Invoke-GlazeCommand([string]$Exe, [string[]]$Arguments, [int]$TimeoutSe
 }
 
 # The single contract with core's recovery command. Failure preserves the install for recovery.
+function Assert-GlazeSessionsClosed([object[]]$Processes) {
+    $open = @($Processes | Where-Object { $_.ProcessName -in 'glaze-desktop','glaze-capture','glaze-photos','glaze-settings','glaze-performance','glaze-studio','glaze-files' })
+    if ($open.Count) {
+        $names = ($open.ProcessName | Sort-Object -Unique) -join ', '
+        throw "Save your work, end any Glaze desktop session and close these apps before continuing ($names)."
+    }
+}
+
 function Invoke-GlazeRestore([string]$Directory) {
+    Assert-GlazeSessionsClosed @(Get-InstallProcesses $Directory)
     Invoke-GlazeCommand (Join-Path $Directory 'glaze-core.exe') @('--restore') | Out-Host
 }
 
@@ -126,6 +135,7 @@ function Stop-InstallProcesses([string]$Directory, [int]$TimeoutSeconds = 10) {
     while ($true) {
         $running = @(Get-InstallProcesses $Directory)
         if (-not $running.Count) { return }
+        Assert-GlazeSessionsClosed $running
         foreach ($process in $running) {
             try {
                 if (-not $process.HasExited) {

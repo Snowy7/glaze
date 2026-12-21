@@ -49,6 +49,8 @@ public static class GlazeAppIcons {
                     g.DrawLine(outline,32+(float)(Math.Cos(a)*14),32+(float)(Math.Sin(a)*14),
                         32+(float)(Math.Cos(a)*19),32+(float)(Math.Sin(a)*19));
                 }
+            } else if(name=="media") {
+                g.FillPolygon(Brushes.White,new[]{new Point(23,14),new Point(51,32),new Point(23,50)});
             } else if(name=="photos") {
                 g.FillEllipse(Brushes.White,15,15,11,11);
                 g.FillPolygon(Brushes.White,new[]{new Point(11,47),new Point(24,30),new Point(30,37),

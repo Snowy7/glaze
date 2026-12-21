@@ -715,6 +715,78 @@ fn top_bar_overflow_shrinks_flexible_modules_without_zone_overlap() {
 }
 
 #[test]
+fn long_media_titles_are_contained_with_artist_and_without_at_fractional_dpi() {
+    let mut ui = Ui::new().unwrap();
+    let system = providers::accent::read();
+    let mut config=BarsConfig::parse(r#"{"preset":"macos","top":{"left":[],"center":[],"right":["media","|","tray","|","network","volume","|","quick","power"]}}"#).unwrap();
+    config.resolve(Vec::new);
+    let tokens = look::Tokens::resolve(&config.top.look, &Appearance::default(), &system);
+    let mut model = model();
+    for title in [
+        "معنى أو سياق، ومشاهد متشابهة تتفق مع الموسيقى ",
+        "Studio 54 • ٢٠٢٦ أغنية جديدة 🎶 ",
+        "Long title and subtitle ",
+    ] {
+        for artist in ["", "المؤلف"] {
+            let full = title.repeat(12);
+            model.media = Some(providers::media::MediaInfo {
+                title: full.clone(),
+                artist: artist.into(),
+                app: "Player".into(),
+                playing: true,
+            });
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                for width in [350.0, 800.0] {
+                    let frame = view::top(
+                        (width * scale) as u32,
+                        &config,
+                        &model,
+                        &tokens,
+                        scale,
+                        &mut ui,
+                        &mut Default::default(),
+                        None,
+                    );
+                    let hit = frame
+                        .list
+                        .hits
+                        .iter()
+                        .find(|h| h.label.contains(&full))
+                        .expect("full title retained");
+                    let mut collapsed = false;
+                    for op in &frame.list.ops {
+                        if let Op::Text { rect, text, .. } = op
+                            && text.contains('…')
+                        {
+                            assert!(
+                                rect.left >= hit.rect.left && rect.right <= hit.rect.right + 0.5,
+                                "{rect:?} outside {:?}",
+                                hit.rect
+                            );
+                            assert!(text.chars().count() > 2, "unnecessary collapse: {text}");
+                            collapsed = true;
+                        }
+                    }
+                    assert!(collapsed);
+                    if scale == 1.5
+                        && width == 350.0
+                        && artist.is_empty()
+                        && let Ok(dir) = std::env::var("GLAZE_REVIEW_MEDIA")
+                    {
+                        let image =
+                            render(&mut ui, &frame.list, frame.size.0, frame.size.1).unwrap();
+                        let filename =
+                            format!("title-{}.png", title.chars().next().unwrap() as u32);
+                        glaze_ui::golden::write(&image, &std::path::Path::new(&dir).join(filename))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn top_bar_spacing_rhythm_and_separator_collapse_hold_across_designs_styles_and_dpi() {
     use glaze_bars::presets::TopDesign;
     let mut ui = Ui::new().unwrap();

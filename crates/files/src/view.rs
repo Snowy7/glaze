@@ -300,7 +300,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         SEARCH,
         search,
         Role::TextInput,
-        "Search files (Ctrl+E)",
+        "Search all (Ctrl+E) or this folder (Ctrl+Shift+F)",
         true,
         None,
     );

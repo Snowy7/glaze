@@ -89,9 +89,17 @@ sealed class CaptureWindow : ImageWindow {
         copy.Freeze();
         return copy;
     }
+    int delay;
+    bool waiting, cancelled;
     async void Take(bool region) {
-        if (fixture) return;
+        if (fixture || waiting) return;
         try {
+            waiting=true;cancelled=false;
+            for(int i=delay;i>0;i--) {
+                message.Text="Capturing in "+i+" s     /     Esc to cancel";
+                await Task.Delay(1000);
+                if(cancelled || !IsVisible)return;
+            }
             Hide();
             await Task.Delay(250);
             var bounds=screen.Bounds;
@@ -102,7 +110,7 @@ sealed class CaptureWindow : ImageWindow {
             Height=Math.Min(530,SystemParameters.WorkArea.Height);
             Rebuild();
         } catch(Exception ex) {message.Text=ex.Message;}
-        finally { Show(); Activate(); }
+        finally { waiting=false; if(!IsVisible && !cancelled && !Dispatcher.HasShutdownStarted){Show();Activate();} }
     }
     // Pass the selected pixels directly to the viewer without modifying the clipboard.
     internal static Process PipeToPhotos(BitmapSource source) {
@@ -128,7 +136,7 @@ sealed class CaptureWindow : ImageWindow {
         } catch(Exception e) {message.Text=e.Message;}
     }
     protected override void LayoutContent() {
-        pageKey=e=>{ if(e.Key==Key.Escape) { Close(); e.Handled=true; } };
+        pageKey=e=>{ if(e.Key==Key.Escape) { if(waiting){cancelled=true;message.Text="Cancelled";}else Close(); e.Handled=true; } };
         if(photo==null) {
             Attach(page,Text("Take a screenshot",21,Ink,0,2,true),Dock.Top);
             var monitors=new WrapPanel {Margin=new Thickness(0,12,0,10)};
@@ -140,7 +148,17 @@ sealed class CaptureWindow : ImageWindow {
                 if(s.DeviceName==screen.DeviceName) { b.Background=Chosen; b.Foreground=Accent; }
                 monitors.Children.Add(b);
             }
-            Attach(page,monitors,Dock.Top);
+            var row=new DockPanel();
+            var timer=Button(delay==0?"No delay":delay+" seconds",()=>{
+                if(waiting)return;
+                delay=delay==0?3:delay==3?5:delay==5?10:0;
+                Rebuild();
+            },"\uE916");
+            timer.ToolTip="Delay capture by 3, 5 or 10 seconds";
+            timer.Margin=new Thickness(0,12,0,10);
+            Attach(row,timer,Dock.Right);
+            row.Children.Add(monitors);
+            Attach(page,row,Dock.Top);
             var modes=new System.Windows.Controls.Primitives.UniformGrid {Rows=1};
             var area=Primary("Select an area",()=>Take(true),"\uE8C6");
             var whole=Button("Full display",()=>Take(false),"\uE7F4");

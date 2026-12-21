@@ -405,7 +405,12 @@ impl Engine {
         self.restart_due = next.gpu != self.gpu.preference;
     }
     fn redraw(&self) -> Redraw {
-        cap_redraw(self.source.redraw(self.clock), self.render_settings.fps)
+        let redraw = self.source.redraw(self.clock);
+        let normal = self.render_settings.fps;
+        if let (Redraw::Every(_), Some(idle)) = (redraw, self.renderer_config.idle_fps) {
+            return cap_redraw(redraw, adaptive_limit(normal, idle, input_idle_ms()));
+        }
+        cap_redraw(redraw, normal)
     }
 
     /// Records a system condition (battery, display, lock) and re-evaluates the hold.
@@ -1287,7 +1292,10 @@ fn compute_status(
     display_unavailable: bool,
 ) -> WallpaperStatus {
     let flags = StatusFlags::default()
-        .with(StatusFlags::COVERED, screens_total > 0 && screens_visible == 0)
+        .with(
+            StatusFlags::COVERED,
+            screens_total > 0 && screens_visible == 0,
+        )
         .with(StatusFlags::GPU_LOST, gpu_lost)
         .with(StatusFlags::DESKTOP_LOST, desktop_lost)
         .with(StatusFlags::DISPLAY_UNAVAILABLE, display_unavailable)
@@ -1298,6 +1306,39 @@ fn compute_status(
         flags,
         screens_total: screens_total.min(u8::MAX as usize) as u8,
         screens_visible: screens_visible.min(u8::MAX as usize) as u8,
+    }
+}
+
+// Only the age of the last input event is used. No hook, polling timer or input history.
+fn input_idle_ms() -> Option<u32> {
+    use windows::Win32::{
+        System::SystemInformation::GetTickCount,
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    };
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the writable structure advertises its own size. GetTickCount takes no arguments.
+    unsafe {
+        GetLastInputInfo(&mut info)
+            .as_bool()
+            .then(|| GetTickCount().wrapping_sub(info.dwTime))
+    }
+}
+fn adaptive_limit(normal: Option<u32>, idle: u32, elapsed: Option<u32>) -> Option<u32> {
+    match elapsed {
+        Some(60_000..=0x7fff_ffff) => Some(idle.min(normal.unwrap_or(idle))),
+        _ => normal,
+    }
+}
+
+#[test]
+fn idle_limit_never_increases_playback_or_sticks_after_input() {
+    assert_eq!(adaptive_limit(None, 12, Some(60_000)), Some(12));
+    assert_eq!(adaptive_limit(Some(8), 12, Some(80_000)), Some(8));
+    for age in [Some(20), None, Some(u32::MAX)] {
+        assert_eq!(adaptive_limit(Some(60), 12, age), Some(60));
     }
 }
 
@@ -1345,8 +1386,14 @@ mod renderer_tests {
             width: 2560,
             height: 1440,
         };
-        assert_eq!(classify_monitors(&[m1], &[]), DisplayTransition::Unavailable);
-        assert_eq!(classify_monitors(&[m1], &[m1]), DisplayTransition::Unchanged);
+        assert_eq!(
+            classify_monitors(&[m1], &[]),
+            DisplayTransition::Unavailable
+        );
+        assert_eq!(
+            classify_monitors(&[m1], &[m1]),
+            DisplayTransition::Unchanged
+        );
         assert_eq!(
             classify_monitors(&[m1], &[m1, m2]),
             DisplayTransition::Changed

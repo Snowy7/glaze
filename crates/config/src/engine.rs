@@ -59,6 +59,9 @@ impl DuringGames {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
+    /// Optional additional limit after a minute of idle input. Omit for normal playback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_fps: Option<u32>,
     pub gpu: GpuPreference,
     pub fps: Option<u32>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -80,6 +83,12 @@ impl EngineConfig {
             fps: self.fps,
         }
         .validate()?;
+        if let Some(fps) = self.idle_fps {
+            ensure!(
+                (5..=60).contains(&fps),
+                "engine.idle_fps must be between 5 and 60"
+            );
+        }
         for (name, options) in &self.wallpapers {
             ensure!(!name.is_empty(), "engine.wallpapers keys must name a theme");
             options.validate()?;
@@ -102,10 +111,18 @@ mod tests {
     fn during_games_defaults_to_pause_and_is_written_only_when_kept() {
         let config: EngineConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config.during_games, DuringGames::Pause);
-        assert!(!serde_json::to_string(&config).unwrap().contains("during_games"));
+        assert!(
+            !serde_json::to_string(&config)
+                .unwrap()
+                .contains("during_games")
+        );
         let keep: EngineConfig = serde_json::from_str(r#"{"during_games":"keep"}"#).unwrap();
         assert_eq!(keep.during_games, DuringGames::Keep);
-        assert!(serde_json::to_string(&keep).unwrap().contains(r#""during_games":"keep""#));
+        assert!(
+            serde_json::to_string(&keep)
+                .unwrap()
+                .contains(r#""during_games":"keep""#)
+        );
         assert!(serde_json::from_str::<EngineConfig>(r#"{"during_games":"maybe"}"#).is_err());
     }
     #[test]

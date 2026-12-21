@@ -282,6 +282,12 @@ const TOOLS: &[(&str, &str, &str, Icon)] = &[
         Icon::Camera,
     ),
     (
+        "media",
+        "Glaze Media",
+        "play music video movies audio player",
+        Icon::Play,
+    ),
+    (
         "photos",
         "Glaze Photos",
         "images picture viewer",

@@ -39,6 +39,33 @@ sealed class TaskManager : GlazeWindow {
     }
 
 
+    // Recheck the selected process after the dialog. Never use a stale PID as the target.
+    static void SelectedApp(Sample s,bool end) {
+        if(s==null || s.Born==0)return;
+        using(var p=Process.GetProcessById(s.Id)) {
+            if(p.StartTime.ToUniversalTime().Ticks!=s.Born || p.HasExited)
+                throw new InvalidOperationException("This process has exited.");
+            string exe=p.MainModule.FileName;
+            if(!end) {
+                var folder=System.IO.Path.GetDirectoryName(exe);
+                RunFile("glaze-files.exe","\""+folder.TrimEnd('\\')+"\\.\"");
+                return;
+            }
+            // Retain the handle throughout confirmation, including the final identity check.
+            if(p.Handle==IntPtr.Zero)return;
+            var window=p.MainWindowHandle;
+            if(window==IntPtr.Zero || s.Glaze ||
+                exe.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows)+"\\",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Choose a desktop app with a window. For system processes, use Windows Task Manager.");
+            using(var me=Process.GetCurrentProcess())
+                if(p.SessionId!=me.SessionId)throw new InvalidOperationException("This app belongs to another session.");
+            if(MessageBox.Show("End "+s.Name+" (PID "+s.Id+") immediately?\n\nUnsaved work in this app will be lost.",
+                "End task",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            p.Refresh();
+            if(!p.HasExited && p.StartTime.ToUniversalTime().Ticks==s.Born && p.MainWindowHandle==window)p.Kill();
+        }
+    }
+
     protected override void LayoutContent() {
         var mast = new DockPanel { Margin=new Thickness(0,0,0,16) };
         Attach(mast,Button("Performance",() => RunFile("glaze-performance.exe"),"\uE9D9"),Dock.Right);
@@ -100,14 +127,20 @@ sealed class TaskManager : GlazeWindow {
         var footer = new WrapPanel(); footer.Margin = new Thickness(0,12,0,0);
         var activate=Button("Switch to",()=>WindowAction(selected,false));
         var close=Button("Request close",()=>WindowAction(selected,true));
-        activate.IsEnabled=close.IsEnabled=false;
+        var reveal=Button("File location",()=>SelectedApp(selected,false));
+        var end=Button("End task",()=>SelectedApp(selected,true));
+        end.Foreground=Danger;
+        activate.IsEnabled=close.IsEnabled=reveal.IsEnabled=end.IsEnabled=false;
         list.SelectionChanged+=delegate {
             var chosen=list.SelectedValue as Sample;
             activate.IsEnabled=chosen!=null && chosen.Born>0;
-            close.IsEnabled=activate.IsEnabled && !chosen.Glaze;
+            reveal.IsEnabled=activate.IsEnabled;
+            close.IsEnabled=end.IsEnabled=activate.IsEnabled && !chosen.Glaze;
         };
         footer.Children.Add(activate);
+        footer.Children.Add(reveal);
         footer.Children.Add(close);
+        footer.Children.Add(end);
         var pause = Button("Pause updates",delegate {});
         pause.Click += delegate {
             if (pulse.IsEnabled) { pulse.Stop(); pause.Content = "Resume updates"; }

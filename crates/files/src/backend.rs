@@ -284,7 +284,8 @@ impl Backend {
                                 if active_query.load(Ordering::Relaxed) != query {
                                     return Ok(());
                                 }
-                                let indexed = (!text.trim().is_empty())
+                                let local = text.strip_prefix("here:");
+                                let indexed = (local.is_none() && !text.trim().is_empty())
                                     .then(|| {
                                         glaze_index::pipe::request(
                                             &glaze_index::Request::Search {
@@ -327,10 +328,16 @@ impl Backend {
                                 } else if text.is_empty() {
                                     entries.as_ref().clone()
                                 } else {
-                                    let text = text.to_lowercase();
+                                    let text = local.unwrap_or(&text).trim().to_lowercase();
                                     entries
                                         .iter()
-                                        .filter(|entry| entry.name.to_lowercase().contains(&text))
+                                        .filter(|entry| {
+                                            if local.is_some() {
+                                                matches_here(&entry.name, entry.directory, &text)
+                                            } else {
+                                                entry.name.to_lowercase().contains(&text)
+                                            }
+                                        })
                                         .cloned()
                                         .collect()
                                 };
@@ -601,6 +608,35 @@ impl Drop for FolderWatch {
             ))
         };
     }
+}
+
+// Local searches are independent of index availability or coverage.
+fn matches_here(name: &str, dir: bool, text: &str) -> bool {
+    let name = name.to_lowercase();
+    text.split_whitespace().all(|word| match word {
+        "kind:folder" => dir,
+        "kind:file" => !dir,
+        _ => match word
+            .strip_prefix("ext:")
+            .or_else(|| word.strip_prefix("*."))
+        {
+            Some(ext) => {
+                !dir && std::path::Path::new(&name)
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    == Some(ext.trim_start_matches('.'))
+            }
+            None => name.contains(word),
+        },
+    })
+}
+
+#[test]
+fn folder_search_filters_by_kind_and_extension() {
+    assert!(matches_here("Project A.PDF", false, "ext:pdf project"));
+    assert!(!matches_here("Project A.PDF", true, "*.pdf"));
+    assert!(matches_here("Glaze", true, "kind:folder gla"));
+    assert!(!matches_here("Glaze", true, "kind:file"));
 }
 
 #[cfg(test)]

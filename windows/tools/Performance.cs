@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -31,7 +32,56 @@ sealed class Performance : EditableWindow {
         return names.ToDictionary(pair => pair.Key,pair => String.Join(", ",pair.Value.OrderBy(n => n)));
     }
 
-    string baseline, comparison;
+    readonly string journal=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "glaze","performance","indexing.json");
+    string IndexLabel() {return File.Exists(journal)?"Restore content indexing":"Reduce indexing";}
+    async void ReviewIndex(Button button) {
+        if(fixture)return;
+        button.IsEnabled=false;
+        try {
+            bool restore=File.Exists(journal);
+            string folder=null;
+            if(!restore)using(var dialog=new System.Windows.Forms.FolderBrowserDialog {
+                Description="Choose a disposable build or cache folder. Direct files only.",ShowNewFolderButton=false
+            }) {
+                if(dialog.ShowDialog()!=System.Windows.Forms.DialogResult.OK)return;
+                folder=dialog.SelectedPath;
+            }
+            var plan=await Task.Run(()=>restore?Indexing.Read(journal):Indexing.Review(folder));
+            if(!IsVisible)return;
+            if(plan.Ids.Count==0){message.Text="No eligible files or folders to change.";return;}
+            string detail=String.Format("{0}\n\n{1} items     {2:N1} MiB\n\n",plan.Folder,plan.Ids.Count,plan.Bytes/1048576.0);
+            detail+=restore?"Remove only the exclusions added by Glaze. Missing or replaced files are skipped.":
+                "Ask Windows Search to skip content indexing for these items. This can remove text matches. Subfolders and the Windows service are left alone. You can undo this here after restarting Glaze.";
+            if(MessageBox.Show(this,detail,restore?"Restore content indexing?":"Exclude these items from content indexing?",
+                MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
+            await Task.Run(()=>{
+                using(var gate=new System.Threading.Mutex(false,@"Local\Glaze.Performance.Indexing")) {
+                    try {if(!gate.WaitOne(0))throw new IOException("Another change is in progress.");}
+                    catch(System.Threading.AbandonedMutexException){}
+                    try {if(restore)Indexing.Restore(journal,plan);else Indexing.Apply(journal,plan);}
+                    finally {gate.ReleaseMutex();}
+                }
+            });
+            message.Text=restore?"Index preferences restored for matching files.":"Exclusions saved. Use Restore content indexing to undo.";
+        } catch(Exception ex) { MessageBox.Show(this,ex.Message,"Content indexing"); }
+        finally {button.Content=IndexLabel();button.IsEnabled=true;}
+    }
+    sealed class Reading {
+        public double Pc,Glaze,Private,Resident,Hosts;
+        public int Count;
+        public static Reading From(Snapshot s,Dictionary<int,string> names) {
+            var apps=s.Rows.Where(p=>p.Glaze).ToArray();
+            var services=s.Rows.Where(p=>names.ContainsKey(p.Id) && p.Cpu>=0).ToArray();
+            return new Reading{Pc=s.Cpu,Glaze=apps.Sum(p=>Math.Max(0,p.Cpu)),Resident=apps.Sum(p=>p.MiB),
+                Private=apps.Sum(p=>p.PrivateBytes/1048576.0),Hosts=services.Sum(p=>p.Cpu),Count=services.Length};
+        }
+        public override string ToString() {
+            return String.Format("PC {0:0.00}%    Glaze {1:0.00}%    {2:N0} MiB resident    {3:N0} MiB private    {4} service hosts  {5:0.00}%",
+                Pc,Glaze,Resident,Private,Count,Hosts);
+        }
+    }
+    Reading baseline, comparison;
     internal static string Summary(Snapshot sample) {
         var group = sample.Rows.Where(p => p.Glaze).ToArray();
         return String.Format("PC {0}   /   Glaze {1}   /   {2:N0} MiB",
@@ -41,16 +91,17 @@ sealed class Performance : EditableWindow {
         int version = generation;
         source.IsEnabled = false;
         try {
-            var prior = await Task.Run(() => Snapshot.Read(null));
+            var roster=await Task.Run(()=>ServiceHosts());
+            var prior = await Task.Run(() => Snapshot.Read(null,roster.Keys,false));
             for (int seconds=10; seconds>0; seconds--) {
                 if (generation != version) return;
                 source.Content = "Sampling " + seconds + " s";
                 await Task.Delay(1000);
             }
             if (generation != version) return;
-            var sample = await Task.Run(() => Snapshot.Read(prior));
+            var sample = await Task.Run(() => Snapshot.Read(prior,roster.Keys,false));
             if (generation != version) return;
-            string report = Summary(sample);
+            var report = Reading.From(sample,roster);
             if (baseline == null || comparison != null) {baseline=report; comparison=null;}
             else comparison=report;
             output.Text = Report();
@@ -62,7 +113,9 @@ sealed class Performance : EditableWindow {
     }
     string Report() {
         if (baseline == null) return "Measure twice under the same workload to compare CPU and working set.";
-        return "First     " + baseline + (comparison == null ? "" : "\nNext    " + comparison);
+        return "First     "+baseline+(comparison==null?"":"\nNext    "+comparison+
+            String.Format("\nChange     Glaze CPU  {0:+0.00;-0.00;0.00} pp     Private  {1:+0.0;-0.0;0} MiB     Service CPU  {2:+0.00;-0.00;0.00} pp",
+                comparison.Glaze-baseline.Glaze,comparison.Private-baseline.Private,comparison.Hosts-baseline.Hosts));
     }
 
 
@@ -132,6 +185,10 @@ sealed class Performance : EditableWindow {
             Set("/engine/fps",24), Set("/pause_on_battery",true), Set("/pause_on_fullscreen",true),
             Set("/engine/during_games","pause"), Set("/system/power_mode","efficiency")));
         actions.Children.Add(efficient);
+        var index=Button(IndexLabel(),delegate{});
+        index.ToolTip="Review a build or cache folder for Windows Search content indexing";
+        index.Click+=delegate { ReviewIndex(index); };
+        actions.Children.Add(index);
         if (lastChange!=null) actions.Children.Add(Button("Undo last edit",()=>Apply("Undo")));
         actions.Children.Add(Button("Startup apps",()=>Open("ms-settings:startupapps")));
         Attach(page,actions,Dock.Top);
@@ -161,6 +218,7 @@ sealed class Performance : EditableWindow {
                 var name=Text(services==null ? s.Name : services[s.Id],14,Ink,2);
                 name.ToolTip=name.Text;row.Children.Add(name);rows.Children.Add(row);
             }
+            if(message.Text.StartsWith("Index ") || message.Text.StartsWith("Exclusions "))return;
             message.Text=services==null ? "Last 30 samples   /   2 s interval   /   Shared pages count toward each working set." :
                 "Live CPU and memory per service host. Reopen to refresh the service roster.";
         };
@@ -180,10 +238,12 @@ sealed class Performance : EditableWindow {
         bool pending=false;
         refresh=async ()=>{
             if (pending)return;
+            var requested=services;
             pending=true;
             try {
-                var data=fixture ? Snapshot.Fixture() : await Task.Run(()=>Snapshot.Read(latest));
+                var data=fixture ? Snapshot.Fixture() : await Task.Run(()=>Snapshot.Read(latest,requested==null?null:requested.Keys,false));
                 if (version!=generation)return;
+                if(requested!=services)return;
                 latest=data;
                 var local=latest.Rows.Where(s=>s.Glaze).ToList();
                 pc.Push(latest.Cpu);

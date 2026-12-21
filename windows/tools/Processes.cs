@@ -40,7 +40,7 @@ sealed class Sample {
         public long Idle, Total;
         public double Cpu = -1;
         public List<Sample> Rows = new List<Sample>();
-        public static Snapshot Read(Snapshot prior) {
+        public static Snapshot Read(Snapshot prior, ICollection<int> hosts=null,bool all=true) {
             var state = new Snapshot();
             long kernel, user;
             if (!GetSystemTimes(out state.Idle, out kernel, out user)) throw new InvalidOperationException("CPU counters unavailable.");
@@ -51,12 +51,14 @@ sealed class Sample {
             foreach (var p in Process.GetProcesses()) using (p) {
                 if (p.Id == 0) continue;
                 try {
+                    if(!all && !p.ProcessName.StartsWith("glaze-",StringComparison.OrdinalIgnoreCase)
+                        && (hosts==null || !hosts.Contains(p.Id)))continue;
                     var s = new Sample {Id = p.Id, Name = p.ProcessName, Bytes = p.WorkingSet64, PrivateBytes=p.PrivateMemorySize64};
                     state.Rows.Add(s);
                     s.Born = p.StartTime.ToUniversalTime().Ticks;
                     s.CpuTicks = p.TotalProcessorTime.Ticks;
                     Sample last;
-                    if (delta > 0 && old.TryGetValue(p.Id,out last) && s.Same(last) && last.CpuTicks > 0)
+                    if (delta > 0 && old.TryGetValue(p.Id,out last) && s.Same(last) && last.Born>0)
                         s.Cpu = Math.Min(100, Math.Max(0, 100.0 * (s.CpuTicks - last.CpuTicks) / delta));
                     if (s.Name.StartsWith("glaze-",StringComparison.OrdinalIgnoreCase)) {
                         s.Glaze = p.MainModule.FileName.StartsWith(GlazeWindow.Home,StringComparison.OrdinalIgnoreCase);
