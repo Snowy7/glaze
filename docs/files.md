@@ -50,6 +50,10 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 
 ## Browsing
 
+- Tabs share the title bar with the window controls. This PC, drives, known folders, pins and
+  ordinary folders use the same location symbols as the address bar and Places. These symbols
+  are drawn immediately, including for inactive restored tabs. Hover a tab for its path.
+  When tabs overflow, the chevron beside the plus button lists every open tab.
 - Tabs have independent history, scroll, selection and search. `Ctrl+T` opens a tab, `Ctrl+W`
   closes it, and `Ctrl+Tab` / `Ctrl+Shift+Tab` switch tabs. `Ctrl+1` through `Ctrl+8` go
   directly to a tab, and `Ctrl+9` goes to the last tab. `Ctrl+N` opens the current folder
@@ -59,11 +63,17 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   opens that folder in a fresh window. Only the active tab has a directory watcher.
 - Back, Forward, Up, clickable breadcrumbs and an editable address (`Ctrl+L`, `Alt+D`, `F4`). Paths, relative
   paths and shell namespace locations are accepted. Home, Desktop, Downloads, Documents,
-  Pictures, This PC, mounted drives and pinned folders are available in the sidebar.
+  Pictures, Music, Videos, This PC, mounted drives and pinned folders are available in the sidebar.
+  Middle-click a breadcrumb or place to open it in a new tab. Ctrl-click also works in Places.
+  Refresh sits beside Up. A failed path stays in the address bar for correction or retry.
+  Back returns to the last visited folder after a failed address or while a new path loads.
+- The toolbar groups **Details** and **Icons** in one segmented control. Switching layouts
+  keeps the visible focus or the first visible item in view.
 - Details (`Ctrl+Shift+6`) has Name, Date modified, Type and Size columns. Click a heading to sort
   or drag a heading boundary to resize. The **Sort by** menu works in both views. Choose
   the current column again to reverse the order. Folders stay together and names sort naturally.
-- This PC always uses quiet drive tiles, with a capacity bar and available/total space.
+- This PC uses drive tiles with a capacity bar and available/total space. Its toolbar hides
+  the layout switch until a search shows regular results.
   Each drive's `GetDiskFreeSpaceExW` query runs on an independent one-shot worker, so a
   slow network mapping or removable device cannot delay other capacities or navigation.
   The accent bar turns red at 90% used; unavailable media says **Space unavailable**.
@@ -72,7 +82,8 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   `IShellItemImageFactory`. Shell display names, type
   descriptions and icons are also fetched in the background. A bounded 384-entry decoration
   cache, additionally capped at 16 MiB, keeps scrolling from retaining thumbnails for every
-  visited file.
+  visited file. The cache reserves room for visible rows, reuses the other view's resolution
+  during a switch and replaces icons in place when the file's metadata changes.
 - Folder enumeration uses `FindFirstFileExW` metadata without opening every child. The first
   128 entries appear before enumeration finishes. Enumeration, sorting, search and shell image
   extraction run off the drawing thread. Both views build paint operations only for visible
@@ -106,7 +117,8 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   `Ctrl+Space` toggles the focused item. `Ctrl+Shift+arrow` extends a selection without
   clearing other ranges. `Ctrl+Shift+C` copies paths.
 - `F3`, `Ctrl+E` or `Ctrl+F` selects search. Down moves focus into results. `Esc` exits the
-  active search when the search field or results have focus.
+  active search when the search field or results have focus. The × in the field also clears
+  the search. Indexed results show the parent folder in Details and the full path on hover.
 
 `Ctrl+C/X/V`, `F2`, `Delete`, `Shift+Delete` and `Ctrl+Shift+N` use Windows' `IFileOperation`.
 Rename selects the filename stem and preserves its extension unless the user edits it.
@@ -180,7 +192,11 @@ the excluded tooltip, and a lower-bound selection total.
 
 ## Previews and toolbar
 
-`Alt+P` toggles the preview pane. Images use a bounded 768-pixel shell thumbnail; text and code
+The **Preview** toggle (`Alt+P`) opens a separate right pane. Select one item to see its
+name, type, size and modification time where available. Selecting a drive shows free space.
+The expand button opens Quick Look for a file. The close button hides the pane.
+
+Images use a bounded 768-pixel shell thumbnail. Text and code
 read only the first 64 KiB, recognize UTF-8 and UTF-16 BOMs, and render in Cascadia Mono. Long
 lines wrap to the pane and the text scrolls. Preview reading and image extraction run on a lazy
 worker, released when the preview closes. No content is executed.
@@ -247,6 +263,14 @@ Windows provides no supported default-file-manager selector: this HKCU workaroun
 replace common file dialogs or applications that explicitly launch `explorer.exe`.
 
 ## Verification
+
+The ignored `app::tests::render_files_views` fixture renders the production display list
+offscreen with sample rows, tabs and text. In an isolated test profile, set
+`GLAZE_FILES_RENDER_DIR` to a scratch output directory, then run
+`scripts/cargo1.ps1 test -p glaze-files --bin glaze-files render_files_views -- --ignored`.
+Inspect `details-dark.png`, `icons-light.png` and `compact-light.png`. These use the local
+fallback symbols without waiting on shell image extraction. The fixture checks control hits
+and pane geometry and leaves checked-in goldens unchanged.
 
 Focused tests cover history/selection, virtualization, natural names, path/name validation,
 shell copy/move/rename/create/recycle in a private scratch tree, and ownership-aware journal

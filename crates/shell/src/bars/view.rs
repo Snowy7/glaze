@@ -4,8 +4,8 @@
 //! Everything is drawn with [`kit::Frame`] from the bar's [`Theme`](glaze_ui::Theme)
 //! (`look.rs`): the body is the kit's surface (an invisible hit fill over engine glass, or the
 //! style's own fill), items are washes, the kit's icons and the theme's type, and hover, press
-//! and keyboard focus come from the kit's [`Interaction`]. No outline is drawn on glass; the
-//! engine owns its specular rim and shadow.
+//! and keyboard focus come from the kit's [`Interaction`]. The native backdrop provides frost
+//! and tint. The shell supplies the rim there, while engine glass has its own optics.
 //! Items sit on whole device pixels, so text, icons and tray bitmaps stay crisp at every DPI.
 use super::{look::Tokens, services::Model};
 use glaze_bars::{
@@ -69,17 +69,51 @@ impl Frame {
     /// A cropped island keeps its original hit IDs, with only its own accessible focus node.
     pub fn crop(&self, crop: Rect) -> (DisplayList, Point, (u32, u32)) {
         let offset = Point::new(crop.left.floor(), crop.top.floor());
-        let mut list = self.list.clone();
-        list.ops.retain(|op| op.bounds().intersects(&crop));
-        list.hits.retain(|h| h.rect.intersects(&crop));
-        list.focus = list
+        // Unclip has no bounds. Dropping it leaves the next label (or the entire rest of
+        // a strip) clipped to the first label. Skip whole off-island clip scopes together.
+        let mut list = DisplayList::default();
+        let mut skip = 0;
+        for op in &self.list.ops {
+            match op {
+                Op::Clip { rect } if skip > 0 || !rect.intersects(&crop) => {
+                    skip += 1;
+                    continue;
+                }
+                Op::Unclip if skip > 0 => {
+                    skip -= 1;
+                    continue;
+                }
+                Op::Unclip => {}
+                _ if skip > 0 || !op.bounds().intersects(&crop) => continue,
+                _ => {}
+            }
+            let mut op = op.clone();
+            op.translate(-offset.x, -offset.y);
+            list.ops.push(op);
+        }
+        for hit in self.list.hits.iter().filter(|h| h.rect.intersects(&crop)) {
+            let mut hit = hit.clone();
+            if hit.shape.is_some() {
+                hit.transform(glaze_ui::Transform::new(
+                    Point::default(),
+                    0.0,
+                    (1.0, 1.0),
+                    (-offset.x, -offset.y),
+                ));
+            } else {
+                hit.rect = hit.rect.offset(-offset.x, -offset.y);
+            }
+            list.hits.push(hit);
+        }
+        list.focus = self
+            .list
             .focus
             .filter(|id| list.hits.iter().any(|h| h.id == *id));
         let size = (
             (crop.right.ceil() - offset.x) as u32,
             (crop.bottom.ceil() - offset.y) as u32,
         );
-        (list.translated(-offset.x, -offset.y), offset, size)
+        (list, offset, size)
     }
 }
 
@@ -159,7 +193,7 @@ fn panel(f: &mut kit::Frame, out: &mut Out, rect: Rect, radius: f32, tokens: &To
                 width,
                 gradient: gradient.clone(),
             });
-        } else if !glass {
+        } else {
             f.push(if tokens.glass_style.smoothing > 0.0 {
                 Op::Continuous {
                     rect: rect.inflate(-width / 2.0),
@@ -177,16 +211,21 @@ fn panel(f: &mut kit::Frame, out: &mut Out, rect: Rect, radius: f32, tokens: &To
                 }
             });
         }
+    } else if tokens.native_frost
+        && radius > 0.0
+        && let Some(rim) = &tokens.styles.rim
+    {
+        let width = f.s.max(1.0);
+        f.push(Op::Gradient {
+            rect: rect.inflate(-width * 0.5),
+            radius: (radius - width * 0.5).max(0.0),
+            width,
+            gradient: rim.clone(),
+        });
     }
 }
 
-fn item_wash(
-    f: &mut kit::Frame,
-    rect: Rect,
-    radius: f32,
-    tokens: &Tokens,
-    visual: super::styling::Item,
-) {
+fn item_wash(f: &mut kit::Frame, rect: Rect, radius: f32, visual: super::styling::Item) {
     f.fill(rect, radius, visual.fill);
     let width = visual.edge.width * f.s;
     if width > 0.0 {
@@ -321,6 +360,7 @@ fn measure_spans(
 
 #[derive(Clone)]
 struct Content {
+    kind: BarKind,
     text: String,
     /// Optional multi-span text; when non-empty, replaces single-color rendering of `text`.
     spans: Vec<Span>,
@@ -522,8 +562,13 @@ fn contents(
         px(theme.metrics.hit)
     };
     let target = Target::Module(module.clone());
-    let fluent_search =
-        matches!(module, ModuleRef::Builtin(Module::Search)) && tokens.family == Family::Fluent;
+    let fluent_search = matches!(module, ModuleRef::Builtin(Module::Search))
+        && tokens.family == Family::Fluent
+        && (kind == BarKind::Top
+            || matches!(
+                config.dock.position,
+                DockPosition::Top | DockPosition::Bottom
+            ));
     let mut output = Vec::new();
     // An item's glyph from the module's own `icon` option, else `glyph`.
     let mut add = |text: String, glyph: Glyph, target: Target, ui: &mut Ui, images: &mut Images| {
@@ -544,11 +589,12 @@ fn contents(
             _ => icon_px as f32 + px(theme.metrics.item),
         };
         let width = if fluent_search {
-            px(200.0)
+            px(if kind == BarKind::Top { 116.0 } else { 160.0 })
         } else {
             (text_w + lead + 2.0 * item_pad).max(min_hit)
         };
         output.push(Content {
+            kind,
             text,
             spans: vec![],
             glyph,
@@ -1013,7 +1059,19 @@ fn contents(
         }
         if let Target::Workspace(i) = c.target {
             c.current = i == model.workspaces.current;
-            c.width = px(if c.current { 22.0 } else { 16.0 });
+            // A fixed slot keeps the pointer and neighbouring text still when changing
+            // desktops. Terminal needs room for double-digit desktop numbers.
+            c.width = px(match config.top.design {
+                TopDesign::Terminal if kind == BarKind::Top => 24.0,
+                TopDesign::Macos if kind == BarKind::Top => 16.0,
+                _ => {
+                    if c.current {
+                        22.0
+                    } else {
+                        16.0
+                    }
+                }
+            });
             c.min_width = c.width;
         }
         c.tooltip = match builtin {
@@ -1269,6 +1327,17 @@ fn item(
         .or(tokens.styles.item_radius)
         .map_or_else(|| f.control_radius(wash.height()), |r| f.px(r))
         .min(wash.height() / 2.0);
+    let search = tokens.family == Family::Fluent
+        && !content.text.is_empty()
+        && matches!(
+            content.target,
+            Target::Module(ModuleRef::Builtin(Module::Search))
+        );
+    let radius = if search && options.and_then(|o| o.style.radius).is_none() {
+        wash.height() / 2.0
+    } else {
+        radius
+    };
     // Keep the outer keyboard focus ring inside the bar's height even on compact 24 px bars.
     let ring_outset = f.px(2.0) + f.px(2.0).max(2.0);
     let v_trim = (ring_outset - (wash.top - rect.top)).max(0.0);
@@ -1276,15 +1345,9 @@ fn item(
     let ring_radius = (radius - v_trim).max(0.0);
     if let Some(Paint::Color(background)) = options.and_then(|o| o.style.background.as_ref()) {
         f.fill(wash, radius, tokens.color(background));
-    }
-    if tokens.family == Family::Fluent
-        && matches!(
-            content.target,
-            Target::Module(ModuleRef::Builtin(Module::Search))
-        )
-    {
+    } else if search {
         // Windows 11's search box: a well, not an outline.
-        f.fill(wash, f.control_radius(wash.height()), c.well);
+        f.fill(wash, radius, c.well);
     }
     // A border the user set on this module (never one of ours).
     if let Some(border) = options.and_then(|o| o.style.border.as_ref()) {
@@ -1302,14 +1365,14 @@ fn item(
             });
         }
     }
-    // Workspace dots show their active state by stretching into a pill — never a resting box wash.
+    // Workspace markers carry their own selection state.
     let is_workspace = matches!(content.target, Target::Workspace(_));
     let visual = tokens.item(
         id,
         f.state(id, true),
         !is_workspace && content.current && tokens.styles.configured_items,
     );
-    item_wash(f, wash, radius, tokens, visual);
+    item_wash(f, wash, radius, visual);
     let mut shown = content.clone();
     shown.font = shown.font.scaled(visual.scale);
     shown.icon = (shown.icon * visual.scale).round();
@@ -1328,11 +1391,13 @@ fn item(
     } else {
         content.text.clone()
     };
-    if let Target::Workspace(_) = content.target {
-        // One dot per desktop, the current one stretched into a clean Tahoe pill.
+    if let Target::Workspace(index) = content.target {
         let current = content.current;
-        let (w, h) = (f.px(if current { 14.0 } else { 5.0 }), f.px(5.0));
-        let dot = rect.place(w, h, Align::Center, Align::Center);
+        let design = if content.kind == BarKind::Top {
+            config.top.design
+        } else {
+            TopDesign::Monochrome
+        };
         let ink = if current {
             content.color
         } else if f.state(id, true) == State::Rest {
@@ -1340,7 +1405,39 @@ fn item(
         } else {
             c.secondary
         };
-        f.fill(dot, h / 2.0, ink);
+        if design == TopDesign::Terminal {
+            let number = (index + 1).to_string();
+            let (width, height) = f.text.measure(&number, &content.font);
+            let digit = rect.place(width.ceil(), height.ceil(), Align::Center, Align::Center);
+            f.label_styled(
+                digit.left,
+                digit.top,
+                &number,
+                &content.font,
+                ink,
+                digit.width(),
+            );
+            if current {
+                f.fill(
+                    Rect::new(
+                        digit.left,
+                        wash.bottom - f.px(2.0),
+                        digit.width(),
+                        f.px(2.0),
+                    ),
+                    0.0,
+                    ink,
+                );
+            }
+        } else {
+            let (w, h, radius) = match design {
+                TopDesign::Graphite => (if current { 14.0 } else { 8.0 }, 3.0, 0.0),
+                TopDesign::Macos => (if current { 11.0 } else { 4.0 }, 4.0, 2.0),
+                _ => (if current { 14.0 } else { 5.0 }, 5.0, 2.5),
+            };
+            let dot = rect.place(f.px(w), f.px(h), Align::Center, Align::Center);
+            f.fill(dot, (radius * f.s).min(dot.height() / 2.0), ink);
+        }
         f.focus_ring(id, ring_rect, ring_radius);
         let hint = content.tooltip.as_deref().unwrap_or(&label);
         f.hit(id, rect, Role::Button, hint, true, None);
@@ -1369,12 +1466,14 @@ fn item(
         plain = bar_label(f.text, &content.text, &content.font, text_budget);
         f.text.measure(&plain, &content.font)
     };
-    let line = rect.place(
-        (lead + text_w.ceil()).min(rect.width()),
-        rect.height(),
-        Align::Center,
-        Align::Start,
-    );
+    let line = rect
+        .place(
+            (lead + text_w.ceil()).min(rect.width()),
+            rect.height(),
+            if search { Align::Start } else { Align::Center },
+            Align::Start,
+        )
+        .offset(if search { f.px(12.0) } else { 0.0 }, 0.0);
     let glyph_rect = line.place(icon_px, icon_px, Align::Start, Align::Center);
     let glyph_ink = content.glyph_color.unwrap_or(content.color);
     let drop = f.px(1.0).max(1.0);
@@ -1731,7 +1830,7 @@ pub fn top(
                     break;
                 }
                 let drawn_gw = gw.min(limit_x - x);
-                if drawn_gw > pad * 2.0 {
+                if drawn_gw > pad * 2.0 && !minimal {
                     panel(
                         &mut f,
                         &mut out,
@@ -1754,6 +1853,9 @@ pub fn top(
                     if drawn_w > 0.0 {
                         let rect = Rect::new(x, m, drawn_w, h);
                         if rect.left >= left && rect.right <= right_edge + 0.5 {
+                            if minimal {
+                                f.fill(rect, f.control_radius(h), Rgba::HIT);
+                            }
                             item(
                                 &mut f,
                                 &mut out,
@@ -1983,7 +2085,15 @@ pub(super) fn dock_with_drag(
             .map(|c| c.width + gap)
             .sum::<f32>()
     };
-    let sides = [side_width(0), side_width(1)];
+    let module_widths = [side_width(0), side_width(1)];
+    // A module group beside a split dock owns a separate padded body and gap.
+    let sides = module_widths.map(|width| {
+        if islands && width > 0.0 {
+            width - gap + divider
+        } else {
+            width
+        }
+    });
     let along = if horizontal { extent.0 } else { extent.1 } as f32;
     // Keep all apps and extras on a narrow display. On a floating dock the
     // configured size is an upper bound, with the same size for every slot.
@@ -1994,12 +2104,21 @@ pub(super) fn dock_with_drag(
     } else {
         size
     };
-    let plate_radius =
-        if taskbar || tokens.explicit_radius || theme.style == glaze_ui::Style::Fluent {
-            px(tokens.radius)
-        } else {
-            px(tokens.radius).max((size * 0.225 + side_pad).round().min(px(20.0)))
-        };
+    let plate_radius = if taskbar
+        && d.margin.unwrap_or_default() == 0.0
+        && !tokens.explicit_radius
+        && d.look.radius.is_none()
+    {
+        0.0
+    } else if taskbar
+        || tokens.explicit_radius
+        || d.look.radius.is_some()
+        || theme.style == glaze_ui::Style::Fluent
+    {
+        px(tokens.radius)
+    } else {
+        px(tokens.radius).max((size * 0.225 + side_pad).round().min(px(20.0)))
+    };
     let length = if taskbar {
         px(if titled {
             d.button.unwrap_or(168.0)
@@ -2009,10 +2128,21 @@ pub(super) fn dock_with_drag(
     } else {
         size
     };
-    let base =
-        apps.len() as f32 * (length + gap) + d.extras.len() as f32 * (size + gap) + 2.0 * side_pad
-            - gap
-            + dividers;
+    // Show Desktop is anchored after the tray. It takes no space in the centred group.
+    let sliver = taskbar && d.extras.contains(&Extra::Desktop);
+    let end_pad = if sliver {
+        side_pad.max(px(6.0))
+    } else {
+        side_pad
+    };
+    let extras = (d.extras.len() - usize::from(sliver)) as f32 * (size + gap);
+    let length = if taskbar && !apps.is_empty() {
+        let room = along - sides[0] - sides[1] - side_pad - end_pad - extras + gap;
+        length.min(((room / apps.len() as f32).floor() - gap).max(size))
+    } else {
+        length
+    };
+    let base = apps.len() as f32 * (length + gap) + extras + 2.0 * side_pad - gap + dividers;
     // Off unless asked for: no zoom, no room kept for one.
     let magnified = if d.magnify.enabled {
         d.magnify.scale as f32
@@ -2061,10 +2191,11 @@ pub(super) fn dock_with_drag(
     };
     let start = if taskbar {
         if d.align == ItemsAlign::Start {
-            side_pad + sides[0]
+            sides[0]
         } else {
             // Windows 11: Start leads the centred apps, the group centred as one.
-            ((envelope - base + sides[0]) / 2.0).max(sides[0] + side_pad)
+            let last = envelope - end_pad - sides[1] - base + side_pad;
+            ((envelope - base + sides[0]) / 2.0).min(last).max(sides[0])
         }
     } else {
         (envelope - base - sides[0] - sides[1]) / 2.0 + sides[0]
@@ -2204,7 +2335,9 @@ pub(super) fn dock_with_drag(
                     start + side_pad - sides[0]
                 }
             } else if taskbar {
-                envelope - sides[1] - side_pad
+                envelope - sides[1] - end_pad
+            } else if islands {
+                panel_start + panel_length - module_widths[1] + gap - side_pad
             } else {
                 panel_start + panel_length - sides[1] - side_pad
             };
@@ -2212,7 +2345,7 @@ pub(super) fn dock_with_drag(
                 panel(
                     &mut f,
                     &mut out,
-                    plate(a - side_pad, sides[i] + side_pad),
+                    plate(a - side_pad, module_widths[i] - gap + 2.0 * side_pad),
                     plate_radius,
                     tokens,
                 );
@@ -2271,7 +2404,8 @@ pub(super) fn dock_with_drag(
         let (factor, shift) = zoomed(i);
         let a = along_at(i, shift);
         let rect = convert(a, edge, length, size);
-        if rect.right > dimensions.0 as f32
+        if (taskbar && a + length > envelope - sides[1] - end_pad)
+            || rect.right > dimensions.0 as f32
             || rect.bottom > dimensions.1 as f32
             || rect.left < 0.0
             || rect.top < 0.0
@@ -2294,13 +2428,19 @@ pub(super) fn dock_with_drag(
         );
         let id = out.add(Target::Dock(app.clone()));
         let active = app.windows.iter().any(|w| w.active);
+        let selected = tokens
+            .activation
+            .get(&i)
+            .copied()
+            .unwrap_or(f32::from(active));
         let state = f.state(id, true);
         let wash = if !taskbar {
             icon_rect.inflate(f.px(2.0))
-        } else if !(d.indicator != IndicatorStyle::None && edge_pad <= px(8.0)) {
-            rect.inflate(f.px(3.0))
         } else {
-            rect.inflate(f.px(2.0))
+            // The wash fits its own button, with room above and below for focus and
+            // the running mark. Adjacent buttons never paint over one another.
+            let inset = px(4.0).min(pad);
+            convert(a, inset, length, across - 2.0 * inset)
         };
         let radius = tokens.styles.item_radius.map_or_else(
             || {
@@ -2314,20 +2454,20 @@ pub(super) fn dock_with_drag(
             },
             |r| f.px(r).min(wash.height() / 2.0),
         );
-        let visual = tokens.item(
-            id,
-            state,
-            taskbar && active && tokens.styles.configured_items,
-        );
+        let visual = tokens.item(id, state, false);
         if taskbar {
-            // Windows' task buttons: the active app keeps a resting wash.
-            let rest = if active { c.hover } else { Rgba::TRANSPARENT };
-            f.fill(wash, radius, rest);
-            item_wash(&mut f, wash, radius, tokens, visual);
+            // Selection is independent of press: a foreground app stays full size.
+            let current = if tokens.styles.configured_items {
+                tokens.styles.items[2].fill
+            } else {
+                c.hover
+            };
+            f.fill(wash, radius, current.with_alpha(current.a * selected));
+            item_wash(&mut f, wash, radius, visual);
         } else if state != State::Rest || tokens.interaction.contains_key(&id) {
             // Floating dock icons stay clean at rest (running/active state is the indicator dot);
             // hover/press draw a quiet concentric wash inside the padding.
-            item_wash(&mut f, wash, radius, tokens, visual);
+            item_wash(&mut f, wash, radius, visual);
         }
         // A pressed icon sinks a little and darkens, as the Dock's do; the rest is the
         // magnification and the name's tooltip.
@@ -2380,7 +2520,7 @@ pub(super) fn dock_with_drag(
                 );
             }
         }
-        if titled {
+        if titled && length > size + px(8.0) {
             let title = app
                 .windows
                 .first()
@@ -2389,10 +2529,11 @@ pub(super) fn dock_with_drag(
             let font = tokens.font.scaled(scale);
             let (_, h) = f.text.measure("Ag", &font);
             let y = text.top + ((text.height() - h) / 2.0).round();
+            let fitted = bar_label(f.text, title, &font, text.width());
             f.label_styled(
                 text.left,
                 y,
-                title,
+                &fitted,
                 &font,
                 if tokens.styles.item_color {
                     visual.color
@@ -2406,44 +2547,32 @@ pub(super) fn dock_with_drag(
             let (w, thickness) = match d.indicator {
                 // Active floating-dock dot is 5 px vs 4 px for background running apps so the
                 // foreground app reads at a glance.
-                IndicatorStyle::Dot if !taskbar && active => (px(5.0), px(5.0)),
+                IndicatorStyle::Dot if !taskbar => (px(4.0 + selected), px(4.0 + selected)),
                 IndicatorStyle::Dot => (px(4.0), px(4.0)),
                 IndicatorStyle::Bar => ((length * 0.65).round(), px(2.0)),
                 // Windows 11's pill: 6 px running, 16 px for the app in front, 3 px thick.
-                IndicatorStyle::Pill => (px(if active { 16.0 } else { 6.0 }), px(3.0)),
-                _ => (px(if active { 16.0 } else { 8.0 }), px(4.0)),
+                IndicatorStyle::Pill => (px(6.0 + 10.0 * selected), px(3.0)),
+                _ => (px(8.0 + 8.0 * selected), px(4.0)),
             };
             let attention = app.windows.iter().any(|w| w.attention);
-            let custom = if attention {
-                d.look.indicator.attention.as_ref()
-            } else if active {
-                d.look.indicator.active.as_ref()
+            let indicator = &d.look.indicator;
+            let color = if attention {
+                indicator
+                    .attention
+                    .as_ref()
+                    .map_or(c.warning, |v| tokens.color(v))
             } else {
-                d.look.indicator.running.as_ref()
+                let running = indicator
+                    .running
+                    .as_ref()
+                    .map_or(c.secondary, |v| tokens.color(v));
+                let foreground = indicator
+                    .active
+                    .as_ref()
+                    .map_or(c.label, |v| tokens.color(v));
+                super::styling::mix_ink(running, foreground, selected)
             };
-            let color = custom
-                .map_or(
-                    if attention {
-                        c.warning
-                    } else if active {
-                        c.label
-                    } else {
-                        c.secondary
-                    },
-                    |color| tokens.color(color),
-                )
-                .with_alpha(
-                    custom.map_or(
-                        if attention {
-                            c.warning.a
-                        } else if active {
-                            c.label.a
-                        } else {
-                            c.secondary.a
-                        },
-                        |color| tokens.color(color).a,
-                    ) * fade,
-                );
+            let color = color.with_alpha(color.a * fade);
             // Centred cleanly in the dedicated indicator edge padding between icon and plate rim.
             let middle = if forward {
                 edge - edge_pad / 2.0
@@ -2457,13 +2586,13 @@ pub(super) fn dock_with_drag(
             } else {
                 thickness / 2.0
             };
-            if d.indicator == IndicatorStyle::Glow && active {
+            if d.indicator == IndicatorStyle::Glow && selected > 0.0 {
                 for (spread, alpha) in [(3.0, 0.10), (1.5, 0.22)] {
                     let spread = px(spread);
                     f.fill(
                         dot.inflate(spread),
                         radius + spread,
-                        color.with_alpha(color.a * alpha),
+                        color.with_alpha(color.a * alpha * selected),
                     );
                 }
             }
@@ -2494,7 +2623,12 @@ pub(super) fn dock_with_drag(
             f.badge(x, y, &count, Some(c.accent));
         }
         f.focus_ring(id, wash, radius);
-        f.hit(id, rect.union(icon_rect), Role::Button, label, true, None);
+        let hit = if taskbar {
+            convert(a, 0.0, length, across)
+        } else {
+            rect.union(icon_rect)
+        };
+        f.hit(id, hit, Role::Button, label, true, None);
     }
     // Live pin-drag insertion bar between dock pins (only while actively dragging).
     let mut drag_at_split = false;
@@ -2584,7 +2718,7 @@ pub(super) fn dock_with_drag(
             |r| f.px(r).min(wash.height() / 2.0),
         );
         if state != State::Rest || tokens.interaction.contains_key(&id) {
-            item_wash(&mut f, wash, radius, tokens, visual);
+            item_wash(&mut f, wash, radius, visual);
         }
         let sink = (rect.width() * (1.0 - visual.scale) / 2.0).round();
         let shown = rect.inflate(-sink);

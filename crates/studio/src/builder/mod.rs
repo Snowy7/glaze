@@ -27,6 +27,7 @@ pub struct Editor {
     pub doc: DocId,
     pub selected: Option<usize>,
     pub effects: Vec<Effect>,
+    packaged: std::collections::HashSet<String>,
     pub category: Option<String>,
     pub shader: Option<PathBuf>,
     shader_origin: Option<PathBuf>,
@@ -36,6 +37,8 @@ pub struct Editor {
     next_poll: Instant,
     version: u64,
     preview_stamp: Option<std::time::SystemTime>,
+    /// Keep one decoded frame for this draft, even across cache eviction and page changes.
+    canvas_frame: std::cell::RefCell<Option<std::sync::Arc<glaze_ui::Image>>>,
     validation_key: Option<u64>,
     drag: Option<usize>,
     canvas_drag: Option<canvas::Drag>,
@@ -289,6 +292,7 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
         let doc = app.docs.theme(&dir)?;
         Ok(Editor {
             effects: effects(&dir),
+            packaged: Default::default(),
             dir: dir.clone(),
             doc,
             selected: None,
@@ -301,6 +305,7 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
             next_poll: Instant::now(),
             version: u64::MAX,
             preview_stamp: None,
+            canvas_frame: Default::default(),
             validation_key: None,
             drag: None,
             canvas_drag: None,
@@ -688,23 +693,21 @@ pub fn layers(app: &App) -> Vec<Value> {
 }
 
 fn package_effects(app: &mut App) -> Result<()> {
-    let editor = active(app).context("no composition is open")?;
-    let mut copied = false;
-    for layer in layers(app) {
-        if let Some(effect) = editor
-            .effects
-            .iter()
-            .find(|e| layer["effect"].as_str() == Some(&e.id))
-        {
-            let to = editor.dir.join("effects").join(&effect.id);
-            if !to.exists() {
-                copy_tree(&effect.dir, &to)?;
-                copied = true;
-            }
+    let editor = app.panel.as_mut().and_then(|panel| panel.builder.as_mut())
+        .context("no composition is open")?;
+    let layers = app.docs.doc(editor.doc).raw["wallpaper"]["layers"].as_array();
+    for id in layers.into_iter().flatten().filter_map(|layer| layer["effect"].as_str()) {
+        if editor.packaged.contains(id) {
+            continue;
         }
-    }
-    if copied {
-        state(app).effects = effects(&active(app).unwrap().dir);
+        let Some(effect) = editor.effects.iter().find(|effect| effect.id == id) else { continue };
+        let to = editor.dir.join("effects").join(id);
+        if !to.exists() {
+            copy_tree(&effect.dir, &to)?;
+        }
+        // Shared packages already win over these fallback copies. Re-scanning
+        // the entire gallery cannot change the selected manifest.
+        editor.packaged.insert(id.to_owned());
     }
     Ok(())
 }
@@ -997,15 +1000,19 @@ pub fn tick(app: &mut App) {
         unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(window).as_bool()
             || windows::Win32::UI::WindowsAndMessaging::IsIconic(window).as_bool() }
     }) {
+        // The child has its own render loop. Skipping our polling alone leaves it
+        // drawing and encoding JPEGs while Studio is minimized.
+        state(app).preview.stop();
         state(app).next_poll = now + Duration::from_millis(500);
         return;
     }
     if active(app).unwrap().version != version {
-        let doc = active(app).unwrap().doc;
-        if matches!(app.drag, Some(crate::app::Drag::Slider { .. })) || active(app).unwrap().canvas_drag.is_some() {
-            if let Err(error) = app.docs.preview_live(doc) {
-                app.alert(format!("Preview: {error:#}"));
-            }
+        // Sliders already have a preview timer in App::tick. Only canvas
+        // gestures need the builder's polling cadence.
+        if active(app).unwrap().canvas_drag.is_some()
+            && let Err(error) = app.docs.preview_drag()
+        {
+            app.alert(format!("Preview: {error:#}"));
         }
         state(app).version = version;
         if crate::panel::current_page(app) == Page::Shader
@@ -1016,19 +1023,6 @@ pub fn tick(app: &mut App) {
         if let Err(error) = package_effects(app) {
             app.alert(format!("Effect package: {error:#}"));
         }
-        app.dirty = true;
-    }
-    let dir = active(app).unwrap().dir.clone();
-    if let Some(area) = crate::view::regions(app).stage {
-        let canvas = canvas::geometry(app, area);
-        let width = ((canvas.width().ceil() as u32 + 127) / 128 * 128).clamp(320, 1280);
-        let height = (width as f32 * canvas.height() / canvas.width().max(1.0)).round().max(1.0) as u32;
-        let fps = if canvas.width() < 960.0 { 5 } else { 10 };
-        state(app).preview.configure((width, height), fps);
-    }
-    let old_error = active(app).unwrap().preview.error.clone();
-    state(app).preview.tick(&dir);
-    if active(app).unwrap().preview.error != old_error {
         app.dirty = true;
     }
     if let Some(path) = active(app).unwrap().shader.clone()
@@ -1043,14 +1037,29 @@ pub fn tick(app: &mut App) {
         }
     }
     hover_preview(app, now);
-    if crate::panel::current_page(app) == Page::Shader {
+    let Some(area) = crate::view::regions(app).stage.filter(|_| {
+        crate::panel::current_page(app) != Page::Shader && !active(app).unwrap().fresh
+    }) else {
+        state(app).preview.stop();
         validate_code(app);
         return;
+    };
+    let canvas = canvas::geometry(app, area);
+    let width = ((canvas.width().ceil() as u32 + 127) / 128 * 128).clamp(320, 1280);
+    let height = (width as f32 * canvas.height() / canvas.width().max(1.0)).round().max(1.0) as u32;
+    let fps = if canvas.width() < 960.0 { 5 } else { 10 };
+    let editor = state(app);
+    editor.preview.configure((width, height), fps);
+    let old_error = editor.preview.error.clone();
+    editor.preview.tick(&editor.dir);
+    if editor.preview.error != old_error {
+        app.dirty = true;
     }
     let snapshot = active(app).unwrap().dir.join("preview.jpg");
-    let stamp = std::fs::metadata(&snapshot).ok().and_then(|m| m.modified().ok());
-    if stamp != active(app).unwrap().preview_stamp {
-        state(app).preview_stamp = stamp;
+    if let Ok(stamp) = std::fs::metadata(&snapshot).and_then(|m| m.modified())
+        && Some(stamp) != active(app).unwrap().preview_stamp
+    {
+        state(app).preview_stamp = Some(stamp);
         // Only the canvas picture is decoded again; it stays on screen until the new one lands.
         // (Clearing the whole cache here blanked every picture at the engine's 10 fps.)
         if !app.images.borrow_mut().reload(&snapshot) { app.dirty = true; }
@@ -1169,7 +1178,8 @@ fn validate_code(app: &mut App) {
         .and_then(|p| std::fs::metadata(p).ok())
         .and_then(|m| m.modified().ok());
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (&editor.source, path, app.docs.version, error_stamp).hash(&mut hash);
+    let editing_code = crate::panel::current_page(app) == Page::Shader;
+    (&editor.source, path, app.docs.version, error_stamp, editing_code).hash(&mut hash);
     let key = hash.finish();
     if editor.validation_key == Some(key) {
         return;
@@ -1201,7 +1211,10 @@ fn validate_code(app: &mut App) {
             message: d.message,
         })
         .collect();
-    if let Ok(local) = std::env::var("LOCALAPPDATA")
+    // While editing code the canvas child is stopped. Its previous diagnostics
+    // describe an older immutable source, so use only the current local validation.
+    if !editing_code
+        && let Ok(local) = std::env::var("LOCALAPPDATA")
         && let Ok(bytes) = std::fs::read(PathBuf::from(local).join("glaze/stack-errors.json"))
         && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
     {

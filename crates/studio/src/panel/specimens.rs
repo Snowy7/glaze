@@ -14,8 +14,8 @@ use std::sync::Arc;
 pub(super) struct Drawing {
     pub ops: Arc<[glaze_ui::Op]>,
     pub size: (f32, f32),
-    /// Optional interactive hit targets mapped back to bar module slots (for live bar stages).
-    pub hits: Arc<[(Rect, String, crate::actions::Slot)]>,
+    /// Local bounds of the rendered bars and their module hit targets.
+    pub bars: Option<Arc<LiveBars>>,
 }
 
 pub(super) fn draw_picture(b: &mut B, drawing: &Drawing, target: Rect) {
@@ -468,16 +468,21 @@ fn blur_crop(mut source: Image, radius: usize) -> Vec<u8> {
             for i in 0..length {
                 line[i * 4..i * 4 + 4].copy_from_slice(&source.pixels[at(i)..at(i) + 4]);
             }
-            for i in 0..length {
-                let mut sum = [0usize; 3];
-                for offset in -(radius as isize)..=radius as isize {
-                    let sample = (i as isize + offset).clamp(0, length as isize - 1) as usize;
-                    for channel in 0..3 {
-                        sum[channel] += line[sample * 4 + channel] as usize;
-                    }
+            // Slide the box across the line so stronger blur costs the same per pixel.
+            let mut sum = [0usize; 3];
+            for sample in 0..=radius * 2 {
+                let index = sample.saturating_sub(radius).min(length - 1);
+                for channel in 0..3 {
+                    sum[channel] += line[index * 4 + channel] as usize;
                 }
+            }
+            for i in 0..length {
+                let leave = i.saturating_sub(radius) * 4;
+                let enter = (i + radius + 1).min(length - 1) * 4;
                 for channel in 0..3 {
                     source.pixels[at(i) + channel] = (sum[channel] / (radius * 2 + 1)) as u8;
+                    sum[channel] -= line[leave + channel] as usize;
+                    sum[channel] += line[enter + channel] as usize;
                 }
             }
         }
@@ -1087,10 +1092,35 @@ pub(crate) fn glass_plate(
 }
 
 /// Interactive geometry returned by [`live_bars`].
+#[derive(Debug, Clone, Default)]
 pub(crate) struct LiveBars {
     pub top: Option<Rect>,
     pub dock: Option<Rect>,
     pub modules: Vec<(Rect, String, crate::actions::Slot)>,
+}
+
+/// A small, aligned wallpaper crop substitutes for the desktop compositor.
+/// Keep the input crop across slider moves and share one blur across islands.
+fn bar_frost(app: &App, image: &Arc<Image>, size: (u32, u32), radius: f32) -> Option<Arc<Image>> {
+    let ratio = (480.0 / size.0.max(size.1) as f32).min(1.0);
+    let radius = (radius * ratio).round() as usize;
+    if radius == 0 {
+        return None;
+    }
+    let dimension = |n| ((n as f32 * ratio).round() as u32).max(1);
+    let size = (dimension(size.0), dimension(size.1));
+    let source = material_backdrop_from(app, size, Some(image.clone()));
+    let key = format!("bar-frost:{:p}:{size:?}:{radius}", Arc::as_ptr(image));
+    if let Some(frost) = cached_image(app, &key) {
+        return Some(frost);
+    }
+    let frost = Arc::new(Image {
+        width: size.0,
+        height: size.1,
+        pixels: blur_crop((*source).clone(), radius),
+    });
+    remember(app, key, &frost);
+    Some(frost)
 }
 
 /// Render the user's real live Top bar and/or Dock inside `rect` using the shell's exact
@@ -1145,6 +1175,7 @@ pub(crate) fn live_bars(
         })
         .collect();
     let desktop = app.get(DocId::Config, "/look");
+    let backdrop = wallpaper(app);
     let wallpaper = app
         .library
         .active()
@@ -1156,13 +1187,16 @@ pub(crate) fn live_bars(
         rect.height(),
         desktop_dark(app)
     );
-    let cache_key = format!("{identity}{icon_stamp:?}");
-    let mut top_rect = None;
-    let mut dock_rect = None;
+    let monitor = app.display().map(|m| (m.device.as_str(), m.primary));
+    let cache_key = format!("{identity}{icon_stamp:?}:{monitor:?}:{:p}", backdrop.as_ref().map_or(std::ptr::null(), Arc::as_ptr));
     let cached = super::choosers::drawing(app, &cache_key);
     let drawing = cached.or_else(|| {
         let mut config = glaze_bars::BarsConfig::parse(&specimen.to_string()).ok()?;
         config.resolve(Vec::new);
+        if let Some((device, primary)) = monitor && !show_disabled {
+            config.top.enabled &= config.top.monitors.includes(device, primary);
+            config.dock.enabled &= config.dock.monitors.includes(device, primary);
+        }
         let desktop = desktop
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
@@ -1194,7 +1228,7 @@ pub(crate) fn live_bars(
         let scale = (raster_w as f32 / reference_width.max(1) as f32).clamp(0.35, b.s * 1.15);
         let raster = (raster_w, raster_h);
         let mut list = DisplayList::default();
-        let mut hits = Vec::new();
+        let mut geometry = LiveBars::default();
         let mut collect_modules = |frame: &shell::Frame, dx: f32, dy: f32, bar: crate::actions::Bar| {
             let zones: [(&'static str, &[glaze_bars::config::ModuleRef]); 3] = match bar {
                 crate::actions::Bar::Top => [
@@ -1237,7 +1271,7 @@ pub(crate) fn live_bars(
                             list: zone_name,
                             index: pos,
                         };
-                        hits.push((hit.rect.offset(dx, dy), hit.label.to_string(), slot));
+                        geometry.modules.push((hit.rect.offset(dx, dy), hit.label.to_string(), slot));
                         break;
                     }
                 }
@@ -1246,9 +1280,30 @@ pub(crate) fn live_bars(
         let mut append = |mut frame: shell::Frame, x: f32, y: f32, tokens: &shell::Tokens, bar: crate::actions::Bar| {
             real_pinned_icons(app, &mut frame);
             collect_modules(&frame, x, y, bar);
+            let bounds = frame.shapes.iter().map(|(rect, _)| *rect)
+                .reduce(Rect::union)
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, frame.size.0 as f32, frame.size.1 as f32))
+                .offset(x, y);
+            match bar {
+                crate::actions::Bar::Top => geometry.top = Some(bounds),
+                crate::actions::Bar::Dock => geometry.dock = Some(bounds),
+            }
             if let Some(m) = tokens.material {
+                let frost = backdrop.as_ref().and_then(|image| bar_frost(app, image, raster, m.blur * scale));
                 for (shape, radius) in &frame.shapes {
-                    let color = m.tint.with_alpha((1.0 - m.clarity).max(m.tint.a).max(0.42));
+                    let rect = shape.offset(x, y);
+                    if let Some(image) = &frost {
+                        let sx = image.width as f32 / raster.0 as f32;
+                        let sy = image.height as f32 / raster.1 as f32;
+                        list.ops.push(Op::RoundedImage {
+                            rect,
+                            image: image.clone(),
+                            radius: *radius,
+                            source: Some(Rect::new(rect.left * sx, rect.top * sy, rect.width() * sx, rect.height() * sy)),
+                            opacity: 1.0,
+                        });
+                    }
+                    let color = m.tint.with_alpha((1.0 - m.clarity).max(m.tint.a).max(0.24));
                     list.ops.push(Op::Fill {
                         rect: shape.offset(x, y),
                         radius: *radius,
@@ -1282,7 +1337,9 @@ pub(crate) fn live_bars(
                 &mut images,
                 None,
             );
-            let y = if only == Some(crate::actions::Bar::Top) && raster.1 > frame.size.1 * 2 {
+            let y = if config.top.position == glaze_bars::config::TopPosition::Bottom {
+                raster.1.saturating_sub(frame.size.1) as f32
+            } else if only == Some(crate::actions::Bar::Top) && raster.1 > frame.size.1 * 2 {
                 (6.0 * scale).round()
             } else {
                 0.0
@@ -1327,61 +1384,42 @@ pub(crate) fn live_bars(
                 &mut images,
                 None,
             );
-            let x = ((raster.0 as f32 - frame.size.0 as f32) / 2.0).max(0.0);
+            use glaze_bars::config::DockPosition;
+            let dx = raster.0.saturating_sub(frame.size.0) as f32;
+            let dy = raster.1.saturating_sub(frame.size.1) as f32;
             let margin = if config.dock.style == glaze_bars::config::DockStyle::Taskbar {
                 0.0
             } else {
-                10.0 * scale
+                config.dock.margin.unwrap_or(0.0) as f32 * scale
             };
-            let y = (raster.1 as f32 - frame.size.1 as f32 - margin).max(0.0);
+            let (x, y) = match config.dock.position {
+                DockPosition::Bottom => (dx / 2.0, (dy - margin).max(0.0)),
+                DockPosition::Top => (dx / 2.0, margin.min(dy)),
+                DockPosition::Left => (margin.min(dx), dy / 2.0),
+                DockPosition::Right => ((dx - margin).max(0.0), dy / 2.0),
+            };
             append(frame, x, y, &tokens, crate::actions::Bar::Dock);
         }
         let drawing = Drawing {
             ops: list.ops.into(),
             size: (raster.0 as f32, raster.1 as f32),
-            hits: hits.into(),
+            bars: Some(Arc::new(geometry)),
         };
         drop(ui);
         super::measure::finish_raster(app);
         super::choosers::remember_drawing(app, cache_key, drawing.clone(), Some(&identity));
         Some(drawing)
     });
-    let mut out_hits = Vec::new();
-    if let Some(drawing) = drawing {
-        draw_picture(b, &drawing, rect);
-        if only != Some(crate::actions::Bar::Dock)
-            && specimen
-                .pointer("/top/enabled")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true)
-        {
-            top_rect = Some(Rect::new(
-                rect.left,
-                rect.top,
-                rect.width(),
-                (rect.height() * 0.22).clamp(b.px(28.0), b.px(52.0)),
-            ));
-        }
-        if only != Some(crate::actions::Bar::Top)
-            && specimen
-                .pointer("/dock/enabled")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true)
-        {
-            let dh = (rect.height() * 0.28).clamp(b.px(44.0), b.px(74.0));
-            dock_rect = Some(Rect::new(rect.left, rect.bottom - dh, rect.width(), dh));
-        }
-        out_hits = drawing
-            .hits
-            .iter()
-            .map(|(r, label, slot)| (r.offset(rect.left, rect.top), label.clone(), slot.clone()))
-            .collect();
+    let Some(drawing) = drawing else { return LiveBars::default() };
+    draw_picture(b, &drawing, rect);
+    let mut bars = drawing.bars.as_deref().cloned().unwrap_or_default();
+    let place = |r: Rect| r.offset(rect.left, rect.top).intersect(rect);
+    bars.top = bars.top.map(place);
+    bars.dock = bars.dock.map(place);
+    for (hit, _, _) in &mut bars.modules {
+        *hit = place(*hit);
     }
-    LiveBars {
-        top: top_rect,
-        dock: dock_rect,
-        modules: out_hits,
-    }
+    bars
 }
 
 /// The shell's real anatomy, rendered in software. Transparent pixels reveal the crop below.
@@ -1470,6 +1508,15 @@ fn bars_at(
     // A single-bar chooser still needs to show the design when that bar is off.
     if let Some(bar) = only {
         specimen[bar.key()]["enabled"] = true.into();
+    }
+    if strip {
+        // Cards use a fixed tint over their wallpaper. Only the large preview
+        // draws frost, so a blur drag should not rebuild every card's glyphs.
+        for path in ["/top/look/glass/blur", "/dock/look/glass/blur"] {
+            crate::docs::apply_op(&mut specimen, &crate::docs::Op {
+                doc: DocId::Bars, path: path.into(), value: None,
+            });
+        }
     }
     if only != Some(crate::actions::Bar::Top) {
         let mut pins = specimen["dock"]["pinned"].take().as_array().cloned().unwrap_or_default();
@@ -1701,7 +1748,7 @@ fn bars_at(
                 .collect::<Vec<_>>()
                 .into(),
             size: (raster.0 as f32, crop_height as f32),
-            hits: Arc::new([]),
+            bars: None,
         };
         drop(ui);
         super::measure::finish_raster(app);

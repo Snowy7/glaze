@@ -3,11 +3,44 @@
 use crate::{
     app::*,
     model::{self, View},
-    shell,
+    shell, tabs,
 };
 use anyhow::Result;
-use glaze_ui::{icons::Icon, *};
+use glaze_ui::{
+    icons::{Icon, IconPath},
+    *,
+};
 use std::time::Instant;
+
+const PREVIEW_ICON: Icon = Icon::Path(&IconPath {
+    name: "files-preview",
+    d: "M4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18V6Q2 4 4 4ZM14 4V20M6 9H10M6 13H9",
+});
+const SCISSORS: Icon = Icon::Path(&IconPath {
+    name: "files-cut",
+    d: "M9 6A3 3 0 1 1 3 6A3 3 0 1 1 9 6ZM9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18ZM8 8L21 21M8 16L21 3",
+});
+
+/// Keep these symbols local to the display list. Opening a tab never waits for
+/// an image worker or swaps a placeholder for a shell thumbnail.
+fn location_icon(f: &mut Frame<'_>, rect: Rect, icon: Icon, size: f32) {
+    let ink = match icon {
+        _ if f.theme.style == Style::Mono => f.theme.color.label,
+        Icon::Pin | Icon::Home => f.theme.color.accent,
+        tabs::DRIVE => f.theme.color.secondary,
+        _ => {
+            let (dark, light) = match icon {
+                Icon::Folder => ([255, 200, 87], [182, 108, 0]),
+                Icon::Download => ([86, 217, 166], [0, 128, 92]),
+                Icon::Music | Icon::Video => ([245, 153, 186], [179, 46, 103]),
+                Icon::Photo => ([197, 160, 255], [120, 64, 193]),
+                _ => ([114, 188, 255], [22, 107, 195]),
+            };
+            Rgba::rgb8(if f.theme.dark() { dark } else { light }, 1.0)
+        }
+    };
+    f.icon(rect, icon, size, ink);
+}
 
 pub fn column_widths(app: &App, width: f32) -> [f32; 4] {
     let s = app.surface.scale();
@@ -20,7 +53,8 @@ pub fn column_widths(app: &App, width: f32) -> [f32; 4] {
     {
         std::array::from_fn(|i| app.preferences.widths[i] * s)
     } else if width < 700.0 * s {
-        [width * 0.42, width * 0.24, width * 0.18, width * 0.16]
+        let size = (width * 0.16).max(76.0 * s);
+        [width * 0.56 - size, width * 0.24, width * 0.20, size]
     } else {
         [width - 470.0 * s, 190.0 * s, 170.0 * s, 110.0 * s]
     };
@@ -98,13 +132,20 @@ fn field(
     active: bool,
     icon: Option<Icon>,
 ) -> Rect {
-    let inner = f.field_frame(
-        well,
-        placeholder,
-        value.text().unwrap_or_default().is_empty(),
-        active,
-        icon,
-    );
+    let empty = value.text().unwrap_or_default().is_empty();
+    let mut inner = f.field_frame(well, placeholder, empty, active, icon);
+    if icon == Some(Icon::Search) && !empty {
+        let (clear, text) = inner.take_right(f.px(26.0), f.px(4.0));
+        inner = text;
+        f.quiet_icon_button(
+            CLEAR_SEARCH,
+            clear.inset(Insets::xy(0.0, f.px(6.0))),
+            Icon::Close,
+            "Clear search (Esc)",
+            true,
+            false,
+        );
+    }
     let line = f.line(TextRole::Body).min(inner.height());
     let inner = Rect::new(
         inner.left,
@@ -130,28 +171,51 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     if width == 0 || height == 0 {
         return Ok(());
     }
+    let radius = glaze_ui::app_window::corner_radius(app.surface.hwnd());
+    let list = compose(app, ui, width, height, radius, ready);
+    if app.glass_active {
+        app.layered.present(&mut app.surface, ui, list)?;
+    } else {
+        app.surface
+            .present(ui, app.surface.origin(), (width, height), list)?;
+    }
+    app.record_window_geometry((width, height), radius, app.surface.scale());
+    app.painted();
+    app.place_preview_handler();
+    app.request_images();
+    Ok(())
+}
+
+pub(crate) fn compose(
+    app: &mut App,
+    ui: &mut Ui,
+    width: u32,
+    height: u32,
+    radius: f32,
+    ready: bool,
+) -> DisplayList {
     let bounds = Rect::new(0.0, 0.0, width as f32, height as f32);
-    let glass = app.glass_active;
     let s = app.surface.scale();
     let now = Instant::now();
     let px = |value: f32| (value * s).round();
     let theme = &app.theme;
     let color = theme.color;
     let mut f = Frame::new(&mut ui.text, theme, s, &app.interaction);
-    let radius = glaze_ui::app_window::corner_radius(app.surface.hwnd());
     if let Some(surface) = f.surface_shaped(bounds, radius, ready) {
         // Keep local contrast even while DWM is refreshing a moved backdrop.
         let strength = 0.6 * surface.material.tint.a;
         f.fill(bounds, radius, surface.material.tint.with_alpha(strength));
     }
-    let (title, rest) = bounds.take_top(px(46.0), 0.0);
-    let (tabs, rest) = rest.take_top(px(40.0), 0.0);
-    let (navigation, rest) = rest.take_top(px(58.0), 0.0);
+    let (title, rest) = bounds.take_top(px(50.0), 0.0);
+    let (navigation, rest) = rest.take_top(px(56.0), 0.0);
     let (status, body) = rest.take_bottom(px(32.0), 0.0);
-    let (sidebar, main) = body.take_left(px(208.0), 0.0);
-    let (commands, main) = main.take_top(px(52.0), 0.0);
+    let (sidebar, main) = body.take_left(px(200.0), 0.0);
+    let (commands, main) = main.take_top(px(54.0), 0.0);
     let (preview, main) = if app.preferences.preview {
-        main.take_right(px(320.0).min(main.width() * 0.40), px(8.0))
+        main.take_right(
+            px(360.0).min((main.width() * 0.34).max(px(258.0))).round(),
+            0.0,
+        )
     } else {
         (Rect::default(), main)
     };
@@ -159,19 +223,20 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
 
     // Our title area keeps native drag, resize, Aero Snap and caption button semantics.
     f.icon(
-        Rect::new(px(18.0), title.top + px(10.0), px(26.0), px(26.0)),
+        Rect::new(px(18.0), title.top, px(26.0), title.height()),
         Icon::Folder,
         21.0,
         color.accent,
     );
     f.text_in(
-        Rect::new(px(52.0), title.top, px(120.0), title.height()),
+        Rect::new(px(52.0), title.top, px(48.0), title.height()),
         "Files",
         TextRole::Headline,
         color.label,
         Align::Start,
     );
-    let buttons = title.take_right(px(138.0), 0.0).0;
+    let (buttons, title_space) = title.take_right(px(138.0), px(64.0));
+    let tabs = title_space.take_left(px(104.0), 0.0).1;
     let mut chrome = vec![(title, Chrome::Caption)];
     for (index, id, icon, label, kind) in [
         (0, MINIMIZE, Icon::Remove, "Minimize", Chrome::Minimize),
@@ -189,16 +254,18 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     }
     app.surface.set_chrome(&chrome);
 
-    let tab_area = tabs.inset(Insets::xy(px(14.0), px(3.0)));
+    let tab_area = tabs.inset(Insets::xy(0.0, px(7.0)));
+    let overflow = app.tabs.len() as f32 * px(142.0) + px(38.0) > tab_area.width();
+    let available = tab_area.width() - px(if overflow { 76.0 } else { 38.0 });
     let visible_tabs = app
         .tabs
         .len()
-        .min(((tab_area.width() - px(42.0)) / px(120.0)).floor().max(1.0) as usize);
+        .min((available / px(142.0)).floor().max(1.0) as usize);
     let first_tab = app
         .active_tab
         .saturating_sub(visible_tabs - 1)
         .min(app.tabs.len() - visible_tabs);
-    let tab_width = ((tab_area.width() - px(42.0)) / visible_tabs as f32).min(px(208.0));
+    let tab_width = (available / visible_tabs as f32).min(px(212.0)).floor();
     for (index, tab) in app
         .tabs
         .iter()
@@ -213,16 +280,37 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             tab_area.height(),
         );
         let id = TAB + index as u32;
-        if index == app.active_tab {
-            f.fill(rect, px(7.0), color.fill);
+        let selected = index == app.active_tab;
+        if selected {
+            f.fill(rect, px(8.0), color.fill);
+            let mark = rect
+                .take_bottom(px(3.0), 0.0)
+                .0
+                .inset(Insets::xy(px(14.0), 0.0));
+            f.fill(mark, px(2.0), color.accent);
+        } else if index > first_tab && index != app.active_tab + 1 {
+            f.separator_v(
+                rect.top + px(9.0),
+                rect.bottom - px(9.0),
+                rect.left - px(2.0),
+            );
         }
-        f.wash(id, rect, px(7.0), true);
-        let (close, label) = rect.take_right(px(28.0), px(2.0));
+        f.wash(id, rect, px(8.0), true);
+        let (icon, name) = tab.presentation(&app.sidebar);
+        let (close, label) = rect
+            .inset(Insets::xy(px(5.0), 0.0))
+            .take_right(px(26.0), px(4.0));
+        let (symbol, label) = label.take_left(px(30.0), px(3.0));
+        location_icon(&mut f, symbol, icon, 18.0);
         f.text_in(
-            label.inset(Insets::xy(px(10.0), 0.0)),
-            tab.label(),
-            TextRole::Callout,
-            if index == app.active_tab {
+            label,
+            name,
+            if selected {
+                TextRole::Headline
+            } else {
+                TextRole::Body
+            },
+            if selected {
                 color.label
             } else {
                 color.secondary
@@ -233,13 +321,13 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             id,
             rect,
             Role::Tab,
-            tab.label(),
+            name,
             true,
             Some(index == app.active_tab),
         );
         f.quiet_icon_button(
             TAB_CLOSE + index as u32,
-            close,
+            close.inset(Insets::xy(0.0, px(5.0))),
             Icon::Close,
             "Close tab (Ctrl+W)",
             true,
@@ -252,17 +340,34 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         px(34.0),
         tab_area.height(),
     );
-    f.quiet_icon_button(NEW_TAB, new, Icon::Add, "New tab (Ctrl+T)", true, false);
+    f.quiet_icon_button(
+        NEW_TAB,
+        new,
+        Icon::Add,
+        "New tab (Ctrl+T)",
+        app.tabs.len() < 32,
+        false,
+    );
+    if overflow {
+        f.quiet_icon_button(
+            TAB_LIST,
+            new.offset(px(38.0), 0.0),
+            Icon::ChevronDown,
+            "Show all tabs",
+            true,
+            false,
+        );
+    }
 
-    let nav = navigation.inset(Insets::xy(px(14.0), px(9.0)));
-    let (moves, nav) = nav.take_left(px(122.0), px(10.0));
+    let nav = navigation.inset(Insets::xy(px(16.0), px(9.0)));
+    let (moves, nav) = nav.take_left(px(156.0), px(12.0));
     for (index, id, icon, label, enabled) in [
         (
             0,
             BACK,
             Icon::ChevronLeft,
             "Back (Alt+Left)",
-            app.history.can_back(),
+            app.history.can_back() || app.return_to_current().is_some(),
         ),
         (
             1,
@@ -278,6 +383,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             "Up (Alt+Up)",
             app.location.as_ref().is_some_and(|l| l.parent.is_some()),
         ),
+        (3, REFRESH, Icon::Refresh, "Refresh (F5)", !app.loading),
     ] {
         let rect = Rect::new(
             moves.left + px(40.0) * index as f32,
@@ -288,14 +394,6 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         f.quiet_icon_button(id, rect, icon, label, enabled, false);
     }
     let (search, address) = nav.take_right(px(260.0).min(nav.width() * 0.36), px(12.0));
-    let search_inner = field(
-        &mut f,
-        search,
-        &app.search,
-        "Search files",
-        app.field == Field::Search,
-        Some(Icon::Search),
-    );
     f.hit(
         SEARCH,
         search,
@@ -303,6 +401,14 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         "Search all (Ctrl+E) or this folder (Ctrl+Shift+F)",
         true,
         None,
+    );
+    let search_inner = field(
+        &mut f,
+        search,
+        &app.search,
+        "Search files",
+        app.field == Field::Search,
+        Some(Icon::Search),
     );
     let address_inner;
     let mut crumbs = Vec::new();
@@ -325,45 +431,36 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         );
     } else {
         address_inner = f.field_frame(address, "", false, false, None);
-        f.icon(
-            Rect::new(
-                address_inner.left,
-                address_inner.top,
-                px(26.0),
-                address_inner.height(),
-            ),
-            Icon::Folder,
-            16.0,
-            color.secondary,
-        );
-        let mut x = address_inner.left + px(30.0);
+        let (symbol, trail) = address_inner.take_left(px(26.0), px(4.0));
+        let current = &app.tabs[app.active_tab];
+        let (icon, _) = current.presentation(&app.sidebar);
+        location_icon(&mut f, symbol, icon, 17.0);
         if let Some(location) = &app.location {
-            let components = breadcrumbs(location);
-            // Keep the current folder visible in narrow windows; Ctrl+L exposes the full path.
-            let available = address_inner.right - x;
-            let estimated: f32 = components
-                .iter()
-                .map(|(name, _)| name.chars().count() as f32 * px(7.0) + px(32.0))
-                .sum();
-            let components = if estimated > available && components.len() > 2 {
-                components
-                    .into_iter()
-                    .rev()
-                    .take(2)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect()
-            } else {
-                components
-            };
-            for (name, path) in components {
-                let measured = f.text.measure(&name, &f.font(TextRole::Body)).0;
-                let w = (measured + px(20.0)).min((address_inner.right - x).max(0.0));
-                if w < px(22.0) {
+            // Measure from the leaf to preserve it even behind an unusually long parent.
+            let mut visible = Vec::new();
+            let mut room = trail.width();
+            let font = f.font(TextRole::Body);
+            for (name, path) in breadcrumbs(location).into_iter().rev() {
+                let width = f.text.measure(&name, &font).0.ceil() + px(18.0);
+                if !visible.is_empty() && width > room {
                     break;
                 }
-                let rect = Rect::new(x, address_inner.top, w, address_inner.height());
+                visible.push((name, path, width.min(room)));
+                room -= width + px(18.0);
+            }
+            let mut x = trail.left;
+            for (name, path, w) in visible.into_iter().rev() {
+                if !crumbs.is_empty() {
+                    f.icon(
+                        Rect::new(x, trail.top, px(18.0), trail.height()),
+                        Icon::ChevronRight,
+                        12.0,
+                        color.tertiary,
+                    );
+                    x += px(18.0);
+                }
+                let rect =
+                    Rect::new(x, trail.top, w, trail.height()).inset(Insets::xy(0.0, px(4.0)));
                 let id = CRUMB + crumbs.len() as u32;
                 f.wash(id, rect, px(5.0), true);
                 f.text_in(
@@ -376,20 +473,11 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                 f.hit(id, rect, Role::Button, &name, true, None);
                 crumbs.push(path);
                 x += w;
-                if x + px(18.0) < address_inner.right {
-                    f.icon(
-                        Rect::new(x, address_inner.top, px(18.0), address_inner.height()),
-                        Icon::ChevronRight,
-                        12.0,
-                        color.tertiary,
-                    );
-                    x += px(18.0);
-                }
             }
         } else {
             f.text_in(
-                address_inner.offset(px(30.0), 0.0),
-                "Opening folder…",
+                trail,
+                &current.path,
                 TextRole::Body,
                 color.secondary,
                 Align::Start,
@@ -397,18 +485,21 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         }
     }
 
-    f.fill(sidebar, 0.0, color.well.with_alpha(color.well.a * 0.55));
+    f.separator(body.left, body.right, body.top);
+    f.separator(status.left, status.right, status.top);
+    f.fill(sidebar, 0.0, color.well.with_alpha(color.well.a * 0.65));
+    f.separator_v(sidebar.top, sidebar.bottom, sidebar.right);
     let (side_title, side_list) = sidebar
-        .inset(Insets::xy(px(12.0), px(10.0)))
+        .inset(Insets::xy(px(10.0), px(10.0)))
         .take_top(px(32.0), px(4.0));
     f.text_in(
-        side_title.inset(Insets::xy(px(10.0), 0.0)),
+        side_title.inset(Insets::xy(px(12.0), 0.0)),
         "Places",
         TextRole::Subheadline,
-        color.tertiary,
+        color.secondary,
         Align::Start,
     );
-    let side_h = px(38.0);
+    let side_h = px(36.0);
     let side_offset = app.sidebar_scroll.offset(now);
     f.scroll(side_list, &app.sidebar_scroll, now, |f, origin| {
         for index in
@@ -421,118 +512,180 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                 side_list.width(),
                 side_h - px(2.0),
             );
-            let selected = app
-                .location
-                .as_ref()
-                .is_some_and(|l| l.path.eq_ignore_ascii_case(path));
-            f.row(
-                &ListRow {
-                    id: SIDEBAR + index as u32,
-                    lead: Lead::Icon(*icon),
-                    title: name,
-                    subtitle: None,
-                    accessory: Accessory::None,
-                    selected,
-                    enabled: true,
+            let current = &app.tabs[app.active_tab].path;
+            let selected = current.eq_ignore_ascii_case(path)
+                || (*icon == tabs::COMPUTER && shell::is_this_pc(current));
+            let id = SIDEBAR + index as u32;
+            if selected {
+                f.fill(rect, px(6.0), color.accent_wash);
+                f.fill(
+                    rect.place(px(3.0), px(18.0), Align::Start, Align::Center),
+                    px(2.0),
+                    color.accent,
+                );
+            }
+            f.wash(id, rect, px(6.0), true);
+            let inner = rect.inset(Insets::xy(px(10.0), 0.0));
+            let inner = if *icon == tabs::DRIVE {
+                inner.take_left(px(13.0), 0.0).1
+            } else {
+                inner
+            };
+            let (symbol, label) = inner.take_left(px(24.0), px(9.0));
+            location_icon(f, symbol, *icon, 17.0);
+            f.text_in(
+                label,
+                name,
+                if selected {
+                    TextRole::Headline
+                } else {
+                    TextRole::Body
                 },
-                rect,
+                color.label,
+                Align::Start,
             );
+            f.hit(id, rect, Role::ListBoxOption, name, true, Some(selected));
         }
         app.sidebar.len() as f32 * side_h
     });
 
-    let command_inner = commands.inset(Insets::xy(inset, px(8.0)));
-    let (modes, mut actions) = command_inner.take_right(px(152.0), px(10.0));
-    let new_width = f.button_size("New folder", true).0;
-    let (new, remaining) = actions.take_left(new_width, px(12.0));
-    actions = remaining;
-    f.button(
-        NEW,
-        new,
-        "New folder",
-        Some(Icon::Add),
-        ButtonKind::Plain,
-        !app.busy && app.location.as_ref().is_some_and(|l| l.filesystem),
-    );
-    for (id, icon, label, enabled) in [
-        (CUT, Icon::Edit, "Cut (Ctrl+X)", app.can_modify_selection()),
-        (
-            COPY,
-            Icon::Copy,
-            "Copy (Ctrl+C)",
-            !app.selection.items.is_empty(),
-        ),
-        (
-            PASTE,
-            Icon::Clipboard,
-            "Paste (Ctrl+V)",
-            app.location.as_ref().is_some_and(|l| l.filesystem) && clipboard_has_files(),
-        ),
-        (
-            RENAME,
-            Icon::Notes,
-            "Rename (F2)",
-            app.can_rename_selection(),
-        ),
-        (
-            DELETE,
-            Icon::Delete,
-            "Recycle (Delete)",
-            app.can_modify_selection(),
-        ),
-    ] {
-        let (rect, rest) = actions.take_left(px(36.0), px(2.0));
-        actions = rest;
-        f.quiet_icon_button(id, rect, icon, label, enabled && !app.busy, false);
+    let this_pc = app.drive_tiles();
+    let command_inner = commands.inset(Insets::xy(inset, px(10.0)));
+    let (more, rest) = command_inner.take_right(px(34.0), px(6.0));
+    let (preview_button, rest) = rest.take_right(px(100.0), px(16.0));
+    let (modes, mut actions) = rest.take_right(px(158.0), px(10.0));
+    if this_pc {
+        f.text_in(
+            actions,
+            "Devices and drives",
+            TextRole::Title3,
+            color.label,
+            Align::Start,
+        );
+    } else {
+        let new_width = f.button_size("New folder", true).0;
+        let (new, remaining) = actions.take_left(new_width, px(12.0));
+        let writable = !app.busy && app.location.as_ref().is_some_and(|l| l.filesystem);
+        if remaining.width() >= px(190.0) {
+            actions = remaining;
+            f.button(
+                NEW,
+                new,
+                "New folder",
+                Some(Icon::Add),
+                ButtonKind::Plain,
+                writable,
+            );
+        } else {
+            let (new, remaining) = actions.take_left(px(34.0), px(12.0));
+            actions = remaining;
+            f.quiet_icon_button(
+                NEW,
+                new,
+                Icon::Add,
+                "New folder (Ctrl+Shift+N)",
+                writable,
+                false,
+            );
+        }
+        f.separator_v(
+            actions.top + px(7.0),
+            actions.bottom - px(7.0),
+            actions.left - px(6.0),
+        );
+        for (id, icon, label, enabled) in [
+            (CUT, SCISSORS, "Cut (Ctrl+X)", app.can_modify_selection()),
+            (
+                COPY,
+                Icon::Copy,
+                "Copy (Ctrl+C)",
+                !app.selection.items.is_empty(),
+            ),
+            (
+                PASTE,
+                Icon::Clipboard,
+                "Paste (Ctrl+V)",
+                writable && clipboard_has_files(),
+            ),
+            (
+                RENAME,
+                Icon::Edit,
+                "Rename (F2)",
+                app.can_rename_selection(),
+            ),
+            (
+                DELETE,
+                Icon::Delete,
+                "Recycle (Delete)",
+                app.can_modify_selection(),
+            ),
+        ] {
+            let (rect, rest) = actions.take_left(px(36.0), px(2.0));
+            actions = rest;
+            f.quiet_icon_button(id, rect, icon, label, enabled && !app.busy, false);
+        }
+        f.segmented(
+            DETAILS,
+            modes,
+            &["Details", "Icons"],
+            usize::from(app.preferences.view == View::Icons),
+        );
+        f.separator_v(
+            modes.top + px(6.0),
+            modes.bottom - px(6.0),
+            modes.right + px(8.0),
+        );
     }
-    let (detail, modes) = modes.take_left(px(36.0), px(3.0));
-    let (icons, rest_modes) = modes.take_left(px(36.0), px(3.0));
-    let (preview_button, more) = rest_modes.take_left(px(36.0), px(3.0));
-    f.quiet_icon_button(
+    let on = app.preferences.preview;
+    if on {
+        f.fill(preview_button, px(6.0), color.accent_wash);
+    }
+    f.wash(PREVIEW, preview_button, px(6.0), true);
+    let (symbol, label) = preview_button
+        .inset(Insets::xy(px(10.0), 0.0))
+        .take_left(px(20.0), px(6.0));
+    f.icon(
+        symbol,
+        PREVIEW_ICON,
+        18.0,
+        if on { color.accent } else { color.secondary },
+    );
+    f.text_in(
+        label,
+        "Preview",
+        TextRole::Callout,
+        color.label,
+        Align::Start,
+    );
+    f.hit(
         PREVIEW,
         preview_button,
-        Icon::Window,
+        Role::Switch,
         "Preview pane (Alt+P)",
         true,
-        app.preferences.preview,
-    );
-    f.quiet_icon_button(
-        DETAILS,
-        detail,
-        Icon::Grip,
-        "Details view",
-        true,
-        app.preferences.view == View::Details,
-    );
-    f.quiet_icon_button(
-        ICONS,
-        icons,
-        Icon::Apps,
-        "Icons view",
-        true,
-        app.preferences.view == View::Icons,
+        Some(on),
     );
     f.quiet_icon_button(MORE, more, Icon::More, "More actions", true, false);
+    f.separator(commands.left, commands.right, commands.bottom);
 
-    let (heading, content) = main.take_top(px(44.0), 0.0);
-    let this_pc = app
-        .location
-        .as_ref()
-        .is_some_and(shell::Location::is_this_pc);
+    let details = !this_pc && app.preferences.view == View::Details;
+    let (heading, content) = main.take_top(px(if details { 40.0 } else { 8.0 }), 0.0);
     let content = content.inset(Insets::xy(inset, px(3.0)));
     let widths = column_widths(app, content.width());
     let mut boundaries = Vec::new();
-    if !this_pc && app.preferences.view == View::Details {
+    if details {
         f.separator(
             heading.left + inset,
             heading.right - inset,
             heading.bottom - px(1.0),
         );
         let mut x = heading.left + inset;
-        for (index, name) in ["Name", "Date modified", "Type", "Size"]
-            .into_iter()
-            .enumerate()
-        {
+        let modified = if widths[1] < px(120.0) {
+            "Date"
+        } else {
+            "Date modified"
+        };
+        for (index, name) in ["Name", modified, "Type", "Size"].into_iter().enumerate() {
             let rect = Rect::new(
                 x,
                 heading.top + px(4.0),
@@ -568,20 +721,12 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                 boundaries.push(x);
             }
         }
-    } else {
-        let title = app.location.as_ref().map_or("Files", |l| l.name.as_str());
-        f.text_in(
-            heading.inset(Insets::xy(inset, 0.0)),
-            title,
-            TextRole::Title3,
-            color.label,
-            Align::Start,
-        );
     }
 
     let mut rows = Vec::new();
     let mut size_tooltip = None;
-    let max_exact = if app.indexed && !app.query_text.is_empty() {
+    let indexed = app.indexed && !app.query_text.is_empty();
+    let max_exact = if indexed {
         app.shown
             .iter()
             .filter(|e| e.directory)
@@ -602,7 +747,15 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             (content.width() / px(300.0)).floor().max(1.0) as usize,
         )
     } else if app.preferences.view == View::Details {
-        (px(34.0).max(f.line(TextRole::Body) + px(10.0)), 1)
+        let subtitle = if indexed {
+            f.line(TextRole::Footnote)
+        } else {
+            0.0
+        };
+        (
+            px(34.0).max(f.line(TextRole::Body) + subtitle + px(10.0)),
+            1,
+        )
     } else {
         (
             px(96.0) + 2.0 * f.line(TextRole::Callout),
@@ -610,22 +763,29 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         )
     };
     let count = app.shown.len().div_ceil(columns);
+    let old_offset = app.scroll.offset(now);
     app.scroll
         .set_extent(count as f32 * row_height, content.height());
     if (columns != app.geometry.grid_columns || row_height != app.geometry.row)
-        && let Some(index) = app.selection.focus
+        && app.geometry.row > 0.0
+        && !app.shown.is_empty()
     {
-        let top = (index / columns) as f32 * row_height;
-        let offset = app.scroll.offset(now);
-        if top < offset || top + row_height > offset + content.height() {
-            // A layout switch can span thousands of rows. Position the focused
-            // item immediately without animating through all intervening folders.
-            app.scroll.reset();
-            app.scroll.scroll_by(top, false, now);
-        }
+        let first = (old_offset / app.geometry.row).floor() as usize * app.geometry.grid_columns;
+        let anchor = app
+            .selection
+            .focus
+            .filter(|&i| {
+                let y = (i / app.geometry.grid_columns.max(1)) as f32 * app.geometry.row;
+                y + app.geometry.row > old_offset && y < old_offset + app.geometry.viewport.height()
+            })
+            .unwrap_or(first);
+        let top = (anchor / columns) as f32 * row_height;
+        app.scroll.reset();
+        app.scroll.scroll_by(top, false, now);
     }
     let offset = app.scroll.offset(now);
     let icon_size = app.icon_size();
+    let alternate = px(if details { 72.0 } else { 20.0 }) as i32;
     if app.shown.is_empty() {
         if let Some(error) = &app.error {
             f.empty(
@@ -683,10 +843,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                 if app.selection.focus == Some(index) && app.interaction.focus_visible {
                     f.focus_ring(id, rect, px(5.0));
                 }
-                let decoration = app
-                    .decorations
-                    .get(&(entry.path.clone(), icon_size))
-                    .and_then(Option::as_ref);
+                let decoration = app.decorations.get(entry, icon_size, alternate);
                 let name = decoration.map_or(entry.name.as_str(), |d| d.name.as_str());
                 let label_color = if entry.hidden {
                     color.secondary
@@ -694,10 +851,12 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                     color.label
                 };
                 let image = decoration.and_then(|d| d.image.as_ref());
-                let icon = if entry.directory {
-                    Icon::Folder
-                } else {
-                    Icon::File
+                let placeholder = |f: &mut Frame<'_>, slot, size| {
+                    if entry.directory {
+                        location_icon(f, slot, tabs::identity(&entry.path, &app.sidebar).0, size);
+                    } else {
+                        f.icon(slot, Icon::File, size, color.secondary);
+                    }
                 };
                 if this_pc {
                     let inner = rect.inset(Insets::xy(px(14.0), px(12.0)));
@@ -711,7 +870,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                             source: None,
                         });
                     } else {
-                        f.icon(icon_rect, Icon::Layers, 30.0, color.secondary);
+                        placeholder(f, icon_rect, 30.0);
                     }
                     f.text_in(
                         Rect::new(text.left, text.top, text.width(), px(26.0)),
@@ -768,16 +927,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                             source: None,
                         });
                     } else {
-                        f.icon(
-                            icon_rect,
-                            icon,
-                            18.0,
-                            if entry.directory {
-                                color.accent
-                            } else {
-                                color.secondary
-                            },
-                        );
+                        placeholder(f, icon_rect, 18.0);
                     }
                     let name_rect = Rect::new(
                         rect.left + px(38.0),
@@ -785,11 +935,35 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                         widths[0] - px(48.0),
                         rect.height(),
                     );
-                    f.text_in(name_rect, name, TextRole::Body, label_color, Align::Start);
+                    // Indexed hits can share a filename. Show the parent before the
+                    // user has to open one to discover which copy it is.
+                    if indexed && let Some(parent) = std::path::Path::new(&entry.path).parent() {
+                        let (title, subtitle) = name_rect
+                            .inset(Insets::xy(0.0, px(4.0)))
+                            .take_top(f.line(TextRole::Body), 0.0);
+                        f.text_in(title, name, TextRole::Body, label_color, Align::Start);
+                        f.text_in(
+                            subtitle,
+                            &parent.to_string_lossy(),
+                            TextRole::Footnote,
+                            color.secondary,
+                            Align::Start,
+                        );
+                    } else {
+                        f.text_in(name_rect, name, TextRole::Body, label_color, Align::Start);
+                    }
                     let mut x = rect.left + widths[0];
+                    let modified = shell::modified_label(entry.modified);
+                    let date = if widths[1] < px(135.0) {
+                        modified
+                            .split_once(' ')
+                            .map_or(modified.as_str(), |(date, _)| date)
+                    } else {
+                        &modified
+                    };
                     f.text_in(
                         Rect::new(x + px(10.0), rect.top, widths[1] - px(20.0), rect.height()),
-                        &shell::modified_label(entry.modified),
+                        date,
                         TextRole::Callout,
                         color.secondary,
                         Align::Start,
@@ -798,9 +972,16 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                     let kind = decoration
                         .filter(|d| !d.kind.is_empty())
                         .map_or(entry.kind.as_str(), |d| d.kind.as_str());
+                    // Prefer the actual extension over a clipped, localized file type.
+                    let extension = (widths[2] < px(121.0) && !entry.directory)
+                        .then(|| std::path::Path::new(&entry.path).extension())
+                        .flatten()
+                        .and_then(|ext| ext.to_str())
+                        .filter(|ext| !ext.is_empty() && ext.len() <= 8)
+                        .map(str::to_ascii_uppercase);
                     f.text_in(
                         Rect::new(x + px(10.0), rect.top, widths[2] - px(20.0), rect.height()),
-                        kind,
+                        extension.as_deref().unwrap_or(kind),
                         TextRole::Callout,
                         color.secondary,
                         Align::Start,
@@ -812,7 +993,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                         app.indexed && !app.query_text.is_empty(),
                     );
                     let size_rect =
-                        Rect::new(x + px(10.0), rect.top, widths[3] - px(24.0), rect.height());
+                        Rect::new(x + px(3.0), rect.top, widths[3] - px(17.0), rect.height());
                     if entry.directory
                         && let Some(bytes) = size.and_then(model::Size::exact)
                     {
@@ -850,16 +1031,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
                             source: None,
                         });
                     } else {
-                        f.icon(
-                            slot,
-                            icon,
-                            48.0,
-                            if entry.directory {
-                                color.accent
-                            } else {
-                                color.secondary
-                            },
-                        );
+                        placeholder(f, slot, 48.0);
                     }
                     caption(f, label, name, label_color);
                 }
@@ -918,33 +1090,37 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
             total.label()
         )
     };
+    let message = app.error.as_ref().filter(|_| !app.shown.is_empty());
+    let text = message.map_or(app.status.as_str(), String::as_str);
+    let (notice, counts) = if text.is_empty() {
+        (Rect::default(), status_inner)
+    } else {
+        let width = f.text.measure(text, &f.font(TextRole::Footnote)).0.ceil();
+        status_inner.take_right(width.min(status_inner.width() * 0.55), px(16.0))
+    };
     f.text_in(
-        status_inner,
+        counts,
         &format!("{count}{selected}"),
         TextRole::Footnote,
         color.secondary,
         Align::Start,
     );
-    if let Some(error) = app.error.as_ref().filter(|_| !app.shown.is_empty()) {
+    if !text.is_empty() {
         f.text_in(
-            status_inner,
-            error,
+            notice,
+            text,
             TextRole::Footnote,
-            color.destructive,
-            Align::End,
-        );
-    } else if !app.status.is_empty() {
-        f.text_in(
-            status_inner,
-            &app.status,
-            TextRole::Footnote,
-            color.secondary,
+            if message.is_some() {
+                color.destructive
+            } else {
+                color.secondary
+            },
             Align::End,
         );
     }
 
     let mut preview_body = Rect::default();
-    if app.preferences.preview {
+    if app.preferences.preview && !app.quick_look {
         preview_body = preview_panel(&mut f, app, preview, now, false);
     }
     if app.quick_look {
@@ -962,11 +1138,32 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     } else if let Some(hit) = app
         .interaction
         .hover
-        .and_then(|id| f.list.hits.iter().find(|h| h.id == id && id < HEADER))
+        .and_then(|id| f.list.hits.iter().find(|h| h.id == id))
         .cloned()
         && !hit.label.is_empty()
     {
-        f.tooltip(hit.rect, &hit.label, bounds.inset(Insets::all(px(8.0))));
+        let tip = match hit.id {
+            DETAILS => Some("Details (Ctrl+Shift+6)"),
+            ICONS => Some("Icons (Ctrl+Shift+2)"),
+            id if id < HEADER || (TAB_CLOSE..TAB_CLOSE + 32).contains(&id) => {
+                Some(hit.label.as_ref())
+            }
+            id if (TAB..TAB + 32).contains(&id) => app
+                .tabs
+                .get((id - TAB) as usize)
+                .map(|tab| tab.path.as_str()),
+            id if indexed && id >= ITEM => app
+                .shown
+                .get((id - ITEM) as usize)
+                .map(|entry| entry.path.as_str()),
+            _ => None,
+        };
+        if let Some(tip) = tip {
+            let text = f
+                .text
+                .fit(tip, &f.font(TextRole::Footnote), bounds.width() - px(48.0));
+            f.tooltip(hit.rect, &text, bounds.inset(Insets::all(px(8.0))));
+        }
     }
     let mut edit = Rect::default();
     if matches!(app.field, Field::Rename(_) | Field::NewFolder) {
@@ -1028,6 +1225,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     app.geometry = Geometry {
         tabs,
         preview: preview_body,
+        preview_pane: preview,
         viewport: content,
         address: address_inner,
         search: search_inner,
@@ -1052,31 +1250,41 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         radius,
         ops: list.ops.into(),
     }];
-    if glass {
-        app.layered.present(&mut app.surface, ui, list)?;
-    } else {
-        app.surface
-            .present(ui, app.surface.origin(), (width, height), list)?;
-    }
-    app.record_window_geometry((width, height), radius, s);
-    app.painted();
-    app.place_preview_handler();
-    app.request_images();
-    Ok(())
+    list
 }
 
 fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: bool) -> Rect {
     let s = app.surface.scale();
     let px = |v: f32| (v * s).round();
     let color = f.theme.color;
-    let area = area.inset(Insets::all(px(16.0)));
-    let (heading, rest) = area.take_top(px(36.0), px(12.0));
-    let title = app
-        .selection
-        .focus
-        .and_then(|i| app.shown.get(i))
-        .map_or("Preview", |e| e.name.as_str());
-    let (close, label) = heading.take_right(px(if large { 108.0 } else { 32.0 }), px(8.0));
+    if !large {
+        f.fill(area, 0.0, color.well);
+        f.separator_v(area.top, area.bottom, area.left);
+    }
+    let entry = app.preview_entry();
+    let area = area.inset(Insets::xy(px(16.0), px(10.0)));
+    let (heading, rest) = area.take_top(px(32.0), px(12.0));
+    let (close, mut label) = heading.take_right(px(if large { 108.0 } else { 32.0 }), px(4.0));
+    if !large && entry.is_some_and(|e| !e.directory) {
+        let (expand, remaining) = label.take_right(px(32.0), px(6.0));
+        label = remaining;
+        f.quiet_icon_button(
+            LOOK_OPEN,
+            expand,
+            Icon::Resize,
+            "Quick look (Space)",
+            true,
+            false,
+        );
+    }
+    let title = if large {
+        entry.map_or("Quick look", |e| e.name.as_str())
+    } else {
+        let (symbol, text) = label.take_left(px(20.0), px(8.0));
+        f.icon(symbol, PREVIEW_ICON, 17.0, color.secondary);
+        label = text;
+        "Preview"
+    };
     f.text_in(label, title, TextRole::Headline, color.label, Align::Start);
     if large {
         let (previous, tail) = close.take_left(px(32.0), px(4.0));
@@ -1115,7 +1323,93 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
             false,
         );
     }
-    let (footer, body) = rest.take_bottom(px(26.0), px(10.0));
+    f.separator(heading.left, heading.right, heading.bottom + px(6.0));
+    let Some(entry) = entry else {
+        let empty = rest.place(rest.width(), px(124.0), Align::Center, Align::Center);
+        let count = app.selection.items.len();
+        if count > 1 {
+            f.empty(
+                empty,
+                Some(Icon::Layers),
+                &format!("{count} items selected"),
+                Some("Select one item to preview it."),
+            );
+        } else {
+            f.empty(
+                empty,
+                Some(PREVIEW_ICON),
+                "Select an item",
+                Some("See a file preview or folder details here."),
+            );
+        }
+        return Rect::default();
+    };
+    let (footer, stage) = rest.take_bottom(px(if large { 26.0 } else { 78.0 }), px(10.0));
+    let body = if large {
+        stage
+    } else {
+        f.fill(stage, px(8.0), color.surface.with_alpha(0.65));
+        stage.inset(Insets::all(px(12.0)))
+    };
+    let (metadata, info) = if large {
+        (Rect::default(), footer)
+    } else {
+        footer.take_top(px(50.0), px(2.0))
+    };
+    if !large {
+        let (name, details) = metadata.take_top(px(26.0), 0.0);
+        f.text_in(
+            name,
+            &entry.name,
+            TextRole::Headline,
+            color.label,
+            Align::Start,
+        );
+        let size = model::Size::resolve(
+            entry.size,
+            app.sizes.get(&entry.path).copied(),
+            app.indexed && !app.query_text.is_empty(),
+        );
+        let kind = if shell::drive_root(&entry.path) {
+            "Drive"
+        } else {
+            &entry.kind
+        };
+        let detail = if let Some(Some(space)) = app.drive_spaces.get(&entry.path) {
+            space.label()
+        } else if let Some(size) = size {
+            format!("{kind}  ·  {}", size.label())
+        } else {
+            kind.to_owned()
+        };
+        f.text_in(
+            details,
+            &detail,
+            TextRole::Callout,
+            color.secondary,
+            Align::Start,
+        );
+    }
+    let modified = shell::modified_label(entry.modified);
+    let hint = match &app.preview_content {
+        Some(crate::preview::Content::Text {
+            truncated: true, ..
+        }) => "First 64 KB".to_owned(),
+        _ if !modified.is_empty() => format!("Modified {modified}"),
+        _ => entry.path.clone(),
+    };
+    f.text_in(
+        info,
+        &hint,
+        TextRole::Footnote,
+        color.secondary,
+        Align::Start,
+    );
+    if entry.directory {
+        let (icon, _) = tabs::identity(&entry.path, &app.sidebar);
+        location_icon(f, body, icon, 56.0);
+        return body;
+    }
     match &app.preview_content {
         Some(crate::preview::Content::Image(image)) => {
             let scale = (body.width() / image.width as f32)
@@ -1134,11 +1428,11 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
                 source: None,
             });
         }
-        Some(crate::preview::Content::Text { lines, truncated }) => {
+        Some(crate::preview::Content::Text { lines, .. }) => {
             let line = px(20.0);
             let style = TextStyle::new("Cascadia Mono", px(12.0));
             let character = f.text.measure("M", &style).0.max(1.0);
-            let columns = (body.width() / character).floor().max(1.0) as usize;
+            let columns = ((body.width() - px(6.0)) / character).floor().max(1.0) as usize;
             let mut cache = app.preview_wrapped.borrow_mut();
             if cache.0 != columns || (cache.1.is_empty() && !lines.is_empty()) {
                 cache.1 = crate::preview::wrapped(lines, columns);
@@ -1159,18 +1453,6 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
                 }
                 wrapped.len() as f32 * line
             });
-            drop(cache);
-            f.text_in(
-                footer,
-                if *truncated {
-                    "First 64 KB · scroll to read"
-                } else {
-                    "Text preview · scroll to read"
-                },
-                TextRole::Footnote,
-                color.tertiary,
-                Align::Start,
-            );
         }
         Some(crate::preview::Content::Other) => {
             f.empty(
@@ -1189,16 +1471,7 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
             );
         }
         None => {
-            f.empty(
-                body,
-                Some(Icon::Photo),
-                if app.preview_path.is_empty() {
-                    "Select a file to preview"
-                } else {
-                    "Loading preview…"
-                },
-                None,
-            );
+            f.empty(body, Some(Icon::Photo), "Loading preview…", None);
         }
     }
     body

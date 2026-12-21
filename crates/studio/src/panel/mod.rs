@@ -285,6 +285,8 @@ pub fn run(app: &mut App, command: Command) {
         Command::ResizeInspector => {}, // Pointer drags are handled by App; no click action.
         Command::PickFont(edit, current) => pickers::open_font(app, edit, current),
         Command::Design(bar) => {
+            app.nav.scroll.remove(&key("window-stage"));
+            app.nav.scroll.remove(&key(("studio-panel", Page::BarDesign)));
             app.nav.bar = bar;
             app.nav.module = None;
             app.panel.as_mut().unwrap().page = Page::BarDesign;
@@ -315,6 +317,11 @@ pub fn run(app: &mut App, command: Command) {
                     source: None,
                     picked: None,
                 });
+            }
+            if matches!(page, Page::Bars | Page::Top | Page::Dock | Page::Panels)
+                && current_page(app) != page
+            {
+                app.nav.scroll.remove(&key("window-stage"));
             }
             app.panel.as_mut().unwrap().page = page;
             app.nav.page = Some(match page {
@@ -531,20 +538,30 @@ pub fn run(app: &mut App, command: Command) {
         Command::AddModule => editors::insert_module(app),
         Command::MoveWidget(dx, dy) => crate::editing::widgets::nudge(app, dx, dy, 0, 0),
         Command::BarScope(display) => {
+            if display.is_some_and(|index| index >= app.monitors.len()) {
+                return;
+            }
             let split = display.is_some();
-            app.set(
-                &crate::actions::Edit::new(
-                    crate::docs::DocId::Studio,
-                    "/split_bars",
-                    "Edit displays separately",
-                ),
-                serde_json::json!(split),
-            );
-            if let Some(index) = display
-                && index < app.monitors.len()
-            {
+            if app.docs.split_bars() != split {
+                app.set(
+                    &crate::actions::Edit::new(
+                        crate::docs::DocId::Studio,
+                        "/split_bars",
+                        "Edit displays separately",
+                    ),
+                    serde_json::json!(split),
+                );
+            }
+            if let Some(index) = display && index != app.nav.display {
                 app.nav.display = index;
+                if let Some(slot) = &app.nav.module {
+                    app.panel.as_mut().unwrap().page = match slot.bar {
+                        crate::actions::Bar::Top => Page::Top,
+                        crate::actions::Bar::Dock => Page::Dock,
+                    };
+                }
                 app.nav.module = None;
+                pick_client::clear(app);
             }
         }
     }

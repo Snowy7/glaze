@@ -61,9 +61,13 @@ pub struct Location {
 }
 impl Location {
     pub fn is_this_pc(&self) -> bool {
-        self.path
-            .eq_ignore_ascii_case("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
+        is_this_pc(&self.path)
     }
+}
+
+pub fn is_this_pc(path: &str) -> bool {
+    path.eq_ignore_ascii_case("shell:MyComputerFolder")
+        || path.eq_ignore_ascii_case("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
 }
 
 pub fn drive_root(path: &str) -> bool {

@@ -37,6 +37,7 @@ pub struct Images {
     slots: HashMap<String, Slot>,
     clock: u64,
     frame_start: Option<u64>,
+    presented_since: Option<u64>,
     budget: Option<usize>,
     worker: Option<Sender<Job>>,
     generation: Arc<std::sync::atomic::AtomicU64>,
@@ -60,6 +61,7 @@ impl Images {
 
     pub fn finish_frame(&mut self) -> bool {
         let Some(start) = self.frame_start.take() else { return false };
+        self.presented_since = Some(start);
         let before = self.slots.len();
         self.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used, _) if *used <= start));
         before != self.slots.len()
@@ -108,6 +110,8 @@ impl Images {
 
     /// Release a page's decoded pixels and skip its queued work; the decoder stays connected.
     pub fn clear_page(&mut self) {
+        self.presented_since = None;
+        self.frame_start = None;
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.slots.clear();
@@ -295,14 +299,56 @@ impl Images {
             })
             .collect();
         by_age.sort_unstable();
-        for (_, key, bytes) in by_age {
+        // Keep all cards from the presented frame (including decodes arriving
+        // between frames). Evicting one to admit another queues the first one
+        // again on the next paint, forever alternating image and placeholder.
+        let visible = self.presented_since.or(self.frame_start).unwrap_or(u64::MAX);
+        for (used, key, bytes) in by_age {
+            if used > visible {
+                break;
+            }
             if total <= budget * 3 / 4 {
                 break;
             }
             self.slots.remove(&key);
             total -= bytes;
         }
+        while total > budget {
+            let Some((_, slot)) = self.slots.iter_mut().max_by_key(|(_, slot)| size(slot)) else {
+                break;
+            };
+            let Slot::Ready(image, _, _) = slot else { break };
+            if image.pixels.len() <= 4 {
+                break;
+            }
+            total -= image.pixels.len();
+            *image = Arc::new(half_size(image));
+            total += image.pixels.len();
+        }
     }
+}
+
+/// Average premultiplied pixels without changing the source dimensions used
+/// by the editor. The cache key stays stable until this card leaves the page.
+fn half_size(src: &Image) -> Image {
+    let width = src.width.div_ceil(2);
+    let height = src.height.div_ceil(2);
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        let bottom = (2 * y + 1).min(src.height - 1);
+        for x in 0..width {
+            let right = (2 * x + 1).min(src.width - 1);
+            let a = src.pixel(2 * x, 2 * y);
+            let b = src.pixel(right, 2 * y);
+            let c = src.pixel(2 * x, bottom);
+            let d = src.pixel(right, bottom);
+            for i in 0..4 {
+                let sum = u16::from(a[i]) + u16::from(b[i]) + u16::from(c[i]) + u16::from(d[i]);
+                pixels.push(((sum + 2) / 4) as u8);
+            }
+        }
+    }
+    Image { width, height, pixels }
 }
 
 /// A picture with WIC, or a video's still from the shell.
@@ -579,6 +625,45 @@ mod tests {
                 Decoder::new().unwrap().image(&path, size).unwrap().0,
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn visible_images_under_pressure_do_not_alternate_with_empty_cards() {
+        let mut images = Images::default();
+        images.set_budget(2 << 20);
+        let (tx, rx) = channel();
+        images.worker = Some(tx);
+        let paths = ["one", "two", "three"].map(Path::new);
+        images.begin_frame();
+        for path in paths {
+            assert!(images.get(path, (512, 384)).is_none());
+        }
+        images.finish_frame();
+        for _ in 0..3 {
+            let Job::Decode(_, key, _, (width, height)) = rx.recv().unwrap() else { panic!() };
+            images.arrived(Loaded {
+                key,
+                image: Some(Arc::new(Image {
+                    width,
+                    height,
+                    pixels: vec![255; (width * height * 4) as usize],
+                })),
+                source_size: Some((2048, 1536)),
+                received: None,
+            });
+        }
+        for _ in 0..5 {
+            images.begin_frame();
+            let mut total = 0;
+            for path in paths {
+                let image = images.get(path, (512, 384)).expect("visible card lost its image");
+                assert_eq!(images.source_size(&image), Some((2048, 1536)));
+                total += image.pixels.len();
+            }
+            images.finish_frame();
+            assert!(total <= 2 << 20);
+            assert!(rx.try_recv().is_err(), "same viewport must not decode again");
         }
     }
 

@@ -299,8 +299,7 @@ fn copy(step: u8) -> (&'static str, &'static str) {
         ),
         WALLPAPER => (
             "Choose a wallpaper",
-            "Optional. Live wallpapers pause when they're covered, so they cost nothing while \
-             you work. Skip it to keep the one you have.",
+            "Leave Glaze wallpaper off to keep your current background. Selecting a wallpaper turns it on. Bars and widgets work either way.",
         ),
         _ => (
             "You're all set",
@@ -380,12 +379,19 @@ fn choices(app: &App, b: &mut B, c: &mut Col) {
             });
         }
         WALLPAPER => {
+            group(b, c, "", |b, c| {
+                super::controls::setting(
+                    app, b, c, "wallpaper_enabled", "Glaze wallpaper",
+                    if app.wallpaper_enabled() { "Glaze manages your background" } else { "Keep my current background" },
+                );
+            });
+            c.y += b.px(8.0);
             let shown = wallpapers(app);
             let picks: Vec<_> = shown
                 .iter()
                 .map(|&i| {
                     let item = &app.library.items[i];
-                    (item.name.as_str(), item.active, Action::UseWallpaper(i))
+                    (item.name.as_str(), item.active && app.wallpaper_enabled(), Action::UseWallpaper(i))
                 })
                 .collect();
             super::choosers::draw(app, b, c, key("first-run-wallpapers"), 0.0, &picks, |b, index, r| {
@@ -467,7 +473,11 @@ fn summary(app: &App, b: &mut B, c: &mut Col, starter: Option<usize>, taskbar: u
         let look = starter
             .and_then(|index| crate::editing::first_run::panel_starters().get(index).map(|(name, _)| *name))
             .unwrap_or("Unchanged");
-        let wallpaper = app.library.active().map_or("None", |i| app.library.items[i].name.as_str());
+        let wallpaper = if app.wallpaper_enabled() {
+            app.library.active().map_or("None", |i| app.library.items[i].name.as_str())
+        } else {
+            "Keep current background"
+        };
         fact(b, c, glyph::BARS, "Bars", &bars);
         fact(b, c, glyph::LOOK, "Look", look);
         fact(b, c, glyph::WALLPAPERS, "Wallpaper", wallpaper);

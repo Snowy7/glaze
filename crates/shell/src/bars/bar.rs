@@ -110,6 +110,8 @@ pub struct Bar {
     hover_settings: motion::Settings,
     press_settings: motion::Settings,
     interactions: HashMap<u32, (Value, Value)>,
+    activation: HashMap<usize, motion::Transition>,
+    switch: Option<motion::Transition>,
     animations: HashMap<String, (Instant, bool)>,
     /// The floating dock's sprites (DWM places and scales its icons); none for other bars and
     /// styles, or when DirectComposition is unavailable.
@@ -134,6 +136,14 @@ pub fn edge(kind: BarKind, config: &BarsConfig) -> Edge {
             DockPosition::Right => Edge::Right,
         },
     }
+}
+
+pub fn included(kind: BarKind, config: &BarsConfig, monitor: &Monitor) -> bool {
+    let (enabled, monitors) = match kind {
+        BarKind::Top => (config.top.enabled, &config.top.monitors),
+        BarKind::Dock => (config.dock.enabled, &config.dock.monitors),
+    };
+    enabled && monitors.includes(&monitor.device, monitor.primary)
 }
 
 impl Bar {
@@ -242,6 +252,8 @@ impl Bar {
             hover_settings,
             press_settings,
             interactions: HashMap::new(),
+            activation: HashMap::new(),
+            switch: None,
             animations: HashMap::new(),
             sprites: None,
             sprites_failed: false,
@@ -337,10 +349,20 @@ impl Bar {
     }
 
     pub fn windows(&mut self, windows: &[Rect]) {
-        if self.windows != windows {
-            self.windows = windows.to_vec();
-            self.presentation_dirty = true;
+        if self.tracks_coverage() && self.windows != windows {
+            // Only a change of provider (desktop plate vs. overlay) needs a new presentation.
+            let (x, y) = self.origin();
+            self.presentation_dirty |= self.frame.shapes.iter().any(|(rect, _)| {
+                let body = rect.offset(x as f32, y as f32);
+                self.windows.iter().any(|w| w.intersects(&body))
+                    != windows.iter().any(|w| w.intersects(&body))
+            });
+            self.windows.clear();
+            self.windows.extend_from_slice(windows);
         }
+    }
+    pub fn tracks_coverage(&self) -> bool {
+        self.tokens.material.is_some() && !self.tokens.wallpaper_only && !self.tokens.live_blur
     }
     fn covered(&self, body: Rect) -> bool {
         if self.tokens.wallpaper_only {
@@ -361,28 +383,52 @@ impl Bar {
         })
     }
 
-    /// What decides this bar's window and work-area reservation: its monitor, edge, band and
-    /// auto-hide. A config change that keeps it updates the bar in place ([`Bar::restyle`]);
-    /// only a change of it builds a new bar and reserves again.
+    /// The reservation can resize in place. Only a move to another display/edge or a
+    /// change of auto-hide policy needs to release the old reservation.
     pub fn geometry(
         kind: BarKind,
         config: &BarsConfig,
         monitor: &Monitor,
     ) -> impl PartialEq + use<> {
-        let band = if kind == BarKind::Top {
-            config.top.band()
-        } else {
-            config.dock.band()
-        };
         (
             kind,
             monitor.device.clone(),
             monitor.rect,
             monitor.dpi,
             edge(kind, config),
-            band,
             kind == BarKind::Dock && config.dock.autohide,
         )
+    }
+
+    pub fn band_changed(&self, next: &BarsConfig) -> bool {
+        let old = self.durable_config();
+        match self.kind {
+            BarKind::Top => old.top.band() != next.top.band(),
+            BarKind::Dock => old.dock.band() != next.dock.band(),
+        }
+    }
+
+    /// A changed design settles into the same HWND. Slider edits never restart a fade.
+    fn switch_design(&mut self, next: &BarsConfig, timing: motion::Settings) {
+        let changed = match self.kind {
+            BarKind::Top => next.top.design != self.config.top.design || next.top.layout != self.config.top.layout,
+            BarKind::Dock => next.dock.design != self.config.dock.design || next.dock.style != self.config.dock.style,
+        };
+        if !timing.enabled {
+            self.switch = None;
+        }
+        if !changed { return; }
+        self.hover = None;
+        self.focus = None;
+        self.clear_press();
+        self.interactions.clear();
+        self.activation.clear();
+        self.presence = Value::new(0.0);
+        self.presence.configure(self.magnify_settings);
+        self.along = None;
+        self.zoom.clear();
+        self.switch = (timing.enabled && self.shows_content() && self.surface.is_visible())
+            .then(|| timing.start(0.58, 1.0, Instant::now()));
     }
 
     /// Takes a new config and look that keep [`Bar::geometry`]: the same windows and
@@ -420,6 +466,12 @@ impl Bar {
         self.zoom_due = true;
         self.animate = slide.enabled;
         self.slide.configure(slide);
+        self.switch_design(&config, slide);
+        self.activation.clear();
+        if !self.magnify_animate || !config.dock.magnify.enabled {
+            self.presence.target(0.0, false, Instant::now());
+            self.along = None;
+        }
         self.config = config;
         self.tokens = tokens;
         self.dirty = true;
@@ -433,6 +485,12 @@ impl Bar {
     pub(super) fn durable_config(&self) -> &BarsConfig { self.studio_base.as_ref().unwrap_or(&self.config) }
 
     pub(super) fn studio_appearance(&mut self, config: BarsConfig, tokens: Tokens, transient: bool) {
+        let timing = motion::Settings {
+            enabled: tokens.glass_style.fade_ms > 0.0,
+            duration: Duration::from_secs_f32(tokens.glass_style.fade_ms / 1000.0),
+            easing: tokens.glass_style.fade_curve.unwrap_or(self.slide.settings.easing),
+        };
+        self.switch_design(&config, timing);
         if transient {
             self.studio_base.get_or_insert_with(|| self.config.clone());
             self.studio_band.get_or_insert(self.band);
@@ -468,7 +526,7 @@ impl Bar {
     }
     fn enabled(&self) -> bool {
         self.studio_base.is_none() && !self.studio_only
-            || if self.kind == BarKind::Top { self.config.top.enabled } else { self.config.dock.enabled }
+            || included(self.kind, &self.config, &self.monitor)
     }
     pub fn topics(&self) -> std::collections::BTreeSet<glaze_bars::actions::Topic> {
         let mut topics = bar_topics(self.kind, &self.config);
@@ -635,11 +693,23 @@ impl Bar {
         {
             self.interactions.clear();
             self.tokens.interaction.clear();
+            self.activation.clear();
+            self.tokens.activation.clear();
             self.hover = None;
             self.focus = None;
             self.clear_press();
             if self.pointer.is_some() && self.kind == BarKind::Dock {
                 self.zoom_due = true;
+            }
+        } else if self.hover_settings.enabled && self.shows_content() {
+            let now = Instant::now();
+            for (i, (old, new)) in self.items.iter().zip(&items).enumerate() {
+                let from = old.windows.iter().any(|w| w.active);
+                let to = new.windows.iter().any(|w| w.active);
+                if from != to {
+                    let start = self.activation.get(&i).map_or(f32::from(from), |t| t.value(now));
+                    self.activation.insert(i, self.hover_settings.start(start, f32::from(to), now));
+                }
             }
         }
         self.items = items;
@@ -794,6 +864,7 @@ impl Bar {
                 self.presentation_dirty = true;
             }
             self.surface.hide();
+            self.presentation_dirty = true;
             for island in &self.islands {
                 island.hide();
             }
@@ -803,6 +874,7 @@ impl Bar {
             return Ok(false);
         }
         let first_paint = self.redraws == 0;
+        let previous_slide = self.slide.value;
         if self.studio_base.is_some() {
             self.slide.target(0.0, false, now);
         }
@@ -816,10 +888,20 @@ impl Bar {
                 self.slide.target(1.0, self.animate, now);
             }
         }
-        let previous_slide = self.slide.value;
         let mut moving = self.slide.step(now);
         let zoom_changed = self.step_zoom(now, self.dirty, &mut moving);
         let interaction_changed = self.step_interactions(now, &mut moving);
+        let activation_changed = !self.activation.is_empty();
+        self.activation.retain(|i, transition| {
+            if transition.done(now) {
+                self.tokens.activation.remove(i);
+                false
+            } else {
+                self.tokens.activation.insert(*i, transition.value(now).clamp(0.0, 1.0));
+                true
+            }
+        });
+        moving |= !self.activation.is_empty();
         let had_animation = !self.animations.is_empty();
         let attention = self.config.dock.attention;
         self.animations.retain(|key, (start, launch)| {
@@ -837,9 +919,8 @@ impl Bar {
                         .find(|i| i.key == *key)
                         .is_none_or(|i| i.windows.is_empty()))
         });
-        let hops: Vec<_> = self
-            .items
-            .iter()
+        let animated: &[Item] = if self.animations.is_empty() { &[] } else { &self.items };
+        let hops: Vec<_> = animated.iter()
             .map(|i| {
                 self.animations.get(&i.key).map_or(0.0, |(start, launch)| {
                     let timing = if *launch {
@@ -859,7 +940,7 @@ impl Bar {
             })
             .collect();
         moving |= !self.animations.is_empty();
-        let rebuilt = self.dirty || zoom_changed || interaction_changed || had_animation;
+        let rebuilt = self.dirty || zoom_changed || interaction_changed || had_animation || activation_changed;
         let timing = Instant::now();
         if rebuilt {
             self.reveal_snapshots.clear();
@@ -925,6 +1006,13 @@ impl Bar {
             self.present(ui)?;
             self.presentation_dirty = false;
         }
+        // The window and native frost share one opacity. This path never rebuilds pixels.
+        if let Some(switch) = self.switch {
+            let alpha = (switch.value(now).clamp(0.0, 1.0) * self.reveal_alpha() as f32).round() as u8;
+            self.surface.set_alpha(alpha)?;
+            for island in &mut self.islands { island.set_alpha(alpha)?; }
+            if switch.done(now) { self.switch = None; } else { moving = true; }
+        }
         if rebuilt && self.kind == BarKind::Dock {
             dock_timing(built, timing.elapsed() - built);
         }
@@ -949,6 +1037,11 @@ impl Bar {
                 super::bar::edge(self.kind, &self.config),
                 1,
             );
+            if edge.is_visible() && edge.origin() == (e.x, e.y)
+                && edge.client_size() == (e.width as u32, e.height as u32)
+            {
+                return Ok(moving);
+            }
             let list = glaze_ui::DisplayList {
                 ops: vec![glaze_ui::Op::Fill {
                     rect: Rect::new(0.0, 0.0, e.width as f32, e.height as f32),
@@ -965,9 +1058,26 @@ impl Bar {
         Ok(moving)
     }
 
-    /// One HWND per island; dock keeps its envelope so magnified icons stay clickable.
+    /// Each CPU backdrop belongs to exactly one HWND. A split glass dock therefore
+    /// needs one per group, with the entire cross-axis envelope for bouncing icons.
+    fn split_dock(&self) -> bool {
+        self.kind == BarKind::Dock && self.tokens.material.is_some() && self.frame.shapes.len() > 1
+    }
+
+    fn reveal_alpha(&self) -> u8 {
+        if self.presentation == Reveal::Fade || self.presentation.scales() {
+            ((1.0 - self.slide.value).clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            255
+        }
+    }
+
     fn present(&mut self, ui: &mut Ui) -> Result<()> {
-        let count = if self.kind == BarKind::Top {
+        let split = self.split_dock();
+        if split {
+            self.sprites = None;
+        }
+        let count = if self.kind == BarKind::Top || split {
             self.frame.shapes.len().max(1)
         } else {
             1
@@ -985,6 +1095,9 @@ impl Bar {
         self.reveal_snapshots.resize_with(count, || None);
         let origin = self.origin();
         let visible = self.shows_content();
+        let alpha = self.reveal_alpha();
+        let material = self.material().filter(|_| visible);
+        let native = material.is_some() && glaze_ui::glass::synchronous();
         for i in 0..count {
             let (body, radius) = self.frame.shapes.get(i).copied().unwrap_or((
                 Rect::new(0.0, 0.0, self.frame.size.0 as f32, self.frame.size.1 as f32),
@@ -996,10 +1109,17 @@ impl Bar {
                         .shadow_outset(self.scale())
                         .max((4.0 * self.scale()).ceil()),
                 )
+            } else if split {
+                let margin = (3.0 * self.scale()).ceil();
+                if self.horizontal() {
+                    Rect::new(body.left - margin, 0.0, body.width() + 2.0 * margin, self.frame.size.1 as f32)
+                } else {
+                    Rect::new(0.0, body.top - margin, self.frame.size.0 as f32, body.height() + 2.0 * margin)
+                }
             } else {
                 Rect::new(0.0, 0.0, self.frame.size.0 as f32, self.frame.size.1 as f32)
             };
-            let (mut list, offset, size) = if self.kind == BarKind::Top {
+            let (mut list, offset, size) = if self.kind == BarKind::Top || split {
                 self.frame.crop(crop)
             } else {
                 (self.dock_list(ui), Point::default(), self.frame.size)
@@ -1022,9 +1142,8 @@ impl Bar {
                 self.reveal_snapshots[i] = None;
             }
             self.offsets.push(offset);
-            let glass = self
-                .material()
-                .filter(|_| glaze_ui::glass::synchronous() || self.covered(body))
+            let glass = material
+                .filter(|_| native || self.covered(body))
                 .map(|material| Glass {
                     body: transform.rect(body.offset(-offset.x, -offset.y)),
                     radius: radius * transform.scale(),
@@ -1037,8 +1156,7 @@ impl Bar {
             };
             surface.set_no_activate(self.studio_active);
             surface.set_click_activates(
-                self.frame
-                    .list
+                list
                     .hits
                     .iter()
                     .filter(|h| {
@@ -1047,14 +1165,9 @@ impl Bar {
                             .get(h.id as usize - 1)
                             .is_some_and(view::claims_foreground)
                     })
-                    .map(|h| transform.rect(h.rect.offset(-offset.x, -offset.y)))
+                    .map(|h| h.rect)
                     .collect(),
             );
-            let alpha = if self.presentation == Reveal::Fade {
-                ((1.0 - self.slide.value).clamp(0.0, 1.0) * 255.0).round() as u8
-            } else {
-                255
-            };
             if surface.present_sparse(
                 ui,
                 (origin.0 + offset.x as i32, origin.1 + offset.y as i32),
@@ -1070,12 +1183,12 @@ impl Bar {
                     self.redraws
                 );
             }
-            surface.set_alpha(alpha)?;
+            if self.switch.is_none() { surface.set_alpha(alpha)?; }
             // After the move: the surface opens or places its glass at the origin it has now.
             // Before it, glass opened at the previous frame's origin, ~a magnified dock's headroom
             // too high, and the engine's asynchronous open could miss the correcting place.
             surface.set_glass_style(self.tokens.glass_style);
-            surface.set_glass(glass.filter(|_| visible));
+            surface.set_glass(glass);
             if visible {
                 if !surface.is_visible() {
                     surface.show();
@@ -1208,7 +1321,7 @@ impl Bar {
             if !surface.is_visible(){continue;}
             let origin=surface.origin();
             let screen=|r:Rect|r.offset(origin.0 as f32,origin.1 as f32);
-            let body=if self.kind==BarKind::Dock {
+            let body=if self.kind==BarKind::Dock && !self.split_dock() {
                 self.frame.shapes.iter().map(|(r,_)|*r).reduce(|a,b|a.union(b))
             }else{self.frame.shapes.get(index).map(|(r,_)|*r)};
             if let Some(body)=body {
@@ -1236,14 +1349,17 @@ impl Bar {
         let Some(material) = self.material() else {
             return vec![];
         };
+        if glaze_ui::glass::synchronous() {
+            return vec![];
+        }
         let (x, y) = self.origin();
         self.frame
             .shapes
             .iter()
             .enumerate()
-            .filter(|(_, (rect, _))| !glaze_ui::glass::synchronous() && (!self.covered(*rect) || !glaze_ui::glass::available()))
+            .filter(|(_, (rect, _))| !self.covered(*rect) || !glaze_ui::glass::available())
             .map(|(i, (rect, radius))| {
-                let window = if self.kind == BarKind::Top { i } else { 0 };
+                let window = if self.kind == BarKind::Top || self.split_dock() { i } else { 0 };
                 let offset = self.offsets.get(window).copied().unwrap_or_default();
                 let transform =
                     self.presentation_transforms
@@ -1257,11 +1373,10 @@ impl Bar {
                     .rect(rect.offset(-offset.x, -offset.y))
                     .offset(offset.x, offset.y);
                 Plate {
-                    id: if self.kind == BarKind::Top && i > 0 {
-                        self.islands[i - 1].hwnd().0 as u64
-                    } else {
-                        (self.surface.hwnd().0 as u64).wrapping_add((i as u64) << 32)
-                    },
+                    id: window.checked_sub(1).and_then(|n| self.islands.get(n)).map_or_else(
+                        || (self.surface.hwnd().0 as u64).wrapping_add((i as u64) << 32),
+                        |surface| surface.hwnd().0 as u64,
+                    ),
                     rect: rect.offset(
                         (x - self.monitor.rect.x) as f32,
                         (y - self.monitor.rect.y) as f32,
@@ -1430,6 +1545,43 @@ mod tests {
         fn material(&self, _: HWND, _: &GlassMaterial) {}
         fn close(&self, _: HWND) {}
     }
+
+    #[test]
+    fn split_live_docks_give_every_group_glass_and_route_local_hits() {
+        glaze_ui::glass::install(std::rc::Rc::new(Available));
+        let mut ui = Ui::new().unwrap();
+        let model = super::super::tests::model();
+        let mut config = BarsConfig::parse(r#"{"preset":"macos","dock":{"enabled":true,
+            "islands":true,"pinned":[],"look":{"background":{"type":"blur"}}}}"#).unwrap();
+        config.resolve(Vec::new);
+        let monitor = Monitor {
+            device: "test".into(), dpi: 144, primary: true,
+            rect: DesktopRect { x: -30000, y: -30000, width: 1920, height: 1080 },
+            work: DesktopRect { x: -30000, y: -30000, width: 1920, height: 1080 },
+        };
+        let tokens = Tokens::resolve(&config.dock.look, &Default::default(), &glaze_bars::accent::read());
+        for position in [DockPosition::Bottom, DockPosition::Left] {
+            config.dock.position = position;
+            let mut bar = Bar::new(BarKind::Dock, config.clone(), monitor.clone(), tokens.clone(), false).unwrap();
+            bar.items = super::super::tests::apps();
+            bar.paint(&mut ui, &model, &mut Images::default(), Instant::now(), false).unwrap();
+            assert_eq!(bar.frame.shapes.len(), 3);
+            assert_eq!(bar.islands.len(), 2);
+            let mut ids = Vec::new();
+            for surface in std::iter::once(&bar.surface).chain(&bar.islands) {
+                assert!(surface.has_glass());
+                for hit in &surface.shown().hits {
+                    let at = bar.input_point(surface.id(), hit.rect.center());
+                    assert_eq!(bar.frame.target(at).unwrap().0, hit.id);
+                    ids.push(hit.id);
+                }
+            }
+            ids.sort_unstable();
+            assert_eq!(ids, vec![1, 2, 3, 4]);
+            assert!(bar.plates().is_empty());
+        }
+    }
+
     #[test]
     fn only_the_covered_island_loses_its_plate_and_uncover_restores_it() {
         glaze_ui::glass::install(std::rc::Rc::new(Available));
@@ -1481,6 +1633,35 @@ mod tests {
         assert_eq!(plates.len(), 3);
         assert_ne!(plates[0].id, plates[1].id);
         assert_ne!(plates[1].id, plates[2].id);
+    }
+
+    #[test]
+    fn switching_design_resizes_in_place_and_reduced_motion_settles_immediately() {
+        let mut config = BarsConfig::parse(r#"{"preset":"graphite","performance":"off","dock":{"enabled":true}}"#).unwrap();
+        config.resolve(Vec::new);
+        let mut next = BarsConfig::parse(r#"{"preset":"paper","performance":"off","dock":{"enabled":true}}"#).unwrap();
+        next.resolve(Vec::new);
+        let monitor = Monitor {
+            device: "test".into(), dpi: 96, primary: true,
+            rect: DesktopRect { x: -30000, y: -30000, width: 1280, height: 720 },
+            work: DesktopRect { x: -30000, y: -30000, width: 1280, height: 720 },
+        };
+        let kind = BarKind::Dock;
+        assert!(Bar::geometry(kind, &config, &monitor) == Bar::geometry(kind, &next, &monitor));
+        let system = crate::flyouts::look::fixed_system();
+        let tokens = |c: &BarsConfig| Tokens::resolve(&c.dock.look, &Default::default(), &system);
+        let mut bar = Bar::new(kind, config.clone(), monitor, tokens(&config), true).unwrap();
+        bar.items = super::super::tests::apps();
+        let mut ui = Ui::new().unwrap();
+        let model = super::super::tests::model();
+        let mut images = Images::default();
+        bar.paint(&mut ui, &model, &mut images, Instant::now(), false).unwrap();
+        assert!(bar.band_changed(&next));
+        bar.restyle(next.clone(), tokens(&next), true);
+        assert!(bar.switch.is_some());
+        bar.restyle(config.clone(), tokens(&config), false);
+        assert!(bar.switch.is_none());
+        assert!(!bar.animate);
     }
 
     #[test]

@@ -4,18 +4,21 @@ use crate::{
     backend::{Backend, Reply},
     model::{Column, Entry as FileEntry, History, Preferences, Selection, Sort, View},
     native,
-    shell::{self, Decoration, Location, Operation},
+    shell::{self, Location, Operation},
     transfer::{self, DropTarget},
 };
 use anyhow::Result;
 use glaze_ui::{icons::Icon, *};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+
+#[path = "images.rs"]
+mod images;
 
 pub const BACK: u32 = 1;
 pub const FORWARD: u32 = 2;
@@ -44,6 +47,9 @@ pub const LOOK_CLOSE: u32 = 24;
 pub const LOOK_PREVIOUS: u32 = 25;
 pub const LOOK_NEXT: u32 = 26;
 pub const PREVIEW_CLOSE: u32 = 27;
+pub const TAB_LIST: u32 = 28;
+pub const CLEAR_SEARCH: u32 = 29;
+pub const LOOK_OPEN: u32 = 30;
 pub const HEADER: u32 = 100;
 pub const SIDEBAR: u32 = 200;
 pub const CRUMB: u32 = 500;
@@ -59,6 +65,7 @@ pub enum Command {
     Compress,
     Extract,
     DuplicateTab(usize),
+    SelectTab(usize),
     CloseTab(usize),
     DetachTab(usize),
     ReopenTab,
@@ -116,6 +123,7 @@ pub enum Drag {
 pub struct Geometry {
     pub tabs: Rect,
     pub preview: Rect,
+    pub preview_pane: Rect,
     pub viewport: Rect,
     pub address: Rect,
     pub search: Rect,
@@ -181,9 +189,7 @@ pub struct App {
     pub pending_drag: Option<Vec<String>>,
     pub sizes: HashMap<String, crate::model::Size>,
     pub drive_spaces: HashMap<String, Option<crate::model::DriveSpace>>,
-    pub decorations: HashMap<(String, i32), Option<Decoration>>,
-    pending_images: HashSet<(String, i32)>,
-    image_order: VecDeque<(String, i32)>,
+    pub decorations: images::Cache,
     pub backend: Backend,
     watch: Option<(String, crate::backend::FolderWatch)>,
     directory_dirty: bool,
@@ -296,9 +302,7 @@ impl App {
             pending_drag: None,
             sizes: HashMap::new(),
             drive_spaces: HashMap::new(),
-            decorations: HashMap::new(),
-            pending_images: HashSet::new(),
-            image_order: VecDeque::new(),
+            decorations: images::Cache::default(),
             backend,
             watch: None,
             directory_dirty: false,
@@ -330,12 +334,22 @@ impl App {
             ("Downloads", FOLDERID_Downloads, Icon::Download),
             ("Documents", FOLDERID_Documents, Icon::File),
             ("Pictures", FOLDERID_Pictures, Icon::Photo),
+            ("Music", FOLDERID_Music, Icon::Music),
+            ("Videos", FOLDERID_Videos, Icon::Video),
         ] {
             if let Some(path) = shell::known_folder(&id) {
                 sidebar.push((name.into(), path, icon));
             }
         }
         for path in &self.preferences.pins {
+            if sidebar
+                .iter()
+                .any(|(_, target, _)| target.eq_ignore_ascii_case(path))
+                || shell::is_this_pc(path)
+                || shell::drive_root(path)
+            {
+                continue;
+            }
             let name = Path::new(path)
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -345,16 +359,25 @@ impl App {
         sidebar.push((
             "This PC".into(),
             "shell:MyComputerFolder".into(),
-            Icon::Window,
+            crate::tabs::COMPUTER,
         ));
         for path in shell::drives() {
             sidebar.push((
-                format!("Local disk ({})", path.trim_end_matches('\\')),
+                format!("Drive ({})", path.trim_end_matches('\\')),
                 path,
-                Icon::Layers,
+                crate::tabs::DRIVE,
             ));
         }
         self.sidebar = sidebar;
+    }
+
+    pub fn drive_tiles(&self) -> bool {
+        self.query_text.is_empty()
+            && !self.indexed
+            && self.location.as_ref().map_or_else(
+                || shell::is_this_pc(&self.tabs[self.active_tab].path),
+                Location::is_this_pc,
+            )
     }
 
     fn set_layered(&mut self, enabled: bool) {
@@ -461,8 +484,32 @@ impl App {
         }
     }
 
+    /// A failed or pending typed address has not yet been added to history. Back
+    /// must return to the last good folder without skipping it.
+    pub fn return_to_current(&self) -> Option<&str> {
+        self.history.current().filter(|path| {
+            self.location.is_none() && !path.eq_ignore_ascii_case(&self.tabs[self.active_tab].path)
+        })
+    }
+
+    pub fn travel(&mut self, forward: bool) -> Result<()> {
+        let path = if !forward && let Some(current) = self.return_to_current() {
+            Some(current.to_owned())
+        } else {
+            self.history.go(forward)
+        };
+        if let Some(path) = path {
+            self.navigate(path, false)?;
+        }
+        Ok(())
+    }
+
     pub fn navigate(&mut self, path: String, record: bool) -> Result<()> {
-        let base = self.location.as_ref().map(|l| l.path.clone());
+        let base = self
+            .location
+            .as_ref()
+            .map(|l| l.path.clone())
+            .or_else(|| self.return_to_current().map(str::to_owned));
         self.navigate_with_base(path, base, record)
     }
 
@@ -501,7 +548,7 @@ impl App {
         self.entries = Arc::default();
         self.replace_shown(Arc::default())?;
         self.sizes.clear();
-        self.pending_images.clear();
+        self.decorations.cancel_pending();
         self.drop_target
             .destination
             .lock()
@@ -621,11 +668,13 @@ impl App {
             self.status.clear();
             self.entries = tab.entries;
             self.sizes = tab.sizes;
-            self.pending_images.clear();
+            self.decorations.cancel_pending();
             self.history = tab.history;
             self.replace_shown(tab.shown)?;
             self.selection = tab.selection;
             self.scroll = tab.scroll;
+            // The previous geometry belongs to a different tab's scroll position.
+            self.geometry.row = 0.0;
             self.query_text = tab.query_text;
             self.search.set_text(&self.query_text)?;
             self.indexed = tab.indexed;
@@ -762,12 +811,18 @@ impl App {
         }
     }
 
+    pub fn preview_entry(&self) -> Option<&FileEntry> {
+        if self.quick_look {
+            self.selection.focus.and_then(|i| self.shown.get(i))
+        } else {
+            self.single_item()
+        }
+    }
+
     pub fn update_preview(&mut self) -> Result<()> {
         let target = (self.preferences.preview || self.quick_look)
             .then(|| {
-                self.selection
-                    .focus
-                    .and_then(|i| self.shown.get(i))
+                self.preview_entry()
                     .filter(|e| !e.directory)
                     .map(|e| (e.path.clone(), (e.modified, e.size)))
             })
@@ -808,8 +863,11 @@ impl App {
     }
 
     pub fn place_preview_handler(&mut self) {
-        if self.geometry.preview.is_empty() {
+        if self.geometry.preview.is_empty()
+            || matches!(self.field, Field::Rename(_) | Field::NewFolder)
+        {
             self.preview_handler = None;
+            self.handler_attempted.clear();
             return;
         }
         if !matches!(self.preview_content, Some(crate::preview::Content::Other)) {
@@ -843,6 +901,9 @@ impl App {
         };
         if let Some(next) = next {
             self.selection.choose(next, false, false);
+            let top = (next / self.geometry.grid_columns.max(1)) as f32 * self.geometry.row;
+            self.scroll
+                .reveal(top, top + self.geometry.row, Instant::now());
         }
     }
 
@@ -857,8 +918,7 @@ impl App {
         native::field(field != Field::None);
         match &field {
             Field::Address => {
-                self.address
-                    .set_text(self.location.as_ref().map_or("", |l| &l.path))?;
+                self.address.set_text(&self.tabs[self.active_tab].path)?;
                 self.address.set_rect(self.geometry.address);
                 self.surface.set_text_field(Some(self.address.clone()));
                 self.address.request_redraw();
@@ -978,7 +1038,9 @@ impl App {
             self.loading = true;
             self.directory_dirty = false;
             self.error = None;
-            self.pending_images.clear();
+            self.decorations.cancel_pending();
+        } else if !self.loading {
+            self.navigate(self.tabs[self.active_tab].path.clone(), true)?;
         }
         Ok(())
     }
@@ -1025,6 +1087,7 @@ impl App {
                 self.open_selection()?;
             }
             Command::ReopenTab => self.reopen_tab()?,
+            Command::SelectTab(i) => self.switch_tab(i)?,
             Command::CloseTab(i) => self.close_tab(i)?,
             Command::DuplicateTab(i) => self.duplicate_tab(i)?,
             Command::DetachTab(i) => self.detach_tab(i)?,
@@ -1160,6 +1223,9 @@ impl App {
                 self.preferences.save()?;
             }
             Command::Details | Command::Icons => {
+                if self.drive_tiles() {
+                    return Ok(());
+                }
                 let view = if matches!(command, Command::Details) {
                     View::Details
                 } else {
@@ -1167,7 +1233,6 @@ impl App {
                 };
                 if self.preferences.view != view {
                     self.preferences.view = view;
-                    self.scroll.reset();
                     self.preferences.save()?;
                 }
             }
@@ -1457,7 +1522,7 @@ impl App {
             ));
         }
         items.push(Entry::Separator);
-        let drive_tiles = self.location.as_ref().is_some_and(Location::is_this_pc);
+        let drive_tiles = self.drive_tiles();
         if !drive_tiles {
             items.push(
                 Entry::Submenu {
@@ -1490,7 +1555,10 @@ impl App {
                 self.preferences.preview,
             ));
         }
-        if self.preferences.view == View::Details && !self.preferences.widths.is_empty() {
+        if !drive_tiles
+            && self.preferences.view == View::Details
+            && !self.preferences.widths.is_empty()
+        {
             items.push(action(
                 "Reset column widths",
                 Command::ResetColumns,
@@ -1556,6 +1624,12 @@ impl App {
 
     fn activate(&mut self, ui: &mut Ui, id: u32) -> Result<()> {
         match id {
+            LOOK_OPEN => {
+                if let Some(index) = self.selection.items.first().copied() {
+                    self.selection.focus = Some(index);
+                    self.quick_look = true;
+                }
+            }
             LOOK_CLOSE => self.quick_look = false,
             LOOK_PREVIOUS | LOOK_NEXT => self.quick_step(id == LOOK_NEXT),
             NEW_TAB => self.new_tab(
@@ -1568,11 +1642,7 @@ impl App {
             id if (TAB_CLOSE..TAB_CLOSE + 32).contains(&id) => {
                 self.close_tab((id - TAB_CLOSE) as usize)?
             }
-            BACK | FORWARD => {
-                if let Some(path) = self.history.go(id == FORWARD) {
-                    self.navigate(path, false)?;
-                }
-            }
+            BACK | FORWARD => self.travel(id == FORWARD)?,
             UP => {
                 if let Some(parent) = self.location.as_ref().and_then(|l| l.parent.clone()) {
                     self.navigate(parent, true)?;
@@ -1580,6 +1650,11 @@ impl App {
             }
             ADDRESS => self.focus(Field::Address)?,
             SEARCH => self.focus(Field::Search)?,
+            CLEAR_SEARCH => {
+                self.search.set_text("")?;
+                self.run_search();
+                self.focus(Field::None)?;
+            }
             EDIT_FIELD => self.editor.focus(),
             NEW => self.command(Command::NewFolder)?,
             CUT => self.command(Command::Cut)?,
@@ -1590,20 +1665,37 @@ impl App {
             DETAILS => self.command(Command::Details)?,
             ICONS => self.command(Command::Icons)?,
             REFRESH => self.refresh()?,
-            MORE => {
+            MORE | TAB_LIST => {
                 let rect = self
                     .surface
                     .shown()
                     .hits
                     .iter()
-                    .find(|h| h.id == MORE)
+                    .find(|h| h.id == id)
                     .map(|h| h.rect)
                     .unwrap_or_default();
                 let origin = native::origin(self.surface.hwnd());
-                self.context(
-                    ui,
-                    (origin.0 + rect.left as i32, origin.1 + rect.bottom as i32),
-                )?;
+                let at = (origin.0 + rect.left as i32, origin.1 + rect.bottom as i32);
+                if id == TAB_LIST {
+                    self.focus(Field::None)?;
+                    let items = self
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, tab)| {
+                            let (_, label) = tab.presentation(&self.sidebar);
+                            Entry::radio(
+                                &format!("{}  {label}", i + 1),
+                                Command::SelectTab(i),
+                                i == self.active_tab,
+                            )
+                        })
+                        .collect();
+                    self.menu
+                        .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
+                } else {
+                    self.context(ui, at)?;
+                }
             }
             SUBMIT => self.submit()?,
             CANCEL => self.focus(Field::None)?,
@@ -1617,7 +1709,11 @@ impl App {
             }
             id if (SIDEBAR..CRUMB).contains(&id) => {
                 if let Some((_, path, _)) = self.sidebar.get((id - SIDEBAR) as usize) {
-                    self.navigate(path.clone(), true)?;
+                    if control() {
+                        self.new_tab(path.clone())?;
+                    } else {
+                        self.navigate(path.clone(), true)?;
+                    }
                 }
             }
             id if (CRUMB..TAB).contains(&id) => {
@@ -1884,7 +1980,13 @@ impl App {
         if id != self.surface.id() {
             return Ok(false);
         }
-        let hit = |app: &Self, at: Point| app.surface.shown().hit_at(at).map(|h| h.id);
+        let hit = |app: &Self, at: Point| {
+            app.surface
+                .shown()
+                .hit_at(at)
+                .filter(|h| h.enabled && h.actionable)
+                .map(|h| h.id)
+        };
         match event {
             Event::Close => self.request_close(),
             Event::Activated => return Ok(true),
@@ -1915,7 +2017,7 @@ impl App {
                 }
             }
             Event::Wheel(pointer, delta) => {
-                if self.quick_look || self.geometry.preview.contains(pointer.at) {
+                if self.quick_look || self.geometry.preview_pane.contains(pointer.at) {
                     self.preview_scroll
                         .wheel(delta, self.surface.scale(), Instant::now());
                 } else if pointer.at.x < self.geometry.viewport.left {
@@ -1931,7 +2033,10 @@ impl App {
                 let target = hit(self, pointer.at);
                 self.interaction.pressed = target;
                 self.interaction.focus_visible = false;
-                if let Some(index) = self
+                if self.quick_look || matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+                    // Only the modal's own hits remain in the display list.
+                    return Ok(true);
+                } else if let Some(index) = self
                     .geometry
                     .columns
                     .iter()
@@ -1974,9 +2079,9 @@ impl App {
                     let initial = if control() {
                         self.selection.items.clone()
                     } else {
+                        self.selection.clear();
                         BTreeSet::new()
                     };
-                    self.selection.items = initial.clone();
                     self.drag = Some(Drag::Rubber {
                         start: pointer.at,
                         now: pointer.at,
@@ -2077,6 +2182,9 @@ impl App {
                 self.interaction.pressed = None;
             }
             Event::Release(pointer, Button::Right) => {
+                if self.quick_look || matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+                    return Ok(false);
+                }
                 let target = hit(self, pointer.at);
                 if let Some(id) = target.filter(|id| (TAB..TAB + 32).contains(id) || *id == NEW_TAB)
                 {
@@ -2137,6 +2245,14 @@ impl App {
                 if let Some(id) = hit(self, pointer.at) {
                     if (TAB..TAB + 32).contains(&id) {
                         self.close_tab((id - TAB) as usize)?;
+                    } else if (SIDEBAR..CRUMB).contains(&id)
+                        && let Some((_, path, _)) = self.sidebar.get((id - SIDEBAR) as usize)
+                    {
+                        self.new_tab(path.clone())?;
+                    } else if (CRUMB..TAB).contains(&id)
+                        && let Some(path) = self.geometry.crumbs.get((id - CRUMB) as usize)
+                    {
+                        self.new_tab(path.clone())?;
                     } else if id >= ITEM
                         && let Some(entry) =
                             self.shown.get((id - ITEM) as usize).filter(|e| e.directory)
@@ -2207,29 +2323,6 @@ impl App {
         }
         self.rebuild_sidebar();
         Ok(())
-    }
-
-    fn invalidate_changed_decorations(&mut self, old: &[FileEntry], new: &[FileEntry]) {
-        if self.decorations.is_empty() || old.is_empty() {
-            return;
-        }
-        let fresh: HashMap<&str, (u64, Option<crate::model::Size>)> = new
-            .iter()
-            .map(|entry| (entry.path.as_str(), (entry.modified, entry.size)))
-            .collect();
-        let mut stale = HashSet::new();
-        for entry in old {
-            if fresh.get(entry.path.as_str()) != Some(&(entry.modified, entry.size)) {
-                stale.insert(entry.path.as_str());
-            }
-        }
-        if stale.is_empty() {
-            return;
-        }
-        self.decorations
-            .retain(|(path, _), _| !stale.contains(path.as_str()));
-        self.image_order
-            .retain(|(path, _)| !stale.contains(path.as_str()));
     }
 
     pub fn replies(&mut self) -> Result<bool> {
@@ -2303,13 +2396,17 @@ impl App {
                     self.drop_target
                         .enabled
                         .store(!self.busy, std::sync::atomic::Ordering::Relaxed);
-                    let same_location = self
-                        .location
-                        .as_ref()
-                        .is_some_and(|current| current.path.eq_ignore_ascii_case(&location.path));
-                    if complete && same_location {
-                        let old = self.entries.clone();
-                        self.invalidate_changed_decorations(&old, &entries);
+
+                    if location.is_this_pc() {
+                        for entry in entries.iter().filter(|e| shell::drive_root(&e.path)) {
+                            if let Some((name, _, _)) = self
+                                .sidebar
+                                .iter_mut()
+                                .find(|(_, path, _)| path.eq_ignore_ascii_case(&entry.path))
+                            {
+                                name.clone_from(&entry.name);
+                            }
+                        }
                     }
                     self.location = Some(location);
                     if let Some(location) = &self.location {
@@ -2436,31 +2533,7 @@ impl App {
                 continue;
             }
             changed = true;
-            let key = reply.key;
-            self.pending_images.remove(&key);
-            if self
-                .decorations
-                .insert(key.clone(), reply.decoration)
-                .is_some()
-            {
-                self.image_order.retain(|existing| existing != &key);
-            }
-            self.image_order.push_back(key);
-            while self.image_order.len() > 384
-                || self
-                    .decorations
-                    .values()
-                    .filter_map(|d| d.as_ref())
-                    .filter_map(|d| d.image.as_ref())
-                    .map(|image| image.pixels.len())
-                    .sum::<usize>()
-                    > 16 * 1024 * 1024
-            {
-                let Some(key) = self.image_order.pop_front() else {
-                    break;
-                };
-                self.decorations.remove(&key);
-            }
+            self.decorations.receive(reply.key, reply.decoration);
         }
         while let Ok(operation) = self.drop_target.requests.try_recv() {
             self.operation(operation)?;
@@ -2474,7 +2547,7 @@ impl App {
     }
 
     pub fn icon_size(&self) -> i32 {
-        let dip = if self.location.as_ref().is_some_and(Location::is_this_pc) {
+        let dip = if self.drive_tiles() {
             32.0
         } else if self.preferences.view == View::Icons {
             72.0
@@ -2515,23 +2588,14 @@ impl App {
             *targets = regions;
         }
         let size = self.icon_size();
-        for (index, _) in &self.geometry.rows {
-            let Some(entry) = self.shown.get(*index) else {
-                continue;
-            };
-            let key = (entry.path.clone(), size);
-            if !self.decorations.contains_key(&key)
-                && !self.pending_images.contains(&key)
-                && self.backend.image(
-                    entry.path.clone(),
-                    size,
-                    self.preferences.view == View::Icons
-                        && !self.location.as_ref().is_some_and(Location::is_this_pc),
-                )
-            {
-                self.pending_images.insert(key);
-            }
-        }
+        let thumbnail = self.preferences.view == View::Icons && !self.drive_tiles();
+        let rows = self
+            .geometry
+            .rows
+            .iter()
+            .filter_map(|(index, _)| self.shown.get(*index));
+        self.decorations
+            .request(rows, size, |path| self.backend.image(path, size, thumbnail));
     }
 
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
@@ -2580,6 +2644,155 @@ mod tests {
     }
 
     #[test]
+    fn searching_this_pc_uses_file_rows_and_preview_follows_the_selected_path() {
+        let _ole = OleGuard::init();
+        let mut app = App::new(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            Some(Scheme::Dark),
+        )
+        .unwrap();
+        app.tabs[0].path = "shell:MyComputerFolder".into();
+        assert!(app.drive_tiles());
+        app.query_text = "budget".into();
+        assert!(!app.drive_tiles());
+        app.shown = Arc::new(
+            ["budget.txt", "budget.csv"]
+                .map(|name| FileEntry {
+                    name: name.into(),
+                    path: name.into(),
+                    directory: false,
+                    kind: "File".into(),
+                    size: None,
+                    hidden: false,
+                    modified: 0,
+                })
+                .to_vec(),
+        );
+        app.selection.choose(0, false, false);
+        app.selection.focus = Some(1);
+        assert_eq!(app.preview_entry().unwrap().name, "budget.txt");
+        app.selection.choose(1, true, false);
+        assert!(app.preview_entry().is_none());
+        app.quick_look = true;
+        assert_eq!(app.preview_entry().unwrap().name, "budget.csv");
+    }
+
+    /// Exercise the production layout without presenting a window or saving a session.
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_files_views() -> Result<()> {
+        use crate::{preview::Content, tabs::Tab};
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        let root = r"C:\Users\Alex\Downloads";
+        app.tabs = [
+            "shell:MyComputerFolder",
+            root,
+            r"D:\Projects",
+            "shell:My Pictures",
+        ]
+        .map(|p| Tab::new(p.into()))
+        .into();
+        app.active_tab = 1;
+        app.sidebar = [
+            ("Home", r"C:\Users\Alex", Icon::Home),
+            ("Desktop", r"C:\Users\Alex\Desktop", Icon::Desktop),
+            ("Downloads", root, Icon::Download),
+            ("Documents", "shell:Personal", Icon::File),
+            ("Pictures", "shell:My Pictures", Icon::Photo),
+            ("Music", "shell:My Music", Icon::Music),
+            ("Videos", "shell:My Video", Icon::Video),
+            ("This PC", "shell:MyComputerFolder", crate::tabs::COMPUTER),
+            ("Local Disk (C:)", r"C:\", crate::tabs::DRIVE),
+        ]
+        .map(|(name, path, icon)| (name.into(), path.into(), icon))
+        .into();
+        app.location = Some(Location {
+            path: root.into(),
+            name: "Downloads".into(),
+            parent: Some(r"C:\Users\Alex".into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        app.preferences.preview = true;
+        app.preferences.widths.clear();
+        app.shown = Arc::new(
+            [
+                "Archive",
+                "Photos",
+                "Projects",
+                "Release notes.txt",
+                "Wallpaper.jpg",
+                "Winter trip.zip",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| FileEntry {
+                name: name.into(),
+                path: format!(r"{root}\{name}"),
+                directory: i < 3,
+                kind: [
+                    "Folder",
+                    "Folder",
+                    "Folder",
+                    "Text document",
+                    "JPEG image",
+                    "ZIP archive",
+                ][i]
+                    .into(),
+                size: (i >= 3).then_some(crate::model::Size::Exact(
+                    [0, 0, 0, 148, 1850000, 63700000][i],
+                )),
+                modified: 134100000000000000,
+                hidden: false,
+            })
+            .collect(),
+        );
+        app.selection.choose(3, false, false);
+        app.preview_content = Some(Content::Text {
+            lines: [
+                "Winter collection",
+                "",
+                "Review the selected photographs",
+                "and export the album.",
+                "",
+                "Originals are in Photos.",
+            ]
+            .map(str::to_owned)
+            .into(),
+            truncated: false,
+        });
+        for (file, scheme, view, width) in [
+            ("details-dark", Scheme::Dark, View::Details, 1280.0),
+            ("icons-light", Scheme::Light, View::Icons, 1100.0),
+            ("compact-light", Scheme::Light, View::Details, 900.0),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.preferences.view = view;
+            let s = app.surface.scale();
+            let (w, h) = ((width * s) as u32, (720.0 * s) as u32);
+            let list = crate::view::compose(&mut app, &mut ui, w, h, 12.0 * s, false);
+            let control = |id| list.hits.iter().find(|h| h.id == id).unwrap();
+            assert_eq!(control(DETAILS).checked, Some(view == View::Details));
+            assert_eq!(control(ICONS).checked, Some(view == View::Icons));
+            assert!(control(DELETE).rect.right < control(DETAILS).rect.left);
+            assert!(control(ICONS).rect.right < control(PREVIEW).rect.left);
+            assert!(app.geometry.viewport.right < app.geometry.preview.left);
+            assert!(
+                control(TAB + 1)
+                    .rect
+                    .contains(control(TAB_CLOSE + 1).rect.center())
+            );
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_finishing_operation_does_not_cancel_a_new_navigation() {
         let _ole = OleGuard::init();
         let path = std::path::Path::new(r"C:\glaze-targets\files\scratch")
@@ -2587,6 +2800,7 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         let path_text = path.to_string_lossy().into_owned();
         let mut app = App::new(path_text.clone(), Some(Scheme::Dark)).unwrap();
+        app.history.visit(path_text.clone());
         app.location = Some(Location {
             path: path_text,
             name: "Old folder".into(),
@@ -2608,6 +2822,10 @@ mod tests {
         );
         assert!(app.loading && app.directory_dirty);
         assert!(app.drop_target.destination.lock().unwrap().is_none());
+        assert_eq!(app.return_to_current(), app.history.current());
+        app.travel(false).unwrap();
+        assert_eq!(Some(app.tabs[0].path.as_str()), app.history.current());
+        assert!(!app.history.can_back());
         drop(app);
         let _ = std::fs::remove_dir(path);
     }

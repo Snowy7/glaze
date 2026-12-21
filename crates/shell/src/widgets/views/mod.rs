@@ -254,6 +254,7 @@ pub fn view(model: &Model, tokens: &Tokens, frame: Frame, text: &mut Text) -> Di
         "solid" => c.f.fill(rect, radius, tokens.material.tint.with_alpha(1.0)),
         "tint" => c.f.fill(rect, radius, tokens.material.tint),
         "none" => {}
+        _ if model.local_plate => c.f.fill(rect, radius, theme.color.surface.with_alpha(0.92)),
         // A glass widget in a style without glass (Solid, Mono) draws the style's own body.
         _ if theme.glass.is_none() => c.f.fill(rect, radius, theme.color.surface),
         _ => {}

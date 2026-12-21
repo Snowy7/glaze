@@ -35,6 +35,9 @@ pub struct Tokens {
     pub explicit_radius: bool,
     /// Engine glass under the body (blur in DIPs); `None` draws the theme's surface.
     pub material: Option<Material>,
+    /// DWM supplies frost and tint only. The shell paints the configured light on its rim.
+    pub native_frost: bool,
+    pub backdrop: Option<(glaze_ui::Rect, bool, Rgba)>,
     /// Optics resolved once with the look, copied to both plates and overlays.
     pub glass_style: glaze_ui::glass::GlassStyle,
     pub plate_style: glaze_glass_ipc::Style,
@@ -55,6 +58,7 @@ pub struct Tokens {
     pub styles: super::styling::Styles,
     /// Only items whose hover/press has been animated; no timers or state allocation at rest.
     pub interaction: std::collections::HashMap<u32, (f32, f32)>,
+    pub activation: std::collections::HashMap<usize, f32>,
     colors: std::collections::HashMap<String, Rgba>,
 }
 
@@ -146,12 +150,19 @@ impl Tokens {
 
     /// Re-evaluate the label roles against the actual material on this monitor.
     pub fn adapt_ink(&mut self, look: &Look, rect: Option<glaze_ui::Rect>) {
-        if self.bare { return; }
-        let under = crate::glass::tone::backdrop(rect, self.theme.scheme == glaze_ui::Scheme::Dark);
-        let surface = self.material.map_or_else(
-            || glaze_ui::theme::over(self.fill.unwrap_or(self.theme.color.surface), under),
-            |m| crate::glass::tone::face(&m, under, rect.map_or(40.0, |r| r.width().min(r.height()))),
-        );
+        if self.bare && rect.is_none() { return; }
+        let dark = self.theme.scheme == glaze_ui::Scheme::Dark;
+        let under = self.backdrop.filter(|(r, d, _)| Some(*r) == rect && *d == dark)
+            .map_or_else(|| crate::glass::tone::backdrop(rect, dark), |(_, _, c)| c);
+        self.backdrop = rect.map(|r| (r, dark, under));
+        let surface = match self.material {
+            _ if self.bare => under,
+            None => glaze_ui::theme::over(self.fill.unwrap_or(self.theme.color.surface), under),
+            Some(m) if self.native_frost => glaze_ui::theme::over(m.tint, under),
+            Some(m) => crate::glass::tone::face(
+                &m, under, rect.map_or(40.0, |r| r.width().min(r.height())),
+            ),
+        };
         crate::glass::tone::apply(&mut self.theme, surface);
         self.styles = super::styling::Styles::resolve(look, &self.theme, |c| {
             color_with_system(c, &self.theme, &self.system_colors)
@@ -297,6 +308,8 @@ impl Tokens {
             radius,
             explicit_radius: false,
             material,
+            native_frost: false,
+            backdrop: None,
             glass_style,
             plate_style: plate_style(glass_style),
             popup: None,
@@ -311,6 +324,7 @@ impl Tokens {
             live_blur: matches!(look.background, Some(Fill::Blur(_))),
             styles,
             interaction: Default::default(),
+            activation: Default::default(),
             colors,
         }
     }
@@ -630,6 +644,11 @@ pub fn glass_layer(
     look: &mut Look,
     glass: Option<glaze_theme::Liquid>,
 ) {
+    // A legacy explicit tint also wins over the design's more specific glass tint.
+    let own_tint = explicit_look(config, bar, "/tint");
+    if own_tint && !explicit_look(config, bar, "/glass/tint") {
+        look.glass.tint = None;
+    }
     let Some(glass) = glass else { return };
     for (name, value, target) in [
         ("intensity", glass.intensity, &mut look.glass.intensity),
@@ -638,7 +657,8 @@ pub fn glass_layer(
         ("tint", glass.tint, &mut look.glass.tint),
         ("blur", glass.blur, &mut look.glass.blur),
     ] {
-        if value.is_some() && !explicit_look(config, bar, &format!("/glass/{name}")) {
+        if value.is_some() && !(name == "tint" && own_tint)
+            && !explicit_look(config, bar, &format!("/glass/{name}")) {
             *target = value;
         }
     }
@@ -1014,6 +1034,28 @@ mod tests {
             Tokens::resolve(&look, &second.appearance, &system).radius,
             3.0
         );
+    }
+
+    #[test]
+    fn native_frost_uses_the_monitor_sample_and_preserves_explicit_tint() {
+        let config = glaze_bars::BarsConfig::parse(
+            r#"{"preset":"macos","dock":{"look":{"tint":0.2,"glass":{"blur":0.25}}}}"#,
+        ).unwrap();
+        let mut look = config.dock.look.clone();
+        glass_layer(&config, "dock", &mut look, Some(glaze_theme::Liquid {
+            tint: Some(0.9), blur: Some(12.0), ..Default::default()
+        }));
+        let system = crate::flyouts::look::fixed_system();
+        let mut tokens = Tokens::resolve(&look, &Appearance::default(), &system);
+        let m = tokens.material.unwrap();
+        assert_eq!((m.tint.a, m.blur), (0.2, 0.25));
+        let rect = glaze_ui::Rect::new(-1920.0, 0.0, 1920.0, 64.0);
+        tokens.native_frost = true;
+        let dark = tokens.theme.scheme == glaze_ui::Scheme::Dark;
+        let white = Rgba::rgb8([255; 3], 1.0);
+        tokens.backdrop = Some((rect, dark, white));
+        tokens.adapt_ink(&look, Some(rect));
+        assert_eq!(tokens.theme.color.label.r, 0.0, "dark ink on a bright monitor");
     }
 
     #[test]

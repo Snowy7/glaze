@@ -93,6 +93,7 @@ sealed class Settings : EditableWindow {
                 new object[]{ null,24,30,60,120 });
             Preference(list,config,"After 1 minute idle","/engine/idle_fps",new[]{"No extra limit","12 FPS","24 FPS","30 FPS"},new object[]{null,12,24,30});
             Preference(list,config,"During games","/engine/during_games",new[]{"Pause","Keep playing"},new object[]{"pause","keep"});
+            Preference(list,config,"Glaze wallpaper","/wallpaper_enabled",new[]{"On","Off"},new object[]{true,false});
             Preference(list,config,"Keep a still on Windows","/static_snapshot",new[]{"On","Off"},new object[]{true,false});
             Preference(list,config,"Pause on battery","/pause_on_battery",new[]{"On","Off"},new object[]{true,false});
             Preference(list,config,"Pause in fullscreen","/pause_on_fullscreen",new[]{"On","Off"},new object[]{true,false});

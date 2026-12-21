@@ -53,6 +53,10 @@ pub enum Redraw {
 }
 
 pub trait Source {
+    /// A stack can keep its running base while layers are edited.
+    fn stack(&mut self) -> Option<&mut stack::StackSource> {
+        None
+    }
     /// Size of the kept wallpaper texture; scaled shaders render directly into this target.
     fn render_size(&self, size: (u32, u32)) -> (u32, u32) {
         size
@@ -102,6 +106,69 @@ pub trait Source {
     /// own (a browser, a process) suspend it unless it is `Live`. Every screen
     /// is `Live` when a source is created.
     fn set_visibility(&mut self, _screen: usize, _hwnd: HWND, _visibility: Visibility) {}
+}
+
+/// Unlike startup's best-effort rendering, never replace a working frame with
+/// a black fallback base or a partially compiled stack.
+pub fn checked(mut source: Box<dyn Source>) -> Result<Box<dyn Source>> {
+    if let Some(stack) = source.stack() {
+        stack.check()?;
+    }
+    Ok(source)
+}
+
+/// Returns true if the edit was applied in place. A changed asset or base needs a new source.
+pub fn edit(
+    gpu: &Gpu,
+    source: &mut dyn Source,
+    old: &LoadedTheme,
+    next: &LoadedTheme,
+    change: crate::control::Change,
+) -> Result<bool> {
+    use crate::control::Change;
+    let (Wallpaper::Stack(before), Wallpaper::Stack(after)) =
+        (&old.theme.wallpaper, &next.theme.wallpaper)
+    else {
+        return Ok(false);
+    };
+    if change == Change::All
+        || old.dir != next.dir
+        || before.base != after.base
+        || before.fps != after.fps
+    {
+        return Ok(false);
+    }
+    // Saved compositions also publish a gallery cover. A theme may explicitly
+    // reference that cover as source media, in which case it must be decoded.
+    use glaze_theme::stack::{Base, Layer};
+    let poster = std::path::Path::new("preview.jpg");
+    let asset = match &after.base {
+        Base::Image(b) => Some(&b.source),
+        Base::Video(b) => Some(&b.source),
+        Base::Shader(b) => Some(&b.source),
+        Base::Glsl(b) => Some(&b.source),
+        Base::Scene(b) => Some(&b.source),
+        _ => None,
+    };
+    if change == Change::Effects && asset.is_some_and(|path| path.starts_with("effects")) {
+        return Ok(false);
+    }
+    if matches!(&after.base, Base::Image(image) if image.source == poster)
+        || after
+            .layers
+            .iter()
+            .any(|l| matches!(l, Layer::Image(image) if image.source == poster))
+    {
+        return Ok(false);
+    }
+    let Some(stack) = source.stack() else {
+        return Ok(false);
+    };
+    if !stack.errors.is_empty() {
+        return Ok(false);
+    }
+    stack.edit(gpu, next, before, after, change == Change::Manifest)?;
+    Ok(true)
 }
 
 /// How much of a screen anyone can see.

@@ -215,7 +215,7 @@ fn home_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     // Clipped interactive desktop composition.
     let start_ops = b.list.ops.len();
     wallpaper_frame(app, b, frame);
-    let raw_bars = app.docs.doc(DocId::Bars).raw.clone();
+    let raw_bars = super::editors::preview_bars(app);
     let bars = specimens::live_bars(app, b, frame, &raw_bars, None, 1440, false);
     let (top_rect, dock_rect) = (bars.top, bars.dock);
 
@@ -520,7 +520,7 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     }
 
     // Live Top bar & Dock framed inside the specimen board.
-    let raw_bars = app.docs.doc(DocId::Bars).raw.clone();
+    let raw_bars = super::editors::preview_bars(app);
     let _ = specimens::live_bars(app, b, board, &raw_bars, None, 1180, false);
 
     // Center 1:1 specimen cards over real optical glass/solid material.
@@ -947,15 +947,13 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
 fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
     let p = *b.p;
     let bar_h = height(b, 30.0);
-    let header_y = viewport.top;
-    // Reserve a clean right gutter for `window-stage`'s scrollbar when preset cards scroll.
-    let show_presets = page != Page::BarDesign && viewport.bottom - (header_y + bar_h + b.px(12.0)) >= b.px(360.0);
-    let content_right = if show_presets {
-        viewport.right - b.px(14.0)
-    } else {
-        viewport.right
-    };
-    let content_w = (content_right - viewport.left).max(b.px(160.0));
+    // Selection and keyboard rings extend outside the cards. Keep them inside
+    // the scroll clip and clear of the scrollbar's 11 DIP pointer target.
+    let inset = b.px(6.0);
+    let left = viewport.left + inset;
+    let content_right = viewport.right - inset - b.px(12.0);
+    let content_w = (content_right - left).max(1.0);
+    let mut header_y = viewport.top + inset;
 
     // Left: quick bar section tabs (Overview | Top bar | Dock | Panels | Designs).
     let active_tab = match page {
@@ -965,8 +963,9 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         Page::BarDesign => Page::BarDesign,
         _ => Page::Bars,
     };
-    let mut cx = viewport.left;
+    let mut cx = left;
     let tab_style = font(b, 12.0, 600);
+    let gap = b.px(6.0);
     for (tab_page, label) in [
         (Page::Bars, "Overview"),
         (Page::Top, "Top bar"),
@@ -974,7 +973,11 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         (Page::Panels, "Panels"),
         (Page::BarDesign, "Designs"),
     ] {
-        let w = b.measure(label, &tab_style).0 + b.px(18.0);
+        let w = b.measure(label, &tab_style).0.ceil() + b.px(20.0);
+        if cx > left && cx + w > content_right {
+            cx = left;
+            header_y += bar_h + gap;
+        }
         let r = Rect::new(cx, header_y, w, bar_h);
         stage_chip(
             b,
@@ -989,74 +992,70 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
                 Action::Panel(Command::Open(tab_page))
             },
         );
-        cx = r.right + b.px(4.0);
+        cx = r.right + gap;
     }
 
     // Right: Display scope chips (All displays | Left | Right) when multiple monitors exist.
     if app.monitors.len() > 1 {
         let split = app.docs.split_bars();
-        let order = display_order(app);
-        let mut rx = content_right;
-        for &index in order.iter().rev() {
-            let label = display_name(app, index);
-            let w = b.measure(&label, &tab_style).0 + b.px(18.0);
-            if rx - w < cx + b.px(8.0) {
-                break;
-            }
-            rx -= w;
-            stage_chip(
-                b,
-                Rect::new(rx, header_y, w, bar_h),
-                key(("bars-scope-display", index)),
-                &label,
-                split && app.nav.display == index,
-                None,
-                Action::Panel(Command::BarScope(Some(index))),
-            );
-            rx -= b.px(4.0);
+        let scopes: Vec<_> = std::iter::once(None)
+            .chain(display_order(app).into_iter().map(Some))
+            .map(|index| {
+                let label = index.map_or_else(|| "All displays".to_owned(), |i| display_name(app, i));
+                let width = b.measure(&label, &tab_style).0.ceil() + b.px(20.0);
+                (index, label, width)
+            })
+            .collect();
+        let width = scopes.iter().map(|(_, _, w)| w + gap).sum::<f32>() - gap;
+        if content_right - width >= cx + gap {
+            cx = content_right - width;
+        } else {
+            cx = left;
+            header_y += bar_h + b.px(10.0);
         }
-        let all_w = b.measure("All displays", &tab_style).0 + b.px(18.0);
-        if rx - all_w >= cx + b.px(6.0) {
-            rx -= all_w;
+        for (index, label, w) in scopes {
+            if cx > left && cx + w > content_right + 0.5 {
+                cx = left;
+                header_y += bar_h + gap;
+            }
             stage_chip(
                 b,
-                Rect::new(rx, header_y, all_w, bar_h),
-                key("bars-scope-all"),
-                "All displays",
-                !split,
+                Rect::new(cx, header_y, w, bar_h),
+                index.map_or_else(|| key("bars-scope-all"), |i| key(("bars-scope-display", i))),
+                &label,
+                index == split.then_some(app.nav.display),
                 None,
-                Action::Panel(Command::BarScope(None)),
+                Action::Panel(Command::BarScope(index)),
             );
+            cx += w + gap;
         }
     }
 
     // "Folded Desktop" 1:1 live preview viewport.
     let fold_top = header_y + bar_h + b.px(12.0);
+    let show_presets = page != Page::BarDesign && viewport.bottom - fold_top >= b.px(360.0);
+    let hint_h = height(b, 20.0);
     let fold_h = if show_presets {
         ((viewport.bottom - fold_top) * 0.48).clamp(b.px(180.0), b.px(260.0))
     } else {
-        (viewport.bottom - fold_top - b.px(28.0)).max(b.px(180.0))
+        (viewport.bottom - fold_top - hint_h - b.px(20.0)).max(b.px(180.0))
     };
-    let fold = Rect::new(viewport.left, fold_top, content_w, fold_h);
+    let fold = Rect::new(left, fold_top, content_w, fold_h);
     let rad = b.px(radius::CARD);
 
     let start_ops = b.list.ops.len();
     wallpaper_frame(app, b, fold);
 
-    let raw_bars = app.docs.doc(DocId::Bars).raw.clone();
+    let raw_bars = super::editors::preview_bars(app);
     let bars = specimens::live_bars(app, b, fold, &raw_bars, None, 1120, false);
     let (top_rect, dock_rect, module_hits) = (bars.top, bars.dock, bars.modules);
 
     // Calm middle status pills inside the folded desktop band.
-    let top_on = super::editors::bar_value(app, "/top/enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let dock_on = super::editors::bar_value(app, "/dock/enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let top_on = top_rect.is_some();
+    let dock_on = dock_rect.is_some();
     let mid_y = fold.top + (fold.height() - height(b, 26.0)) / 2.0;
-    let pill_w = b.px(128.0);
     let pill_gap = b.px(10.0);
+    let pill_w = height(b, 110.0).min((fold.width() - pill_gap - b.px(16.0)) / 2.0);
     let pills_x = fold.left + (fold.width() - pill_w * 2.0 - pill_gap) / 2.0;
     for (idx, (label, on, target_page)) in [
         (if top_on { "Top bar · On" } else { "Top bar · Off" }, top_on, Page::Top),
@@ -1068,8 +1067,9 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         let r = Rect::new(pills_x + idx as f32 * (pill_w + pill_gap), mid_y, pill_w, height(b, 26.0));
         let k = key(("bars-fold-pill", idx));
         let active = active_tab == target_page;
-        b.fill(r, b.px(radius::CONTROL), p.panel.with_alpha(if active { 0.96 } else { 0.82 }));
-        b.stroke(r, b.px(radius::CONTROL), b.px(1.0), if active { p.ink1 } else { p.line });
+        let hot = active || b.hovered(k);
+        b.fill(r, b.px(radius::CONTROL), p.panel.with_alpha(if hot { 0.96 } else { 0.82 }));
+        b.stroke(r, b.px(radius::CONTROL), b.px(1.0), if hot { p.ink1 } else { p.line });
         let dot = b.px(6.0);
         b.fill(
             Rect::new(r.left + b.px(10.0), r.top + (r.height() - dot) / 2.0, dot, dot),
@@ -1125,7 +1125,7 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         let selected = app.nav.module.as_ref() == Some(&slot);
         if selected || b.hovered(k) {
             b.stroke(
-                mr.inflate(b.px(1.0)),
+                mr.inflate(-b.px(1.0)),
                 b.px(radius::SMALL),
                 b.px(1.5),
                 hex(0xffffff).with_alpha(if selected { 0.95 } else { 0.7 }),
@@ -1154,18 +1154,18 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
     if !show_presets {
         text(
             b,
-            Rect::new(viewport.left, y, content_w, height(b, 20.0)),
-            "Click any module on the top bar or dock above to edit it directly.",
+            Rect::new(left, y, content_w, hint_h),
+            "Select a bar or module to edit it.",
             12.0,
             400,
             p.ink3,
             Align::Start,
         );
-        return viewport.bottom;
+        return (y + hint_h + inset).max(viewport.bottom);
     }
 
     // Visual Bar Preset Strip directly below the Folded Desktop.
-    let target_bar = match page {
+    let target_bar = match active_tab {
         Page::Top => Some(Bar::Top),
         Page::Dock => Some(Bar::Dock),
         _ => None,
@@ -1176,15 +1176,50 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
         None => "Bar presets",
     };
     let head_h = height(b, 20.0);
-    text(b, Rect::new(viewport.left, y, content_w, head_h), heading, 12.0, 600, p.ink3, Align::Start);
+    let head = Rect::new(left, y, content_w, head_h);
+    text(b, head, heading, 13.0, 600, p.ink1, Align::Start);
+    let hint = "Hover to preview · Click to apply";
+    if b.measure(heading, &font(b, 13.0, 600)).0 + b.measure(hint, &font(b, 12.0, 400)).0 + b.px(16.0) <= content_w {
+        text(b, head, hint, 12.0, 400, p.ink3, Align::End);
+    }
     y += head_h + b.px(8.0);
 
     let mut col = Col {
-        x: viewport.left,
+        x: left,
         y,
         w: content_w,
         view: key("window-stage"),
     };
     super::editors::design_gallery(app, b, &mut col, target_bar, "stage-bar-designs");
     col.y.max(viewport.bottom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_scopes_and_outer_card_rings_fit_beside_the_scrollbar() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        for (size, text_scale) in [((960, 640), 1.5), ((1280, 800), 1.0)] {
+            let mut app = crate::goldens::window_app(true, &ui, size);
+            app.theme.ty.text_scale = text_scale;
+            app.run(Action::Panel(Command::Open(Page::Bars)));
+            let built = crate::view::build(&app, &mut ui);
+            let stage = crate::view::regions(&app).stage.unwrap();
+            for scope in [None, Some(0), Some(1)] {
+                let action = Action::Panel(Command::BarScope(scope));
+                let target = built.targets.iter().find(|target| target.action == action).unwrap();
+                assert_eq!(target.visible, Some(target.rect));
+            }
+            let cards: Vec<_> = built.targets.iter().filter(|target| {
+                target.scroll == Some(key("window-stage")) && matches!(target.action, Action::Preset(_))
+            }).collect();
+            assert!(!cards.is_empty());
+            for card in cards {
+                let ring = card.rect.inflate(app.px(5.0));
+                assert!(ring.left >= stage.left && ring.right <= stage.right - app.px(11.0));
+            }
+        }
+    }
 }

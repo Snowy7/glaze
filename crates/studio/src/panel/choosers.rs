@@ -723,9 +723,10 @@ pub fn on_key(app: &mut App, vk: u16, _ctrl: bool, _shift: bool, alt: bool) -> b
     {
         let offset = app.nav.scroll(view);
         let pad = app.px(16.0);
-        let y = if target.rect.top < area.viewport.top {
+        let ring = app.px(5.0);
+        let y = if target.rect.top - ring < area.viewport.top {
             Some((offset - area.viewport.top + target.rect.top - pad).max(0.0))
-        } else if target.rect.bottom > area.viewport.bottom {
+        } else if target.rect.bottom + ring > area.viewport.bottom {
             Some(offset + target.rect.bottom - area.viewport.bottom + pad)
         } else {
             None
@@ -872,7 +873,7 @@ mod tests {
             super::super::specimens::Drawing {
                 size: (200.0, 100.0),
                 ops: std::sync::Arc::from([]),
-                hits: std::sync::Arc::from([]),
+                bars: None,
             },
             None,
         );
@@ -898,7 +899,7 @@ mod tests {
             super::super::specimens::Drawing {
                 size: (200.0, 100.0),
                 ops: std::sync::Arc::from([]),
-                hits: std::sync::Arc::from([]),
+                bars: None,
             },
             None,
         );

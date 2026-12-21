@@ -86,17 +86,25 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
         app.alert(format!("{} can't load", w.name));
         return;
     }
-    if w.active {
+    if w.active && app.wallpaper_enabled() {
         return;
     }
-    app.apply(
-        &format!("Use {}", w.name),
-        vec![Op {
+    let mut edits = vec![Op {
+        doc: DocId::Config,
+        path: "/theme".into(),
+        value: Some(json!(w.apply_as)),
+    }];
+    if !app.wallpaper_enabled() {
+        edits.push(Op {
             doc: DocId::Config,
-            path: "/theme".into(),
-            value: Some(json!(w.apply_as)),
-        }],
-    );
+            path: "/wallpaper_enabled".into(),
+            value: Some(json!(true)),
+        });
+    }
+    app.apply(&format!("Use {}", w.name), edits);
+    if !app.wallpaper_enabled() || app.library.active() != Some(i) {
+        return;
+    }
     let mut recent: Vec<Value> = app
         .get(DocId::Studio, "/recent_wallpapers")
         .and_then(Value::as_array)

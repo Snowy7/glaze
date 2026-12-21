@@ -18,12 +18,16 @@ impl Preview {
     /// Match the canvas, bucketed by the caller so resizing does not churn children.
     pub fn configure(&mut self, size: (u32, u32), fps: u32) {
         if self.options == Some((size, fps)) { return; }
+        self.stop();
+        self.options = Some((size, fps));
+        self.attempted = None;
+    }
+    pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
+            self.attempted = None;
         }
-        self.options = Some((size, fps));
-        self.attempted = None;
     }
     /// Restart after an engine update; an older engine is tried only once per executable.
     pub fn tick(&mut self, dir: &Path) {
@@ -63,10 +67,7 @@ impl Preview {
 }
 impl Drop for Preview {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stop();
     }
 }
 

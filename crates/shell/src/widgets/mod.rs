@@ -250,6 +250,7 @@ pub struct Widgets {
     skin: look::Skin,
     /// The user's material controls for widgets (`config.json` › `look`, [`plate_material`]).
     knobs: Knobs,
+    wallpaper_enabled: bool,
     presents: u64,
     clock_presents: u64,
     costs: WorkCosts,
@@ -384,6 +385,7 @@ impl Widgets {
             plates: BTreeMap::new(),
             skin,
             knobs: glass::knobs(&config.look, glass::Family::Widgets),
+            wallpaper_enabled: config.wallpaper_enabled,
             presents: 0,
             clock_presents: 0,
             costs: WorkCosts::default(),
@@ -540,7 +542,8 @@ impl Widgets {
         if let Ok(config) = Config::load() {
             self.studio_stamp.0 = None;
             if let Ok(path) = glaze_config::path() { self.studio_config_raw = studio_raw(&path); }
-            if self.desktop_look != config.look {
+            if self.wallpaper_enabled != config.wallpaper_enabled || self.desktop_look != config.look {
+                self.wallpaper_enabled = config.wallpaper_enabled;
                 self.look_chrome_dirty = true;
                 self.desktop_look = config.look.clone();
                 for entry in self.entries.values_mut() {
@@ -1353,13 +1356,24 @@ impl Widgets {
             }
             entry.surface.set_no_activate(self.studio_active);
             let was_visible = entry.model.visible;
-            let mut next_tokens = surface_tokens(
-                &placed,
-                self.studio_skin.as_ref().unwrap_or(&self.skin),
-                &self.knobs,
-                screen.dpi as f32 / 96.0,
-                rect,
-            );
+            // Desktop child windows have no compositor backdrop of their own.
+            // With no Glaze background, supply a readable fill in the widget.
+            let local_plate = !self.wallpaper_enabled && !entry.topmost;
+            if entry.model.local_plate != local_plate {
+                entry.model.local_plate = local_plate;
+                entry.model.dirty = true;
+            }
+            let mut next_tokens = if local_plate {
+                tokens(&placed.appearance)
+            } else {
+                surface_tokens(
+                    &placed,
+                    self.studio_skin.as_ref().unwrap_or(&self.skin),
+                    &self.knobs,
+                    screen.dpi as f32 / 96.0,
+                    rect,
+                )
+            };
             next_tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
             let corner_override = instance
                 .appearance
@@ -4156,7 +4170,7 @@ impl Widgets {
                 .filter_map(|e| {
                     let a = &e.model.placed.appearance;
                     let surface = a.get("surface").and_then(Value::as_str).unwrap_or("glass");
-                    if matches!(surface, "none" | "solid" | "tint") {
+                    if e.model.local_plate || matches!(surface, "none" | "solid" | "tint") {
                         e.surface.set_glass(None);
                         return None;
                     }

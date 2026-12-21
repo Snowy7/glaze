@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use glaze_config::Config;
 use glaze_desktop::{ConfigWatcher, watch_config};
-use glaze_fswatch::Watch;
+use glaze_fswatch::{Event, Watch};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
@@ -17,6 +17,56 @@ use crate::window::{WM_CONFIG, WM_RELOAD};
 
 /// Coalesces the burst of events one config save produces.
 const CONFIG_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// The strongest invalidation wins when several notifications arrive before one tick.
+/// Zero (also used by older callers of WM_RELOAD) conservatively reloads all assets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Change {
+    Manifest = 1,
+    Effects = 2,
+    All = 3,
+}
+
+impl Change {
+    pub fn from_message(value: WPARAM) -> Self {
+        match value.0 {
+            1 => Self::Manifest,
+            2 => Self::Effects,
+            _ => Self::All,
+        }
+    }
+
+    pub fn classify(root: &Path, event: Event, output: Option<&Path>) -> Option<Self> {
+        let Event::Paths(paths) = event else {
+            return Some(Self::All);
+        };
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                let relative = path.strip_prefix(root).unwrap_or(&path);
+                if output == Some(path.as_path())
+                    || relative
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("tmp"))
+                    || relative.starts_with(".editor")
+                    || relative == Path::new("credits.json")
+                    || relative == Path::new("CREDITS.md")
+                {
+                    return None;
+                }
+                Some(
+                    if relative == Path::new("theme.json") || relative == Path::new("preview.jpg") {
+                        Self::Manifest
+                    } else if relative.starts_with("effects") {
+                        Self::Effects
+                    } else {
+                        Self::All
+                    },
+                )
+            })
+            .max()
+    }
+}
 
 /// What a config change asks of the engine.
 #[derive(Debug, PartialEq, Eq)]
@@ -138,9 +188,17 @@ impl Live {
 fn watch_theme(dir: &Path) -> Option<Watch> {
     // SAFETY: no preconditions.
     let thread = unsafe { GetCurrentThreadId() };
-    Watch::directory(dir, true, move |_| post(thread, WM_RELOAD))
-        .inspect_err(|e| log::warn!("not watching {} for changes: {e:#}", dir.display()))
-        .ok()
+    let root = std::path::absolute(dir).ok()?;
+    Watch::directory(dir, true, move |event| {
+        if let Some(change) = Change::classify(&root, event, None) {
+            // SAFETY: posting to a thread id is always safe; failure means it is gone.
+            let _ = unsafe {
+                PostThreadMessageW(thread, WM_RELOAD, WPARAM(change as usize), LPARAM(0))
+            };
+        }
+    })
+    .inspect_err(|e| log::warn!("not watching {} for changes: {e:#}", dir.display()))
+    .ok()
 }
 
 fn post(thread: u32, message: u32) {
@@ -151,6 +209,36 @@ fn post(thread: u32, message: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_write_cannot_mask_a_real_asset_change() {
+        let root = Path::new(r"C:\draft");
+        let out = root.join("preview.jpg");
+        let classify = |files: &[&str]| {
+            let event = Event::Paths(files.iter().map(|file| root.join(file)).collect());
+            Change::classify(root, event, Some(&out))
+        };
+        assert_eq!(
+            classify(&["preview.jpg", "preview.jpg.tmp", ".editor/test.wgsl"]),
+            None
+        );
+        assert_eq!(
+            classify(&["preview.jpg", "theme.json.tmp", "theme.json"]),
+            Some(Change::Manifest)
+        );
+        assert_eq!(
+            classify(&["effects/snow/pass.wgsl", "theme.json"]),
+            Some(Change::Effects)
+        );
+        assert_eq!(
+            classify(&["media/poster.jpg", "theme.json"]),
+            Some(Change::All)
+        );
+        assert_eq!(
+            Change::classify(root, Event::Rescan, Some(&out)),
+            Some(Change::All)
+        );
+    }
 
     fn config(f: impl FnOnce(&mut Config)) -> Config {
         let mut config = Config::default();

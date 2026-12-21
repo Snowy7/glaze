@@ -240,6 +240,7 @@ fn doc_schema(doc: DocId) -> Value {
             "paths": {
                 "/theme": { "type": "string", "description": "Theme ID (e.g. 'aurora', 'rain-city') or folder path." },
                 "/paused": { "type": "boolean", "default": false },
+                "/wallpaper_enabled": { "type": "boolean", "default": true, "description": "Run the Glaze wallpaper engine. Off leaves the background to Windows or another app." },
                 "/pause_on_battery": { "type": "boolean", "default": true },
                 "/pause_on_fullscreen": { "type": "boolean", "default": true },
                 "/static_snapshot": { "type": "boolean", "default": true },

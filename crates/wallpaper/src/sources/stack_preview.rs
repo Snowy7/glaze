@@ -13,11 +13,14 @@ use glaze_theme::{Fit, ImageWallpaper, LoadedTheme, Wallpaper};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_POSTMESSAGE,
+    MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW,
+    QS_POSTMESSAGE,
 };
 
-use super::{Frame, Redraw, Source};
+use super::{Redraw, Source};
+use crate::control::Change;
 use crate::gpu::Gpu;
+use crate::snapshot::Offscreen;
 use crate::window::WM_RELOAD;
 
 pub struct PreviewArgs {
@@ -72,58 +75,68 @@ pub fn run(args: PreviewArgs) -> Result<()> {
     ));
     // SAFETY: no preconditions.
     let thread = unsafe { GetCurrentThreadId() };
-    // Our own output (and Studio's previews, logs and credits) must not reload the draft.
+    // Create the thread's message queue before watching files. An edit can arrive
+    // while the first shader compiles, before we enter the loop's first wait.
+    let mut msg = MSG::default();
+    // SAFETY: valid storage, inspecting this thread's queue without removing messages.
+    let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
+    // Our own output must not reload the draft.
     let out = std::path::absolute(&args.out)?;
+    let root = std::path::absolute(&args.theme)?;
     let _watch = glaze_fswatch::Watch::directory(&args.theme, true, move |event| {
-        let ignored = |path: &std::path::Path| {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            path.starts_with(&out)
-                || name.ends_with(".tmp")
-                || name.ends_with(".log")
-                || name.starts_with("preview.")
-                || name.eq_ignore_ascii_case("CREDITS.md")
-        };
-        if let glaze_fswatch::Event::Paths(paths) = &event
-            && paths.iter().all(|p| ignored(p))
-        {
+        let Some(change) = Change::classify(&root, event, Some(&out)) else {
             return;
-        }
+        };
         // SAFETY: posting to a thread id is always safe; failure means it is gone.
-        let _ = unsafe { PostThreadMessageW(thread, WM_RELOAD, WPARAM(0), LPARAM(0)) };
+        let _ =
+            unsafe { PostThreadMessageW(thread, WM_RELOAD, WPARAM(change as usize), LPARAM(0)) };
     })?;
+    let factory = crate::snapshot::wic_factory()?;
+    let mut target = Offscreen::new(&gpu, args.size)?;
+    let center = [args.size.0 as f32 / 2.0, args.size.1 as f32 / 2.0];
     let started = Instant::now();
-    let mut source: Option<Box<dyn Source>> = None;
+    let mut current: Option<(LoadedTheme, Box<dyn Source>)> = None;
     let mut reload = true;
+    let mut change = Change::All;
     let mut frame = 0u32;
     loop {
         if reload {
             reload = false;
-            // Drop the old source (and its effect watches) before loading the new one.
-            source = None;
-            match LoadedTheme::load(&args.theme).and_then(|theme| preview_source(&gpu, &theme)) {
-                Ok(loaded) => source = Some(loaded),
-                Err(e) => log::error!("preview: {e:#}"),
+            let result = LoadedTheme::load(&args.theme).and_then(|theme| {
+                if let Some((old, source)) = &mut current
+                    && super::edit(&gpu, source.as_mut(), old, &theme, change)?
+                {
+                    *old = theme;
+                } else {
+                    let source = super::checked(preview_source(&gpu, &theme)?)?;
+                    current = Some((theme, source));
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                log::error!("preview: {e:#}");
+                change = change.max(Change::Effects);
+            } else {
+                change = Change::Manifest;
             }
         }
-        let wait = match &mut source {
-            Some(source) => {
+        let wait = match &mut current {
+            // A failed edit keeps the last JPEG and waits for the repair.
+            Some((_, source)) if change == Change::Manifest => {
                 let clock = started.elapsed();
-                frame += 1;
-                let center = [args.size.0 as f32 / 2.0, args.size.1 as f32 / 2.0];
-                let pixels = render(&gpu, source.as_mut(), args.size, clock, frame, center);
-                if let Err(e) = crate::snapshot::save_jpeg(&gpu, args.size, &pixels, &args.out) {
+                frame = frame.wrapping_add(1);
+                source.update(&gpu, clock);
+                target.draw(&gpu, source.as_mut(), None, center, clock, frame);
+                if let Err(e) = target.save(&factory, &args.out) {
                     log::error!("preview: {e:#}");
                 }
                 match source.redraw(clock) {
-                    Redraw::Every(_) => Duration::from_secs(1) / args.fps,
+                    Redraw::Every(interval) => interval.max(Duration::from_secs(1) / args.fps),
                     Redraw::At(at) => at.saturating_sub(clock),
                     Redraw::OnChange => Duration::MAX,
                 }
             }
-            None => Duration::MAX,
+            _ => Duration::MAX,
         };
         let ms = if wait == Duration::MAX {
             INFINITE
@@ -132,10 +145,10 @@ pub fn run(args: PreviewArgs) -> Result<()> {
         };
         // SAFETY: waits only on this thread's posted messages.
         unsafe { MsgWaitForMultipleObjects(None, false, ms, QS_POSTMESSAGE) };
-        let mut msg = MSG::default();
         // SAFETY: drains this thread's queue; WM_RELOAD comes from the watches.
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_RELOAD {
+                change = change.max(Change::from_message(msg.wParam));
                 reload = true;
             }
         }
@@ -152,7 +165,12 @@ fn preview_source(gpu: &Gpu, theme: &LoadedTheme) -> Result<Box<dyn Source>> {
             .find(|file| theme.asset(file).is_file())
             .context("a web or app wallpaper needs a preview image for offscreen rendering")?;
         return Ok(Box::new(super::image::ImageSource::new(
-            gpu, theme, &ImageWallpaper { source, fit: Fit::Cover },
+            gpu,
+            theme,
+            &ImageWallpaper {
+                source,
+                fit: Fit::Cover,
+            },
         )?));
     }
     super::load(gpu, theme, &[])
@@ -161,6 +179,7 @@ fn preview_source(gpu: &Gpu, theme: &LoadedTheme) -> Result<Box<dyn Source>> {
 /// Draws one frame of `source` at `size` with the cursor at `mouse` (pixels) and returns the
 /// target's tightly packed texels (BGRA in the engine's format; the effect tests also read
 /// RGBA16F).
+#[cfg(test)]
 pub fn render(
     gpu: &Gpu,
     source: &mut dyn Source,
@@ -169,59 +188,8 @@ pub fn render(
     frame: u32,
     mouse: [f32; 2],
 ) -> Vec<u8> {
-    let texel = gpu.format.block_copy_size(None).unwrap_or(4);
-    let target = gpu.texture(
-        "preview",
-        size,
-        gpu.format,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        None,
-    );
-    let view = target.create_view(&Default::default());
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let mut target = Offscreen::new(gpu, size).unwrap();
     source.update(gpu, clock);
-    source.render(
-        gpu,
-        Frame {
-            screen: 0,
-            size,
-            mouse,
-            clock,
-            frame,
-            view: &view,
-            encoder: &mut encoder,
-        },
-    );
-    let row = (size.0 * texel).next_multiple_of(256);
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("preview readback"),
-        size: u64::from(row * size.1),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: None,
-            },
-        },
-        wgpu::Extent3d {
-            width: size.0,
-            height: size.1,
-            depth_or_array_layers: 1,
-        },
-    );
-    gpu.queue.submit([encoder.finish()]);
-    buffer.map_async(wgpu::MapMode::Read, .., |_| {});
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    let mapped = buffer.get_mapped_range(..).expect("mapped readback");
-    mapped
-        .chunks(row as usize)
-        .flat_map(|r| &r[..(size.0 * texel) as usize])
-        .copied()
-        .collect()
+    target.draw(gpu, source, None, mouse, clock, frame);
+    target.packed().unwrap()
 }

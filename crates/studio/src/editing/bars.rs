@@ -47,7 +47,8 @@ pub(crate) fn preset_ops(app: &App, id: &str) -> Vec<Op> {
         }
     }
     let path = "/top/look/transparent";
-    if app.docs.doc(DocId::Bars).raw.pointer(path).is_some() {
+    let raw = &app.docs.doc(DocId::Bars).raw;
+    if raw.pointer(path).is_some() || raw.get("overrides").is_some() {
         ops.push(Op { doc: DocId::Bars, path: path.into(), value: None });
     }
     ops
@@ -77,8 +78,11 @@ pub fn run(app: &mut App, action: Action) {
                 .iter()
                 .find(|(p, _)| *p == id)
                 .map_or(id, |(_, n)| n);
+            let before = app.docs.version;
             app.apply(&format!("{name} preset"), ops);
-            app.toast_undo(format!("Bars: {name}"));
+            if app.docs.version != before {
+                app.toast_undo(format!("Bars: {name}"));
+            }
         }
         Action::AddModule(bar) => {
             app.overlay = Some(Overlay::AddModule { bar });

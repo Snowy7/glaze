@@ -159,7 +159,7 @@ pub struct Bars {
     studio_config: Option<BarsConfig>,
     studio_look: Option<glaze_config::Look>,
     studio_theme: Option<Option<LoadedTheme>>,
-    studio_image_root: Option<std::path::PathBuf>,
+    studio_image_root: Option<(Option<String>, std::path::PathBuf)>,
     studio_stamp: (Option<u64>, u64, Option<u64>),
     studio_dock_pending: bool,
     studio_dock_applied: Instant,
@@ -233,6 +233,93 @@ pub fn prepare() -> Result<Startup> {
         config: Some(config),
     };
     Ok(startup)
+}
+
+/// Live bars and Studio projections use the same precedence, glass and monitor sampling.
+struct BarAppearance<'a> {
+    base: &'a Appearance,
+    glass: Option<glaze_theme::Liquid>,
+    desktop: &'a glaze_config::Look,
+    system: &'a providers::accent::System,
+    text: &'a glaze_ui::Text,
+    battery: bool,
+}
+
+impl BarAppearance<'_> {
+    fn tokens(&self, kind: BarKind, config: &BarsConfig, monitor: &Monitor, preview: Option<&look::Tokens>) -> look::Tokens {
+        let (surface, bar_key, mut look, animation, band) = match kind {
+            BarKind::Top => ("top-bar", "top", config.top.look.clone(), &config.top.animation, config.top.band()),
+            BarKind::Dock => ("dock", "dock", config.dock.look.clone(), &config.dock.animation, config.dock.band()),
+        };
+        let performance = config.performance.active(self.battery);
+        let mut appearance = config.appearance.over(self.base);
+        look::appearance_layer(config, bar_key, &mut look, &appearance);
+        look::glass_layer(config, bar_key, &mut look, self.glass);
+        crate::look::settings::bar(self.desktop, glass::Family::Bars, config, bar_key,
+            &mut look, &mut appearance, self.system, self.text);
+        let colors = plugin_style::patch_look(surface, bar_key, config.raw(), &mut look, &mut appearance);
+        let mut tokens = look::Tokens::resolve_settings(&look, &appearance, self.system, self.desktop, self.text);
+        if performance {
+            tokens.material = None;
+            tokens.theme.glass = None;
+        }
+        tokens.native_frost = tokens.material.is_some() && glaze_ui::glass::synchronous();
+        tokens.backdrop = preview.and_then(|t| t.backdrop);
+        let thickness = (band as f32 * monitor.dpi as f32 / 96.0 * tokens.scale).round() as i32;
+        let rect = providers::appbar::settle(monitor.rect, bar::edge(kind, config), thickness);
+        let auto_ink = matches!(self.desktop.text.tone, None | Some(glaze_config::look::Tone::Auto))
+            && !look::explicit_look(config, bar_key, "/scheme")
+            && config.appearance.text.is_none();
+        if !tokens.bare || auto_ink {
+            tokens.adapt_ink(&look, Some(Rect::new(
+                rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32,
+            )));
+        }
+        tokens.explicit_radius |= look::explicit_look(config, bar_key, "/radius");
+        plugin_style::colors(&colors, config.raw(), &mut tokens.theme.color);
+        tokens.cache_config(&look, config);
+        if self.desktop.shape.edge == Some(false) {
+            tokens.styles.rim = None;
+        }
+        if preview.is_none() {
+            let mut popup_look = look.clone();
+            look::popup_font(config, bar_key, &mut popup_look);
+            let mut popup_appearance = appearance.clone();
+            crate::look::settings::bar(self.desktop, glass::Family::Menus, config, bar_key, &mut popup_look, &mut popup_appearance, self.system, self.text);
+            let knobs = crate::glass::knobs(self.desktop, crate::glass::Family::Menus);
+            let popup_look = crate::flyouts::look::Look::resolve_settings(
+                &popup_look,
+                &popup_appearance,
+                self.system,
+                &knobs,
+                self.desktop,
+                self.text,
+            );
+            let mut popup = popup_look.menu_tokens();
+            if performance {
+                popup.glass = None;
+            }
+            look::glass_fade(
+                &mut popup.glass_style,
+                motion::resolve(
+                    animation,
+                    kind == BarKind::Dock,
+                    motion::Leaf::Open,
+                    self.system.animations,
+                    performance,
+                ),
+                motion::presentation(animation, kind == BarKind::Dock, motion::Leaf::Open),
+            );
+            tokens.popup = Some(popup);
+        }
+        let dock = kind == BarKind::Dock;
+        look::glass_fade(
+            &mut tokens.glass_style,
+            motion::resolve(animation, dock, motion::Leaf::Show, self.system.animations, performance),
+            motion::presentation(animation, dock, motion::Leaf::Show),
+        );
+        tokens
+    }
 }
 
 impl Bars {
@@ -678,45 +765,49 @@ impl Bars {
         }
         at = tick_spent("items", at);
         if changes.apps || changes.moved || changes.windows || (recovery && !self.asleep) {
-            let windows: Vec<_> = self
-                .services
-                .apps
-                .groups
-                .iter()
-                .flat_map(|g| &g.windows)
-                .filter(|w| !w.minimized)
-                .filter_map(|w| {
-                    let mut rect = windows::Win32::Foundation::RECT::default();
-                    // SAFETY: enumerated application window; a stale handle fails harmlessly.
-                    unsafe {
-                        use windows::Win32::Graphics::Dwm::{
-                            DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
-                        };
-                        if DwmGetWindowAttribute(
-                            system::hwnd(w.hwnd),
-                            DWMWA_EXTENDED_FRAME_BOUNDS,
-                            (&raw mut rect).cast(),
-                            size_of_val(&rect) as u32,
-                        )
-                        .is_err()
-                        {
-                            windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
+            // DWM samples windows itself. Query every app's bounds only when the fallback
+            // engine actually needs to choose between a desktop plate and an overlay.
+            if self.bars.iter().any(Bar::tracks_coverage) && !glaze_ui::glass::synchronous() {
+                let windows: Vec<_> = self
+                    .services
+                    .apps
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.windows)
+                    .filter(|w| !w.minimized)
+                    .filter_map(|w| {
+                        let mut rect = windows::Win32::Foundation::RECT::default();
+                        // SAFETY: enumerated application window; a stale handle fails harmlessly.
+                        unsafe {
+                            use windows::Win32::Graphics::Dwm::{
+                                DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+                            };
+                            if DwmGetWindowAttribute(
                                 system::hwnd(w.hwnd),
-                                &mut rect,
+                                DWMWA_EXTENDED_FRAME_BOUNDS,
+                                (&raw mut rect).cast(),
+                                size_of_val(&rect) as u32,
                             )
-                            .ok()?;
+                            .is_err()
+                            {
+                                windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
+                                    system::hwnd(w.hwnd),
+                                    &mut rect,
+                                )
+                                .ok()?;
+                            }
                         }
-                    }
-                    Some(Rect::new(
-                        rect.left as f32,
-                        rect.top as f32,
-                        (rect.right - rect.left) as f32,
-                        (rect.bottom - rect.top) as f32,
-                    ))
-                })
-                .collect();
-            for b in &mut self.bars {
-                b.windows(&windows);
+                        Some(Rect::new(
+                            rect.left as f32,
+                            rect.top as f32,
+                            (rect.right - rect.left) as f32,
+                            (rect.bottom - rect.top) as f32,
+                        ))
+                    })
+                    .collect();
+                for b in &mut self.bars {
+                    b.windows(&windows);
+                }
             }
             let fullscreen = fullscreen_app_monitor()
                 .and_then(|rect| monitor_infos().into_iter().find(|m| m.rect == rect))
@@ -992,49 +1083,52 @@ impl Bars {
                 .unwrap_or_else(|| self.appearance.clone());
             let theme_glass = self.studio_theme.as_ref().map(|theme| theme.as_ref()
                 .and_then(|t| t.theme.bars.as_ref()).and_then(|s| s.glass)).unwrap_or(self.theme_glass);
-            if self.studio_config.is_some() {
-                for monitor in &self.monitors {
-                    let mut config = effective.for_monitor(&monitor.device, monitor.primary)?;
-                    config.resolve(services::default_pins);
-                    for kind in [BarKind::Top, BarKind::Dock] {
-                        let (enabled, included) = match kind {
-                            BarKind::Top => (config.top.enabled, config.top.monitors.includes(&monitor.device, monitor.primary)),
-                            BarKind::Dock => (config.dock.enabled, config.dock.monitors.includes(&monitor.device, monitor.primary)),
-                        };
-                        if !enabled || !included || self.bars.iter().any(|b| b.kind == kind && b.monitor.device == monitor.device) { continue; }
-                        let mut bar = Bar::new(kind, config.clone(), monitor.clone(), look::Tokens::resolve(
-                            if kind == BarKind::Top { &config.top.look } else { &config.dock.look },
-                            &config.appearance.over(&appearance), &self.system), false)?;
+            let desktop = self.studio_look.clone().unwrap_or_else(|| Config::load().unwrap_or_default().look);
+            let context = BarAppearance {
+                base: &appearance,
+                glass: theme_glass,
+                desktop: &desktop,
+                system: &self.system,
+                text: &ui.text,
+                battery: glaze_desktop::on_battery(),
+            };
+            let transient = self.studio_config.is_some();
+            for monitor in &self.monitors {
+                let mut config = effective.for_monitor(&monitor.device, monitor.primary)?;
+                config.resolve(services::default_pins);
+                if let Some(h) = plugin_style::number("top-bar", "top", config.raw(), "height") {
+                    config.top.height = f64::from(h.clamp(16.0, 96.0));
+                }
+                for kind in [BarKind::Top, BarKind::Dock] {
+                    let existing = self.bars.iter_mut()
+                        .find(|b| b.kind == kind && b.monitor.device == monitor.device);
+                    if existing.is_none() && (!transient || !bar::included(kind, &config, monitor)) {
+                        continue;
+                    }
+                    let mut tokens = context.tokens(kind, &config, monitor, existing.as_ref().map(|bar| &bar.tokens));
+                    let bar = if let Some(bar) = existing {
+                        bar
+                    } else {
+                        let mut bar = Bar::new(kind, config.clone(), monitor.clone(), tokens.clone(), self.system.animations)?;
                         bar.studio_only = true;
                         bar.studio_session(self.studio_active);
                         bar.hidden = hidden_for_fullscreen(kind, self.asleep,
                             self.fullscreen.as_deref() == Some(&monitor.device), self.game_active);
-                        if kind == BarKind::Dock {
-                            bar.items = self.services.dock_items(&config, providers::apps::monitor_handle(bar.monitor.rect));
-                        }
                         self.bars.push(bar);
+                        self.bars.last_mut().expect("just added")
+                    };
+                    if kind == BarKind::Dock && (bar.items.is_empty()
+                        || bar.config.dock.pinned != config.dock.pinned
+                        || bar.config.dock.split != config.dock.split
+                        || bar.config.dock.running != config.dock.running)
+                    {
+                        bar.update_items(self.services.dock_items(&config, providers::apps::monitor_handle(monitor.rect)));
                     }
+                    if !bar.studio_only {
+                        tokens.popup = bar.tokens.popup.take();
+                    }
+                    bar.studio_appearance(config.clone(), tokens, transient);
                 }
-            }
-            for bar in &mut self.bars {
-                let mut config = effective.for_monitor(&bar.monitor.device, bar.monitor.primary)?;
-                config.resolve(services::default_pins);
-                let key = if bar.kind == BarKind::Top { "top" } else { "dock" };
-                let mut appearance = config.appearance.over(&appearance);
-                let mut look = if bar.kind == BarKind::Top { config.top.look.clone() } else { config.dock.look.clone() };
-                look::appearance_layer(&config, key, &mut look, &appearance);
-                look::glass_layer(&config, key, &mut look, theme_glass);
-                let desktop = self.studio_look.clone().unwrap_or_else(|| Config::load().unwrap_or_default().look);
-                crate::look::settings::bar(&desktop, glass::Family::Bars, &config, key, &mut look, &mut appearance, &self.system, &ui.text);
-                let colors = plugin_style::patch_look(if bar.kind == BarKind::Top { "top-bar" } else { "dock" }, key, effective.raw(), &mut look, &mut appearance);
-                let mut tokens = look::Tokens::resolve_settings(&look, &appearance, &self.system, &desktop, &ui.text);
-                let m = &bar.monitor;
-                let h = if bar.kind == BarKind::Dock { 64.0 } else { 40.0 } * m.dpi as f32 / 96.0;
-                tokens.adapt_ink(&look, Some(glaze_ui::Rect::new(m.rect.x as f32, m.rect.y as f32 + if bar.kind == BarKind::Dock { m.rect.height as f32 - h } else { 0.0 }, m.rect.width as f32, h)));
-                plugin_style::colors(&colors, effective.raw(), &mut tokens.theme.color);
-                tokens.cache_config(&look, &config);
-                if config.performance.active(glaze_desktop::on_battery()) { tokens.material = None; }
-                bar.studio_appearance(config, tokens, self.studio_config.is_some());
             }
             // No reservation or config file changes during preview; only shell-owned pixels.
             self.studio_dock_pending = false;
@@ -1185,7 +1279,8 @@ impl Bars {
             && self.studio_stamp.0.is_none() && self.studio_stamp.2.is_none() {
             return;
         }
-        let desktop_raw = glaze_config::path().ok().and_then(|p| std::fs::read(p).ok())
+        let desktop_raw = preview.has(Document::Config).then(|| glaze_config::path().ok()).flatten()
+            .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         let desktop = desktop_raw.as_ref().and_then(|raw| {
             preview.effective(Document::Config, wire::revision(raw))
@@ -1220,11 +1315,12 @@ impl Bars {
             .and_then(|ops| Self::studio_preview_config(&self.config, ops));
         self.studio_theme = preview.snapshot_theme().map(|theme| theme.cloned());
         if let Some(theme) = &self.studio_theme {
-            self.studio_image_root.get_or_insert_with(|| self.images.theme.clone());
+            self.studio_image_root.get_or_insert_with(|| (self.images.pack_name.clone(), self.images.theme.clone()));
             let config = self.studio_config.as_ref().unwrap_or(&self.config);
-            self.images.configure(config.icons.as_deref(), theme.as_ref().map(|t| t.dir.clone()).unwrap_or_default());
-        } else if let Some(dir) = self.studio_image_root.take() {
-            self.images.configure(self.config.icons.as_deref(), dir);
+            let pack = config.icons.as_deref().or_else(|| self.studio_look.as_ref()?.text.icon_pack.as_deref());
+            self.images.preview(pack, theme.as_ref().map(|t| t.dir.clone()).unwrap_or_default());
+        } else if let Some((pack, dir)) = self.studio_image_root.take() {
+            self.images.preview(pack.as_deref(), dir);
         }
         self.studio_dock_pending = true;
     }
@@ -1238,9 +1334,17 @@ impl Bars {
     /// Resolve the same layers and per-display overrides as the eventual durable save.
     fn studio_preview_config(config: &BarsConfig, ops: &[crate::studio_pick::wire::PreviewOp]) -> Option<BarsConfig> {
         let raw = crate::studio_pick::wire::patched(&serde_json::Value::Object(config.raw().clone()), ops)?;
-        let mut config = BarsConfig::parse(&serde_json::to_string(&raw).ok()?).ok()?;
-        config.resolve(services::default_pins);
-        Some(config)
+        let mut projected = BarsConfig::parse(&serde_json::to_string(&raw).ok()?).ok()?;
+        // The desktop already resolved the native pin list. Avoid enumerating shell links
+        // for each slider position, except when explicitly switching back to system pins.
+        projected.resolve(|| {
+            if config.raw().get("dock").and_then(|dock| dock.get("pinned")).is_none() {
+                config.dock.pinned.clone().unwrap_or_else(services::default_pins)
+            } else {
+                services::default_pins()
+            }
+        });
+        Some(projected)
     }
 
     pub fn studio_targets(&self) -> Vec<crate::studio_pick::Target> {
@@ -1298,7 +1402,7 @@ impl Bars {
             };
             let horizontal = bar.horizontal();
             let origin = bar.origin();
-            let size = bar.surface.client_size();
+            let size = bar.frame.size;
             let full = glaze_ui::Rect::new(
                 origin.0 as f32,
                 origin.1 as f32,
@@ -2315,12 +2419,8 @@ impl Bars {
         });
     }
 
-    /// Builds the bars the config and monitors call for. A bar whose window and reservation stay
-    /// the same ([`Bar::geometry`]: monitor, edge, band, auto-hide) is kept and restyled in
-    /// place, so a style, look or material change only repaints it and fades its plates: no new
-    /// windows and no new work area, which would make maximized windows jump and the screen
-    /// flash. Only bars whose geometry changed are dropped (first, freeing their band) and built
-    /// again, and only then do the bars reserve again.
+    /// Keep compatible windows and resize their reservations in place. Dropping a reservation
+    /// before resizing would make Explorer expand maximized apps and then shrink them again.
     fn reconcile(&mut self, ui: &mut Ui) -> Result<()> {
         self.bars.retain(|bar| !bar.studio_only);
         plugin_modules::place(&self.config);
@@ -2343,108 +2443,24 @@ impl Bars {
         self.monitors = monitors.clone();
         let mut wanted = Vec::new();
         let desktop = Config::load().unwrap_or_default().look;
+        let context = BarAppearance {
+            base: &self.appearance,
+            glass: self.theme_glass,
+            desktop: &desktop,
+            system: &self.system,
+            text: &ui.text,
+            battery: glaze_desktop::on_battery(),
+        };
         for monitor in monitors {
             let mut config = self.config.for_monitor(&monitor.device, monitor.primary)?;
             config.resolve(services::default_pins);
-            // Plugin heights are geometry: the bar rebuilds for them, unlike the other tokens.
-            if let Some(h) = plugin_style::number("top-bar", "top", self.config.raw(), "height") {
+            // Plugin height also participates in the work-area reservation.
+            if let Some(h) = plugin_style::number("top-bar", "top", config.raw(), "height") {
                 config.top.height = f64::from(h.clamp(16.0, 96.0));
             }
-            let base_appearance = config.appearance.over(&self.appearance);
             for kind in [BarKind::Top, BarKind::Dock] {
-                let (surface, bar_key) = match kind {
-                    BarKind::Top => ("top-bar", "top"),
-                    BarKind::Dock => ("dock", "dock"),
-                };
-                let mut appearance = base_appearance.clone();
-                let (enabled, includes, look) = match kind {
-                    BarKind::Top => (
-                        config.top.enabled,
-                        config
-                            .top
-                            .monitors
-                            .includes(&monitor.device, monitor.primary),
-                        &config.top.look,
-                    ),
-                    BarKind::Dock => (
-                        config.dock.enabled,
-                        config
-                            .dock
-                            .monitors
-                            .includes(&monitor.device, monitor.primary),
-                        &config.dock.look,
-                    ),
-                };
-                if enabled && includes {
-                    let performance = config.performance == config::Performance::On
-                        || (config.performance == config::Performance::Auto
-                            && glaze_desktop::on_battery());
-                    let mut look = look.clone();
-                    look::appearance_layer(&config, bar_key, &mut look, &appearance);
-                    look::glass_layer(&config, bar_key, &mut look, self.theme_glass);
-                    crate::look::settings::bar(&desktop, glass::Family::Bars, &config, bar_key, &mut look, &mut appearance, &self.system, &ui.text);
-                    let colors = plugin_style::patch_look(
-                        surface,
-                        bar_key,
-                        self.config.raw(),
-                        &mut look,
-                        &mut appearance,
-                    );
-                    let mut tokens = look::Tokens::resolve_settings(&look, &appearance, &self.system, &desktop, &ui.text);
-                    let h = if kind == BarKind::Dock { 64.0 } else { 40.0 } * monitor.dpi as f32 / 96.0;
-                    tokens.adapt_ink(&look, Some(glaze_ui::Rect::new(monitor.rect.x as f32, monitor.rect.y as f32 + if kind == BarKind::Dock { monitor.rect.height as f32 - h } else { 0.0 }, monitor.rect.width as f32, h)));
-                    tokens.explicit_radius |= look::explicit_look(&config, bar_key, "/radius");
-                    plugin_style::colors(&colors, self.config.raw(), &mut tokens.theme.color);
-                    tokens.cache_config(&look, &config);
-                    let animation = if kind == BarKind::Dock {
-                        &config.dock.animation
-                    } else {
-                        &config.top.animation
-                    };
-                    let mut popup_look = look.clone();
-                    look::popup_font(&config, bar_key, &mut popup_look);
-                    let mut popup_appearance = appearance.clone();
-                    crate::look::settings::bar(&desktop, glass::Family::Menus, &config, bar_key, &mut popup_look, &mut popup_appearance, &self.system, &ui.text);
-                    let knobs = crate::glass::knobs(&desktop, crate::glass::Family::Menus);
-                    let popup_look = crate::flyouts::look::Look::resolve_settings(
-                        &popup_look,
-                        &popup_appearance,
-                        &self.system,
-                        &knobs,
-                        &desktop,
-                        &ui.text,
-                    );
-                    let mut popup = popup_look.menu_tokens();
-                    if performance {
-                        popup.glass = None;
-                    }
-                    look::glass_fade(
-                        &mut popup.glass_style,
-                        motion::resolve(
-                            animation,
-                            kind == BarKind::Dock,
-                            motion::Leaf::Open,
-                            self.system.animations,
-                            performance,
-                        ),
-                        motion::presentation(animation, kind == BarKind::Dock, motion::Leaf::Open),
-                    );
-                    tokens.popup = Some(popup);
-                    look::glass_fade(
-                        &mut tokens.glass_style,
-                        motion::resolve(
-                            animation,
-                            kind == BarKind::Dock,
-                            motion::Leaf::Show,
-                            self.system.animations,
-                            performance,
-                        ),
-                        motion::presentation(animation, kind == BarKind::Dock, motion::Leaf::Show),
-                    );
-                    // No glass on battery saver: the theme's own surface draws instead.
-                    if performance {
-                        tokens.material = None;
-                    }
+                if bar::included(kind, &config, &monitor) {
+                    let tokens = context.tokens(kind, &config, &monitor, None);
                     let animate = self.system.animations;
                     wanted.push((kind, config.clone(), monitor.clone(), tokens, animate));
                 }
@@ -2486,9 +2502,10 @@ impl Bars {
         for ((kind, config, monitor, tokens, animate), kept) in wanted.into_iter().zip(kept) {
             let mut bar = match kept {
                 Some(mut bar) => {
+                    let resize = bar.band_changed(&config);
                     bar.monitor = monitor;
                     bar.restyle(config, tokens, animate);
-                    if self.journal.is_some() && rebuilt {
+                    if self.journal.is_some() && (rebuilt || resize) {
                         bar.reserve();
                     }
                     bar
@@ -2665,6 +2682,9 @@ impl Bars {
                 .as_ref()
                 .map_or_else(Default::default, |t| t.dir.clone()),
         );
+        if self.studio_image_root.is_some() {
+            self.studio_image_root = Some((self.images.pack_name.clone(), self.images.theme.clone()));
+        }
         self.appearance = look::theme_appearance(loaded.as_ref());
         self.theme_glass = loaded
             .as_ref()

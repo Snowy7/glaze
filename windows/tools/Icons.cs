@@ -30,9 +30,6 @@ public static class GlazeAppIcons {
                 g.FillRectangle(Brushes.White,15,30,8,18);
                 g.FillRectangle(Brushes.White,28,16,8,32);
                 g.FillRectangle(Brushes.White,41,23,8,25);
-            } else if(name=="performance") {
-                g.DrawLines(outline,new[]{new Point(11,34),new Point(20,34),new Point(27,16),
-                    new Point(36,49),new Point(43,28),new Point(47,34),new Point(53,34)});
             } else if(name=="capture") {
                 for(int i=0;i<4;i++) {
                     double a=i*Math.PI/2, c=Math.Cos(a),s=Math.Sin(a);

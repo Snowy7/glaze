@@ -38,6 +38,8 @@ pub struct Config {
     pub engine: EngineConfig,
     /// Theme name (looked up like `glaze_theme::locate`) or folder path.
     pub theme: String,
+    /// Whether Glaze owns the desktop background. Bars and widgets run independently.
+    pub wallpaper_enabled: bool,
     /// Paused by the user (tray or studio).
     pub paused: bool,
     /// Pause while running on battery.
@@ -70,6 +72,7 @@ impl Default for Config {
             index: IndexConfig::default(),
             engine: EngineConfig::default(),
             theme: "aurora".into(),
+            wallpaper_enabled: true,
             paused: false,
             pause_on_battery: true,
             pause_on_fullscreen: true,

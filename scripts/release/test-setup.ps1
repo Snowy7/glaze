@@ -101,7 +101,7 @@ if ($PreviousArchive) {
     if ((Read-InstallState $install).version -ne $GlazeVersion -or !(Test-Path -LiteralPath "$install\GlazeUpdate.exe")) {
         throw 'Upgrade did not install the expected version.'
     }
-    foreach ($app in 'desktop','tasks','performance','photos','settings','capture','media','files') {
+    foreach ($app in 'desktop','tasks','photos','settings','capture','media','files') {
         $name = "glaze-$app.exe"
         if ((Get-FileHash -LiteralPath "$install\$name").Hash -ne (Get-FileHash -LiteralPath "$root\payload\$name").Hash) {
             throw "Upgrade did not install $name"

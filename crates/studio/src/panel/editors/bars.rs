@@ -135,6 +135,16 @@ fn resolved(app: &App) -> Value {
     bar_values(app).effective.clone()
 }
 
+/// The shell still needs the distinction between explicit values and design defaults.
+/// Use the selected monitor's merged inputs for the large preview and the gallery.
+pub(crate) fn preview_bars(app: &App) -> Value {
+    let mut raw = bar_values(app).raw.clone();
+    if let Some(fields) = raw.as_object_mut() {
+        fields.remove("overrides");
+    }
+    raw
+}
+
 fn resolved_for(app: &App, index: usize) -> Value {
     if index == app.nav.display { resolved(app) } else { values_for(app, index).effective }
 }
@@ -247,8 +257,8 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
             Edit::new(DocId::Studio, "/panel/dock-hide", "Dock visibility"),
             [
                 (DockHide::Never, "Always shown"),
-                (DockHide::WhenFilled, "Hide when a window fills the screen"),
-                (DockHide::Always, "Always hide (like Mac)"),
+                (DockHide::WhenFilled, "Hide when maximized"),
+                (DockHide::Always, "Auto-hide"),
             ]
             .into_iter()
             .map(|(mode, label)| (json!(mode), label.into()))
@@ -293,7 +303,20 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
     }
 }
 
+fn assigned_here(app: &App, bar: Bar) -> bool {
+    let Some(monitor) = app.display() else { return true };
+    bar_value(app, &format!("/{}/monitors", bar.key()))
+        .and_then(|value| serde_json::from_value::<glaze_bars::config::Monitors>(value).ok())
+        .is_none_or(|monitors| monitors.includes(&monitor.device, monitor.primary))
+}
+
 fn setting_value(app: &App, s: &crate::settings::Setting) -> Option<Value> {
+    if split(app) && matches!(s.id, "top_enabled" | "dock_enabled") {
+        let bar = if s.id == "top_enabled" { Bar::Top } else { Bar::Dock };
+        if !assigned_here(app, bar) {
+            return Some(json!(false));
+        }
+    }
     let crate::settings::Place::Bars(Some(bar)) = s.place else {
         return bar_value(app, s.path);
     };
@@ -468,7 +491,7 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
             (Bar::Top, Page::Top, "Top bar"),
             (Bar::Dock, Page::Dock, "Dock"),
         ] {
-            let on = bar_value(app, &format!("/{}/enabled", bar.key()))
+            let on = (!split(app) || assigned_here(app, bar)) && bar_value(app, &format!("/{}/enabled", bar.key()))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
             row(
@@ -522,14 +545,11 @@ pub fn overview(app: &App, b: &mut B, c: &mut Col) {
                 Action::Set(Edit::new(DocId::Studio, "/split_bars", "Edit displays separately"), json!(!split(app))));
         });
     }
-    if split(app) { display_differences(app, b, c); }
+    display_differences(app, b, c);
 }
 
 fn display_differences(app: &App, b: &mut B, c: &mut Col) {
-    if app.monitors.len() < 2 {
-        return;
-    }
-    if app.nav.display == 0 {
+    if !split(app) || app.monitors.len() < 2 || app.nav.display == 0 {
         return;
     }
     let first = resolved_for(app, 0);
@@ -715,6 +735,27 @@ pub fn same_bars(app: &mut App) {
 }
 
 pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
+    // A per-display Show switch can bring a bar back even when a shared
+    // assignment says "Main display". Leave the other screens' filters alone.
+    if edit.doc == DocId::Bars && split(app) && value.as_bool() == Some(true) {
+        for bar in [Bar::Top, Bar::Dock] {
+            if edit.path.as_ref() == bar_path(app, &format!("/{}/enabled", bar.key()))
+                && !assigned_here(app, bar)
+            {
+                app.apply(&edit.label, vec![
+                    crate::docs::Op {
+                        doc: DocId::Bars, path: edit.path.to_string(), value: Some(json!(true)),
+                    },
+                    crate::docs::Op {
+                        doc: DocId::Bars,
+                        path: bar_path(app, &format!("/{}/monitors", bar.key())),
+                        value: Some(json!("all")),
+                    },
+                ]);
+                return true;
+            }
+        }
+    }
     if edit.doc == DocId::Bars && (edit.path.ends_with("/top/design") || edit.path.ends_with("/dock/design"))
         && let Some(ops) = bar_design_ops(app, &edit.path, value)
     {
@@ -885,7 +926,9 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
 /// Override it on just this screen. A shared pick can simply drop its flag.
 fn top_transparency(app: &App, design_path: &str, transparent: bool) -> Option<crate::docs::Op> {
     let scope = design_path.strip_suffix("/top/design")?;
-    own_look(app, Bar::Top, "/transparent")?;
+    if !scope.is_empty() {
+        own_look(app, Bar::Top, "/transparent")?;
+    }
     Some(crate::docs::Op {
         doc: DocId::Bars,
         path: format!("{scope}/top/look/transparent"),
@@ -915,9 +958,9 @@ pub(crate) fn display_preset_ops(app: &App, preset: &Value) -> Option<Vec<crate:
     let op = |path: &str, value| crate::docs::Op {
         doc: DocId::Bars, path: bar_path(app, path), value: Some(value),
     };
-    let mut ops = vec![op("/preset", preset.clone())];
     let path = bar_path(app, "/preset");
     let scope = path.strip_suffix("/preset")?;
+    let mut ops = vec![op("/preset", preset.clone())];
     for bar in ["top", "dock"] {
         ops.extend(crate::editing::bars::layout_ops(bar, scope, Some(&base)));
         for field in ["design", "enabled"] {
@@ -971,6 +1014,7 @@ pub(crate) fn design_gallery(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>
         None => crate::editing::bars::PRESETS,
     };
     let path = bar.map_or_else(|| "/preset".into(), |bar| format!("/{}/design", bar.key()));
+    let path = bar_path(app, &path);
     let current = bar_value(app, &path).unwrap_or(json!("monochrome"));
     let pair = bar.is_some() || same_pair(app);
     let choices: Vec<_> = designs
@@ -980,17 +1024,17 @@ pub(crate) fn design_gallery(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>
                 *label,
                 pair && current == *id,
                 if bar.is_none() {
-                    if bar_path(app, "/preset") == "/preset" {
+                    if path == "/preset" {
                         Action::Preset(id)
                     } else {
                         Action::Set(
-                            Edit::new(DocId::Studio, "/panel/bar-preset", "Bar design"),
+                            Edit::new(DocId::Studio, "/panel/bar-preset", format!("{label} preset")),
                             json!(id),
                         )
                     }
                 } else {
                     Action::Set(
-                        Edit::new(DocId::Bars, bar_path(app, &path), "Bar design"),
+                        Edit::new(DocId::Bars, path.clone(), format!("{label} design")),
                         json!(id),
                     )
                 },
@@ -1006,14 +1050,20 @@ pub(crate) fn design_gallery(app: &App, b: &mut B, c: &mut Col, bar: Option<Bar>
         |b, index, pic| {
             // Preview the same edits the chooser commits, including removing stale
             // transparency. Keep the user's real pins, overrides and module choices.
-            let mut raw = bar_values(app).raw.clone();
+            let mut raw = preview_bars(app);
             if let Some(index) = index {
-                let design = designs[index].0;
-                let ops = match bar {
-                    None => crate::editing::bars::preset_ops(app, design),
-                    Some(_) => bar_design_ops(app, &path, &json!(design)).unwrap_or_default(),
+                let ops = match &choices[index].2 {
+                    Action::Preset(id) => crate::editing::bars::preset_ops(app, id),
+                    Action::Set(edit, value) if edit.doc == DocId::Studio =>
+                        display_preset_ops(app, value).unwrap_or_default(),
+                    Action::Set(edit, value) => bar_design_ops(app, &edit.path, value).unwrap_or_default(),
+                    _ => Vec::new(),
                 };
-                for op in ops {
+                for mut op in ops {
+                    // The input is already resolved for this monitor.
+                    if let Some((_, field)) = op.path.strip_prefix("/overrides/").and_then(|p| p.split_once('/')) {
+                        op.path = format!("/{field}");
+                    }
                     crate::docs::apply_op(&mut raw, &op);
                 }
             }
@@ -1039,34 +1089,40 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
         ),
     );
     if split(app) { crate::panel::controls::displays(app, b, c); }
+    let taskbar = bar == Bar::Dock && bar_value(app, "/dock/style") == Some(json!("taskbar"));
     group(b, c, "", |b, c| {
-        let ids: &[&str] = if bar == Bar::Top {
-            &["top_enabled", "top_edge", "top_height"]
+        let (enabled, displays) = if bar == Bar::Top {
+            ("top_enabled", "top_displays")
         } else {
-            &[
-                "dock_enabled",
-                "dock_edge",
-                "dock_size",
-                "dock_magnify",
-                "dock_hide",
-            ]
+            ("dock_enabled", "dock_displays")
+        };
+        setting(app, b, c, enabled, "Show", "");
+        if !split(app) && app.monitors.len() > 1 {
+            setting(app, b, c, displays, "Show on", "");
+        }
+        row(
+            b, c, None, "Design", &design_name(app, Some(bar)), "", None,
+            Action::Panel(Command::Design(Some(bar))),
+        );
+        if bar == Bar::Dock {
+            setting(app, b, c, "dock_style", "Layout", "");
+            setting(app, b, c, "dock_hide", "Visibility", "");
+        } else {
+            setting(app, b, c, "top_shape", "Shape", "");
+            setting(app, b, c, "top_hide_maximized", "Hide when maximized", "");
+        }
+    });
+    group(b, c, "Appearance", |b, c| {
+        background(app, b, c, bar, "Background");
+        let ids: &[&str] = if bar == Bar::Top {
+            &["top_style", "top_radius", "top_button_radius"]
+        } else {
+            &["dock_style_own", "dock_radius", "dock_button_radius"]
         };
         for &id in ids {
             let s = crate::settings::Setting::get(id).unwrap();
-            setting(
-                app,
-                b,
-                c,
-                id,
-                if id.ends_with("enabled") {
-                    "Show"
-                } else {
-                    s.label
-                },
-                "",
-            );
+            setting(app, b, c, id, s.label, "");
         }
-        background(app, b, c, bar, "Background");
         let path = format!("/{}/look/shadow/rest", bar.key());
         let shadow = bar_value(app, &path).unwrap_or(Value::Null);
         let on = shadow.get("color").and_then(Value::as_str) != Some("transparent");
@@ -1086,23 +1142,16 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
             ),
         );
     });
-    group(b, c, "", |b, c| {
-        row(
-            b,
-            c,
-            None,
-            "Design",
-            &design_name(app, Some(bar)),
-            "",
-            None,
-            Action::Panel(Command::Design(Some(bar))),
-        );
+    group(b, c, "Placement and behavior", |b, c| {
         let controls = if bar == Bar::Top {
-            &["top_shape", "top_style", "top_radius", "top_button_radius"][..]
+            &["top_edge", "top_height"][..]
         } else {
-            &["dock_style_own", "dock_radius", "dock_button_radius"][..]
+            &["dock_edge", "dock_size", "dock_magnify"][..]
         };
         for &id in controls {
+            if taskbar && id == "dock_magnify" {
+                continue;
+            }
             let s = crate::settings::Setting::get(id).unwrap();
             setting(app, b, c, id, s.label, "");
         }
@@ -1162,11 +1211,25 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
     );
     {
         let place = crate::settings::Place::Bars(Some(bar));
+        let magnify = !taskbar && bar_value(app, "/dock/magnify/enabled") == Some(json!(true));
+        let previews = bar_value(app, "/dock/preview/enabled") == Some(json!(true));
+        // Build headings from the rows we actually render. Background, visibility
+        // and display assignment are already beside the main controls above.
+        let rows = crate::settings::SETTINGS.iter().filter(|s| {
+            s.place == place && s.more.is_some()
+                && !matches!(s.kind, crate::settings::Kind::Custom)
+                && (taskbar || s.more != Some("Taskbar"))
+                && match s.id {
+                    "top_shadow" | "dock_shadow" | "top_style" | "dock_style_own"
+                    | "top_radius" | "dock_radius" | "top_button_radius" | "dock_button_radius"
+                    | "top_displays" | "dock_displays" => false,
+                    "dock_magnify_scale" | "dock_magnify_range" | "dock_motion_magnify" => magnify,
+                    "dock_preview_delay" => previews,
+                    _ => true,
+                }
+        });
         let mut groups = Vec::new();
-        for setting in crate::settings::SETTINGS
-            .iter()
-            .filter(|s| s.place == place)
-        {
+        for setting in rows.clone() {
             if let Some(group) = setting.more
                 && !groups.contains(&group)
             {
@@ -1175,24 +1238,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
         }
         for heading in groups {
             group(b, c, heading, |b, c| {
-                for s in crate::settings::SETTINGS.iter().filter(|s| {
-                    s.place == place
-                        && s.more == Some(heading)
-                        && !matches!(s.kind, crate::settings::Kind::Custom)
-                        && !matches!(
-                            s.id,
-                            "top_shadow"
-                                | "dock_shadow"
-                                | "top_style"
-                                | "dock_style_own"
-                                | "top_radius"
-                                | "dock_radius"
-                                | "top_button_radius"
-                                | "dock_button_radius"
-                                | "top_displays"
-                                | "dock_displays"
-                        )
-                }) {
+                for s in rows.clone().filter(|s| s.more == Some(heading)) {
                     setting(app, b, c, s.id, s.label, "");
                 }
             });
@@ -1262,6 +1308,58 @@ fn flat_style(app: &App, bar: Bar) -> bool {
     matches!(bar_style(app, bar), NativeStyle::Solid | NativeStyle::Mono)
 }
 
+/// Follow the shell's glass and appearance layers before the first drag. An
+/// explicit zero is a real setting, including when inherited from another layer.
+fn glass_blur(app: &App, bar: Bar) -> f64 {
+    if let Some(blur) = own_look(app, bar, "/glass/blur").and_then(|v| v.as_f64()) {
+        return blur;
+    }
+    for path in ["/look/bars/material/blur", "/look/material/blur"] {
+        if let Some(blur) = app.get(DocId::Config, path).and_then(Value::as_f64) {
+            return blur;
+        }
+    }
+    let wallpaper = app.library.active()
+        .map(|i| crate::panel::saving::theme_value(app, &app.library.items[i]));
+    let skin = wallpaper.as_ref().and_then(|theme| theme.get("bars"));
+    let values = bar_values(app);
+    let blur = skin.and_then(|skin| skin.pointer("/glass/blur"))
+        .or_else(|| values.raw.pointer("/appearance/blur"))
+        .or_else(|| skin.and_then(|skin| skin.pointer("/appearance/blur")))
+        .or_else(|| values.effective.pointer(&format!("/{}/look/glass/blur", bar.key())));
+    if let Some(blur) = blur.and_then(Value::as_f64) {
+        return blur;
+    }
+    let style = match bar_style(app, bar) {
+        NativeStyle::Liquid => glaze_ui::Style::Liquid,
+        NativeStyle::OneUi => glaze_ui::Style::OneUi,
+        NativeStyle::Fluent => glaze_ui::Style::Fluent,
+        NativeStyle::Solid | NativeStyle::Mono => return 0.0,
+    };
+    glaze_ui::theme::material(style, glaze_ui::Rgba::TRANSPARENT)
+        .map_or(0.0, |material| f64::from(material.blur))
+}
+
+fn blur_control(app: &App, b: &mut B, c: &mut Col, bar: Bar) {
+    let (id, label) = match bar {
+        Bar::Top => ("top_blur", "Top bar blur"),
+        Bar::Dock => ("dock_blur", "Dock blur"),
+    };
+    crate::ui::anchor(app, id, c.view, c.y);
+    let top = c.y;
+    let value = glass_blur(app, bar);
+    let path = bar_path(app, &format!("/{}/look/glass/blur", bar.key()));
+    crate::panel::material::row(
+        b, c, label, value, (0.0, 32.0, 1.0),
+        &crate::panel::controls::unit(value, "px"),
+        Edit::new(DocId::Bars, path.clone(), label),
+    );
+    if app.docs.doc(DocId::Bars).raw.pointer(&path).is_some() {
+        let edit = Edit::new(DocId::Bars, path, format!("Reset {}", label.to_lowercase()));
+        crate::panel::controls::reset_mark(b, c, top, label, Action::Unset(edit));
+    }
+}
+
 /// What the bar draws now, and, when the bar has no choice of its own, the wider setting that
 /// decides it. The order is the shell's (`look_settings::bar`, `bars::look::appearance_layer`):
 /// the bar's own choice, your look's tint, your look's flat style, the shared appearance, the
@@ -1270,7 +1368,7 @@ fn body(app: &App, bar: Bar) -> (Body, Option<String>) {
     let flat = if flat_style(app, bar) { Body::Solid } else { Body::Glass };
     let from_fill = |fill: &Value| match fill.get("type").and_then(Value::as_str) {
         Some("none") => Body::Transparent,
-        Some("solid") => Body::Solid,
+        Some("solid" | "gradient" | "image") => Body::Solid,
         _ => flat,
     };
     if let Some(transparent) = own_look(app, bar, "/transparent").and_then(|v| v.as_bool()) {
@@ -1328,16 +1426,25 @@ fn body_ops(app: &App, bar: Bar, body: Body) -> Vec<crate::docs::Op> {
     };
     let mut ops = vec![op("/transparent", Some(json!(body == Body::Transparent)))];
     if body != Body::Transparent {
-        // The style's own body: a colour of its own would hide what the choice means.
-        if own_look(app, bar, "/background").is_some() {
-            // Removing a device's fill can uncover an inherited solid colour,
-            // so a glass choice must also replace that fill on this display.
+        // Replace explicit fills, including those on other screens. A design's
+        // own fill needs no override once the transparent flag is set.
+        let look = format!("/{}/look", bar.key());
+        let overrides = app.docs.doc(DocId::Bars).raw.get("overrides").and_then(Value::as_object);
+        let overridden = |field: &str| !split(app) && overrides.is_some_and(|layers| {
+            layers.values().any(|layer| layer.pointer(&format!("{look}/{field}")).is_some())
+        });
+        if own_look(app, bar, "/background").is_some() || overridden("background") {
             ops.push(op("/background", (body == Body::Glass).then(|| json!({"type":"blur"}))));
         }
-        match (body, flat_style(app, bar)) {
-            (Body::Glass, true) => ops.push(op("/style", Some(json!("liquid")))),
-            (Body::Solid, false) => ops.push(op("/style", Some(json!("solid")))),
-            _ => {}
+        let style = bar_style(app, bar);
+        let flat = matches!(style, NativeStyle::Solid | NativeStyle::Mono);
+        if overridden("style") || flat != (body == Body::Solid) {
+            let style = match (body, flat) {
+                (Body::Glass, true) => NativeStyle::Liquid,
+                (Body::Solid, false) => NativeStyle::Solid,
+                _ => style,
+            };
+            ops.push(op("/style", Some(json!(style))));
         }
     }
     ops
@@ -1357,20 +1464,17 @@ fn background(app: &App, b: &mut B, c: &mut Col, bar: Bar, label: &str) {
         Edit::new(DocId::Studio, format!("/panel/bar-body/{}", bar.key()), "Bar background"),
         Body::ALL.iter().map(|(_, id, label)| (json!(id), (*label).to_owned())).collect(),
     );
-    if let Some(line) = decided {
-        notice(b, c, &line);
-        return;
-    }
     let raw = &app.docs.doc(DocId::Bars).raw;
     let has_local = ["transparent", "background"].iter().any(|field| {
         raw.pointer(&bar_path(app, &format!("/{}/look/{field}", bar.key()))).is_some()
     });
-    if has_local {
+    if let Some(line) = decided {
+        notice(b, c, &line);
+    } else if has_local {
         crate::panel::controls::reset_mark(
             b, c, top, label,
             Action::Set(Edit::new(DocId::Studio, format!("/panel/bar-body/{}", bar.key()), "Reset background"), json!("reset")),
         );
-        notice(b, c, "This background stays across designs. Reset it to use the inherited setting.");
     } else {
         let path = format!("/{}/look/transparent", bar.key());
         if raw.pointer(&path).is_some_and(|v| v.is_boolean())
@@ -1383,6 +1487,9 @@ fn background(app: &App, b: &mut B, c: &mut Col, bar: Bar, label: &str) {
         } else {
             notice(b, c, "Inherited from a wider setting. Choose a background to override it here.");
         }
+    }
+    if body == Body::Glass {
+        blur_control(app, b, c, bar);
     }
 }
 
@@ -2377,6 +2484,84 @@ mod tests {
         app.docs = crate::docs::Docs::fixture(["{}", &bars.to_string(), "{}", r#"{"split_bars":true}"#]);
         app.panel = Some(crate::panel::State::default());
         app
+    }
+
+    #[test]
+    fn glass_controls_follow_live_edits_and_reset_only_the_selected_bar_and_display() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        for (page, bar, other) in [(Page::Top, Bar::Top, Bar::Dock), (Page::Dock, Bar::Dock, Bar::Top)] {
+            let mut app = fixture(&ui, json!({
+                "look": {"glass": {"blur": 7}},
+                "top": {"look": {"style": "solid"}},
+                "dock": {"enabled": true, "look": {"style": "solid"}}
+            }));
+            app.nav.display = 1;
+            app.panel.as_mut().unwrap().page = page;
+            let path = format!("/overrides/DISPLAY2/{}/look/glass/blur", bar.key());
+            let control = |app: &App, ui: &mut glaze_ui::Ui| {
+                crate::panel::build(app, &mut ui.text).targets.into_iter().find_map(|target| {
+                    match target.action {
+                        Action::Slider(edit) if edit.path.as_ref() == path => Some(edit),
+                        _ => None,
+                    }
+                })
+            };
+            assert!(control(&app, &mut ui).is_none());
+            let pick = Edit::new(DocId::Studio, format!("/panel/bar-body/{}", bar.key()), "Background");
+            app.set(&pick, json!("glass"));
+            let edit = control(&app, &mut ui).expect("glass exposes its own blur slider");
+            assert_eq!(glass_blur(&app, bar), 7.0);
+            let before = app.docs.doc(DocId::Bars).raw.clone();
+            for blur in [0, 32, 19] {
+                app.docs.live(&[crate::docs::Op {
+                    doc: edit.doc, path: edit.path.to_string(), value: Some(json!(blur)),
+                }]).unwrap();
+                assert_eq!(glass_blur(&app, bar), f64::from(blur));
+                assert_eq!(glass_blur(&app, other), 7.0);
+                assert_eq!(preview_bars(&app)[bar.key()]["look"]["glass"]["blur"], blur);
+                assert_eq!(resolved_for(&app, 0)[bar.key()]["look"]["glass"]["blur"].as_f64(), Some(7.0));
+            }
+            app.docs.commit_live("Blur").unwrap();
+            let reset = crate::panel::build(&app, &mut ui.text).targets.into_iter().find(|target| {
+                matches!(&target.action, Action::Unset(edit) if edit.path.as_ref() == path)
+            }).expect("local blur can return to its inherited value");
+            app.run(reset.action);
+            assert_eq!(app.docs.doc(DocId::Bars).raw, before);
+            app.run(Action::Undo);
+            assert_eq!(glass_blur(&app, bar), 19.0);
+            app.run(Action::Undo);
+            assert_eq!(app.docs.doc(DocId::Bars).raw, before);
+        }
+    }
+
+    #[test]
+    fn shared_design_releases_transparency_even_if_only_another_display_overrode_it() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1280, 800));
+        let before = json!({"overrides":{"secondary":{"top":{"look":{"transparent":true,"radius":9}}}}});
+        app.docs = crate::docs::Docs::fixture(["{}", &before.to_string(), "{}", "{}"]);
+        app.run(Action::Preset("floating"));
+        app.nav.display = 1;
+        assert_eq!(body(&app, Bar::Top).0, Body::Glass);
+        assert_eq!(own_look(&app, Bar::Top, "/radius"), Some(json!(9)));
+        app.run(Action::Undo);
+        assert_eq!(app.docs.doc(DocId::Bars).raw, before);
+    }
+
+    #[test]
+    fn show_on_one_display_can_override_a_main_display_assignment_in_one_step() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let before = json!({"dock":{"enabled":true,"monitors":"primary"}});
+        let mut app = fixture(&ui, before.clone());
+        app.nav.display = 1;
+        let show = crate::settings::Setting::get("dock_enabled").unwrap();
+        assert_eq!(setting_value(&app, show), Some(json!(false)));
+        let edit = Edit::new(DocId::Bars, bar_path(&app, show.path), "Show");
+        app.run(Action::Toggle(edit, false));
+        assert_eq!(setting_value(&app, show), Some(json!(true)));
+        assert_eq!(app.docs.doc(DocId::Bars).raw["dock"], before["dock"]);
+        app.run(Action::Undo);
+        assert_eq!(app.docs.doc(DocId::Bars).raw, before);
     }
 
     #[test]

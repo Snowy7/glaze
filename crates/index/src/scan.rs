@@ -258,11 +258,8 @@ pub(crate) fn subtree(
                         conditional,
                         has_project,
                     );
-                    let decision = rules.decide_known(
-                        &path,
-                        entry.attributes & DIRECTORY != 0,
-                        child_condition,
-                    );
+                    let decision =
+                        rules.scan_child(&path, entry.attributes & DIRECTORY != 0, child_condition);
                     // Switch to disk-backed scanning before an infallible Vec growth
                     // can abort the indexer when Windows is out of commit.
                     if !store.reserve_scan_entry(&entry.name) {
@@ -394,29 +391,36 @@ fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -
                             .extension()
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
                 });
+                let mut child_path = path.clone();
                 entries
                     .into_iter()
                     .map(|entry| {
-                        let child_path = path.join(&entry.name);
+                        child_path.push(&entry.name);
                         let child_condition = Rules::child_condition(
                             &child_path,
                             entry.attributes & DIRECTORY != 0,
                             conditional,
                             has_project,
                         );
-                        let decision = rules.decide_known(
+                        let decision = rules.scan_child(
                             &child_path,
                             entry.attributes & DIRECTORY != 0,
                             child_condition,
                         );
-                        (entry, child_path, decision, child_condition)
+                        // Reuse the path buffer for files. Only queued directories
+                        // retain a path while this batch waits for the store lock.
+                        let descend = (entry.attributes & DIRECTORY != 0
+                            && decision != Decision::Excluded)
+                            .then(|| child_path.clone());
+                        child_path.pop();
+                        (entry, descend, decision, child_condition)
                     })
                     .collect::<Vec<_>>()
             });
             let mut work = shared.0.lock().expect("scan queue");
             match entries {
                 Ok(entries) => {
-                    for (entry, child_path, decision, child_condition) in entries {
+                    for (entry, descend, decision, child_condition) in entries {
                         let child = work.store.insert(
                             id,
                             &entry.name,
@@ -433,7 +437,7 @@ fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -
                             },
                             entry.modified,
                         );
-                        if entry.attributes & DIRECTORY != 0 && decision != Decision::Excluded {
+                        if let Some(child_path) = descend {
                             work.pending.push_back((child, child_path, child_condition));
                         }
                     }

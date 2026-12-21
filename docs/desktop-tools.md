@@ -5,8 +5,7 @@ Open an app from the Glaze folder in Windows Start or type its name in the Glaze
 | Search for | What you can do |
 | --- | --- |
 | Glaze Desktop Preview | Choose **Start session** to enter a separate desktop. Search Start Menu shortcuts and running windows. Use arrows and Enter, Page Up and Page Down, or F5 to refresh. |
-| Glaze Task Manager | Filter by name or PID, sort by CPU, working set or private commit, open a file location and switch to a window. Request close gives apps a chance to save. End task discards unsaved work after confirmation and is restricted to windowed apps. |
-| Glaze Performance | Measure twice, compare CPU and memory, inspect Windows service hosts, review efficiency mode or adjust content indexing for a build folder. |
+| Glaze Task Manager | Find apps by name, PID, user or window title. Sort processes, open file locations, switch windows or run a new task. Request close gives apps a chance to save. End task requires confirmation and is limited to eligible windowed apps. |
 | Glaze Settings | Search for power, game, folder routing, filename indexing, file visibility and wallpaper preferences. Preview changes before applying them. |
 | Glaze Capture | Pick a monitor, a delay of 0, 3, 5 or 10 seconds, then choose the entire display or a region. Esc cancels the countdown or selection. Copy, save or send the result to Photos through an in-memory pipe. |
 | Glaze Photos | Drop an image, browse with arrows, zoom with Ctrl and the wheel, rotate or select a crop. Enter applies the crop. Reset returns to the original. Save as writes a PNG copy. |
@@ -28,10 +27,20 @@ Some apps redirect activation to an existing window on the original desktop. The
 
 These are per-user Windows apps. The installer creates a separate Start shortcut for each and leaves default media associations alone. Settings offers an explicit option to route folder launches to Files. System settings outside Glaze's supported controls remain in Windows Settings. Photos decodes the first frame of PNG, JPEG, BMP, GIF or TIFF images up to 64 megapixels. Media supports local WAV, MP3, M4A, MP4, M4V, AVI, MOV, WMA and WMV files when Windows can decode them. Neither app writes over the open file in normal use.
 
+### Inside Task Manager
+
+**Performance** graphs CPU, memory, physical disk and network activity. Open it directly with `glaze-tasks.exe --performance`. **Process** I/O includes pipes and network operations, so it can differ from the physical disk graph.
+
+**Details** lists threads, handles and CPU time. **Users** groups processes by owner. **Services** links to host processes. **Startup apps** lists Run keys and Startup folders. Open Windows Startup settings to check enabled status or change what starts at sign-in.
+
+### Keeping your background
+
+New installs leave your current wallpaper in place. In Studio, switch **Glaze wallpaper** on or off under **Wallpapers** or **Settings → General**. Choosing a wallpaper to apply turns the engine on. Turning it off stops the wallpaper process, keeps the saved selection and leaves bars and widgets running. Widgets that normally use wallpaper glass draw a local surface while the engine is off. Upgrading preserves your existing choice.
+
 ## Phase 6 · Measured resource changes
 
-1. In Performance, choose **Measure 10 s** and note the foreground workload and visible screens. The tool counts its own process. Working sets include shared pages. Private commit includes paged-out memory. The service measurement counts each readable shared host once and reports the number sampled. It cannot attribute cost to one service inside a shared process.
-2. Review one change and keep the workload steady. **Compare 10 s** shows the change in private memory and CPU percentage points. Repeat trials before drawing conclusions. The service roster in the live list refreshes when you reopen Windows services.
+1. In Task Manager → Glaze, choose **Measure 10 s** and note the foreground workload and visible screens. The tool counts its own process. Working sets include shared pages. Private commit includes paged-out memory. The service measurement counts each readable shared host once and reports the number sampled. It cannot attribute cost to one service inside a shared process.
+2. Review one change and keep the workload steady. **Compare 10 s** shows the change in private memory and CPU percentage points. Repeat trials before drawing conclusions. The Services page refreshes its inventory every 10 seconds while active.
 3. **Review efficiency mode** proposes a 24 FPS cap, battery, fullscreen and game pauses and efficient power mode. **Undo last edit** or [CLI history](agent-control.md) restores config values if they still match.
 4. In Settings, **After 1 minute idle** adds an optional cap of 12, 24 or 30 FPS. It only lowers continuous wallpaper frame rates. It leaves static, timestamped and native sources alone. Normal rates resume on input. No extra limit is the default.
 5. **Reduce indexing** reviews a local folder and up to 2,048 immediate files. After confirmation Glaze applies the Windows [not-content-indexed attribute](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileattributesw) to eligible items. This can remove content matches. Use it for generated data. Subfolders, existing exclusions, links and system files are skipped. The actual benefit depends on Windows Search scope and activity. Glaze never stops the service or changes its startup settings.

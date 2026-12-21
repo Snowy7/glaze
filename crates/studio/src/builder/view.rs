@@ -838,7 +838,9 @@ pub fn stage(app: &App, b: &mut B, area: Rect) -> bool {
         return true;
     }
     let snapshot = editor.dir.join("preview.jpg");
-    let engine_frame = snapshot.is_file();
+    // The poller observes complete publications. Keep using the last one if a
+    // rename, decode, or page transition temporarily makes it unavailable.
+    let engine_frame = editor.preview_stamp.is_some() || (app.fixture && snapshot.is_file());
     // Until the engine's first frame: the base's own picture, then its colour.
     let poster = || match base["kind"].as_str() {
         Some("image" | "video") => base["source"].as_str().map(|p| editor.dir.join(p)),
@@ -846,11 +848,11 @@ pub fn stage(app: &App, b: &mut B, area: Rect) -> bool {
         _ => None,
     };
     let size = (canvas.width() as u32, canvas.height() as u32);
-    let image = engine_frame.then(|| app.images.borrow_mut().get(&snapshot, size)).flatten().or_else(|| poster().and_then(|p| {
-        app.images
-            .borrow_mut()
-            .get(&p, size)
-    }));
+    if engine_frame && let Some(image) = app.images.borrow_mut().get(&snapshot, size) {
+        editor.canvas_frame.replace(Some(image));
+    }
+    let image = editor.canvas_frame.borrow().clone()
+        .or_else(|| poster().and_then(|p| app.images.borrow_mut().get(&p, size)));
     b.fill(canvas, radius, swatch(base, b.p.well));
     if let Some(image) = image {
         crate::stage::image_round(b, canvas, &image, 1.0, radius);

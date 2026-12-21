@@ -172,6 +172,8 @@ pub struct StackError {
 pub struct StackSource {
     base: BaseDraw,
     layers: Vec<LayerDraw>,
+    /// Draw order after disabled layers and filters fused into their producer are removed.
+    active: Vec<usize>,
     /// Layers before this index never move; with a still base they bake once per size.
     split: usize,
     moving: bool,
@@ -244,11 +246,23 @@ enum LayerDraw {
 
 struct EffectDraw {
     passes: Vec<(wgpu::RenderPipeline, f32)>,
-    params: wgpu::Buffer,
-    post_params: Option<wgpu::Buffer>,
+    params: EffectParams,
+    post_params: Option<EffectParams>,
     mix: f32,
     flags: u32,
     animated: bool,
+}
+
+struct EffectParams {
+    buffer: wgpu::Buffer,
+    schema: Vec<stack::Param>,
+}
+
+impl EffectParams {
+    fn update(&self, gpu: &Gpu, layer: &stack::EffectLayer) {
+        let bytes = stack::params_bytes(&self.schema, &layer.params);
+        gpu.queue.write_buffer(&self.buffer, 0, &bytes);
+    }
 }
 
 impl LayerDraw {
@@ -344,6 +358,48 @@ impl StackSource {
                 BaseDraw::Color(wgpu::Color::BLACK)
             }
         };
+        let (layers, dirs) =
+            Self::compile_layers(gpu, &kit, &base, theme, config, roots, &mut errors);
+        let releasable = match &base {
+            BaseDraw::Theme { source, .. } => source.releasable(),
+            _ => !matches!(config.base, Base::Video(_) | Base::Scene(_)),
+        };
+        // A moving theme base keeps its own frame rate (a 30 fps shader stays 30 fps).
+        let interval = match &base {
+            BaseDraw::Theme {
+                every: Some(every), ..
+            } => *every,
+            _ => Duration::from_secs(1) / config.fps,
+        };
+        write_errors(theme, &errors);
+        let mut source = Self {
+            base,
+            layers,
+            active: Vec::new(),
+            split: 0,
+            moving: false,
+            interval,
+            scale: config.scale,
+            shared: false,
+            releasable,
+            kit,
+            targets: Vec::new(),
+            errors,
+            _watches: watch(&dirs, &theme.dir),
+        };
+        source.configure(config);
+        Ok(source)
+    }
+
+    fn compile_layers(
+        gpu: &Gpu,
+        kit: &Kit,
+        base: &BaseDraw,
+        theme: &LoadedTheme,
+        config: &StackWallpaper,
+        roots: &[PathBuf],
+        errors: &mut Vec<StackError>,
+    ) -> (Vec<LayerDraw>, Vec<PathBuf>) {
         let mut effect_dirs = Vec::new();
         let mut layers = Vec::new();
         let mut moving = base.moves();
@@ -356,7 +412,7 @@ impl StackSource {
             }
             // Never join the baked prefix to a layer that runs on every frame.
             let mut plan = fusion::Plan::new(previous.filter(|_| moving));
-            match LayerDraw::new(gpu, &kit, theme, roots, layer, &mut effect_dirs, &mut plan) {
+            match LayerDraw::new(gpu, kit, theme, roots, layer, &mut effect_dirs, &mut plan) {
                 Ok(draw) => {
                     moving |= draw.moves();
                     last_shader = plan.next;
@@ -378,45 +434,149 @@ impl StackSource {
                 }
             }
         }
-        let per_frame = stack::per_frame_from(base.moves(), layers.iter().map(LayerDraw::moves));
-        debug_assert_eq!(moving, per_frame.is_some());
+        (layers, effect_dirs)
+    }
+
+    fn configure(&mut self, config: &StackWallpaper) {
+        let base = &self.base;
+        self.active = (0..self.layers.len())
+            .filter(|&i| !matches!(self.layers[i], LayerDraw::Skip))
+            .collect();
+        let per_frame =
+            stack::per_frame_from(base.moves(), self.layers.iter().map(LayerDraw::moves));
+        self.moving = per_frame.is_some();
+        self.split = per_frame.unwrap_or(config.layers.len());
+        self.scale = config.scale;
         let reads_mouse = match &config.base {
             Base::Shader(_) | Base::Glsl(_) => {
-                matches!(&base, BaseDraw::Source(s) if !s.shared())
-                    || matches!(&base, BaseDraw::Glsl { .. })
+                matches!(base, BaseDraw::Source(s) if !s.shared())
+                    || matches!(base, BaseDraw::Glsl { .. })
             }
             Base::Scene(s) => s.parallax != 0.0 || s.interactive,
-            Base::Theme(_) => matches!(&base, BaseDraw::Theme { source, .. } if !source.shared()),
+            Base::Theme(_) => matches!(base, BaseDraw::Theme { source, .. } if !source.shared()),
             _ => false,
         } || config
             .layers
             .iter()
             .any(|l| matches!(l, Layer::Model(m) if m.enabled && m.parallax != 0.0));
-        let releasable = match &base {
-            BaseDraw::Theme { source, .. } => source.releasable(),
-            _ => !matches!(config.base, Base::Video(_) | Base::Scene(_)),
-        };
-        // A moving theme base keeps its own frame rate (a 30 fps shader stays 30 fps).
-        let interval = match &base {
-            BaseDraw::Theme { every: Some(every), .. } => *every,
-            _ => Duration::from_secs(1) / config.fps,
-        };
+        self.shared = !reads_mouse;
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        if let Some(error) = self.errors.first() {
+            bail!("stack {:?}: {}", error.layer, error.message);
+        }
+        Ok(())
+    }
+
+    /// The previous source remains drawable until all replacement layers compile.
+    pub(super) fn edit(
+        &mut self,
+        gpu: &Gpu,
+        theme: &LoadedTheme,
+        before: &StackWallpaper,
+        after: &StackWallpaper,
+        manifest_only: bool,
+    ) -> Result<()> {
+        if manifest_only && self.update_params(gpu, before, after) {
+            return Ok(());
+        }
+        let mut errors = Vec::new();
+        let (layers, dirs) = Self::compile_layers(
+            gpu,
+            &self.kit,
+            &self.base,
+            theme,
+            after,
+            &stack::effect_search(&theme.dir),
+            &mut errors,
+        );
         write_errors(theme, &errors);
-        let watches = watch(&effect_dirs, &theme.dir);
-        Ok(Self {
-            base,
-            layers,
-            split: per_frame.unwrap_or(config.layers.len()),
-            moving,
-            interval,
-            scale: config.scale,
-            shared: !reads_mouse,
-            releasable,
-            kit,
-            targets: Vec::new(),
-            errors,
-            _watches: watches,
-        })
+        // Keep listening for fixes even when a newly added external effect failed.
+        self._watches = watch(&dirs, &theme.dir);
+        if let Some(error) = errors.first() {
+            bail!("stack {:?}: {}", error.layer, error.message);
+        }
+        self.layers = layers;
+        self.targets.clear();
+        self.configure(after);
+        Ok(())
+    }
+
+    /// Parameter edits keep pipelines, bindings, decoded images and any unaffected bake.
+    /// Validate the entire layout before touching a uniform, including fused pairs.
+    fn update_params(
+        &mut self,
+        gpu: &Gpu,
+        before: &StackWallpaper,
+        after: &StackWallpaper,
+    ) -> bool {
+        if before.scale != after.scale || before.layers.len() != after.layers.len() {
+            return false;
+        }
+        let pairs = before.layers.iter().zip(&after.layers);
+        for (i, (a, b)) in pairs.clone().enumerate() {
+            if a == b || (!a.active() && !b.active()) {
+                continue;
+            }
+            if a.active() != b.active() {
+                return false;
+            }
+            match (a, b) {
+                (Layer::Effect(a), Layer::Effect(b))
+                    if a.effect == b.effect && a.blend == b.blend =>
+                {
+                    // A fused producer must stay at full mix. The post-filter owns the mix.
+                    if matches!(&self.layers[i], LayerDraw::Effect(e) if e.post_params.is_some())
+                        && b.mix != 1.0
+                    {
+                        return false;
+                    }
+                }
+                (Layer::Image(a), Layer::Image(b)) if a.source == b.source => {}
+                _ => return false,
+            }
+        }
+        for (i, (a, b)) in pairs.enumerate() {
+            if a == b || !b.active() {
+                continue;
+            }
+            match (&mut self.layers[i], b) {
+                (LayerDraw::Effect(draw), Layer::Effect(layer)) => {
+                    draw.params.update(gpu, layer);
+                    if draw.post_params.is_none() {
+                        draw.mix = layer.mix;
+                    }
+                }
+                (LayerDraw::Skip, Layer::Effect(layer)) => {
+                    let LayerDraw::Effect(draw) = &mut self.layers[i - 1] else {
+                        unreachable!()
+                    };
+                    draw.post_params
+                        .as_ref()
+                        .expect("active fused filter")
+                        .update(gpu, layer);
+                    draw.mix = layer.mix;
+                }
+                (
+                    LayerDraw::Image {
+                        rect, flags, mix, ..
+                    },
+                    Layer::Image(layer),
+                ) => {
+                    *rect = layer.rect;
+                    *flags = CONTAIN | blend_bits(layer.blend);
+                    *mix = layer.mix;
+                }
+                _ => unreachable!(),
+            }
+            if i < self.split {
+                for target in &mut self.targets {
+                    target.prefix_ready = false;
+                }
+            }
+        }
+        true
     }
 
     /// True when nothing in the stack changes over time.
@@ -432,8 +592,8 @@ impl StackSource {
         let format = gpu.format;
         let depth = matches!(self.base, BaseDraw::Scene(_))
             .then(|| Tex::new(gpu, "stack depth", size, wgpu::TextureFormat::R32Float));
-        let prefix =
-            (self.moving && self.split > 0).then(|| Tex::new(gpu, "stack prefix", size, format));
+        let prefix = (self.moving && self.active[0] < self.split)
+            .then(|| Tex::new(gpu, "stack prefix", size, format));
         Targets {
             size,
             base: Tex::new(gpu, "stack base", size, format),
@@ -447,9 +607,9 @@ impl StackSource {
         }
     }
 
-    fn draw_base(&mut self, gpu: &Gpu, frame: &mut Frame<'_>, t: &Targets) {
-        let size = t.size;
-        let view = &t.base.view;
+    fn draw_base(&mut self, gpu: &Gpu, frame: &mut Frame<'_>, targets: Option<&Targets>) {
+        let size = frame.size;
+        let view = targets.map_or(frame.view, |t| &t.base.view);
         match &mut self.base {
             BaseDraw::Picture(picture, fit, focus) => {
                 let mut pass = begin(frame.encoder, view, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
@@ -510,7 +670,7 @@ impl StackSource {
                 gpu,
                 frame.encoder,
                 view,
-                t.depth.as_ref().map(|d| &d.view),
+                targets.and_then(|t| t.depth.as_ref()).map(|d| &d.view),
                 size,
                 frame.clock,
                 frame.mouse,
@@ -520,7 +680,7 @@ impl StackSource {
         }
     }
 
-    /// Runs `layers[range]` from `input` into `output`, ping-ponging through the chain.
+    /// Runs `active[range]` from `input` into `output`, ping-ponging through the chain.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
@@ -531,35 +691,17 @@ impl StackSource {
         input: &wgpu::TextureView,
         output: &wgpu::TextureView,
     ) {
-        let range_start = range.start;
-        let active: Vec<usize> = range
-            .filter(|&i| !matches!(self.layers[i], LayerDraw::Skip))
-            .collect();
-        if active.is_empty() {
-            let group = t
-                .groups
-                .entry((usize::MAX, range_start))
-                .or_insert_with(|| self.compose_group(gpu, input, input))
-                .clone();
-            self.compose(
-                frame.encoder,
-                &group,
-                output,
-                t.size,
-                [0.0, 0.0, 1.0, 1.0],
-                0.0,
-                OPAQUE,
-            );
-            return;
-        }
+        let count = range.len();
+        debug_assert!(count > 0);
         let original = t.base.view.clone();
         let depth = t
             .depth
             .as_ref()
             .map_or(self.kit.flat_depth.clone(), |d| d.view.clone());
         let mut current = input.clone();
-        for (n, &i) in active.iter().enumerate() {
-            let target = if n + 1 == active.len() {
+        for (n, position) in range.enumerate() {
+            let i = self.active[position];
+            let target = if n + 1 == count {
                 output.clone()
             } else {
                 t.chain[n % 2]
@@ -614,7 +756,7 @@ impl StackSource {
                                 entry(1, wgpu::BindingResource::Sampler(&kit.sampler)),
                                 entry(2, wgpu::BindingResource::TextureView(original)),
                                 entry(3, wgpu::BindingResource::TextureView(depth)),
-                                entry(4, effect.params.as_entire_binding()),
+                                entry(4, effect.params.buffer.as_entire_binding()),
                                 entry(5, wgpu::BindingResource::TextureView(input)),
                                 entry(
                                     6,
@@ -622,6 +764,7 @@ impl StackSource {
                                         .post_params
                                         .as_ref()
                                         .unwrap_or(&effect.params)
+                                        .buffer
                                         .as_entire_binding(),
                                 ),
                             ],
@@ -804,6 +947,10 @@ fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEn
 }
 
 impl Source for StackSource {
+    fn stack(&mut self) -> Option<&mut Self> {
+        Some(self)
+    }
+
     fn render_size(&self, size: (u32, u32)) -> (u32, u32) {
         if self.moving {
             scaled(size, self.scale)
@@ -827,25 +974,31 @@ impl Source for StackSource {
     }
 
     fn render(&mut self, gpu: &Gpu, mut frame: Frame<'_>) {
+        // No layer will sample the base. Avoid an offscreen texture and a
+        // full-screen compose pass on every frame of a moving wallpaper.
+        if self.active.is_empty() {
+            self.draw_base(gpu, &mut frame, None);
+            return;
+        }
         let size = frame.size;
         let mut t = self.targets(gpu, size);
         let output = frame.view.clone();
         if !t.base_ready || self.base.moves() {
-            self.draw_base(gpu, &mut frame, &t);
+            self.draw_base(gpu, &mut frame, Some(&t));
             t.base_ready = true;
         }
         let base = t.base.view.clone();
+        let end = self.active.len();
         match t.prefix.as_ref().map(|p| p.view.clone()) {
             Some(prefix) => {
+                let split = self.active.partition_point(|&i| i < self.split);
                 if !t.prefix_ready {
-                    self.run(gpu, &mut frame, &mut t, 0..self.split, &base, &prefix);
+                    self.run(gpu, &mut frame, &mut t, 0..split, &base, &prefix);
                     t.prefix_ready = true;
                 }
-                let end = self.layers.len();
-                self.run(gpu, &mut frame, &mut t, self.split..end, &prefix, &output);
+                self.run(gpu, &mut frame, &mut t, split..end, &prefix, &output);
             }
             None => {
-                let end = self.layers.len();
                 self.run(gpu, &mut frame, &mut t, 0..end, &base, &output);
             }
         }
@@ -1333,6 +1486,10 @@ impl LayerDraw {
                     mapped_at_creation: false,
                 });
                 gpu.queue.write_buffer(&params, 0, &bytes);
+                let params = EffectParams {
+                    buffer: params,
+                    schema: manifest.params.clone(),
+                };
                 for (i, pass) in manifest.passes.iter().enumerate() {
                     let built = effect.pass(i)?;
                     let module = stack::check::wgsl(&built.code, |line| built.source_line(line))
@@ -1457,7 +1614,12 @@ fn watch(dirs: &[PathBuf], _theme: &Path) -> Vec<glaze_fswatch::Watch> {
             glaze_fswatch::Watch::directory(dir, true, move |_| {
                 // SAFETY: posting to a thread id is always safe; failure means it is gone.
                 let _ = unsafe {
-                    PostThreadMessageW(thread, crate::window::WM_RELOAD, WPARAM(0), LPARAM(0))
+                    PostThreadMessageW(
+                        thread,
+                        crate::window::WM_RELOAD,
+                        WPARAM(crate::control::Change::Effects as usize),
+                        LPARAM(0),
+                    )
                 };
             })
             .inspect_err(|e| log::warn!("not watching {}: {e:#}", dir.display()))
@@ -1498,6 +1660,70 @@ mod tests {
     }
 
     const COLOR: &str = r##""base": { "kind": "color", "color": "#203040" }"##;
+
+    #[test]
+    fn live_edits_match_a_fresh_stack_and_failed_edits_keep_the_last_frame() {
+        let gpu = Gpu::headless().expect("a DX12 GPU");
+        let json = format!(
+            r#"{{"kind":"stack", {COLOR}, "layers":[
+            {{"kind":"effect","effect":"color"}},
+            {{"kind":"effect","effect":"rain"}},
+            {{"kind":"effect","effect":"light-leaks"}}
+        ]}}"#
+        );
+        let (theme, initial) = stack_in("live-edit", &json, &[]);
+        let make = |config: &StackWallpaper| {
+            let s = StackSource::new_in(&gpu, &theme, config, &roots()).unwrap();
+            s.check().unwrap();
+            s
+        };
+        let size = (173, 97);
+        let mut source = make(&initial);
+        let first = render(&gpu, &mut source, size, 2.0);
+        let base = source.targets[0].base._texture.clone();
+        let mut next = initial.clone();
+        let Layer::Effect(color) = &mut next.layers[0] else {
+            unreachable!()
+        };
+        color
+            .params
+            .insert("exposure".into(), serde_json::json!(0.7));
+        let Layer::Effect(rain) = &mut next.layers[1] else {
+            unreachable!()
+        };
+        rain.params.insert("fog".into(), serde_json::json!(0.1));
+        let Layer::Effect(light) = &mut next.layers[2] else {
+            unreachable!()
+        };
+        light.mix = 0.23;
+        source.edit(&gpu, &theme, &initial, &next, true).unwrap();
+        assert_eq!(source.targets[0].base._texture, base);
+        assert!(
+            !source.targets[0].prefix_ready,
+            "the changed prefix needs baking again"
+        );
+        let actual = render(&gpu, &mut source, size, 2.0);
+        assert_ne!(first, actual);
+        let expected = render(&gpu, &mut make(&next), size, 2.0);
+        assert!(
+            actual == expected,
+            "edited uniforms must match a fresh compile"
+        );
+
+        let mut broken = next.clone();
+        broken.layers = vec![
+            serde_json::from_str(r#"{"kind":"effect","effect":"not-an-installed-effect"}"#)
+                .unwrap(),
+        ];
+        assert!(source.edit(&gpu, &theme, &next, &broken, true).is_err());
+        assert!(render(&gpu, &mut source, size, 2.0) == actual);
+
+        let mut empty = next.clone();
+        empty.layers.clear();
+        source.edit(&gpu, &theme, &next, &empty, true).unwrap();
+        assert!(source.still());
+        assert!(render(&gpu, &mut source, size, 2.0) == render(&gpu, &mut make(&empty), size, 2.0));
+    }
 
     #[test]
     fn adjacent_pixel_filters_match_the_separate_passes() {
@@ -1690,6 +1916,14 @@ mod tests {
         );
         assert_eq!(toy.render_size((100, 100)), (50, 50));
         assert!(!toy.shared(), "Shadertoy reads iMouse");
+
+        let mut bare = config.clone();
+        bare.layers.clear();
+        let mut direct = StackSource::new_in(&gpu, &theme, &bare, &roots()).unwrap();
+        let a = render(&gpu, &mut direct, (128, 72), 1.0);
+        let b = render(&gpu, &mut direct, (128, 72), 2.0);
+        assert_ne!(a, b);
+        assert!(direct.targets.is_empty(), "no layer needs a base texture");
     }
 
     #[test]
@@ -1908,7 +2142,7 @@ mod tests {
             samples[samples.len() / 2]
         };
         let baseline = time("");
-        eprintln!("baseline (image + copy): {baseline:.3} ms");
+        eprintln!("baseline (image): {baseline:.3} ms");
         // `GLAZE_EFFECTS_ONLY=id,id` times those effects instead.
         let only = std::env::var("GLAZE_EFFECTS_ONLY")
             .unwrap_or_else(|_| "rain,blur,color,vignette,grain".into());

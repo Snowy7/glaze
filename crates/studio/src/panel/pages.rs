@@ -434,9 +434,16 @@ fn pause_detail(status: glaze_desktop::hold::WallpaperStatus) -> String {
     }
 }
 
+fn enable_wallpaper() -> Action {
+    Action::Set(Edit::new(DocId::Config, "/wallpaper_enabled", "Enable wallpaper"), json!(true))
+}
+
 fn playback_status(app: &App) -> String {
     if !app.system.running() {
         return "Glaze is off".into();
+    }
+    if !app.wallpaper_enabled() {
+        return "Glaze wallpaper is off".into();
     }
     if !app.system.parts[1].running {
         return "Wallpaper stopped".into();
@@ -536,6 +543,8 @@ pub fn health(app: &App) -> Health {
         ("Glaze is off", "Windows' own desktop is showing.".into(), Action::StartGlaze, "Start Glaze", true)
     } else if !parts[2].running {
         ("Shell stopped", "Bars, widgets and menus aren't running.".into(), Action::Restart("shell"), "Restart", true)
+    } else if !app.wallpaper_enabled() {
+        ("Wallpaper off", "Your existing background is in use.".into(), enable_wallpaper(), "Turn on", false)
     } else if !parts[1].running || status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_stopped) {
         ("Wallpaper stopped", "The wallpaper isn't drawing.".into(), Action::Restart("engine"), "Restart", true)
     } else if status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_recovering_gpu) {
@@ -615,7 +624,11 @@ fn compact_status_card(app: &App, b: &mut B, c: &mut Col) {
     text(
         b,
         Rect::new(x + dot + b.px(8.0), y, (w - dot - b.px(8.0)).max(0.0), head_h),
-        &format!("{} · {}", health.state, wallpaper_name(app)),
+        &if app.wallpaper_enabled() {
+            format!("{} · {}", health.state, wallpaper_name(app))
+        } else {
+            health.state.to_owned()
+        },
         13.5,
         600,
         p.ink1,
@@ -744,7 +757,7 @@ fn playing_card(app: &App, b: &mut B, c: &mut Col) {
         b.px(32.0),
         b.px(32.0),
     );
-    if let Some(i) = app.library.active() {
+    if app.wallpaper_enabled() && let Some(i) = app.library.active() {
         image(app, b, thumb, i);
     } else {
         b.icon(thumb, glyph::WALLPAPERS, 20.0, b.p.ink3);
@@ -755,6 +768,8 @@ fn playing_card(app: &App, b: &mut B, c: &mut Col) {
         .unwrap_or(false);
     let (label, action, icon) = if !app.system.running() {
         ("Start Glaze", Action::StartGlaze, glyph::PLAY)
+    } else if !app.wallpaper_enabled() {
+        ("Turn on", enable_wallpaper(), glyph::PLAY)
     } else if !app.system.parts[1].running {
         ("Restart", Action::Restart("engine"), glyph::REDO)
     } else if paused {
@@ -763,7 +778,7 @@ fn playing_card(app: &App, b: &mut B, c: &mut Col) {
         ("Pause", Action::Pause, glyph::PAUSE)
     };
     let x = thumb.right + b.px(10.0);
-    let playing = app.system.running() && app.system.parts[1].running && !paused;
+    let playing = app.wallpaper_enabled() && app.system.running() && app.system.parts[1].running && !paused;
     let control_w = b.measure(label, &ui::font(b, 13.0, 500)).0 + b.px(44.0);
     let available = c.right() - x - control_w - b.px(16.0);
     text(
@@ -787,7 +802,9 @@ fn playing_card(app: &App, b: &mut B, c: &mut Col) {
             available,
             height(b, 18.0),
         ),
-        &if playing { playback_status(app) } else { wallpaper_name(app).into() },
+        &if !app.wallpaper_enabled() {
+            "Your existing background is in use".into()
+        } else if playing { playback_status(app) } else { wallpaper_name(app).into() },
         12.0,
         400,
         b.p.ink3,
@@ -1235,6 +1252,23 @@ mod tests {
         app.panel = Some(super::super::State::default());
         app.size = (480, 760);
         app
+    }
+
+    #[test]
+    fn turning_off_wallpaper_is_not_a_crash_and_preserves_the_choice() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = fixture(&ui);
+        let active = app.library.active().unwrap();
+        app.set(&Edit::new(DocId::Config, "/wallpaper_enabled", "Wallpaper"), json!(false));
+        app.system.parts[1].running = false;
+        assert!(!app.wallpaper_enabled());
+        assert!(!health(&app).attention);
+        assert_eq!(health(&app).action, enable_wallpaper());
+        assert_eq!(playback_status(&app), "Glaze wallpaper is off");
+        assert_eq!(app.library.active(), Some(active));
+        crate::editing::wallpapers::use_wallpaper(&mut app, active);
+        assert!(app.wallpaper_enabled());
+        assert_eq!(app.library.active(), Some(active));
     }
 
     #[test]

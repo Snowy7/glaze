@@ -261,13 +261,22 @@ pub fn wrapped(lines: &[String], columns: usize) -> Vec<String> {
     let columns = columns.max(1);
     let mut rows = Vec::new();
     for line in lines {
-        let mut chars = line.chars().peekable();
-        if chars.peek().is_none() {
-            rows.push(String::new());
+        let mut rest = line.as_str();
+        while let Some((end, next)) = rest.char_indices().nth(columns) {
+            let head = &rest[..end];
+            let cut = if next.is_whitespace() {
+                end
+            } else {
+                head.rmatch_indices(char::is_whitespace)
+                    .next()
+                    .map(|(i, space)| i + space.len())
+                    .filter(|&i| !head[..i].trim().is_empty())
+                    .unwrap_or(end)
+            };
+            rows.push(rest[..cut].to_owned());
+            rest = &rest[cut..];
         }
-        while chars.peek().is_some() {
-            rows.push(chars.by_ref().take(columns).collect());
-        }
+        rows.push(rest.to_owned());
     }
     rows
 }
@@ -282,6 +291,10 @@ mod tests {
             ["  a", "bcé", ""]
         );
         assert_eq!(wrapped(&["é界".into()], 0), ["é", "界"]);
+        assert_eq!(
+            wrapped(&["Open the preview".into()], 10),
+            ["Open the ", "preview"]
+        );
     }
     #[test]
     fn text_is_bounded_and_encodings_do_not_execute_content() {

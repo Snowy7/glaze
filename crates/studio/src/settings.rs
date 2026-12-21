@@ -305,6 +305,16 @@ pub static SETTINGS: &[Setting] = &[
     custom("presets", "Presets", "Wallpaper, look, bars and widgets in one choice", GENERAL)
         .words("preset starter template theme setup desktop"),
     sw(
+        "wallpaper_enabled",
+        "Glaze wallpaper",
+        "Turn off to keep your Windows background or another wallpaper app",
+        C,
+        "/wallpaper_enabled",
+        true,
+        GENERAL,
+    )
+    .words("disable background engine widgets only"),
+    sw(
         "static_snapshot",
         "Show the wallpaper while Windows starts",
         "Windows shows a still of it before Glaze runs",

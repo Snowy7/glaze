@@ -27,7 +27,7 @@ const MAGIC: &[u8; 8] = b"MYPIDX01";
 const HEADER: usize = 64;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, Pod, Zeroable, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Pod, Zeroable, Serialize, Deserialize)]
 pub struct Record {
     pub name: u32,
     pub name_len: u16,
@@ -996,10 +996,13 @@ impl Store {
             let mut record = self.record(id);
             let mut unknown = record.attributes & EXCLUDED != 0;
             let mut child = record.first;
-            while child != NONE {
+            while !unknown && child != NONE {
                 let r = self.record(child);
                 unknown |= r.live() && r.attributes & SIZE_UNKNOWN != 0;
                 child = r.next;
+            }
+            if unknown == (record.attributes & SIZE_UNKNOWN != 0) {
+                break;
             }
             record.attributes = if unknown {
                 record.attributes | SIZE_UNKNOWN
@@ -1043,7 +1046,7 @@ impl Store {
                         0
                     };
                 r.modified = modified;
-                if !r.directory() {
+                if !r.directory() && size != old.size {
                     r.size = size;
                     self.adjust(parent, i128::from(size) - i128::from(old.size), 0, true);
                 }
@@ -1051,7 +1054,11 @@ impl Store {
                 if self.name(r) != name {
                     (r.name, r.name_len, r.fold_len) = self.intern(name);
                 }
-                self.set(id, r);
+                // A replay can overlap the scan that populated this record. Keep
+                // identical metadata out of the overlay and its next checkpoint.
+                if r != old {
+                    self.set(id, r);
+                }
                 return id;
             }
             self.remove(id);

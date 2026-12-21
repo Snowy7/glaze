@@ -1,37 +1,15 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 
 namespace Glaze {
-sealed class Performance : EditableWindow {
-    [STAThread] static int Main() { return Launch(() => new Performance(false)); }
-    internal Performance(bool testing) : base("Glaze Performance",920,768,testing) {}
-    static string Percent(double value) { return value < 0 ? "\u2014" : value.ToString("0.0") + "%"; }
-    // A shared service host represents one allocation. Never sum that allocation per service.
-    internal static Dictionary<int,string> ServiceHosts() {
-        var names = new Dictionary<int,List<string>>();
-        using (var search = new System.Management.ManagementObjectSearcher(
-                "SELECT ProcessId, Name FROM Win32_Service WHERE State = 'Running'")) {
-            search.Options.Timeout = TimeSpan.FromSeconds(6);
-            using (var services = search.Get()) {
-                foreach (System.Management.ManagementObject service in services) using (service) {
-                    int id = Convert.ToInt32(service["ProcessId"]);
-                    if (id <= 0) continue;
-                    if (!names.ContainsKey(id)) names.Add(id,new List<string>());
-                    names[id].Add((string)service["Name"]);
-                }
-            }
-        }
-        return names.ToDictionary(pair => pair.Key,pair => String.Join(", ",pair.Value.OrderBy(n => n)));
-    }
-
+sealed partial class TaskManager {
     readonly string journal=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "glaze","performance","indexing.json");
     string IndexLabel() {return File.Exists(journal)?"Restore content indexing":"Reduce indexing";}
@@ -67,12 +45,12 @@ sealed class Performance : EditableWindow {
         } catch(Exception ex) { MessageBox.Show(this,ex.Message,"Content indexing"); }
         finally {button.Content=IndexLabel();button.IsEnabled=true;}
     }
-    sealed class Reading {
+    internal sealed class Reading {
         public double Pc,Glaze,Private,Resident,Hosts;
         public int Count;
-        public static Reading From(Snapshot s,Dictionary<int,string> names) {
+        public static Reading From(Snapshot s,Dictionary<int,string> names,long rosterTime) {
             var apps=s.Rows.Where(p=>p.Glaze).ToArray();
-            var services=s.Rows.Where(p=>names.ContainsKey(p.Id) && p.Cpu>=0).ToArray();
+            var services=s.Rows.Where(p=>names.ContainsKey(p.Id) && p.Cpu>=0 && p.Born>0 && p.Born<=rosterTime).ToArray();
             return new Reading{Pc=s.Cpu,Glaze=apps.Sum(p=>Math.Max(0,p.Cpu)),Resident=apps.Sum(p=>p.MiB),
                 Private=apps.Sum(p=>p.PrivateBytes/1048576.0),Hosts=services.Sum(p=>p.Cpu),Count=services.Length};
         }
@@ -82,26 +60,23 @@ sealed class Performance : EditableWindow {
         }
     }
     Reading baseline, comparison;
-    internal static string Summary(Snapshot sample) {
-        var group = sample.Rows.Where(p => p.Glaze).ToArray();
-        return String.Format("PC {0}   /   Glaze {1}   /   {2:N0} MiB",
-            Percent(sample.Cpu),Percent(group.Sum(p => Math.Max(p.Cpu,0))),group.Sum(p => p.MiB));
-    }
     async void Measure(Button source, TextBlock output) {
+        if(fixture)return;
         int version = generation;
         source.IsEnabled = false;
         try {
+            long rosterTime=DateTime.UtcNow.Ticks;
             var roster=await Task.Run(()=>ServiceHosts());
             var prior = await Task.Run(() => Snapshot.Read(null,roster.Keys,false));
             for (int seconds=10; seconds>0; seconds--) {
-                if (generation != version) return;
+                if (generation != version || section!=Section.Glaze) return;
                 source.Content = "Sampling " + seconds + " s";
                 await Task.Delay(1000);
             }
-            if (generation != version) return;
+            if (generation != version || section!=Section.Glaze) return;
             var sample = await Task.Run(() => Snapshot.Read(prior,roster.Keys,false));
-            if (generation != version) return;
-            var report = Reading.From(sample,roster);
+            if (generation != version || section!=Section.Glaze) return;
+            var report = Reading.From(sample,roster,rosterTime);
             if (baseline == null || comparison != null) {baseline=report; comparison=null;}
             else comparison=report;
             output.Text = Report();
@@ -119,147 +94,182 @@ sealed class Performance : EditableWindow {
     }
 
 
-    sealed class Trend {
-        readonly List<double> values = new List<double>();
-        readonly TextBlock value;
-        readonly Canvas plot;
-        readonly Brush brush;
-        readonly string unit;
-        readonly double floor;
-        public Trend(Panel parent,string label,Brush color,string suffix,double minimum) {
-            unit=suffix; floor=minimum; brush=color;
-            var column=new StackPanel();
-            column.Children.Add(Text(label,13,Soft));
-            value=Text("\u2014",25,Ink,0,4,true); column.Children.Add(value);
-            plot=new Canvas {Height=69,Margin=new Thickness(0,8,0,2),ClipToBounds=true};
-            plot.SizeChanged += delegate {Draw();};
-            column.Children.Add(plot);
-            var card=Panel(column,15);
-            card.Margin=new Thickness(0,0,8,16);
-            parent.Children.Add(card);
+    // One shared sample history survives page changes. Keep only aggregate numbers.
+    sealed class Series {
+        internal readonly string Name;
+        internal readonly Brush Color;
+        internal readonly Func<double,string> Format;
+        internal readonly List<double> Values=new List<double>();
+        internal readonly bool Percent;
+        internal Series(string name,Brush color,Func<double,string> format,bool percent=false) {
+            Name=name;Color=color;Format=format;Percent=percent;
         }
-        public void Push(double n) {
-            if (n<0) return;
-            value.Text=n.ToString(unit=="%"?"0.0":"N0")+unit;
-            if (values.Count==30) values.RemoveAt(0);
-            values.Add(n); Draw();
+        internal void Add(double value) {
+            if(Values.Count==30)Values.RemoveAt(0);
+            Values.Add(value);
         }
-        void Draw() {
-            plot.Children.Clear();
-            double w=plot.ActualWidth,h=plot.Height;
-            if (w<10 || values.Count==0) return;
-            double max=Math.Max(floor,values.Max()*1.12);
-            for (int i=0; i<4; i++) plot.Children.Add(new System.Windows.Shapes.Line {
-                X1=0,X2=w,Y1=h*i/3,Y2=h*i/3,Stroke=Line,StrokeThickness=1});
-            var path=new System.Windows.Shapes.Polyline {Stroke=brush, StrokeThickness=2,
-                StrokeLineJoin=PenLineJoin.Round};
-            for (int i=0; i<values.Count; i++) path.Points.Add(new Point(
-                (30-values.Count+i)*(w-6)/29+3, 3+(h-6)*(1-values[i]/max)));
-            var fill=new System.Windows.Shapes.Polygon {Fill=brush, Opacity=0.10,
-                Points=new PointCollection(path.Points)};
-            fill.Points.Add(new Point(w-3,h)); fill.Points.Add(new Point(path.Points[0].X,h));
-            plot.Children.Add(fill); plot.Children.Add(path);
-            var dot=new System.Windows.Shapes.Ellipse {Width=6,Height=6,Fill=brush};
-            var end=path.Points[path.Points.Count-1];
-            Canvas.SetLeft(dot,end.X-3); Canvas.SetTop(dot,end.Y-3);
-            plot.Children.Add(dot);
+        internal double Ceiling {get{return Percent?100:Math.Max(1,Values.Count==0?1:Values.Max()*1.12);}}
+        internal string Value {get{return Values.Count==0?Snapshot.Unavailable:Format(Values.Last());}}
+    }
+    readonly Series cpu=new Series("CPU",Accent,Snapshot.Percent,true);
+    readonly Series memory=new Series("Memory",Violet,Snapshot.Percent,true);
+    readonly Series storage=new Series("Disk",Mint,Snapshot.Rate);
+    readonly Series network=new Series("Network",Amber,Snapshot.Rate);
+    readonly Series localCpu=new Series("Glaze CPU",Accent,Snapshot.Percent);
+    readonly Series resident=new Series("Glaze working set",Violet,n=>n.ToString("N1")+" MiB");
+    void History(Snapshot sample) {
+        cpu.Add(sample.Cpu);
+        memory.Add(sample.MemoryLoad);
+        storage.Add(sample.Disk);
+        network.Add(sample.Network);
+        var local=sample.Rows.Where(p=>p.Glaze).ToList();
+        localCpu.Add(sample.Cpu<0?-1:local.Sum(p=>Math.Max(0,p.Cpu)));
+        resident.Add(local.Sum(p=>p.MiB));
+    }
+    sealed class Plot : FrameworkElement {
+        internal Series Source;
+        internal bool Small;
+        protected override void OnRender(DrawingContext dc) {
+            var w=ActualWidth-6;var h=ActualHeight-6;
+            if(w<1 || h<1)return;
+            if(!Small) {
+                var rule=new Pen(Line,1);
+                for(int i=0;i<=4;i++)dc.DrawLine(rule,new Point(3,3+i*h/4),new Point(w+3,3+i*h/4));
+                for(int i=0;i<=10;i++)dc.DrawLine(rule,new Point(3+i*w/10,3),new Point(3+i*w/10,h+3));
+            }
+            var series=Source.Values;
+            var stroke=new Pen(Source.Color,Small?1.5:2) {LineJoin=PenLineJoin.Round};
+            double max=Source.Ceiling;
+            Point? previous=null;
+            for(int i=0;i<series.Count;i++) {
+                if(series[i]<0){previous=null;continue;}
+                var point=new Point(3+w*(30-series.Count+i)/29,3+h*(1-series[i]/max));
+                if(previous.HasValue) {
+                    var a=previous.Value;
+                    var fill=new StreamGeometry();
+                    using(var path=fill.Open()) {
+                        path.BeginFigure(a,true,true);
+                        path.LineTo(point,true,false);
+                        path.LineTo(new Point(point.X,h+3),true,false);
+                        path.LineTo(new Point(a.X,h+3),true,false);
+                    }
+                    fill.Freeze();
+                    dc.PushOpacity(.13);dc.DrawGeometry(Source.Color,null,fill);dc.Pop();
+                    dc.DrawLine(stroke,a,point);
+                }
+                previous=point;
+            }
+            if(previous.HasValue)dc.DrawEllipse(Source.Color,null,previous.Value,2.8,2.8);
         }
     }
-
-    protected override void LayoutContent() {
-        var mast=new DockPanel { Margin=new Thickness(0,0,0,14) };
-        Attach(mast,Button("Processes",() => RunFile("glaze-tasks.exe"),"\uE9D9"),Dock.Right);
-        mast.Children.Add(Text("Performance",26,Ink,0,0,true));
-        Attach(page,mast,Dock.Top);
-        var graphs=new System.Windows.Controls.Primitives.UniformGrid { Rows=1, Margin=new Thickness(0,0,-8,0) };
-        var pc=new Trend(graphs,"System CPU",Accent,"%",100);
-        var localCpu=new Trend(graphs,"Glaze CPU",Paint("85DAC6",Ink),"%",2);
-        var memory=new Trend(graphs,"Glaze working set",Paint("C5ACFF",Ink)," MiB",128);
-        Attach(page,graphs,Dock.Top);
-        var actions=new WrapPanel();
-        var output=Text(Report(),13,Soft,0,6);
-        var measure=Primary(MeasureLabel(), delegate {},"\uE916");
-        measure.Click += delegate {Measure(measure,output);};
-        actions.Children.Add(measure);
-        var efficient=Button("Review efficiency mode",() => Apply("24 FPS, battery and fullscreen pauses, game pause and efficient power mode",
-            Set("/engine/fps",24), Set("/pause_on_battery",true), Set("/pause_on_fullscreen",true),
-            Set("/engine/during_games","pause"), Set("/system/power_mode","efficiency")));
-        actions.Children.Add(efficient);
-        var index=Button(IndexLabel(),delegate{});
-        index.ToolTip="Review a build or cache folder for Windows Search content indexing";
-        index.Click+=delegate { ReviewIndex(index); };
-        actions.Children.Add(index);
-        if (lastChange!=null) actions.Children.Add(Button("Undo last edit",()=>Apply("Undo")));
-        actions.Children.Add(Button("Startup apps",()=>Open("ms-settings:startupapps")));
-        Attach(page,actions,Dock.Top);
-        Attach(page,output,Dock.Top);
-        var header=new DockPanel {Margin=new Thickness(0,12,0,12)};
-        var label=Text("Glaze processes",18,Ink,0,0,true);
-        var toggle=Button("Windows services",delegate {});
-        Attach(header,toggle,Dock.Right);
-        header.Children.Add(label); Attach(page,header,Dock.Top);
-        var rows = new StackPanel();
-        page.Children.Add(Scroller(rows));
-        var latest=(Snapshot)null;
-        int version=generation;
-        Dictionary<int,string> services=null;
-        long serviceTime=0;
-        Action render = () => {
-            if (latest==null) return;
-            rows.Children.Clear();
-            var selected=latest.Rows.Where(s=>services==null ? s.Glaze :
-                s.Born<=serviceTime && services.ContainsKey(s.Id)).OrderByDescending(s=>s.MiB);
-            foreach (var s in selected) {
-                var row=new DockPanel {Margin=new Thickness(0,5,12,5)};
-                var size=Text(s.MiB.ToString("N1")+" MiB",14,Ink);size.Width=108;size.TextAlignment=TextAlignment.Right;
-                var cpu=Text(Percent(s.Cpu),14,Soft);cpu.Width=85;cpu.TextAlignment=TextAlignment.Right;
-                var pid=Text("PID "+s.Id,12,Soft,12);pid.Width=90;
-                Attach(row,size,Dock.Right); Attach(row,cpu,Dock.Right); Attach(row,pid,Dock.Right);
-                var name=Text(services==null ? s.Name : services[s.Id],14,Ink,2);
-                name.ToolTip=name.Text;row.Children.Add(name);rows.Children.Add(row);
-            }
-            if(message.Text.StartsWith("Index ") || message.Text.StartsWith("Exclusions "))return;
-            message.Text=services==null ? "Last 30 samples   /   2 s interval   /   Shared pages count toward each working set." :
-                "Live CPU and memory per service host. Reopen to refresh the service roster.";
+    Action ResourceStrip() {
+        var strip=new UniformGrid {Rows=1,Margin=new Thickness(0,0,-10,15)};
+        SizeChangedEventHandler adapt=delegate {
+            strip.Visibility=ActualHeight<570?Visibility.Collapsed:Visibility.Visible;
         };
-        toggle.Click+=async delegate {
-            if (services!=null) {
-                services=null;label.Text="Glaze processes";toggle.Content="Windows services";render();return;
-            }
-            toggle.IsEnabled=false;
-            try {
-                serviceTime=DateTime.UtcNow.Ticks;
-                var names=await Task.Run(()=>ServiceHosts());
-                if (version!=generation)return;
-                services=names;label.Text="Windows services";toggle.Content="Glaze processes";render();
-            } catch(Exception e) {message.Text=e.Message;}
-            finally {toggle.IsEnabled=true;}
-        };
-        bool pending=false;
-        refresh=async ()=>{
-            if (pending)return;
-            var requested=services;
-            pending=true;
-            try {
-                var data=fixture ? Snapshot.Fixture() : await Task.Run(()=>Snapshot.Read(latest,requested==null?null:requested.Keys,false));
-                if (version!=generation)return;
-                if(requested!=services)return;
-                latest=data;
-                var local=latest.Rows.Where(s=>s.Glaze).ToList();
-                pc.Push(latest.Cpu);
-                localCpu.Push(latest.Cpu<0 ? -1 : local.Sum(s=>Math.Max(0,s.Cpu)));
-                memory.Push(local.Sum(s=>s.MiB));render();
-            } catch(Exception e) {message.Text=e.Message;}
-            finally {pending=false;}
-        };
-#if TOOL_TESTS
-        if (fixture) for(int i=0;i<29;i++) {
-            pc.Push(23+Math.Sin(i*0.9)*8+(i%5==3?17:0));
-            localCpu.Push(1.8+Math.Cos(i*0.55)+(i%6==0?2:0));
-            memory.Push(380+Math.Cos(i*0.45)*30);
+        strip.Loaded+=delegate {SizeChanged+=adapt;adapt(null,null);};
+        strip.Unloaded+=delegate {SizeChanged-=adapt;};
+        Action redraw=delegate {};
+        foreach(var metric in new[]{cpu,memory,storage,network}) {
+            var inner=new DockPanel();
+            var text=new StackPanel();
+            text.Children.Add(Text(metric.Name,13,Soft,0,0,true));
+            var value=Text(metric.Value,19,metric.Color,0,1,true);
+            text.Children.Add(value);
+            Attach(inner,text,Dock.Left);
+            var plot=new Plot{Source=metric,Small=true,Margin=new Thickness(8,6,0,2)};
+            plot.SizeChanged+=delegate {plot.Opacity=plot.ActualWidth<38?0:1;};
+            inner.Children.Add(plot);
+            var tile=Command(metric.Name,()=>Navigate(Section.Performance));
+            tile.Margin=new Thickness(0,0,10,0);
+            tile.Padding=new Thickness(13,9,11,8);
+            tile.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            tile.Content=inner;
+            tile.ToolTip="Open Performance";
+            redraw+=()=>{
+                value.Text=metric.Value;
+                System.Windows.Automation.AutomationProperties.SetName(tile,metric.Name+" "+metric.Value+". Open Performance");
+                plot.InvalidateVisual();
+            };
+            strip.Children.Add(tile);
         }
-#endif
-        refresh(); if(!fixture)pulse.Start();
+        Attach(content,strip,Dock.Top);
+        return redraw;
+    }
+    Action Chart(Panel parent,Series series,Func<Snapshot,string> detail,bool shortChart=false) {
+        var box=new DockPanel {MinHeight=shortChart?96:194};
+        var top=new DockPanel();
+        var value=Text(series.Value,shortChart?20:26,series.Color,0,0,true);
+        Attach(top,value,Dock.Right);
+        top.Children.Add(Text(series.Name,shortChart?14:17,Ink,0,0,true));
+        Attach(box,top,Dock.Top);
+        var caption=Text("",13,Soft);
+        caption.Margin=new Thickness(0,8,0,0);
+        Attach(box,caption,Dock.Bottom);
+        var scale=Text("",12,Soft);scale.HorizontalAlignment=HorizontalAlignment.Right;
+        Attach(box,scale,Dock.Top);
+        var graph=new Plot {Source=series,Margin=new Thickness(-3,4,-3,0)};
+        box.Children.Add(graph);
+        var panel=Panel(box,shortChart?12:17);
+        panel.Margin=new Thickness(0,0,12,12);
+        parent.Children.Add(panel);
+        return ()=>{
+            value.Text=series.Value;
+            if(latest!=null)caption.Text=detail(latest);
+            caption.ToolTip=caption.Text;
+            scale.Text=series.Values.Any(v=>v>=0)?series.Format(series.Ceiling):"";
+            graph.InvalidateVisual();
+        };
+    }
+    void PerformancePage() {
+        var host=new DockPanel();
+        var specs=Text("",13,Soft);
+        Attach(host,specs,Dock.Top);
+        var graphs=new UniformGrid {Columns=2,Rows=2,Margin=new Thickness(0,15,-12,0)};
+        var update=Chart(graphs,cpu,s=>String.Format("{0:N0} processes     {1:N0} threads     {2:N0} handles",
+            s.Rows.Count,s.Rows.Sum(p=>p.Threads),s.Rows.Sum(p=>(long)p.Handles)));
+        update+=Chart(graphs,memory,s=>s.Physical==0?"Physical memory unavailable":String.Format(
+            "{0:N1} GiB in use     {1:N1} GiB available",(s.Physical-s.Available)/1073741824.0,s.Available/1073741824.0));
+        update+=Chart(graphs,storage,s=>"Read  "+Snapshot.Rate(s.DiskRead)+"     Write  "+Snapshot.Rate(s.DiskWrite));
+        update+=Chart(graphs,network,s=>"Receive  "+Snapshot.Rate(s.Received)+"     Send  "+Snapshot.Rate(s.Sent));
+        host.Children.Add(graphs);
+        var scroll=Scroller(host);
+        scroll.SizeChanged+=delegate {host.MinHeight=Math.Max(0,scroll.ActualHeight-2);};
+        content.Children.Add(scroll);
+        render=()=>{
+            specs.Text=Environment.ProcessorCount+" logical processors     \u00b7     "+
+                (latest==null || latest.Physical==0?"":(latest.Physical/1073741824.0).ToString("N1")+" GiB RAM     \u00b7     ")+
+                "Last "+cpu.Values.Count+" readings";
+            update();
+        };
+    }
+    void GlazePage() {
+        var graphs=new UniformGrid {Rows=1,Margin=new Thickness(0,0,-12,0)};
+        var update=Chart(graphs,localCpu,s=>s.Rows.Count(p=>p.Glaze)+" Glaze processes",true);
+        update+=Chart(graphs,resident,s=>s.Rows.Where(p=>p.Glaze).Sum(p=>p.PrivateBytes/1048576.0).ToString("N1")+" MiB private",true);
+        Attach(content,graphs,Dock.Top);
+        var actions=new WrapPanel();
+        var output=Text(Report(),13,Soft,0,6);output.TextWrapping=TextWrapping.Wrap;
+        var measure=Primary(MeasureLabel(),delegate{});
+        if(Contrast)measure.Background=SystemColors.HighlightBrush;
+        measure.Click+=delegate {Measure(measure,output);};
+        actions.Children.Add(measure);
+        actions.Children.Add(Command("Review efficiency mode",()=>Apply("24 FPS, battery and fullscreen pauses, game pause and efficient power mode",
+            Set("/engine/fps",24), Set("/pause_on_battery",true), Set("/pause_on_fullscreen",true),
+            Set("/engine/during_games","pause"), Set("/system/power_mode","efficiency"))));
+        var index=Command(IndexLabel(),delegate{});
+        index.ToolTip="Review a build or cache folder for Windows Search content indexing";
+        index.Click+=delegate {ReviewIndex(index);};
+        actions.Children.Add(index);
+        if(lastChange!=null)actions.Children.Add(Command("Undo last edit",()=>Apply("Undo")));
+        Attach(content,actions,Dock.Top);
+        Attach(content,output,Dock.Top);
+        var grid=ProcessTable();
+        ShowTable(grid);
+        render=()=>{
+            update();
+            if(latest!=null)grid.Sync(latest.Rows.Where(p=>p.Glaze));
+        };
     }
 }
 }

@@ -1119,7 +1119,7 @@ pub(crate) fn face(
         let drawing = crate::panel::specimens::Drawing {
             size: (width as f32 * scale, height as f32 * scale),
             ops: list.ops.into(),
-            hits: std::sync::Arc::new([]),
+            bars: None,
         };
         crate::panel::choosers::remember_drawing(app, cache_key, drawing.clone(), None);
         Some(drawing)

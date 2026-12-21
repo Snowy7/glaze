@@ -112,6 +112,7 @@ impl Supervised {
     }
 
     pub fn stop(&mut self) {
+        self.restart_at = None;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();

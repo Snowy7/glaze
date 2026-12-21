@@ -45,7 +45,7 @@
       "refraction": 0.38,
       "highlight": 0.5,
       "tint": 0.16,
-      "blur": 0.38
+      "blur": 12
     },
     "items": {
       "radius": 12,

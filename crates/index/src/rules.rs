@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use glaze_config::IndexConfig;
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 const DEFAULTS: &[&str] = &[
     "**/node_modules",
@@ -108,9 +108,10 @@ fn patterns<'a>(values: impl Iterator<Item = &'a str>) -> Result<GlobSet> {
 }
 
 fn prefix_match(set: &GlobSet, text: &str) -> bool {
-    std::iter::once(text.len())
-        .chain(text.match_indices('/').map(|(at, _)| at))
-        .any(|end| set.is_match(&text[..end]))
+    !set.is_empty()
+        && std::iter::once(text.len())
+            .chain(text.match_indices('/').map(|(at, _)| at))
+            .any(|end| set.is_match(&text[..end]))
 }
 
 impl Rules {
@@ -136,13 +137,18 @@ impl Rules {
         })
     }
 
+    fn in_cache(&self, text: &str) -> bool {
+        !self.cache.is_empty()
+            && text
+                .strip_prefix(self.cache.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
     /// Cheap notification filter: no filesystem I/O on the kernel-buffer draining thread.
     /// Conditional Rust/.NET exclusions are resolved by scan/apply outside that thread.
     pub fn notify(&self, path: &Path) -> bool {
         let text = normalized(path);
-        if !self.cache.is_empty()
-            && (text == self.cache || text.starts_with(&(self.cache.clone() + "/")))
-        {
+        if self.in_cache(&text) {
             return false;
         }
         // Keep the boundary notification (create/remove of node_modules itself), so its
@@ -158,7 +164,9 @@ impl Rules {
         self.include_prefixes.iter().any(|prefix| {
             prefix.is_empty()
                 || prefix == text
-                || prefix.starts_with(&(text.to_owned() + "/"))
+                || prefix
+                    .strip_prefix(text)
+                    .is_some_and(|rest| rest.starts_with('/'))
                 || text.starts_with(prefix)
         })
     }
@@ -191,11 +199,23 @@ impl Rules {
         inherited || (directory && marker_directory(path, Some(has_project)))
     }
 
+    /// With no include overrides, an enumerated parent and every ancestor already
+    /// passed the exclusion rules. Only the new component can exclude this child.
+    pub(crate) fn scan_child(&self, path: &Path, directory: bool, conditional: bool) -> Decision {
+        if !self.include.is_empty() {
+            return self.decide_known(path, directory, conditional);
+        }
+        let text = normalized(path);
+        if conditional || self.in_cache(&text) || self.exclude.is_match(&text) {
+            Decision::Excluded
+        } else {
+            Decision::Index
+        }
+    }
+
     pub(crate) fn decide_known(&self, path: &Path, directory: bool, conditional: bool) -> Decision {
         let text = normalized(path);
-        if !self.cache.is_empty()
-            && (text == self.cache || text.starts_with(&(self.cache.clone() + "/")))
-        {
+        if self.in_cache(&text) {
             return Decision::Excluded;
         }
         if prefix_match(&self.include, &text) {
@@ -232,6 +252,33 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_children_match_standalone_decisions_below_an_indexed_parent() {
+        let mut config = IndexConfig {
+            exclude: vec!["D:/work/*.tmp".into()],
+            ..Default::default()
+        };
+        for include in [vec![], vec!["D:/work/node_modules/keep/**".into()]] {
+            config.include = include;
+            let rules = Rules::new(&config, Path::new("D:/work/cache")).unwrap();
+            for (name, directory, conditional) in [
+                ("source.rs", false, false),
+                ("data.TMP", false, false),
+                ("NODE_MODULES", true, false),
+                ("target", true, true),
+                ("cache", true, false),
+                ("cache-copy", true, false),
+            ] {
+                let path = Path::new("D:/work").join(name);
+                assert_eq!(
+                    rules.scan_child(&path, directory, conditional),
+                    rules.decide_known(&path, directory, conditional),
+                    "{name}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn marker_decisions_are_reused_per_directory_and_inherited_by_children() {

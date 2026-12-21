@@ -1,5 +1,5 @@
 mod bars;
-pub(crate) use bars::{BarValues, design_gallery, display_preset_ops, bar_design_ops};
+pub(crate) use bars::{BarValues, bar_design_ops, design_gallery, display_preset_ops, preview_bars};
 mod connections;
 use crate::panel::tokens::radius;
 pub use bars::{

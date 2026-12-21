@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Collections.Generic;
 using System.Text;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -35,8 +37,8 @@ static class Checks {
     static void Require(bool ok,string message) {
         if (!ok) throw new InvalidOperationException(message);
     }
-    static void Render(GlazeWindow win,string root,string name) {
-        int width=(int)win.Width,height=(int)win.Height;
+    static void Render(Window win,string root,string name) {
+        int width=(int)win.Width,height=(int)(Double.IsNaN(win.Height)?win.ActualHeight:win.Height);
         win.Measure(new Size(width,height));
         win.Arrange(new Rect(0,0,width,height));win.UpdateLayout();
         var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
@@ -54,6 +56,66 @@ static class Checks {
         finally { timer.Stop(); }
         Require(ready(),context);
     }
+    // Deterministic render data lives exclusively in the checks executable.
+    static Snapshot TaskSample(int frame) {
+        var data=new Snapshot {Cpu=26+Math.Sin(frame*.8)*9+(frame%7==0?18:0),Physical=16L<<30,
+            Available=(long)((7+Math.Cos(frame*.35)*.7)*(1L<<30)),DiskRead=540000+Math.Cos(frame)*290000,
+            DiskWrite=2012000+(frame%4==1?4800000:0),Received=413500+Math.Cos(frame*.62)*389300,Sent=32016};
+        int n=0;
+        foreach(var name in new[]{"Studio","Terminal","glaze-wallpaper","Photos","Mail","glaze-shell","Notes",
+            "glaze-index","Calendar","glaze-core","Music","glaze-guard","Calculator","glaze-plugins","Clock","Settings"}) {
+            bool glaze=name.StartsWith("glaze-");
+            data.Rows.Add(new Sample {Name=name,Glaze=glaze,Window=glaze?null:name,User=glaze?@"PC\Local":@"PC\Alex",
+                Id=1024+n*291,Born=new DateTime(2026,1,2,3,4,5,DateTimeKind.Utc).Ticks,
+                Threads=8+n,Handles=723+n,Path=@"C:\Apps\"+name+".exe",
+                Bytes=(long)((986.2+Math.Cos(frame*.4)*68)/(n+1)*1048576),PrivateBytes=(long)(788.8/(n+1)*1048576),
+                Cpu=(9+Math.Sin(frame*.7)*4)/(n+1),IO=n%3==0?0:950111.0/(n+1),
+                CpuTicks=(long)TimeSpan.FromSeconds(75+n*104).Ticks,Reads=n%3==0?0:508430.0/(n+1),Writes=n%3==0?0:441681.0/(n+1)});
+            n++;
+        }
+        return data;
+    }
+    static void CheckTasks(TaskManager tasks,string root) {
+        var grid=tasks.processes;
+        Require(grid.Items.Count==16 && grid.At(0).Id==1024,"numeric working set sort");
+        grid.SelectedIndex=1;
+        var selected=grid.Selected;
+        var update=TaskSample(30);
+        update.Rows[1].Bytes=2000L<<20;
+        tasks.Publish(update);
+        PumpUntil(()=>grid.At(0).Id==selected.Id,"live sort after refresh");
+        Require(grid.Selected.Same(selected) && grid.Selected.Bytes==2000L<<20,"selection followed the same process");
+        Render(tasks,root,"ProcessDetails");
+        var reused=TaskSample(31);
+        reused.Rows[1].Born++;
+        tasks.Publish(reused);
+        Require(grid.Selected==null,"selection survived PID reuse");
+        tasks.search.Text="1024";
+        Require(grid.Items.Count==1 && grid.At(0).Id==1024,"PID filter");
+        tasks.search.Clear();
+        var dialog=tasks.TaskDialog();
+        dialog.ShowActivated=false;
+        dialog.Show();
+        Render(dialog,root,"RunTask");
+        dialog.Close();
+        tasks.services=new List<TaskManager.Service>{
+            new TaskManager.Service {Name="Spooler",Display="Print Spooler",State="Running",Mode="Auto",Id=1024,AsOf=DateTime.UtcNow.Ticks,User="LocalSystem"},
+            new TaskManager.Service {Name="WSearch",Display="Windows Search",State="Stopped",Mode="Manual",User="LocalSystem"}};
+        tasks.startups=new List<TaskManager.Startup>{
+            new TaskManager.Startup {Name="Terminal",Scope="Current user",Source="Startup folder",Location=@"C:\Programs\Startup"}};
+        foreach(var tab in new[]{TaskManager.Section.Performance,TaskManager.Section.Details,TaskManager.Section.Users,TaskManager.Section.Services,
+            TaskManager.Section.Startup,TaskManager.Section.Glaze}) {
+            tasks.Navigate(tab);
+            tasks.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,new Action(delegate {}));
+            Render(tasks,root,tab.ToString());
+        }
+        tasks.Rebuild();
+        tasks.Navigate(TaskManager.Section.Processes);
+        tasks.Width=720;tasks.Height=480;
+        tasks.processes.SelectedIndex=0;
+        tasks.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,new Action(delegate {}));
+        Render(tasks,root,"TasksCompact");
+    }
     static int Verify(string root) {
         if (!Directory.Exists(root) || Directory.GetFileSystemEntries(root).Length!=0) return 2;
         var app=GlazeWindow.StartApplication();
@@ -70,14 +132,16 @@ static class Checks {
         var capture=new CaptureWindow(true);
         var photos=new Photos(true);
         var tasks=new TaskManager(true);
-        var performance=new Performance(true);
-        var windows=new GlazeWindow[]{win,preview,capture,photos,tasks,performance,new Player(true)};
+        for(int frame=0;frame<30;frame++)tasks.Publish(TaskSample(frame));
+        var windows=new GlazeWindow[]{win,preview,capture,photos,tasks,new Player(true)};
         foreach(var item in windows) {
             item.ShowInTaskbar=false; item.ShowActivated=false; item.Show();
             PumpUntil(()=>item.page.Children.Count>0,item.Title);
             Render(item,root,item.Title.Replace("Glaze ","").Replace(" ",""));
             logs.AppendLine("Rendered "+item.Title);
         }
+        CheckTasks(tasks,root);
+        logs.AppendLine("PASS integrated task pages, live sorting, selection, PID reuse, search and compact layout");
         Require(win.message.Text!="No matching settings","initial settings state");
         win.search.Text="missing-setting-test";
         Require(win.message.Text=="No matching settings","unmatched filter");
@@ -131,10 +195,22 @@ static class Checks {
         var form=(System.Windows.Controls.StackPanel)((System.Windows.Controls.ScrollViewer)
             live.page.Children[live.page.Children.Count-1]).Content;
         PumpUntil(()=>form.Children.Count>5,"asynchronous settings");
-        var running=new TaskManager(false); running.Show();
-        PumpUntil(()=>running.page.Children.Count>3,"initializing processes");
-        var list=(System.Windows.Controls.ListBox)running.page.Children[running.page.Children.Count-1];
-        PumpUntil(()=>list.Items.Count>0,"live processes");
+        var running=new TaskManager(false,true); running.Show();
+        PumpUntil(()=>running.latest!=null && running.latest.Cpu>=0,"live Performance");
+        Require(running.processes==null && running.latest.Physical>0,"direct Performance launch");
+        running.Navigate(TaskManager.Section.Processes);
+        Require(running.processes.Items.Count>0,"live processes");
+        Sample self;
+        using(var current=Process.GetCurrentProcess())self=running.latest.Rows.Single(s=>s.Id==current.Id);
+        Require(self.IO>=0 && self.User!=Snapshot.Unavailable && self.Path!=null && self.Glaze,"process ownership, I/O and Glaze guard");
+        logs.AppendLine("PASS live physical memory, process identity and I/O. Disk "+Snapshot.Rate(running.latest.Disk)+", network "+Snapshot.Rate(running.latest.Network));
+        running.PauseUpdates();
+        Require(!running.pulse.IsEnabled,"pause updates");
+        running.PauseUpdates();
+        running.Navigate(TaskManager.Section.Services);
+        PumpUntil(()=>running.services!=null && running.services.Count>0,"live services");
+        running.Navigate(TaskManager.Section.Startup);
+        PumpUntil(()=>running.startups!=null,"live startup registrations");
         running.Close();
         Require(opened.IsVisible && live.IsVisible,"independent window lifetime");
         live.Close();opened.Close();
@@ -168,8 +244,11 @@ static class Checks {
         System.Threading.Thread.Sleep(280);
         var next=Snapshot.Read(first);
         Require(next.Cpu>=0 && next.Cpu<=100 && next.Rows.Count>0,"live CPU sampling");
-        Require(Performance.ServiceHosts().Count > 0, "read-only service host query");
-        Require(!String.IsNullOrEmpty(Performance.Summary(next)), "measurement summary");
+        Require(TaskManager.ServiceHosts().Count > 0, "read-only service host query");
+        var synthetic=TaskSample(1);
+        var roster=new Dictionary<int,string>{{1024,"first, second"}};
+        Require(TaskManager.Reading.From(synthetic,roster,synthetic.Rows[0].Born).Count==1 &&
+            TaskManager.Reading.From(synthetic,roster,synthetic.Rows[0].Born-1).Count==0,"shared service host and PID reuse");
         logs.AppendLine("PASS service host grouping and performance report");
         logs.AppendLine("PASS isolated preview, apply, undo, live CPU, DPI crop, saved PNG");
         using(var session=new Workspace()) {

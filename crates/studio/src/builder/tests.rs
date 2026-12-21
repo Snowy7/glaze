@@ -125,6 +125,14 @@ fn opening_the_gallery_keeps_the_decoded_canvas() {
     execute(&mut app, Command::CloseGallery).unwrap();
     crate::goldens::shot(&mut app, &mut ui);
     assert!(std::sync::Arc::ptr_eq(&before, &app.images.borrow_mut().get(&snapshot, size).unwrap()));
+
+    // A replacement that cannot decode must not reveal the poster during the page switch.
+    app.images.borrow_mut().clear_page();
+    std::fs::write(&snapshot, b"incomplete preview").unwrap();
+    execute(&mut app, Command::AddEffect("color".into())).unwrap();
+    crate::goldens::shot(&mut app, &mut ui);
+    let kept = active(&app).unwrap().canvas_frame.borrow();
+    assert!(std::sync::Arc::ptr_eq(&before, kept.as_ref().unwrap()));
 }
 
 /// The editor's states, each in both themes at two window sizes:
@@ -278,6 +286,20 @@ fn save_packages_assets_credits_and_defaults_without_overwriting_unknown_themes(
         serde_json::from_slice(&std::fs::read(target.join("credits.json")).unwrap()).unwrap();
     assert!(credits.iter().any(|c| c["author"] == "Glaze"));
     assert!(credits.iter().any(|c| c["name"] == "city.jpg"));
+
+    // A running video decoder can deny writes and deletes. A layer-only edit
+    // must leave the unchanged media file completely untouched.
+    use std::os::windows::fs::OpenOptionsExt;
+    let media = target.join(value["wallpaper"]["base"]["source"].as_str().unwrap());
+    let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(media).unwrap();
+    let draft = &active(&app).unwrap().dir;
+    std::fs::write(draft.join("preview.jpg.tmp"), b"partial").unwrap();
+    execute(&mut app, Command::AddEffect("color".into())).unwrap();
+    storage::save_in_place(&app, &root, &target).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(target.join("theme.json")).unwrap()).unwrap();
+    assert_eq!(saved["wallpaper"]["layers"][3]["effect"], "color");
+    assert!(!target.join("preview.jpg.tmp").exists());
+    drop(locked);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -456,6 +478,28 @@ fn live_engine_canvas_and_native_window() {
         stamp,
         "still preview must rest"
     );
+    // Simulate a half-installed effect. Wait for the engine's diagnostic so the
+    // unchanged timestamp proves a rejected edit, not a delayed file notification.
+    let mut rejected = raw(&app);
+    rejected["wallpaper"]["layers"] = json!([{"kind":"effect","effect":"missing-preview-test"}]);
+    crate::docs::write_atomic(&dir.join("theme.json"), &serde_json::to_vec(&rejected).unwrap()).unwrap();
+    let diagnostics = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("glaze/stack-errors.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(bytes) = std::fs::read(&diagnostics)
+            && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+            && value["dir"] == json!(dir)
+            && value["errors"][0]["effect"] == "missing-preview-test"
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing preview diagnostic");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(std::fs::metadata(&snapshot).unwrap().modified().unwrap(), stamp);
+    // Restore the draft through the document writer before the next edit.
+    let doc = active(&app).unwrap().doc;
+    app.docs.preview_live(doc).unwrap();
     app.docs
         .edit(
             "Color",

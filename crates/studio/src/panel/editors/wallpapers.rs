@@ -70,6 +70,13 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
         Action::AddWallpaper,
     );
     page_title(app, b, c, "Wallpapers", "");
+    super::super::controls::group(b, c, "", |b, c| {
+        super::super::controls::setting(
+            app, b, c, "wallpaper_enabled", "Glaze wallpaper",
+            if app.wallpaper_enabled() { "Turn off to keep only bars and widgets" } else { "Your existing background is in use" },
+        );
+    });
+    c.y += b.px(8.0);
     let query = app.text(&FieldId::WallpaperSearch).to_lowercase();
     let category = &app.panel.as_ref().unwrap().category;
     let mut categories = Vec::new();
@@ -169,10 +176,10 @@ pub(super) fn cards(app: &App, b: &mut B, c: &mut Col, indices: &[usize]) {
             };
             b.hit_checked(k, card, Role::RadioButton, &label, windowed.then_some(selected == Some(i)), apply, Behavior::Click);
             b.focus_ring(k, card, b.px(super::radius::CARD));
-            if windowed && selected == Some(i) || !windowed && wallpaper.active {
+            if windowed && selected == Some(i) || !windowed && wallpaper.active && app.wallpaper_enabled() {
                 super::super::controls::card_selection(b, r);
             }
-            if wallpaper.active {
+            if wallpaper.active && app.wallpaper_enabled() {
                 super::super::controls::applied_badge(b, r);
             }
             text(
@@ -227,7 +234,7 @@ pub(super) fn cards(app: &App, b: &mut B, c: &mut Col, indices: &[usize]) {
             }
             let caption = if wallpaper.error.is_some() {
                 "Can't load · open for details"
-            } else if wallpaper.active {
+            } else if wallpaper.active && app.wallpaper_enabled() {
                 "On your desktop"
             } else {
                 shown_kind(wallpaper).map_or("Wallpaper", Kind::label)
@@ -301,7 +308,7 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
     let more = Rect::new(c.right() - h, c.y, h, h);
     let usable = w.error.is_none();
     let edit = Action::Panel(Command::Builder(crate::builder::Command::Edit(i)));
-    if w.active {
+    if w.active && app.wallpaper_enabled() {
         // Already on the desktop: that's a state, so Edit is the one action.
         button(b, Rect::new(c.x, c.y, more.left - gap - c.x, h), "Edit", None, true, blocked.is_none(), edit);
     } else {

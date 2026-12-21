@@ -7,8 +7,8 @@
 //! glaze-core --autostart on|off|status
 //! ```
 //!
-//! The wallpaper follows `config.json` on its own (theme, pausing), so core
-//! passes it nothing; an explicit `THEME` is forwarded as a run-only override.
+//! Core starts or stops the wallpaper independently of the shell. While running,
+//! the engine follows theme and pause changes itself.
 //! Core owns the tray icon (pause, themes, studio, restart, quit).
 //!
 //! **Panic hotkey: Ctrl+Alt+Shift+Backspace** stops everything and restores
@@ -122,12 +122,10 @@ fn run() -> Result<()> {
     }
     let exe = std::env::current_exe()?;
     let wallpaper_exe = exe.with_file_name("glaze-wallpaper.exe");
-    if !wallpaper_exe.exists() {
-        bail!(
-            "{} not found; build the workspace first (cargo build)",
-            wallpaper_exe.display()
-        );
-    }
+    let config = Config::load()
+        .inspect_err(|e| log::warn!("config.json: {e:#}"))
+        .unwrap_or_default();
+    let mut wallpaper_enabled = config.wallpaper_enabled;
     bars::wait_for_shell();
     bars::stop_leftover()?;
     // The shell paints before acquiring the taskbar journal and hiding Explorer. Start it
@@ -136,9 +134,7 @@ fn run() -> Result<()> {
     let mut shell = start_optional("shell", exe.with_file_name("glaze-shell.exe"));
     startup::ready("core", "shell_spawn_ms");
 
-    // The wallpaper is essential: when it stops for good, so does glaze. It reads the config
-    // itself and exits with EXIT_CONFIG on a bad one, which stops core too. Only an explicit
-    // theme override is forwarded, as an absolute path.
+    // A missing or broken wallpaper must not take down the desktop tools.
     // `--parent` makes it exit with core however core ends (a crash or a kill too), so no
     // orphaned engine keeps drawing on the desktop; the shell watches its parent on its own.
     let theme_override = std::env::args().nth(1);
@@ -150,7 +146,13 @@ fn run() -> Result<()> {
         wallpaper_args.push(glaze_theme::locate(Some(name)).context("theme to start with")?);
     }
     let mut wallpaper = Supervised::new("wallpaper", wallpaper_exe, wallpaper_args);
-    wallpaper.start()?;
+    if wallpaper_enabled {
+        if let Err(error) = wallpaper.start() {
+            log::warn!("{error:#}; keeping the shell running");
+        }
+    } else {
+        restore_background();
+    }
     startup::ready("core", "spawn_ms");
     // Detached guard outside core's live process tree: restores Explorer's taskbar from Glaze's
     // journal if both core and shell are killed together (docs/restore.md).
@@ -169,9 +171,6 @@ fn run() -> Result<()> {
     // Native Windows styling of the active theme. Created after the single-instance check: it
     // undoes a crashed run's leftovers, which a second instance must never do to a live one.
     // Dropping it (any exit path) restores everything.
-    let config = Config::load()
-        .inspect_err(|e| log::warn!("config.json: {e:#}"))
-        .unwrap_or_default();
     let theme = theme_override.as_deref().unwrap_or(&config.theme);
     log::info!("theme: {theme}");
     let mut styling = Styling::new(&config.theme)
@@ -245,7 +244,8 @@ fn run() -> Result<()> {
             match owners[index] {
                 name if name == wallpaper.name => {
                     if wallpaper.on_exit()? == Outcome::Stopped {
-                        break false;
+                        log::warn!("wallpaper stopped; keeping desktop tools available");
+                        restore_background();
                     }
                 }
                 name if shell.as_ref().is_some_and(|s| s.name == name) => {
@@ -287,7 +287,10 @@ fn run() -> Result<()> {
                 _ => {}
             }
         }
-        wallpaper.restart_if_due()?;
+        if let Err(e) = wallpaper.restart_if_due() {
+            log::warn!("{e:#}; continuing without the wallpaper");
+            restore_background();
+        }
         if let Some(child) = &mut shell
             && let Err(e) = child.restart_if_due()
         {
@@ -313,7 +316,7 @@ fn run() -> Result<()> {
                 break true;
             }
             Some(Signal::Quit) => break false,
-            Some(Signal::Restart) => {
+            Some(Signal::Restart) if wallpaper_enabled => {
                 log::info!("restarting the wallpaper");
                 wallpaper.restart_after(MANUAL_RESTART_DELAY);
                 // A killed wallpaper cannot clean up after itself.
@@ -321,7 +324,7 @@ fn run() -> Result<()> {
                     host.restore();
                 }
             }
-            None => {}
+            Some(Signal::Restart) | None => {}
         }
         if let Some(styling) = &mut styling {
             if pumped.config_changed {
@@ -335,6 +338,20 @@ fn run() -> Result<()> {
             extras.follow_config();
             system.follow_config();
             if let Ok(config) = Config::load() {
+                if wallpaper_enabled != config.wallpaper_enabled {
+                    wallpaper_enabled = config.wallpaper_enabled;
+                    if wallpaper_enabled {
+                        if let Err(error) = wallpaper.start() {
+                            log::warn!("{error:#}; keeping the shell running");
+                        }
+                    } else {
+                        wallpaper.stop();
+                        if let Ok(host) = DesktopHost::find() {
+                            host.restore();
+                        }
+                        restore_background();
+                    }
+                }
                 if config.experimental.file_index && file_index.is_none() {
                     file_index = start_optional("index", index_exe.clone());
                 } else if !config.experimental.file_index {
@@ -379,7 +396,7 @@ fn run() -> Result<()> {
         styling.stop();
     }
     system.stop();
-    if let Ok(host) = DesktopHost::find() {
+    if wallpaper_enabled && let Ok(host) = DesktopHost::find() {
         host.restore();
     }
     // The stock desktop includes the user's own Windows wallpaper (a quit keeps the theme's
@@ -391,6 +408,14 @@ fn run() -> Result<()> {
     let _ = unsafe { UnregisterHotKey(None, PANIC_HOTKEY) };
     log::info!("desktop restored");
     Ok(())
+}
+
+// The journal only claims stills that Glaze applied. If another wallpaper
+// provider has since taken over, its images must remain untouched.
+fn restore_background() {
+    if let Err(e) = glaze_desktop::desktop_wallpaper::restore() {
+        log::error!("restoring the Windows wallpaper: {e:#}");
+    }
 }
 
 /// Starts an optional child when its executable is there. `None` when it's missing or didn't

@@ -53,6 +53,7 @@ pub struct Styles {
     pub edges: [Edge; 3],
     pub edge_gradients: [Option<Gradient>; 3],
     pub background: Option<Gradient>,
+    pub rim: Option<Gradient>,
     pub shadows: [Option<Shadow>; 3],
     pub outset: f32,
 }
@@ -159,6 +160,19 @@ impl Styles {
             }
         };
         Self {
+            // Native host frost has no specular response. Resolve its thin crown and
+            // lower reflected edge once, leaving painted and explicitly edged looks alone.
+            rim: theme.glass.filter(|m| m.highlight > 0.0 && look.border.rest.is_none())
+                .map(|m| {
+                    let light = |offset, strength| GradientStop {
+                        offset,
+                        color: Rgba::rgb8([255; 3], strength * m.highlight),
+                    };
+                    Gradient::new(
+                        &[light(0.0, 0.82), light(0.35, 0.28), light(0.84, 0.09), light(1.0, 0.34)],
+                        Some(std::f32::consts::FRAC_PI_2),
+                    )
+                }),
             background: match &look.background {
                 Some(glaze_bars::style::Fill::Gradient(g)) => gradient(g, &color),
                 _ => None,
@@ -194,24 +208,29 @@ impl Item {
     pub fn mix(self, to: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * t;
-        let rgba = |a: Rgba, b: Rgba| {
-            Rgba::new(
-                lerp(a.r, b.r),
-                lerp(a.g, b.g),
-                lerp(a.b, b.b),
-                lerp(a.a, b.a),
-            )
-        };
         Self {
-            fill: rgba(self.fill, to.fill),
-            color: rgba(self.color, to.color),
+            fill: mix_ink(self.fill, to.fill, t),
+            color: mix_ink(self.color, to.color, t),
             edge: Edge {
                 width: lerp(self.edge.width, to.edge.width),
-                color: rgba(self.edge.color, to.edge.color),
+                color: mix_ink(self.edge.color, to.edge.color, t),
             },
             scale: lerp(self.scale, to.scale),
         }
     }
+}
+
+/// Interpolate premultiplied colour so a white wash fading from transparent never
+/// briefly darkens the icon below it.
+pub fn mix_ink(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    if t <= 0.0 { return a; }
+    if t >= 1.0 { return b; }
+    let left = (1.0 - t) * a.a;
+    let right = t * b.a;
+    let alpha = left + right;
+    if alpha == 0.0 { return Rgba::TRANSPARENT; }
+    let channel = |x, y| (x * left + y * right) / alpha;
+    Rgba::new(channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b), alpha)
 }
 
 #[cfg(test)]

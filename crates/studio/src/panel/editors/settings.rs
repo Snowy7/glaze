@@ -142,14 +142,10 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
                     on,
                     Action::ToggleAutostart(!on),
                 );
-                setting(
-                    app,
-                    b,
-                    c,
-                    "static_snapshot",
-                    "Wallpaper at sign-in",
-                    "A still while Windows starts",
-                );
+                setting(app, b, c, "wallpaper_enabled", "Glaze wallpaper", "Turn off to keep your own background");
+                if app.wallpaper_enabled() {
+                    setting(app, b, c, "static_snapshot", "Wallpaper at sign-in", "A still while Windows starts");
+                }
             });
             crate::ui::anchor(app, "presets", c.view, c.y);
             if !app.panel.as_ref().is_some_and(|state| state.windowed) {

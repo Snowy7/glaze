@@ -20,10 +20,20 @@ pub struct Images {
     images: HashMap<String, (u64, Option<Arc<Image>>)>,
     clock: u64,
     pack: Option<Pack>,
+    pub(super) pack_name: Option<String>,
     pub theme: PathBuf,
 }
 impl Images {
+    /// Slider snapshots contain the entire theme. Only switching icon sources needs to
+    /// discard the rasters. A durable theme reload still calls configure unconditionally.
+    pub fn preview(&mut self, pack: Option<&str>, theme: PathBuf) {
+        if self.pack_name.as_deref() != pack || self.theme != theme {
+            self.configure(pack, theme);
+        }
+    }
+
     pub fn configure(&mut self, pack: Option<&str>, theme: PathBuf) {
+        self.pack_name = pack.map(str::to_owned);
         self.theme = theme;
         self.images.clear();
         self.clock = 0;

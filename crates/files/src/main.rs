@@ -190,13 +190,7 @@ fn run() -> anyhow::Result<()> {
                     app.type_select(character);
                     Ok(())
                 }
-                native::Input::Back(forward) => {
-                    if let Some(path) = app.history.go(forward) {
-                        app.navigate(path, false)
-                    } else {
-                        Ok(())
-                    }
-                }
+                native::Input::Back(forward) => app.travel(forward),
                 native::Input::Key(key, modifiers) => app.key(ui, key, modifiers),
             };
             if let Err(error) = result {

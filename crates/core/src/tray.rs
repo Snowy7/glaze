@@ -68,6 +68,7 @@ const ID_DESKTOP_MENU: usize = 15;
 const ID_CLASSIC_MENU: usize = 16;
 const ID_OVERLAY_WIDGETS: usize = 17;
 const ID_CHECK_UPDATES: usize = 18;
+const ID_WALLPAPER: usize = 19;
 /// Theme `i` in the Themes submenu has id `ID_THEME + i`.
 const ID_THEME: usize = 100;
 
@@ -250,6 +251,9 @@ fn update_tooltip(hwnd: HWND) {
 /// "Glaze: <theme name>", falling back to the configured name if the theme is unreadable.
 fn tooltip() -> String {
     let config = Config::load().unwrap_or_default();
+    if !config.wallpaper_enabled {
+        return "Glaze · Wallpaper off".into();
+    }
     let name = glaze_theme::locate(Some(&config.theme))
         .and_then(LoadedTheme::load)
         .map_or(config.theme, |loaded| loaded.theme.name);
@@ -302,6 +306,7 @@ fn ico_image(ico: &[u8], size: u32) -> Option<&[u8]> {
 /// What a menu item asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
+    ToggleWallpaper,
     TogglePause,
     SetTheme(String),
     OpenStudio,
@@ -326,6 +331,7 @@ enum Command {
 fn decode(id: usize, themes: &[String]) -> Option<Command> {
     match id {
         ID_PAUSE => Some(Command::TogglePause),
+        ID_WALLPAPER => Some(Command::ToggleWallpaper),
         ID_STUDIO => Some(Command::OpenStudio),
         ID_CHECK_UPDATES => Some(Command::CheckUpdates),
         ID_RESTART => Some(Command::RestartWallpaper),
@@ -401,7 +407,7 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         append(bars_menu, MF_SEPARATOR, 0, "");
         append(bars_menu, MF_POPUP, taskbar_menu.0 as usize, "Taskbar");
         for (i, name) in themes.iter().enumerate() {
-            let checked = if is_active(&config.theme, name) {
+            let checked = if config.wallpaper_enabled && is_active(&config.theme, name) {
                 MF_CHECKED
             } else {
                 MENU_ITEM_FLAGS(0)
@@ -409,7 +415,10 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
             append(submenu, MF_STRING | checked, ID_THEME + i, name);
         }
         let pause = if config.paused { "Resume" } else { "Pause" };
-        append(menu, MF_STRING, ID_PAUSE, pause);
+        append(menu, MF_STRING | check(config.wallpaper_enabled), ID_WALLPAPER, "Glaze wallpaper");
+        if config.wallpaper_enabled {
+            append(menu, MF_STRING, ID_PAUSE, pause);
+        }
         let themes_flags = if themes.is_empty() {
             MF_GRAYED
         } else {
@@ -460,7 +469,9 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         if crate::updater().is_some() {
             append(menu, MF_STRING, ID_CHECK_UPDATES, "Check for updates");
         }
-        append(menu, MF_STRING, ID_RESTART, "Restart wallpaper");
+        if config.wallpaper_enabled {
+            append(menu, MF_STRING, ID_RESTART, "Restart wallpaper");
+        }
         append(menu, MF_SEPARATOR, 0, "");
         append(menu, MF_STRING, ID_QUIT, "Quit");
 
@@ -501,7 +512,11 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
         .and_then(|exe| find_studio(&exe));
     match decode(chosen, themes) {
         Some(Command::TogglePause) => update_config(hwnd, |c| c.paused = !c.paused),
-        Some(Command::SetTheme(name)) => update_config(hwnd, |c| c.theme = name),
+        Some(Command::ToggleWallpaper) => update_config(hwnd, |c| c.wallpaper_enabled = !c.wallpaper_enabled),
+        Some(Command::SetTheme(name)) => update_config(hwnd, |c| {
+            c.wallpaper_enabled = true;
+            c.theme = name;
+        }),
         Some(Command::OpenStudio) => {
             if let Some(path) = studio
                 && let Err(e) = Process::new(&path).spawn()

@@ -1,7 +1,11 @@
-//! Package a composition without ever writing into an existing theme directory.
+//! Stage a composition separately, then publish a new theme or update its changed files.
 use super::*;
 
 pub fn publish(app: &App, root: &Path) -> Result<PathBuf> {
+    package(app, root, None)
+}
+
+fn package(app: &App, root: &Path, existing: Option<&Path>) -> Result<PathBuf> {
     let editor = active(app).context("no composition is open")?;
     let mut value = raw(app);
     let name = value["name"].as_str().unwrap_or("").trim().to_owned();
@@ -52,12 +56,8 @@ pub fn publish(app: &App, root: &Path) -> Result<PathBuf> {
         })
         .expect("a suffix is available")?;
     let written = (|| -> Result<()> {
-        copy_tree(&editor.dir, &target)?;
-        let scratch = target.join(".editor");
-        if scratch.is_dir() {
-            std::fs::remove_dir_all(scratch)?;
-        }
-        let mut credits: Vec<Value> = std::fs::read(target.join("credits.json"))
+        stage_assets(&editor.dir, &target, existing, true)?;
+        let mut credits: Vec<Value> = std::fs::read(editor.dir.join("credits.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -68,8 +68,9 @@ pub fn publish(app: &App, root: &Path) -> Result<PathBuf> {
                 .find(|e| layer["effect"].as_str() == Some(&e.id))
             {
                 let dest = target.join("effects").join(&effect.id);
-                if !dest.exists() {
-                    copy_tree(&effect.dir, &dest)?;
+                if !dest.exists() && !editor.dir.join("effects").join(&effect.id).exists() {
+                    let live = existing.map(|dir| dir.join("effects").join(&effect.id));
+                    stage_assets(&effect.dir, &dest, live.as_deref(), false)?;
                 }
                 credits.push(json!({"effect":effect.id,"name":effect.name,"author":effect.author,"license":effect.license,"url":effect.url}));
             }
@@ -96,11 +97,70 @@ pub fn publish(app: &App, root: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-/// Saves over your own theme `dir`: packaged exactly like a new theme (in a hidden scratch
-/// folder beside it), then copied over. Files the draft no longer uses are left in place.
+/// Windows file copies preserve last-write time. Leave unchanged media alone, especially
+/// videos still open in the desktop decoder. Draft shader edits get new, immutable paths.
+fn stage_assets(from: &Path, to: &Path, existing: Option<&Path>, root: bool) -> Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if root
+            && matches!(
+                name.to_str(),
+                Some("theme.json" | "credits.json" | ".editor" | "preview.jpg.tmp")
+            )
+        {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            bail!("linked files cannot be packaged");
+        }
+        let dest = to.join(&name);
+        let live = existing.map(|dir| dir.join(&name));
+        if kind.is_dir() {
+            stage_assets(&entry.path(), &dest, live.as_deref(), false)?;
+            continue;
+        }
+        if let Some(path) = live
+            && let Ok(old) = path.metadata()
+        {
+            let new = entry.metadata()?;
+            if old.len() == new.len() && old.modified()? == new.modified()? {
+                continue;
+            }
+        }
+        std::fs::create_dir_all(to)?;
+        std::fs::copy(entry.path(), dest)?;
+    }
+    Ok(())
+}
+
+/// Both directories are on the user themes volume. Rename complete files into place
+/// before publishing the manifest that references them. Keep unrelated files intact.
+fn install(from: &Path, to: &Path, root: bool) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if root && entry.file_name() == "theme.json" {
+            continue;
+        }
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            install(&entry.path(), &dest, false)?;
+        } else {
+            std::fs::rename(entry.path(), dest)?;
+        }
+    }
+    if root {
+        std::fs::rename(from.join("theme.json"), to.join("theme.json"))?;
+    }
+    Ok(())
+}
+
 pub fn save_in_place(app: &App, root: &Path, dir: &Path) -> Result<PathBuf> {
     let scratch = root.join(format!(".draft-save-{}", unique()));
-    let result = publish(app, &scratch).and_then(|packaged| copy_tree(&packaged, dir));
+    let result =
+        package(app, &scratch, Some(dir)).and_then(|packaged| install(&packaged, dir, true));
     let _ = std::fs::remove_dir_all(&scratch);
     result?;
     glaze_theme::LoadedTheme::load(dir)?;

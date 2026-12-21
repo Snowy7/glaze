@@ -64,7 +64,7 @@
     "glass": {
       "style": "frosted",
       "highlight": 0.23,
-      "blur": 0.26
+      "blur": 16
     }
   },
   "animation": {

@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use glaze_desktop::Rect;
 use glaze_desktop::desktop_wallpaper::{self, Apartment, SNAPSHOT_DIR, Wallpapers};
-use windows::Win32::Foundation::{GENERIC_WRITE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, GENERIC_WRITE, LPARAM, WPARAM};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
     IWICImagingFactory, WICBitmapEncoderNoCache,
@@ -308,74 +308,124 @@ fn read(
     clock: Duration,
     frame: u32,
 ) -> Result<Readback> {
-    let bgra = match gpu.format {
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
-        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
-        other => bail!("cannot read back {other:?}"),
-    };
-    let (width, height) = target.size;
-    let limit = gpu.device.limits().max_texture_dimension_2d;
-    if width == 0 || height == 0 || width.max(height) > limit {
-        bail!("a {width}x{height} screen can't be drawn offscreen");
-    }
-    let texture = gpu.texture(
-        "snapshot",
-        target.size,
-        gpu.format,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        None,
-    );
-    let row_bytes = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("snapshot readback"),
-        size: u64::from(row_bytes) * u64::from(height),
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let mut offscreen = Offscreen::new(gpu, target.size)?;
+    offscreen.draw(gpu, source, Some(index), target.mouse, clock, frame);
+    Ok(offscreen.readback)
+}
 
-    let view = texture.create_view(&Default::default());
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let timing = crate::timing::OneOff::new(gpu, &mut encoder);
-    source.render(
-        gpu,
-        Frame {
-            screen: index,
-            size: target.size,
-            mouse: target.mouse,
-            clock,
-            frame,
-            view: &view,
-            encoder: &mut encoder,
-        },
-    );
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row_bytes),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    if let Some(timing) = &timing {
-        timing.finish(&mut encoder);
+/// One fixed-size render target and its padded readback. Studio reuses both for
+/// the lifetime of the preview child. A desktop snapshot hands off just the buffer.
+pub(crate) struct Offscreen {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    readback: Readback,
+}
+
+impl Offscreen {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
+        let (width, height) = size;
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width.max(height) > limit {
+            bail!("a {width}x{height} screen can't be drawn offscreen");
+        }
+        let bgra = match gpu.format {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+            #[cfg(test)]
+            wgpu::TextureFormat::Rgba16Float => false,
+            other => bail!("cannot read back {other:?}"),
+        };
+        let texture = gpu.texture(
+            "snapshot",
+            size,
+            gpu.format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            None,
+        );
+        let view = texture.create_view(&Default::default());
+        let texel = gpu.format.block_copy_size(None).unwrap_or(4);
+        let row_bytes = (width * texel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("snapshot readback"),
+            size: u64::from(row_bytes) * u64::from(height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let readback = Readback {
+            timing: None,
+            device: gpu.device.clone(),
+            buffer,
+            size,
+            row_bytes: row_bytes as usize,
+            bgra,
+        };
+        Ok(Self {
+            texture,
+            view,
+            readback,
+        })
     }
-    gpu.queue.submit([encoder.finish()]);
-    Ok(Readback {
-        timing,
-        device: gpu.device.clone(),
-        buffer,
-        size: target.size,
-        row_bytes: row_bytes as usize,
-        bgra,
-    })
+
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        source: &mut dyn Source,
+        screen: Option<usize>,
+        mouse: [f32; 2],
+        clock: Duration,
+        frame: u32,
+    ) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        // Per-screen snapshots report timing. A streaming preview should never
+        // allocate a second set of readback buffers for timing every frame.
+        let timing = screen.and_then(|_| crate::timing::OneOff::new(gpu, &mut encoder));
+        source.render(
+            gpu,
+            Frame {
+                screen: screen.unwrap_or(0),
+                size: self.readback.size,
+                mouse,
+                clock,
+                frame,
+                view: &self.view,
+                encoder: &mut encoder,
+            },
+        );
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.readback.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.readback.row_bytes as u32),
+                    rows_per_image: None,
+                },
+            },
+            self.texture.size(),
+        );
+        if let Some(timing) = &timing {
+            timing.finish(&mut encoder);
+        }
+        self.readback.timing = timing;
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    pub fn save(&self, factory: &IWICImagingFactory, path: &Path) -> Result<()> {
+        self.readback
+            .with_pixels(|data| write_jpeg(factory, &self.readback, data, path))?
+    }
+
+    #[cfg(test)]
+    pub fn packed(&self) -> Result<Vec<u8>> {
+        let texel = self.texture.format().block_copy_size(None).unwrap_or(4);
+        let width = (self.texture.width() * texel) as usize;
+        self.readback.with_pixels(|data| {
+            data.chunks_exact(self.readback.row_bytes)
+                .flat_map(|row| &row[..width])
+                .copied()
+                .collect()
+        })
+    }
 }
 
 impl Readback {
@@ -519,13 +569,14 @@ fn apply(base: &Path, stills: Vec<Still>, blank: &AtomicBool) -> Result<bool> {
     Ok(all)
 }
 
-fn wic_factory() -> Result<IWICImagingFactory> {
+pub(crate) fn wic_factory() -> Result<IWICImagingFactory> {
     // SAFETY: COM is initialized on this thread; the CLSID names the WIC factory.
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
         .context("creating the WIC imaging factory")
 }
 
-/// Writes tightly packed BGRA as a JPEG at `path`, atomically (Studio's `--preview` child).
+/// Writes tightly packed BGRA as a JPEG for the effect gallery tests.
+#[cfg(test)]
 pub(crate) fn save_jpeg(
     gpu: &crate::gpu::Gpu,
     size: (u32, u32),
@@ -561,10 +612,21 @@ fn write_jpeg(
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
-    let written = encode(factory, readback, data, &temp);
-    if written.is_ok() {
-        std::fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))?;
-    } else {
+    let written = encode(factory, readback, data, &temp).and_then(|()| {
+        // WIC can still have the previous JPEG open. Retry the rename alone:
+        // a still preview has no next frame to repair a missed publication.
+        for delay in [5, 15, 40] {
+            match std::fs::rename(&temp, path) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => {
+                    thread::sleep(Duration::from_millis(delay));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        std::fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))
+    });
+    if written.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     written

@@ -287,6 +287,10 @@ impl App {
 
     // --- Reading ------------------------------------------------------------------------------
 
+    pub fn wallpaper_enabled(&self) -> bool {
+        self.get(DocId::Config, "/wallpaper_enabled").and_then(Value::as_bool).unwrap_or(true)
+    }
+
     pub fn get(&self, doc: DocId, path: &str) -> Option<&Value> {
         self.docs.get(doc, path)
     }

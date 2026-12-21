@@ -239,6 +239,16 @@ fn island_crops_route_clicks_to_original_targets_and_keep_focus_inside_their_tre
     frame.list.focus = Some(focused);
     for (shape, _) in &frame.shapes {
         let (list, offset, _) = frame.crop(shape.inflate(1.0));
+        let mut depth = 0;
+        for op in &list.ops {
+            match op {
+                Op::Clip { .. } => depth += 1,
+                Op::Unclip => depth -= 1,
+                _ => {}
+            }
+            assert!(depth >= 0);
+        }
+        assert_eq!(depth, 0, "a label's clip must end inside its island");
         assert_eq!(
             list.focus.is_some(),
             list.hits.iter().any(|h| h.id == focused)
@@ -340,7 +350,7 @@ pub(super) fn model() -> services::Model {
         trash_full: false,
     }
 }
-fn apps() -> Vec<Item> {
+pub(super) fn apps() -> Vec<Item> {
     ["Explorer", "Terminal", "Studio"]
         .into_iter()
         .enumerate()
@@ -365,6 +375,38 @@ fn apps() -> Vec<Item> {
             exe: None,
         })
         .collect()
+}
+
+#[test]
+fn windows_taskbar_centres_start_through_last_app_and_protects_the_tray() {
+    let mut config = BarsConfig::parse(r#"{"preset":"windows11","dock":{"pinned":[]}}"#).unwrap();
+    config.resolve(Vec::new);
+    let system = crate::flyouts::look::fixed_system();
+    let mut tokens = look::Tokens::resolve(&config.dock.look, &Appearance::default(), &system);
+    let mut ui = Ui::new().unwrap();
+    let model = model();
+    for (width, count) in [(1920, 3), (1024, 14)] {
+        let apps = apps().into_iter().cycle().take(count).collect::<Vec<_>>();
+        tokens.activation.insert(0, 0.5);
+        let frame = view::dock(&config, &model, &apps, &tokens, 1.0, (width, 48),
+            &[], &[], &mut ui, &mut Default::default(), None);
+        let mut hits = frame.list.hits.iter().collect::<Vec<_>>();
+        hits.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+        for pair in hits.windows(2) {
+            assert!(pair[0].rect.right <= pair[1].rect.left, "{pair:?}");
+        }
+        let buttons = hits.iter().filter(|h| matches!(frame.targets[h.id as usize - 1], Target::Dock(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(buttons.len(), count);
+        assert_eq!(buttons[0].rect.height(), 48.0, "task buttons reach the screen edge");
+        if width == 1920 {
+            let center = (hits[0].rect.left + buttons.last().unwrap().rect.right) * 0.5;
+            assert!((center - width as f32 * 0.5).abs() <= 0.5);
+        }
+        assert!(frame.list.ops.iter().any(|op| matches!(op, Op::Fill { rect, .. }
+            if rect.width() == 11.0 && rect.height() == 3.0 && buttons[0].rect.contains(rect.center()))),
+            "halfway between the 6 and 16 DIP selection marks");
+    }
 }
 
 fn assert_shape_hit_pixels(frame: &view::Frame, image: &Image) {

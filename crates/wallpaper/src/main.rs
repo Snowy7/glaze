@@ -379,7 +379,7 @@ fn pump(engine: &mut Engine, live: &mut Live) -> Option<u8> {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             match msg.message {
                 WM_QUIT => return Some(msg.wParam.0 as u8),
-                WM_RELOAD => engine.schedule_reload(),
+                WM_RELOAD => engine.schedule_reload(control::Change::from_message(msg.wParam)),
                 WM_CONFIG => live.schedule(),
                 WM_DISPLAY => engine.on_display_change(),
                 WM_FACT => {

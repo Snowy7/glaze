@@ -79,13 +79,13 @@ function Install-NewGlaze {
     }
     $statePath = Join-Path $InstallDirectory 'glaze-install.json'
     function Save-State { Write-JsonFile $statePath $state }
-    # An empty document is the config crate's canonical default input. Never replace user data.
+    # Keep the existing desktop until a first-time user picks a wallpaper in Studio.
     $configDirectory = Join-Path $env:APPDATA 'glaze'
     New-Item -ItemType Directory -Path $configDirectory -Force | Out-Null
     $configPath = Join-Path $configDirectory 'config.json'
     if (-not (Test-Path -LiteralPath $configPath)) {
         $configFile = [IO.File]::Open($configPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-        try { $bytes = [Text.Encoding]::UTF8.GetBytes("{}`n"); $configFile.Write($bytes, 0, $bytes.Length) }
+        try { $bytes = [Text.Encoding]::UTF8.GetBytes('{"wallpaper_enabled":false}' + "`n"); $configFile.Write($bytes, 0, $bytes.Length) }
         finally { $configFile.Dispose() }
     }
     if (-not $Isolated) {

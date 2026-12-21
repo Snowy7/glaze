@@ -123,40 +123,64 @@ fn event(cache: &Path, message: impl std::fmt::Display) {
 /// Applies the final state after a burst. A remove/rename event is just a missing old path;
 /// metadata I/O happens outside the store write lock. Access-denied never erases an entry.
 fn apply(state: &RwLock<State>, path: &Path) -> Result<()> {
-    apply_cached(state, path, &mut crate::rules::Markers::default())
+    apply_cached(state, path, &mut crate::rules::Markers::default()).map(|_| ())
 }
 
+/// A recent snapshot may predate a directory created while the service was
+/// stopped. Find the first missing branch below a known directory.
+fn indexed_parent<'a>(store: &Store, path: &'a Path) -> Option<(u32, &'a Path)> {
+    let mut branch = path;
+    for ancestor in path.parent()?.ancestors() {
+        if let Some(id) = store.find(&ancestor.to_string_lossy())
+            && store.record(id).directory()
+        {
+            return Some((id, branch));
+        }
+        branch = ancestor;
+    }
+    None
+}
+
+/// Return the subtree, if any, already refreshed for this batch.
 fn apply_cached(
     state: &RwLock<State>,
     path: &Path,
     markers: &mut crate::rules::Markers,
-) -> Result<()> {
+) -> Result<Option<PathBuf>> {
     crate::budget::memory_checkpoint();
-    state.read().expect("index state").quiet.wait();
-    let rules = state
-        .read()
-        .expect("index state")
-        .rules
-        .read()
-        .expect("index rules")
-        .clone();
+    let (quiet, rules) = {
+        let state = state.read().expect("index state");
+        (state.quiet.clone(), state.rules.clone())
+    };
+    quiet.wait();
     let text = path.to_string_lossy();
     let metadata = scan::metadata(path);
     match metadata {
         Ok(entry) if entry.attributes & REPARSE == 0 => {
-            let decision = rules.decide_cached(path, entry.attributes & DIRECTORY != 0, markers);
-            if decision != Decision::Index {
-                if decision == Decision::Traverse {
-                    return reconcile(state, path, false);
-                }
+            let directory = entry.attributes & DIRECTORY != 0;
+            let decision = rules
+                .read()
+                .expect("index rules")
+                .decide_cached(path, directory, markers);
+            if decision == Decision::Excluded {
                 let mut state = state.write().expect("index state");
-                if let Some(id) = state.store.find(&text) {
+                if let Some(id) = state.store.find(&text)
+                    && state.store.record(id).first != NONE
+                {
                     state.store.remove(id);
                 }
                 if let Some(parent) = path
                     .parent()
                     .and_then(|p| state.store.find(&p.to_string_lossy()))
                 {
+                    // Conditional exclusions are resolved here, after delivery.
+                    // A pruned directory already represents all of its children.
+                    let parent_record = state.store.record(parent);
+                    if parent_record.attributes & crate::store::EXCLUDED != 0
+                        && parent_record.first == NONE
+                    {
+                        return Ok(None);
+                    }
                     state.store.upsert(
                         parent,
                         &entry.name,
@@ -166,38 +190,31 @@ fn apply_cached(
                     );
                     state.store.refresh_unknown(parent);
                 }
-                return Ok(());
+                return Ok(None);
             }
-            let Some(parent) = path.parent() else {
-                return Ok(());
+            let mut writer = state.write().expect("index state");
+            let Some((parent_id, branch)) = indexed_parent(&writer.store, path) else {
+                return Ok(None);
             };
-            let parent_text = parent.to_string_lossy();
-            let shared = state;
-            let existing = {
-                let mut state = state.write().expect("index state");
-                let Some(parent_id) = state.store.find(&parent_text) else {
-                    return Ok(());
-                };
-                let existing = state.store.find(&text);
-                if existing.is_some_and(|id| {
-                    state.store.record(id).attributes & crate::store::EXCLUDED != 0
-                }) && entry.attributes & DIRECTORY != 0
-                {
-                    drop(state);
-                    return reconcile(shared, path, false);
-                }
-                state.store.upsert(
-                    parent_id,
-                    &entry.name,
-                    entry.attributes,
-                    entry.size,
-                    entry.modified,
-                );
-                existing
-            };
-            if entry.attributes & DIRECTORY != 0 && existing.is_none() {
-                reconcile(state, path, false)?;
+            if branch != path
+                || decision == Decision::Traverse
+                || (directory
+                    && writer.store.child(parent_id, &entry.name).is_none_or(|id| {
+                        let old = writer.store.record(id);
+                        !old.directory() || old.attributes & crate::store::EXCLUDED != 0
+                    }))
+            {
+                drop(writer);
+                reconcile(state, branch, false)?;
+                return Ok(Some(branch.to_owned()));
             }
+            writer.store.upsert(
+                parent_id,
+                &entry.name,
+                entry.attributes,
+                entry.size,
+                entry.modified,
+            );
         }
         Ok(_) => {
             let mut state = state.write().expect("index state");
@@ -218,6 +235,30 @@ fn apply_cached(
                     state.store.remove(id);
                 }
             }
+        }
+    }
+    Ok(None)
+}
+
+fn apply_paths(
+    state: &RwLock<State>,
+    paths: BTreeSet<PathBuf>,
+    replayed: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    // Parents sort first. A subtree scan already observed the final state of
+    // descendants in this batch. Changes arriving during it remain queued.
+    let mut markers = crate::rules::Markers::default();
+    for path in paths {
+        if path.ancestors().any(|parent| replayed.contains(parent)) {
+            continue;
+        }
+        if let Some(root) = Rules::marker_root(&path) {
+            let branch = indexed_parent(&state.read().expect("index state").store, &root)
+                .map_or(root.as_path(), |(_, branch)| branch);
+            reconcile(state, branch, false)?;
+            replayed.insert(branch.to_owned());
+        } else if let Some(root) = apply_cached(state, &path, &mut markers)? {
+            replayed.insert(root);
         }
     }
     Ok(())
@@ -345,9 +386,13 @@ fn merge(store: &mut Store, source_store: &Store, root: &Path) -> Result<()> {
                 store.import(source_store, child, id);
                 child = source_store.record(child).next;
             }
+            // Removal already repaired the previous aggregate. A known-size
+            // addition cannot change an ancestor's unknown status.
+            if root_info.attributes & crate::store::SIZE_UNKNOWN != 0 {
+                store.refresh_unknown(parent);
+            }
         }
     }
-    store.refresh_unknown(parent);
     Ok(())
 }
 
@@ -825,18 +870,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         replayed.insert(directory);
                     }
                 }
-                // Parent paths sort before their children. New directories import complete
-                // subtrees; later events are idempotent final-state updates.
-                let mut markers = crate::rules::Markers::default();
-                for path in paths {
-                    if !path.ancestors().any(|parent| replayed.contains(parent)) {
-                        if let Some(root) = Rules::marker_root(&path) {
-                            reconcile(&state, &root, false)?;
-                        } else {
-                            apply_cached(&state, &path, &mut markers)?;
-                        }
-                    }
-                }
+                apply_paths(&state, paths, &mut replayed)?;
                 if dirty.is_some_and(|t| quiet.now().saturating_sub(t) >= Duration::from_secs(120))
                 {
                     checkpoint_changes(&state, &snapshot)?;
@@ -1315,6 +1349,167 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn native_watch_latency_updates_search_without_root_rescan() {
+        let base = std::env::temp_dir().join(format!(
+            "glaze-live-watch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&base).unwrap();
+        let _fixture = Fixture(base.clone());
+        let root = base.join("watched");
+        let cache = base.join("cache");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&cache).unwrap();
+        let rules = Arc::new(RwLock::new(
+            Rules::new(
+                &glaze_config::IndexConfig {
+                    // The test profile itself may live under an excluded temp directory.
+                    include: vec![format!("{}/**", root.to_string_lossy().replace('\\', "/"))],
+                    ..Default::default()
+                },
+                &cache,
+            )
+            .unwrap(),
+        ));
+        let quiet = Arc::new(crate::quiet::Quiet::default());
+        let snapshot = cache.join("snapshot.bin");
+        let sentinel = root.join("untouched.txt");
+        let replaced = root.join("replacement");
+        std::fs::write(&sentinel, b"").unwrap();
+        std::fs::write(&replaced, b"").unwrap();
+        let initial = scan::subtree(&root, Fetch::Basic, &rules.read().unwrap(), &quiet).unwrap();
+        initial.store.save(&snapshot).unwrap();
+        let store = Store::open(&snapshot).unwrap();
+        let generation = store.generation();
+        let sentinel_id = store.find(&sentinel.to_string_lossy()).unwrap();
+        let state = RwLock::new(State {
+            store,
+            scanning: false,
+            cache,
+            activity: None,
+            rules: rules.clone(),
+            quiet: quiet.clone(),
+            offline: BTreeSet::new(),
+        });
+
+        // Replay an unchanged file, then a file replaced by a populated directory
+        // at the same path. Only the final path survives event coalescing.
+        apply(&state, &sentinel).unwrap();
+        assert_eq!(state.read().unwrap().store.overlay_len(), 0);
+        std::fs::remove_file(&replaced).unwrap();
+        std::fs::create_dir(&replaced).unwrap();
+        std::fs::write(replaced.join("inside.txt"), b"").unwrap();
+        apply(&state, &replaced).unwrap();
+        assert_eq!(
+            query::search(&state.read().unwrap().store, "inside.txt", 1).len(),
+            1
+        );
+
+        let branch = root.join("project");
+        let nested = branch.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let marker = nested.join("sample.csproj");
+        let source = nested.join("source.txt");
+        std::fs::write(&marker, b"").unwrap();
+        std::fs::write(&source, b"").unwrap();
+        let mut replayed = BTreeSet::new();
+        apply_paths(
+            &state,
+            BTreeSet::from([marker, source.clone()]),
+            &mut replayed,
+        )
+        .unwrap();
+        assert_eq!(replayed, BTreeSet::from([branch]));
+        assert!(
+            state
+                .read()
+                .unwrap()
+                .store
+                .find(&source.to_string_lossy())
+                .is_some()
+        );
+
+        // This parent was created while the watcher was offline. The first
+        // notification below it must make the missing branch searchable.
+        let parent = root.join("offline").join("nested");
+        std::fs::create_dir_all(&parent).unwrap();
+        let (tx, rx) = mpsc::sync_channel(256);
+        let _watch = watch::start(root.clone(), tx, rules, quiet).unwrap();
+        let wait =
+            |label: &str, start: Instant, present: &[&Path], absent: &[&Path], bytes: u64| {
+                let timeout = Duration::from_secs(5);
+                loop {
+                    assert!(start.elapsed() < timeout, "{label} timed out");
+                    let change = rx
+                        .recv_timeout(timeout.saturating_sub(start.elapsed()))
+                        .unwrap_or_else(|error| panic!("{label}: {error}"));
+                    let Change::Paths {
+                        root: watched,
+                        paths,
+                    } = change
+                    else {
+                        panic!("{label}: expected precise notifications, got {change:?}");
+                    };
+                    assert_eq!(watched, root);
+                    let mut replayed = BTreeSet::new();
+                    apply_paths(&state, paths.into_iter().collect(), &mut replayed).unwrap();
+                    assert!(!replayed.contains(&root));
+                    let state = state.read().unwrap();
+                    let store = &state.store;
+                    assert_eq!(store.generation(), generation);
+                    assert_eq!(store.find(&sentinel.to_string_lossy()), Some(sentinel_id));
+                    let found = |path: &Path| {
+                        let name = path.file_name().unwrap().to_str().unwrap();
+                        query::search(store, name, 10)
+                            .iter()
+                            .any(|hit| Path::new(&hit.path) == path)
+                    };
+                    if present.iter().all(|path| found(path))
+                        && absent.iter().all(|path| !found(path))
+                        && store.record(1).size == bytes
+                    {
+                        println!("{label} to searchable state: {:?}", start.elapsed());
+                        break;
+                    }
+                }
+            };
+
+        let file = parent.join("first.txt");
+        let folder = root.join("created");
+        let moved = folder.join("renamed.txt");
+        let renamed = root.join("renamed-folder");
+        let child = renamed.join("renamed.txt");
+        let start = Instant::now();
+        std::fs::write(&file, b"abc").unwrap();
+        wait("create file", start, &[&file, &parent], &[], 3);
+        let start = Instant::now();
+        std::fs::create_dir(&folder).unwrap();
+        wait("create folder", start, &[&folder], &[], 3);
+        let start = Instant::now();
+        std::fs::rename(&file, &moved).unwrap();
+        wait("move and rename file", start, &[&moved], &[&file], 3);
+        let start = Instant::now();
+        std::fs::rename(&folder, &renamed).unwrap();
+        wait(
+            "rename folder",
+            start,
+            &[&renamed, &child],
+            &[&folder, &moved],
+            3,
+        );
+        let start = Instant::now();
+        std::fs::remove_file(&child).unwrap();
+        wait("delete file", start, &[], &[&child], 0);
+        let start = Instant::now();
+        std::fs::remove_dir(&renamed).unwrap();
+        wait("delete folder", start, &[], &[&renamed], 0);
     }
 
     #[test]

@@ -23,6 +23,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::backdrop::{Backdrop, Draw};
+use crate::control::Change;
 use crate::glass_pass::GlassPass;
 use crate::gpu::{DeviceSlot, Gpu, KeptFrame, Opening, Screen};
 use crate::hold::{Fact, HoldReasons, Holds, Reason, StatusFlags, WallpaperStatus};
@@ -76,6 +77,7 @@ pub struct Engine {
     next_frame: Instant,
     frame: u32,
     reload_at: Option<Instant>,
+    reload_change: Change,
     recheck_at: Option<Instant>,
     /// Pauses every screen regardless of coverage. Derived from `holds`.
     held: bool,
@@ -179,6 +181,7 @@ impl Engine {
             next_frame: Instant::now(),
             frame: 0,
             reload_at: None,
+            reload_change: Change::Manifest,
             recheck_at: None,
             held: false,
             holds: Holds::default(),
@@ -358,7 +361,8 @@ impl Engine {
         }
     }
 
-    pub fn schedule_reload(&mut self) {
+    pub fn schedule_reload(&mut self, change: Change) {
+        self.reload_change = self.reload_change.max(change);
         self.reload_at = Some(Instant::now() + RELOAD_DEBOUNCE);
     }
 
@@ -480,7 +484,14 @@ impl Engine {
         let refresh = self.monitors.is_some()
             && (std::mem::take(&mut self.refresh_due)
                 || self.snapshot.due()
-                || self.preview.requested())
+                || (self.preview.requested()
+                    && !self.screens.iter().any(|screen| {
+                        !screen.paused
+                            && screen
+                                .kept
+                                .as_ref()
+                                .is_some_and(|k| k.drawn.get().is_some())
+                    })))
             && self
                 .screens
                 .iter()
@@ -493,8 +504,12 @@ impl Engine {
         let kept = self
             .screens
             .iter()
-            .filter_map(|s| s.kept.as_ref())
-            .find(|k| k.drawn.get().is_some());
+            .filter_map(|s| {
+                let kept = s.kept.as_ref()?;
+                Some((self.frame.wrapping_sub(kept.drawn.get()?), kept))
+            })
+            .min_by_key(|(age, _)| *age)
+            .map(|(_, kept)| kept);
         self.preview
             .serve(&self.gpu, kept.map(|k| &k.texture), &mut self.glass);
         if refresh {
@@ -505,7 +520,7 @@ impl Engine {
                 }
             }
             self.backdrop.release();
-            if self.released && self.source.releasable() {
+            if self.released && self.can_drop_source() {
                 self.source = Box::new(sources::Released);
                 self.source_released = true;
             }
@@ -736,6 +751,12 @@ impl Engine {
         self.can_release().then_some(since + RELEASE_AFTER)
     }
 
+    fn can_drop_source(&self) -> bool {
+        // While an asset edit is pending or rejected, reloading from disk may
+        // no longer reproduce the good source that we are showing.
+        self.reload_change == Change::Manifest && self.source.releasable()
+    }
+
     /// Lets go of what drawing holds while nobody can see it. Our windows hide, so Windows shows
     /// the theme's still in their place; every swapchain, kept frame, blur pyramid and backdrop
     /// pyramid is dropped, and so is the source when loading it again shows the same frame
@@ -751,7 +772,7 @@ impl Engine {
         }
         self.glass.reset();
         self.backdrop.release();
-        if self.source.releasable() {
+        if self.can_drop_source() {
             self.source = Box::new(sources::Released);
             self.source_released = true;
         }
@@ -1176,7 +1197,9 @@ impl Engine {
     /// Reloads the current theme after its files changed.
     fn reload(&mut self) {
         let dir = self.theme.dir.clone();
-        if let Err(e) = self.switch_theme(&dir) {
+        if let Err(e) = self.load_theme(&dir, self.reload_change) {
+            // The next manifest save must also retry any failed asset or effect.
+            self.reload_change = self.reload_change.max(Change::Effects);
             log::error!("{e:#}\n(keeping the current wallpaper)");
         }
     }
@@ -1184,6 +1207,10 @@ impl Engine {
     /// Loads the theme in `dir` and swaps it in, in-process. On failure
     /// nothing changes and the current theme keeps running.
     pub fn switch_theme(&mut self, dir: &Path) -> Result<()> {
+        self.load_theme(dir, Change::All)
+    }
+
+    fn load_theme(&mut self, dir: &Path, change: Change) -> Result<()> {
         let theme = LoadedTheme::load(dir)?;
         let id = theme
             .dir
@@ -1196,9 +1223,22 @@ impl Engine {
             return Ok(());
         }
         let started = Instant::now();
-        let hwnds: Vec<HWND> = self.screens.iter().map(|s| s.window.0).collect();
-        let source = sources::load(&self.gpu, &theme, &hwnds)?;
-        log::info!("{} loaded in {:.1?}", theme.theme.name, started.elapsed());
+        let shared = self.source.shared();
+        let edited = sources::edit(&self.gpu, self.source.as_mut(), &self.theme, &theme, change)?;
+        if edited && change == Change::Manifest && self.theme == theme {
+            // A second notification for the same save needs no palette, still, or redraw.
+            return Ok(());
+        }
+        if !edited {
+            let hwnds: Vec<HWND> = self.screens.iter().map(|s| s.window.0).collect();
+            self.source = sources::checked(sources::load(&self.gpu, &theme, &hwnds)?)?;
+            // A new source starts with every screen visible.
+            self.shown.fill(Visibility::Live);
+        }
+        self.reload_at = None;
+        self.reload_change = Change::Manifest;
+        let action = if edited { "edited" } else { "loaded" };
+        log::info!("{} {action} in {:.1?}", theme.theme.name, started.elapsed());
         // A released engine stays hidden; tick publishes the new still offscreen.
         self.source_released = false;
         self.refresh_due = true;
@@ -1207,19 +1247,20 @@ impl Engine {
         if std::mem::take(&mut self.game_still) && !self.released {
             self.show_screens();
         }
-        self.glass.reset();
-        for screen in &mut self.screens {
-            screen.kept = None;
+        // A layer edit can redraw into the same kept texture. A change to sharing
+        // needs new assignments so cursor-dependent screens no longer alias.
+        if !edited || shared != self.source.shared() {
+            self.glass.reset();
+            for screen in &mut self.screens {
+                screen.kept = None;
+            }
         }
-        self.source = source;
         self.theme = theme;
         self.refresh_renderer();
         self.palette_due = true;
         self.backdrop.reset(|i| self.source.native(i));
         self.snapshot.theme_loaded(true);
         self.next_frame = Instant::now();
-        // A new source starts with every screen visible.
-        self.shown.fill(Visibility::Live);
         self.sync_visibility();
         self.mark_dirty();
         Ok(())

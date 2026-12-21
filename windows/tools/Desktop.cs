@@ -220,7 +220,6 @@ sealed class Desktop : GlazeWindow {
         dock.Children.Add(DockIcon("Media","\uE768","glaze-media.exe"));
         dock.Children.Add(DockIcon("Task Manager","\uE9D9","glaze-tasks.exe"));
         dock.Children.Add(DockIcon("Settings","\uE713","glaze-settings.exe"));
-        dock.Children.Add(DockIcon("Performance","\uE9D2","glaze-performance.exe"));
         var shelf=Panel(dock,7);shelf.HorizontalAlignment=HorizontalAlignment.Center;
         shelf.Margin=new Thickness(0,18,0,0);
         Attach(page,shelf,Dock.Bottom);

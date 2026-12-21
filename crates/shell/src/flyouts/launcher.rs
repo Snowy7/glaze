@@ -260,14 +260,8 @@ const TOOLS: &[(&str, &str, &str, Icon)] = &[
     (
         "tasks",
         "Glaze Task Manager",
-        "processes cpu memory resource monitor",
+        "processes cpu memory resource monitor performance power usage battery efficiency services",
         Icon::Activity,
-    ),
-    (
-        "performance",
-        "Glaze Performance",
-        "power usage battery efficiency",
-        Icon::Gauge,
     ),
     (
         "settings",
