@@ -3,6 +3,7 @@ use glaze_app::{Handle, Model, Window, glaze_ui::{el::El, icons::Icon}, parts};
 pub struct App {
     window: Window,
 }
+pub enum Message { Plug }
 
 impl App {
     pub fn new(_args: &[String], _handle: Handle<()>) -> anyhow::Result<Self> {

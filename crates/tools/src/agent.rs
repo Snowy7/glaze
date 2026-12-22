@@ -6,31 +6,49 @@ use serde_json::json;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Read { path: String, name: Option<String> }
+struct Read {
+    path: String,
+    name: Option<String>,
+}
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Devices { hidden: bool, problems: bool }
+struct Devices {
+    hidden: bool,
+    problems: bool,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-pub fn answer(call:&Call, _:SoFar)->Result<Answer>{
-    Ok(match call.tool.as_str(){
-        "registry_read"=>{
-            let Read{path,name}=call.read()?;
-            let path=registry::canonical(&path)?;
-            let key=registry::read(&path)?;
-            let values:Vec<_>=key.values.iter().filter(|v| name.as_ref().is_none_or(|n| n.eq_ignore_ascii_case(&v.name))).map(|v|json!({"name":v.name,"type":v.kind(),"data":v.display()})).collect();
+pub fn answer(call: &Call, _: SoFar) -> Result<Answer> {
+    Ok(match call.tool.as_str() {
+        "registry_read" => {
+            let Read { path, name } = call.read()?;
+            let path = registry::canonical(&path)?;
+            let key = registry::read(&path)?;
+            let values: Vec<_> = key
+                .values
+                .iter()
+                .filter(|v| {
+                    name.as_ref()
+                        .is_none_or(|n| n.eq_ignore_ascii_case(&v.name))
+                })
+                .map(|v| json!({"name":v.name,"type":v.kind(),"data":v.display()}))
+                .collect();
             json!({"path":path,"keys":key.keys,"values":values})
         }
-        "events_find"=>json!({"events":events::find(call.read()?)?}),
-        "devices"=>{
-            let input:Devices=call.read()?;
-            let mut all=devices::list(input.hidden)?;
-            all.retain(|d| !input.problems || d.code!=0);
+        "events_find" => json!({"events":events::find(call.read()?)?}),
+        "devices" => {
+            let input: Devices = call.read()?;
+            let mut all = devices::list(input.hidden)?;
+            all.retain(|d| !input.problems || d.code != 0);
             json!({"devices":all})
         }
-        "disks"=>{let _:Empty=call.read()?;json!({"disks":disks::list()?})}
-        other=>bail!("System Tools has no tool {other}."),
-    }.into())
+        "disks" => {
+            let _: Empty = call.read()?;
+            json!({"disks":disks::list()?})
+        }
+        other => bail!("System Tools has no tool {other}."),
+    }
+    .into())
 }
