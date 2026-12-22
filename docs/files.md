@@ -240,7 +240,14 @@ The map prefers the index. F5, Suggested and Kinds request a fresh local measure
 when needed. Stop cancels background work. The scan skips junctions and symbolic
 links. Logical sizes may differ from allocated storage due to compression, sparse
 files or shared data. On a drive, Can’t see shows a positive difference between
-used and measured space. Suggestions are limited to 256 entries. Find duplicates
+used and measured space.
+
+Suggestions appear while the scan runs. It reads your own folder first, on up to eight
+threads below normal priority, and a drive with 13 million files takes about three
+minutes. **Add all** puts everything under Safe to clear in the basket: caches that apps
+and package managers fill again, and temporary files over a week old. The check mark on
+a row takes it out again. Files that programs keep for themselves are never called an
+inactive project or untouched. Suggestions are limited to 256 entries. Find duplicates
 reads up to 150,000 local files, comparing equal sizes, the first 64 KiB and finally
 the full contents. It skips offline files. A matching file can still be important.
 

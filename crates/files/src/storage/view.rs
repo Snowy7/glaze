@@ -665,6 +665,33 @@ pub fn draw(
     }
 }
 
+/// The folder something is in, without the parts that every app's folder starts with.
+fn place(path: &str, profile: Option<&str>) -> String {
+    let folder = Path::new(path).parent().unwrap_or(Path::new(path));
+    let mut parts: Vec<_> = folder.iter().map(|p| p.to_string_lossy()).collect();
+    if let Some(profile) = profile.filter(|p| shell::is_same_or_descendant(p, path)) {
+        let own = Path::new(profile).iter().count();
+        let data = parts.get(own);
+        let own = own + 2 * data.is_some_and(|p| p.eq_ignore_ascii_case("AppData")) as usize;
+        if parts.len() > own {
+            parts.drain(..own);
+            return parts.join(r"\");
+        }
+    }
+    folder.display().to_string()
+}
+
+#[cfg(test)]
+#[test]
+fn a_suggestion_says_whose_it_is() {
+    let place = |path| place(path, Some(r"C:\Users\me"));
+    let cache = r"C:\Users\Me\AppData\Local\Zen\Profiles\one\cache2";
+    assert_eq!(place(cache), r"Zen\Profiles\one");
+    assert_eq!(place(r"C:\Users\me\.nuget\packages"), ".nuget");
+    assert_eq!(place(r"C:\Users\me\old.zip"), r"C:\Users\me");
+    assert_eq!(place(r"D:\Games\film.mp4"), r"D:\Games");
+}
+
 fn basket(st: &Storage) -> String {
     let n = st.basket.len();
     format!(
@@ -759,15 +786,21 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
         f.empty(
             center,
             None,
-            if st.measuring {
-                "Measuring…"
-            } else {
-                "Nothing here"
+            match (st.measuring, suggested) {
+                (true, true) => "Looking for things to clear…",
+                (true, false) => "Measuring…",
+                (false, true) => "Nothing to clear here",
+                (false, false) => "Nothing here",
             },
-            Some("Choose another folder or refresh."),
+            Some(if st.measuring && suggested {
+                "They show up here as they’re found."
+            } else {
+                "Choose another folder or refresh."
+            }),
         );
         return;
     }
+    let basket = st.held();
     let max = rows.first().map_or(1, |i| st.items[*i].size.max(1));
     f.scroll(body, scroll, Instant::now(), |f, o| {
         let mut y = o.y;
@@ -782,18 +815,27 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
                 && group != Some(g.safe)
             {
                 group = Some(g.safe);
-                text(
-                    f,
-                    Rect::new(o.x, y, body.width(), px(31.)),
+                let mut head = Rect::new(o.x, y, body.width(), px(34.));
+                y += head.height();
+                if g.safe && !st.safe().is_empty() {
+                    let w = f.button_size("Add all", false).0;
+                    let (all, rest) = head.take_right(w, px(6.));
+                    head = rest;
+                    let all = all.place(w, px(28.), Align::Center, Align::Center);
+                    button(f, actions, all, AddSafe, "Add all", ButtonKind::Gray);
+                }
+                let total = st.report.suggestions.iter();
+                let total = total.filter(|s| s.safe == g.safe && !st.hidden(&s.hit.path));
+                let title = format!(
+                    "{} · {}",
                     if g.safe {
                         "Safe to clear"
                     } else {
                         "Check first"
                     },
-                    TextRole::Headline,
-                    c.label,
+                    size_label(total.map(|s| s.hit.size).sum())
                 );
-                y += px(31.);
+                text(f, head, &title, TextRole::Headline, c.label);
             }
             let r = Rect::new(o.x, y, body.width(), px(if suggested { 74. } else { 46. }));
             y += r.height();
@@ -801,7 +843,11 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
                 continue;
             }
             let hit = id(actions, ListItem(i));
-            let add = id(actions, Add(i));
+            let held = around(&h.path, |p| basket.get(p).copied());
+            let folder = held
+                .map(|b| &st.basket[b])
+                .filter(|b| !b.path.eq_ignore_ascii_case(&h.path));
+            let add = id(actions, held.map_or(Add(i), Remove));
             let on = st.selected.items.contains(&i);
             if on {
                 f.fill(r, px(6.), c.accent_wash);
@@ -826,15 +872,24 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
                 Some(on),
             );
             let mut inner = r.inset(Insets::xy(px(7.), 0.));
-            if f.input.hover.is_some_and(|v| v == hit || v == add) && st.blocked(h).is_none() {
+            let hover = f.input.hover.is_some_and(|v| v == hit || v == add);
+            if held.is_some() || hover && st.blocked(h).is_none() {
                 let (plus, rest) = inner.take_right(px(26.), px(3.));
                 inner = rest;
                 f.quiet_icon_button(
                     add,
                     plus.place(px(25.), px(25.), Align::Center, Align::Center),
-                    Icon::Add,
-                    "Add to basket (Space)",
-                    true,
+                    if held.is_some() {
+                        Icon::Check
+                    } else {
+                        Icon::Add
+                    },
+                    &match (held, folder) {
+                        (_, Some(folder)) => format!("In the basket with {}", folder.name),
+                        (Some(_), _) => "Remove from basket".into(),
+                        _ => "Add to basket (Space)".to_string(),
+                    },
+                    folder.is_none(),
                     false,
                 );
             }
@@ -867,7 +922,12 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
             if let Some(g) = suggestion {
                 let (reason, changed) = rest.take_top(px(18.), 0.);
                 text(f, reason, &g.why, TextRole::Footnote, c.secondary);
-                text(f, changed, &date(h), TextRole::Footnote, c.tertiary);
+                // Dozens of folders are just called Cache, so say whose it is.
+                let mut place = place(&h.path, std::env::var("USERPROFILE").ok().as_deref());
+                if !h.directory {
+                    place = format!("{} · {place}", date(h));
+                }
+                text(f, changed, &place, TextRole::Footnote, c.tertiary);
             } else {
                 let bar = rest.take_top(px(4.), 0.).0;
                 f.fill(bar, px(2.), c.fill);

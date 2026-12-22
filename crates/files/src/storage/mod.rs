@@ -15,6 +15,7 @@ use glaze_ui::{
     *,
 };
 use std::{
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{
         Arc,
@@ -56,6 +57,8 @@ pub enum Mode {
 }
 pub enum Update {
     Progress(usize),
+    /// What a running scan would clear so far.
+    Suggestions(Vec<data::Suggestion>),
     Ready(Box<data::Report>),
     Answer(String),
     Failed(String),
@@ -65,6 +68,8 @@ pub enum Action {
     Select(usize),
     ListItem(usize),
     Add(usize),
+    /// Every suggestion that is safe to clear.
+    AddSafe,
     Remove(usize),
     Zoom,
     Up,
@@ -86,6 +91,13 @@ pub enum Action {
     Explain,
     Reset,
 }
+/// Looks up a path and then each folder around it. Lists ask this for every row on every frame,
+/// so it takes no comparison with every other path.
+fn around<T>(path: &str, find: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let path = path.to_lowercase();
+    Path::new(&path).ancestors().find_map(|p| find(p.to_str()?))
+}
+
 #[derive(Default)]
 pub struct Storage {
     pub root: String,
@@ -93,12 +105,13 @@ pub struct Storage {
     report: data::Report,
     items: Vec<Hit>,
     tiles: Option<(Rect, f32, Vec<map::Tile>)>,
-    blocked_paths: std::collections::HashMap<String, &'static str>,
+    blocked_paths: HashMap<String, &'static str>,
     zoom_out: Option<String>,
     largest: Vec<usize>,
     suggestions: Vec<usize>,
     selected: Selection,
-    excluded: Vec<String>,
+    /// In lower case, for [`around`].
+    excluded: HashSet<String>,
     basket: Vec<Hit>,
     receipts: Vec<recycle::Receipt>,
     review: bool,
@@ -143,6 +156,11 @@ impl Storage {
                 collect(child, items);
             }
         }
+        let paths = |rows: &std::collections::BTreeSet<usize>| {
+            let rows = rows.iter().filter_map(|&i| self.items.get(i));
+            rows.map(|h| h.path.clone()).collect::<Vec<_>>()
+        };
+        let selected = paths(&self.selected.items);
         let mut items = Vec::new();
         let mut largest = Vec::new();
         if let Some(tree) = &report.tree {
@@ -155,7 +173,7 @@ impl Storage {
                     .map(|(i, _)| i),
             );
         }
-        let mut ids: std::collections::HashMap<_, _> = items
+        let mut ids: HashMap<_, _> = items
             .iter()
             .enumerate()
             .map(|(i, h)| (h.path.clone(), i))
@@ -176,12 +194,68 @@ impl Storage {
         self.blocked_paths = report.blocked.clone();
         self.items = items;
         self.selected.clear();
+        self.selected
+            .items
+            .extend(selected.iter().filter_map(|path| ids.get(path)));
+        self.selected.focus = self.selected.items.first().copied();
         self.notice = report.note.clone();
         self.report = report;
         self.measuring = false;
         if let Some((_, start)) = &mut self.zoom {
             *start = Instant::now();
         }
+    }
+    /// Rows from a scan that still runs. The rows there keep their places, and so does the selection.
+    fn suggest(&mut self, rows: Vec<data::Suggestion>) {
+        let mut ids: HashMap<_, _> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.path.clone(), i))
+            .collect();
+        self.suggestions = rows
+            .iter()
+            .map(|s| {
+                *ids.entry(s.hit.path.clone()).or_insert_with(|| {
+                    self.items.push(s.hit.clone());
+                    self.items.len() - 1
+                })
+            })
+            .collect();
+        self.report.suggestions = rows;
+    }
+    /// The suggestions that are safe to clear and not in the basket yet.
+    fn safe(&self) -> Vec<usize> {
+        let held = self.held();
+        let rows = self.suggestions.iter().zip(&self.report.suggestions);
+        rows.filter(|(_, s)| s.safe && !self.hidden(&s.hit.path))
+            .filter(|(_, s)| around(&s.hit.path, |p| held.get(p)).is_none())
+            .map(|(&i, _)| i)
+            .collect()
+    }
+    /// What clearing one group of suggestions frees. A folder and what is in it count once.
+    fn clearable(&self, safe: bool) -> u64 {
+        let rows = self.report.suggestions.iter();
+        let mut rows: Vec<_> = rows
+            .filter(|s| s.safe == safe && !self.hidden(&s.hit.path))
+            .map(|s| (Path::new(&s.hit.path), s.hit.size))
+            .collect();
+        // By path, what is in a folder comes right after it.
+        rows.sort_unstable();
+        let mut around: Option<&Path> = None;
+        rows.retain(|(path, _)| {
+            let inside = around.is_some_and(|folder| path.starts_with(folder));
+            if !inside {
+                around = Some(path);
+            }
+            !inside
+        });
+        rows.iter().map(|(_, size)| size).sum()
+    }
+    /// The basket's rows by path, for [`around`].
+    fn held(&self) -> HashMap<String, usize> {
+        let rows = self.basket.iter().enumerate();
+        rows.map(|(i, b)| (b.path.to_lowercase(), i)).collect()
     }
     fn blocked(&self, h: &Hit) -> Option<&'static str> {
         self.blocked_paths.get(&h.path).copied().or_else(|| {
@@ -190,9 +264,7 @@ impl Storage {
         })
     }
     fn hidden(&self, path: &str) -> bool {
-        self.excluded
-            .iter()
-            .any(|p| shell::is_same_or_descendant(p, path))
+        around(path, |p| self.excluded.get(p)).is_some()
     }
     fn add(&mut self, i: usize) {
         let Some(h) = self.items.get(i) else { return };
@@ -200,11 +272,8 @@ impl Storage {
             self.notice = reason.into();
             return;
         }
-        if self
-            .basket
-            .iter()
-            .any(|b| shell::is_same_or_descendant(&b.path, &h.path))
-        {
+        let held = self.held();
+        if around(&h.path, |p| held.get(p)).is_some() {
             return;
         }
         self.basket
@@ -290,15 +359,16 @@ impl Storage {
             self.report.bin = self.report.bin.saturating_add(moved_bytes);
             for r in &moved {
                 self.basket.retain(|h| h.path != r.path);
-                self.excluded.push(r.path.clone());
+                self.excluded.insert(r.path.to_lowercase());
             }
             self.receipts = moved;
             self.review = false;
             self.selected.clear();
         } else if result.is_ok() && action != Action::Recycle {
             if action == Action::Undo {
-                self.excluded
-                    .retain(|p| !self.receipts.iter().any(|r| r.path == *p));
+                for r in &self.receipts {
+                    self.excluded.remove(&r.path.to_lowercase());
+                }
             }
             self.receipts.clear();
             if action == Action::Empty {
@@ -321,6 +391,7 @@ impl Storage {
                     }
                 )
             }
+            Update::Suggestions(rows) => self.suggest(rows),
             Update::Ready(r) => self.install(*r),
             Update::Failed(error) => {
                 self.notice = error;
@@ -347,7 +418,7 @@ impl App {
         let root = st.root.clone();
         let stop = st.stop.clone();
         self.backend.storage(stop.clone(), move |send| {
-            let result = data::measure(&root, mode, &stop, &|n| send(Update::Progress(n)))?;
+            let result = data::measure(&root, mode, &stop, send)?;
             send(Update::Ready(Box::new(result)));
             Ok(())
         })
@@ -420,6 +491,11 @@ impl App {
                 }
             }
             Add(i) => st.add(i),
+            AddSafe => {
+                for i in st.safe() {
+                    st.add(i);
+                }
+            }
             Remove(i) => {
                 if i < st.basket.len() {
                     st.basket.remove(i);
@@ -496,7 +572,8 @@ impl App {
             CopyPath => native::copy_text(self.surface.hwnd(), &selected().join("\r\n"))?,
             Exclude => {
                 st.tiles = None;
-                st.excluded.extend(selected());
+                st.excluded
+                    .extend(selected().iter().map(|p| p.to_lowercase()));
                 st.selected.clear();
                 st.notice = "Excluded from the map only".into();
             }
@@ -756,8 +833,8 @@ pub fn fixture(count: usize, page: usize) -> Storage {
     fn fill_meta(
         n: &SizeTree,
         kinds: &mut [u64; 9],
-        accessed: &mut std::collections::HashMap<String, u32>,
-        blocked: &mut std::collections::HashMap<String, &'static str>,
+        accessed: &mut HashMap<String, u32>,
+        blocked: &mut HashMap<String, &'static str>,
         guard: &data::Guard,
         now: u32,
         slot: &mut u32,
@@ -838,6 +915,9 @@ mod tests {
         st.add(win);
         assert_eq!(st.basket.len(), 1);
         assert!(!st.notice.is_empty());
+        // What is in a folder that is held is held too, and counts once.
+        let film = around(r"C:\Media\Films\Holiday.mov", |p| st.held().get(p).copied());
+        assert_eq!(film, Some(0));
         for p in [
             r"C:\",
             r"C:\Windows\System32",
@@ -848,5 +928,41 @@ mod tests {
         ] {
             assert!(st.report.guard.reason(p).is_some(), "{p}");
         }
+    }
+
+    #[test]
+    fn suggestions_that_arrive_during_a_scan_keep_the_selection() {
+        let mut st = fixture(8, 0);
+        st.basket.clear();
+        let known = st.report.suggestions[0].hit.path.clone();
+        st.choose(st.suggestions[0], false, false, true);
+        let cache = |path: &str, size| data::Suggestion {
+            hit: Hit {
+                path: path.into(),
+                size,
+                ..st.items[0].clone()
+            },
+            safe: true,
+            why: String::new(),
+        };
+        let mut rows = vec![
+            cache(r"C:\Apps\Cache", 90),
+            cache(r"C:\Apps\Cache\Code Cache", 40),
+        ];
+        rows.extend(st.report.suggestions.clone());
+        let kept = st.report.suggestions[0].hit.size;
+        st.receive(Update::Suggestions(rows));
+        let focus = st.selected.focus.unwrap();
+        assert_eq!(st.items[focus].path, known);
+        assert_eq!(st.clearable(true), kept + 90, "nested caches count once");
+        for i in st.safe() {
+            st.add(i);
+        }
+        assert_eq!(st.basket.len(), 2);
+        assert!(st.safe().is_empty());
+        // The finished scan replaces the rows, and the selection follows the path.
+        st.receive(Update::Ready(Box::new(fixture(8, 0).report)));
+        let focus = st.selected.focus.unwrap();
+        assert_eq!(st.items[focus].path, known);
     }
 }
