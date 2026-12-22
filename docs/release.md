@@ -125,6 +125,11 @@ From a complete x64 release build, run one command in Windows PowerShell 5.1:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/build-release.ps1 -From C:\build\release
 ```
 
+Set `GLAZE_POSTHOG_KEY` to the PostHog project key (`phc_…`, US region; `GLAZE_POSTHOG_HOST` for
+another) while compiling an official build. A build without it never asks about, collects or sends
+[reports](privacy.md). The key only lets a program send events, but keep it out of the repository so
+that other people's builds don't report to this project.
+
 The packager does not compile Rust. The release build must contain all workspace binaries,
 including `weather.exe`, `rss.exe` and `glaze_app_styler.dll`; build the WASM guests with
 `scripts/release/build-plugins.ps1 -Target C:\build\wasm-guests` first (run it through child
