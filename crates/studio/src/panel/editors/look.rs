@@ -84,6 +84,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
     let mut shown = Some(current);
+    crate::describe::field(app, b, c, crate::describe::Target::Look, "Describe a look", "Describe a look: warm, dark and easy to read", "Try it");
     crate::panel::controls::cards_section(b, c, "Style", |b, c| {
         crate::ui::anchor(app, "style", c.view, c.y);
         shown = style_tiles(app, b, c, Some(current), |style| {

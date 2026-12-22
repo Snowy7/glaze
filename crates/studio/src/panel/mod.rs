@@ -189,6 +189,7 @@ pub struct State {
     pub page: Page,
     reports: Option<Vec<String>>,
     pub assistant: assistant::State,
+    pub describe: crate::describe::State,
     pub next_minute: std::cell::Cell<Option<std::time::Instant>>,
     pub first_run: std::cell::RefCell<Option<first_run::Baseline>>,
     /// When the full-screen onboarding opened: its intro animates from here. None shows it
@@ -254,6 +255,7 @@ pub enum Command {
     Reports,
     Forget,
     Assistant(assistant::Command),
+    Describe(crate::describe::Command),
     CaptureFolder,
     ClearHistory,
     RetryHistory,
@@ -571,6 +573,7 @@ pub fn run(app: &mut App, command: Command) {
         }
         Command::Forget => editors::forget(app),
         Command::Assistant(command) => assistant::run(app, command),
+        Command::Describe(command) => crate::describe::run(app, command),
         Command::CaptureFolder => {
             if !app.fixture && let Some(folder) = crate::dialogs::pick(app.window, "Save screenshots in", true, &[]) {
                 let s = crate::settings::Setting::get("capture_folder").unwrap();

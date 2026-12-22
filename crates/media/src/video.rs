@@ -167,7 +167,7 @@ pub fn frame(
         let target = (t * 1e7) as i64;
         reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(target))?;
         for _ in 0..600 {
-            ensure!(!stale(), "Cancelled");
+            ensure!(!stale(), "Canceled");
             let (mut sample, mut flags, mut pts) = (None, 0, 0);
             reader.ReadSample(
                 STREAM,

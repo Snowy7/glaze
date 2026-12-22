@@ -193,6 +193,7 @@ pub fn page(app: &App, b: &mut B, c: &mut Col, page: Page) {
         return;
     }
     header(app, b, c, &value);
+    crate::describe::field(app, b, c, crate::describe::Target::Wallpaper, "Describe a change", "Describe a change", "Change");
     layers(app, b, c, &value);
     match editor.selected.and_then(|i| Some((i, value["wallpaper"]["layers"].get(i)?))) {
         Some((i, layer)) => layer_settings(app, b, c, i, layer),
@@ -283,7 +284,11 @@ fn start(app: &App, b: &mut B, c: &mut Col) {
         b.hit(k, r, Role::Button, &format!("Start with {label}"), act, Behavior::Click);
         b.focus_ring(k, r, b.px(b.kit.radius.card));
     }
-    c2.y += h + b.px(32.0);
+    c2.y += h + b.px(24.0);
+    let mut line = Col { w: c2.w.min(b.px(860.0)), ..*c2 };
+    crate::describe::field(app, b, &mut line, crate::describe::Target::Wallpaper, "Describe a wallpaper",
+        "Or describe it: a foggy pine forest at dusk, slow rain on glass", "Create");
+    c2.y = line.y + b.px(8.0);
     let choices = super::base_choices(app);
     if !choices.is_empty() {
         text(b, Rect::new(c2.x, c2.y, c2.w, b.px(24.0)), "Or with a wallpaper you have", 15.0, 600, b.p.ink1, Align::Start);

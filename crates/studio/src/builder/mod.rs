@@ -747,7 +747,7 @@ fn unique() -> u128 {
         .unwrap_or_default()
         .as_nanos()
 }
-fn layer_label(layers: &[Value], name: &str) -> String {
+pub fn layer_label(layers: &[Value], name: &str) -> String {
     let mut label = name.to_owned();
     let mut n = 2;
     while layers.iter().any(|l| l["id"].as_str() == Some(&label)) {
@@ -912,6 +912,20 @@ pub fn import(app: &mut App, path: &Path, layer: bool) -> Result<()> {
     items.push(json!({"file":relative,"name":path.file_name().unwrap().to_string_lossy(),"author":"","license":"","url":""}));
     crate::docs::write_atomic(&credits, &serde_json::to_vec_pretty(&items)?)?;
     Ok(())
+}
+
+/// Writes a shader into the draft and returns the name its background uses. Each has a file of
+/// its own, so undo finds the one before.
+pub fn write_shader(app: &App, code: &str) -> Result<String> {
+    let source = format!("shaders/{}/base.wgsl", unique());
+    crate::docs::write_atomic(&active(app).context("no composition is open")?.dir.join(&source), code.as_bytes())?;
+    Ok(source)
+}
+/// A description was applied: the editor shows it, with nothing selected.
+pub fn described(app: &mut App) {
+    let editor = state(app);
+    editor.fresh = false;
+    editor.selected = None;
 }
 
 pub fn code(app: &App) -> String {

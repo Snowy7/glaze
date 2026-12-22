@@ -334,6 +334,8 @@ pub enum FieldId {
     WidgetSearch,
     IntegrationSearch,
     PlaceSearch,
+    /// What the assistant should make (`describe.rs`).
+    Describe(crate::describe::Target),
     /// A hex colour for this setting path.
     Hex(Arc<str>),
     /// A text setting, by document and path.

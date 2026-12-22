@@ -126,6 +126,8 @@ pub enum Msg {
     PluginInstalled(Result<String, String>),
     T3Machines(Result<crate::editing::plugins::Machines, String>),
     Assistant(glaze_config::AssistantProvider, crate::panel::assistant::Found),
+    /// What the assistant made of a description, by question.
+    Described(u64, Result<crate::describe::Answer, String>),
     Files(Vec<crate::watch::Change>),
     Image(crate::images::Loaded),
     Places(u64, Result<Vec<serde_json::Value>, String>),
@@ -1098,6 +1100,10 @@ impl App {
                 }
             }
             FieldId::AddUrl => self.run(Action::AddCommit(true)),
+            FieldId::Describe(target) => {
+                self.blur_field();
+                self.run(Action::Panel(crate::panel::Command::Describe(crate::describe::Command::Ask(target))));
+            }
             _ => {
                 self.commit_field(&id, text, true);
                 self.blur_field();
@@ -1514,6 +1520,7 @@ impl App {
             }
             Msg::T3Machines(result) => crate::editing::plugins::machines_done(self, result),
             Msg::Assistant(provider, found) => crate::panel::assistant::checked(self, provider, found),
+            Msg::Described(id, answer) => crate::describe::answered(self, id, answer),
             Msg::PluginInstalled(result) => {
                 self.plugins.busy = None;
                 match result {

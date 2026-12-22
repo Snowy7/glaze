@@ -76,7 +76,7 @@ impl Edit {
         ensure!(plan["noop"] != true, "Already set");
         ensure!(
             edit.undo.is_none() || plan["matches_recorded_after"] == true,
-            "Settings have changed. Undo cancelled."
+            "Settings have changed. Undo canceled."
         );
         edit.token = plan["expected_state"]
             .as_str()

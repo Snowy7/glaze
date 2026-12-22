@@ -12,6 +12,7 @@
 mod actions;
 mod app;
 mod builder;
+mod describe;
 mod dialogs;
 mod docs;
 mod images;
