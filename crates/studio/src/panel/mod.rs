@@ -85,6 +85,7 @@ pub enum Page {
     General,
     Time,
     Extras,
+    Replace,
     Files,
     Capture,
     Assistant,
@@ -128,6 +129,7 @@ impl Page {
             Self::AddWallpaper => "Add a wallpaper",
             Self::Connection => "Connection",
             Self::Time => "Time & calendar",
+            Self::Replace => "In place of Windows",
             Self::Files => "Files & search",
             Self::Extras => "Extras",
             Self::Assistant => "AI & agents",
@@ -154,6 +156,7 @@ impl Page {
             Self::Performance
             | Self::Time
             | Self::Extras
+            | Self::Replace
             | Self::Files
             | Self::Capture
             | Self::Assistant
@@ -253,6 +256,8 @@ pub enum Command {
     /// Which display a wallpaper is chosen for, or all of them.
     WallpaperDisplay(Option<usize>),
     WallpaperLook(usize),
+    /// Glaze's apps in the place of every Windows tool they do the job of, or of none.
+    ReplaceAll(bool),
     /// Every setting of a Wallpaper Engine wallpaper as its maker chose it.
     ResetWorkshop(usize),
     Connection(usize),
@@ -614,6 +619,7 @@ pub fn run(app: &mut App, command: Command) {
         Command::Assistant(command) => assistant::run(app, command),
         Command::Agents(command) => agents::run(app, command),
         Command::Describe(command) => crate::describe::run(app, command),
+        Command::ReplaceAll(on) => editors::replace_all(app, on),
         Command::CaptureFolder => {
             if !app.fixture && let Some(folder) = crate::dialogs::pick(app.window, "Save screenshots in", true, &[]) {
                 let s = crate::settings::Setting::get("capture_folder").unwrap();

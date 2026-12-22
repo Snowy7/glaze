@@ -16,7 +16,7 @@ mod settings;
 pub use look::windows_summary;
 pub(super) use look::style_name;
 pub use settings::add_menu_item;
-pub use settings::{forget, frame_cap};
+pub use settings::{forget, frame_cap, replace_all, replace_switch, replaces_all};
 pub(crate) mod wallpapers;
 pub(crate) mod widgets;
 pub use widgets::{can_add_widget, pick_asset};
@@ -77,6 +77,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col, page: Page) {
         Page::Connection => connections::details(app, b, c),
         Page::Time => settings::time(app, b, c),
         Page::Files => settings::files(app, b, c),
+        Page::Replace => settings::replace(app, b, c),
         Page::Capture => settings::capture(app, b, c),
         Page::Privacy => settings::privacy(app, b, c),
         Page::General => settings::general(app, b, c),
@@ -893,6 +894,7 @@ pub(crate) fn section_page(section: crate::actions::Section) -> Page {
     match section {
         crate::actions::Section::Time => Page::Time,
         crate::actions::Section::Files => Page::Files,
+        crate::actions::Section::Replace => Page::Replace,
         crate::actions::Section::Capture => Page::Capture,
         crate::actions::Section::Privacy => Page::Privacy,
         crate::actions::Section::General => Page::General,

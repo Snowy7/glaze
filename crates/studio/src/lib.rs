@@ -420,6 +420,7 @@ fn settings_section(mut args: impl Iterator<Item = String>) -> Option<actions::S
     let name = args.next().unwrap_or_default().to_ascii_lowercase();
     Some(match name.as_str() {
         "time" | "calendar" | "time-calendar" | "time & calendar" => Section::Time,
+        "replace" | "apps" | "windows-apps" => Section::Replace,
         "files" | "search" | "explorer" | "files & search" => Section::Files,
         "capture" | "screenshots" => Section::Capture,
         "privacy" => Section::Privacy,

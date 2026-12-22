@@ -487,11 +487,10 @@ const TWEAKS: [(&str, &str, &str); 3] = [
 fn extras(app: &App, b: &mut B, c: &mut Col) {
     use crate::actions::Edit;
     use crate::docs::DocId;
-    group(b, c, "Files and search", |b, c| {
-        for id in ["experimental_file_index", "experimental_files_default"] {
-            let s = crate::settings::Setting::get(id).unwrap();
-            super::controls::setting(app, b, c, id, s.label, s.hint);
-        }
+    group(b, c, "Apps and search", |b, c| {
+        super::editors::replace_switch(app, b, c, "Files, Settings, Task Manager, Notepad and more, instead of Windows' own");
+        let s = crate::settings::Setting::get("experimental_file_index").unwrap();
+        super::controls::setting(app, b, c, s.id, s.label, s.hint);
     });
     group(b, c, "Desktop", |b, c| {
         for id in ["desktop_menu", "classic_menu"] {
@@ -512,9 +511,9 @@ fn extras(app: &App, b: &mut B, c: &mut Col) {
 
 /// How many extras are on, for the summary.
 fn extras_on(app: &App) -> usize {
-    [
+    let replaced = usize::from(super::editors::replaces_all(app));
+    replaced + [
         "/experimental/file_index",
-        "/experimental/files_default",
         "/classic_context_menu",
         "/system/show_extensions",
         "/system/show_hidden",

@@ -78,6 +78,7 @@ pub enum Section {
     Time,
     Desktop,
     Extras,
+    Replace,
     Files,
     Capture,
     Performance,
@@ -90,11 +91,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 14] = [
         Section::General,
         Section::Time,
         Section::Desktop,
         Section::Extras,
+        Section::Replace,
         Section::Files,
         Section::Capture,
         Section::Performance,
@@ -112,6 +114,7 @@ impl Section {
             Section::Time => "Time & calendar",
             Section::Desktop => "Right-click menu",
             Section::Extras => "Extras",
+            Section::Replace => "In place of Windows",
             Section::Files => "Files & search",
             Section::Capture => "Capture",
             Section::Performance => "Performance",
@@ -131,6 +134,7 @@ impl Section {
             Section::Time => glyph::CALENDAR,
             Section::Desktop => glyph::DESKTOP,
             Section::Extras => glyph::STAR,
+            Section::Replace => glyph::WIDGETS,
             Section::Files => glyph::FOLDER,
             Section::Capture => glyph::IMAGE,
             Section::Performance => glyph::GAUGE,
@@ -150,6 +154,7 @@ impl Section {
             Section::Time => "Hours, Hijri dates and weeks",
             Section::Desktop => "What a right-click on the desktop offers",
             Section::Extras => "Fun and experiments",
+            Section::Replace => "What opens Glaze's apps instead of Windows' own",
             Section::Files => "Explorer, folders and the file index",
             Section::Capture => "Screenshot shortcuts and saving",
             Section::Performance => "When to rest, frame rate, graphics card",

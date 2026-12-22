@@ -463,7 +463,7 @@ struct Group {
 const SETTINGS: [Group; 7] = [
     Group { name: "General", short: "General", glyph: glyph::SLIDERS, pages: &[(Page::General, "General"), (Page::Time, "Time & calendar")] },
     Group { name: "Desktop", short: "Desktop", glyph: glyph::DESKTOP, pages: &[(Page::DesktopMenu, "Right-click menu"), (Page::Extras, "Extras")] },
-    Group { name: "Apps", short: "Apps", glyph: glyph::WIDGETS, pages: &[(Page::Files, "Files & search"), (Page::Capture, "Capture")] },
+    Group { name: "Apps", short: "Apps", glyph: glyph::WIDGETS, pages: &[(Page::Replace, "In place of Windows"), (Page::Files, "Files & search"), (Page::Capture, "Capture")] },
     Group { name: "Performance", short: "Performance", glyph: glyph::GAUGE, pages: &[(Page::Performance, "Performance")] },
     Group { name: "AI & agents", short: "AI & agents", glyph: glyph::SHADER, pages: &[(Page::Assistant, "AI & agents")] },
     Group { name: "Privacy & backup", short: "Privacy", glyph: glyph::EYE, pages: &[(Page::Privacy, "Privacy"), (Page::Backup, "Backup")] },
@@ -1136,6 +1136,7 @@ mod layout_tests {
                     (Page::Assistant, "assistant"),
                     (Page::Backup, "backup"),
                     (Page::Files, "files"),
+                    (Page::Replace, "replace"),
                     (Page::Keyboard, "keyboard"),
                     (Page::Troubleshoot, "troubleshoot"),
                     (Page::About, "about"),

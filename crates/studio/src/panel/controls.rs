@@ -377,6 +377,7 @@ pub fn relevant_docs(page: super::Page) -> &'static [crate::docs::DocId] {
         | Page::Time
         | Page::Extras
         | Page::Files
+        | Page::Replace
         | Page::Capture
         | Page::Assistant
         | Page::Privacy

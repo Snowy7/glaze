@@ -1,6 +1,6 @@
 # Glaze desktop apps
 
-Open an app from the Glaze folder in Windows Start, or type its name in the Glaze launcher. Each has its own process, window and icon, and closing one leaves the others open. Your default apps for pictures, music and folders stay as they are.
+Open an app from the Glaze folder in Windows Start, or type its name in the Glaze launcher. Each has its own process, window and icon, and closing one leaves the others open. Your default apps stay as they are until you change them under [In place of Windows](#in-place-of-windows).
 
 The apps are native and share one window, one set of controls and one theme with Files (`crates/app` over stillkit). Accent, light or dark appearance, wallpaper tint, font and corners apply to open windows when you change them in Studio. Studio wears the same theme; **Settings → General → Appearance** can keep it light or dark. Windows High Contrast takes precedence.
 
@@ -11,7 +11,10 @@ The apps are native and share one window, one set of controls and one theme with
 | [Glaze Media](#media) | Play music and video, with a queue, subtitles and a small always-on-top player. |
 | [Glaze Task Manager](#task-manager) | Processes, graphs, startup apps, services and what Glaze itself uses. |
 | Glaze Files | Tabs, search, previews and archives. See [Files](files.md). |
-| Glaze Settings | Opens Studio at its settings. |
+| [Glaze Settings](#settings) | The settings of Windows: displays, sound, network, Bluetooth, power, apps, updates and more. |
+| [Glaze Notepad](#notepad) | Text and Markdown in tabs, with unsaved text kept. |
+| [Glaze Calculator](#calculator) | Exact sums, scientific and programmer keys, units, money and dates. |
+| [Glaze System Tools](#system-tools) | Registry, event logs, devices and disks. |
 | [Glaze Desktop Preview](#desktop-preview) | Experimental: a second Windows desktop with only Glaze on it. |
 
 ## Photos
@@ -38,7 +41,7 @@ Press **V** or use `glaze-capture --record` to switch to video. Turn on system s
 
 Open **History** on the card or run `glaze-capture --history` for the newest 100 pictures and videos in that folder. Ctrl+F searches names and text inside pictures. Recognized text stays in memory while history is open. Right-click a picture to edit, pin, copy the picture or text, rename, reveal or recycle it.
 
-**Glaze Settings → Apps → Capture** controls whether to copy or save a capture and where to put it. The default is `Pictures\Screenshots`.
+**Studio → Settings → Apps → Capture** controls whether to copy or save a capture and where to put it. The default is `Pictures\Screenshots`.
 
 Choose **Pin on top** to keep a picture above other windows. Drag to move, turn the wheel to resize, or hold Ctrl while turning it to change opacity. Click the pin to use arrows for one-pixel moves or Esc to close. Middle-click also closes. Right-click for actual size, copy, save or click-through. **Unlock picture** turns click-through off.
 
@@ -109,6 +112,49 @@ Ctrl+1 through Ctrl+7 open Processes, CPU and other resources, Details, Users, S
 
 In Studio, **After 1 minute idle** adds a lower wallpaper frame rate while nobody is using the PC. The Glaze file index waits when Windows has less than 384 MiB of memory left to commit, and resumes above 640 MiB. Measurements under Glaze don't compare it to Windows without it.
 
+## Settings
+
+Sixteen pages do the everyday jobs of Windows Settings and of the old control panels. Ctrl+F finds a setting by its name or by the word Windows has for it. Win+I opens it once you turn that on under [In place of Windows](#in-place-of-windows).
+
+- A change applies at once, and is written the way Windows' own switch writes it, so both always agree.
+- **Display** changes are tried first. Without **Keep it** within 15 seconds, the old layout comes back.
+- Glaze has no administrator rights of its own. The few changes that need them (the PC's name, the clock, updates, camera and microphone access for the whole PC) ask through Windows' own prompt, one change at a time.
+- A row with an arrow out of its box opens the page of Windows that alone can do it, such as activation or VPN.
+- `glaze-settings display` opens a page, by our name or by the one after `ms-settings:`.
+
+## Notepad
+
+Open files in tabs, drop them in, or start with `glaze-notepad <file>`. Text you never saved is kept when you close the window. It reads UTF-8, UTF-16 and the older Windows encodings, shows Markdown beside its text, and opens large logs a part at a time.
+
+## Calculator
+
+Type a sum or use the keys. Decimals are exact: 0.1 + 0.2 is 0.3. Switch to scientific or programmer keys, convert units and money, or count the days between dates. Exchange rates are fetched only when you open the money converter.
+
+## System Tools
+
+- **Registry** browses, searches, edits, exports and imports, and reviews an import before it is written.
+- **Events** groups what went wrong lately and filters the logs by words, level and time.
+- **Devices** lists hardware by kind with its driver, and turns one off or on.
+- **Disks** shows partitions and formats, resizes or changes a letter. It checks again that the disk is the same one just before it writes, leaves the partitions Windows starts from alone, and asks you to type the name of what will be erased.
+
+Each change that needs an administrator asks through Windows' own prompt.
+
+## In place of Windows
+
+**Studio → Settings → Apps → In place of Windows** makes Glaze's apps open where Windows would open its own. One switch does all of it, or choose:
+
+| Switch | What it takes over |
+| --- | --- |
+| Folders | Folders and Win+E |
+| Settings | Win+I |
+| Task Manager | Ctrl+Shift+Esc |
+| Search, Run and clipboard history | Win+S, Win+Q, Win+R and Win+V |
+| Screenshots | Print Screen and Win+Shift+S |
+| Calculator | The keyboard's calculator key |
+| Text files, Pictures, Music and video | Offers Notepad, Photos and Media as the default. Windows lets only you make that choice, so **Choose…** opens its page |
+
+Turning a switch off gives it back to Windows, and so does removing Glaze. Buttons inside Glaze always open Glaze's own apps.
+
 ## Your background
 
 New installs leave your wallpaper as it is. **Glaze wallpaper** under **Wallpapers** or **Settings → General** in Studio switches the engine on and off, and applying a wallpaper switches it on. Off stops its process and keeps your choice, with bars and widgets still running. Widgets that use the wallpaper's glass draw their own surface meanwhile.
@@ -130,7 +176,7 @@ Some apps open their existing window on your normal desktop instead. There is no
 
 ## For developers
 
-`crates/{photos,capture,media,tasks,session}` are the apps, and `crates/app` is their shared frame. Every app can draw itself without a window:
+`crates/{photos,capture,media,tasks,settings,notepad,calculator,tools,session}` are the apps, and `crates/app` is their shared frame. Every app can draw itself without a window:
 
 ```powershell
 glaze-tasks.exe --fixture --snap out.png --tree out.json --size 1120x740 --dark --scale 1.5

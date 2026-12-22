@@ -212,6 +212,68 @@ pub fn files(app: &App, b: &mut B, c: &mut Col) {
     });
 }
 
+/// What Glaze's apps take the place of: shortcuts, folders and files.
+const REPLACED: [(&str, &[&str]); 2] = [
+    (
+        "Shortcuts",
+        &["experimental_files_default", "replace_settings", "replace_tasks", "replace_search", "capture_shortcuts", "replace_calculator"],
+    ),
+    ("Files", &["replace_notepad", "replace_photos", "replace_media"]),
+];
+
+fn replaced() -> impl Iterator<Item = &'static crate::settings::Setting> {
+    REPLACED.iter().flat_map(|(_, ids)| *ids).map(|id| crate::settings::Setting::get(id).unwrap())
+}
+
+pub fn replaces_all(app: &App) -> bool {
+    replaced().all(|s| app.get(s.doc, s.path).and_then(Value::as_bool) == Some(true))
+}
+
+pub fn replace_all(app: &mut App, on: bool) {
+    let ops = replaced()
+        .map(|s| crate::docs::Op { doc: s.doc, path: s.path.into(), value: on.then_some(Value::Bool(true)) })
+        .collect();
+    app.apply("In place of Windows", ops);
+}
+
+/// The one switch for all of it, here and in the first run.
+pub fn replace_switch(app: &App, b: &mut B, c: &mut Col, caption: &str) {
+    let s = crate::settings::Setting::get("replace_all").unwrap();
+    let on = replaces_all(app);
+    crate::ui::anchor(app, s.id, c.view, c.y);
+    toggle(b, c, s.label, caption, on, Action::Panel(Command::ReplaceAll(!on)));
+}
+
+pub fn replace(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "In place of Windows", "");
+    group(b, c, "", |b, c| replace_switch(app, b, c, "Glaze's apps open where Windows would open its own"));
+    let [(shortcuts, keys), (files, kinds)] = REPLACED;
+    group(b, c, shortcuts, |b, c| {
+        for &id in keys {
+            let s = crate::settings::Setting::get(id).unwrap();
+            // On their own pages these two say what they do; among the others their names are enough.
+            let (label, caption) = match id {
+                "experimental_files_default" => ("Folders", "In Files, with Win+E"),
+                "capture_shortcuts" => ("Screenshots", s.hint),
+                _ => (s.label, s.hint),
+            };
+            setting(app, b, c, id, label, caption);
+        }
+    });
+    group(b, c, files, |b, c| {
+        for (&id, app_name) in kinds.iter().zip(["Notepad", "Photos", "Media"]) {
+            rows(app, b, c, &[id]);
+            let s = crate::settings::Setting::get(id).unwrap();
+            if app.get(s.doc, s.path).and_then(Value::as_bool) == Some(true) {
+                // Windows opens its list at our app; only the person can pick the default.
+                let choose = Action::Open(format!("ms-settings:defaultapps?registeredAppUser=Glaze%20{app_name}").into());
+                action_row(b, c, &format!("Make {app_name} the default"), "Windows lets only you choose it", "Choose…", true, choose);
+            }
+        }
+    });
+    notice(b, c, "Turning one off gives it back to Windows. The Windows key is under Bars, Start menu.");
+}
+
 fn today(app: &App) -> String {
     let time: glaze_config::TimeConfig = app.get(DocId::Config, "/time")
         .and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();

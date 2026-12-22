@@ -10,6 +10,14 @@ separate_process	Separate Explorer process	Files & search	launch folder windows 
 experimental_file_index	File index	Files & search	experimental search files index filenames folder size
 experimental_files_default	Open folders in Glaze Files	Files & search	experimental explorer files win+e default
 experimental_app_styler	Restyle inside Explorer and Settings	Extras	experimental explorer settings styler restyle theme
+replace_all	Use Glaze for everything	In place of Windows	replace windows apps default everything
+replace_settings	Settings	In place of Windows	replace windows settings control panel shortcut
+replace_tasks	Task Manager	In place of Windows	replace windows task manager processes shortcut
+replace_search	Search, Run and clipboard history	In place of Windows	replace windows launcher run box clipboard shortcut
+replace_calculator	Calculator	In place of Windows	replace windows calculator key
+replace_notepad	Text files	In place of Windows	replace windows notepad txt log default app
+replace_photos	Pictures	In place of Windows	replace windows photos image viewer default app
+replace_media	Music and video	In place of Windows	replace windows media player movies default app
 hours	Time format	Time & calendar	12 hour 24 hour am pm clock
 hijri	Hijri calendar	Time & calendar	islamic calendar muslim gregorian date
 hijri_method	Hijri method	Time & calendar	islamic calendar umm al qura civil calculation

@@ -72,6 +72,7 @@ impl Place {
             Place::Settings(Section::Time) => "Settings › Time & calendar",
             Place::Settings(Section::Desktop) => "Settings › Right-click menu",
             Place::Settings(Section::Extras) => "Settings › Extras",
+            Place::Settings(Section::Replace) => "Settings › In place of Windows",
             Place::Settings(Section::Files) => "Settings › Files & search",
             Place::Settings(Section::Capture) => "Settings › Capture",
             Place::Settings(Section::Performance) => "Settings › Performance",
@@ -263,6 +264,7 @@ const EXTRAS: Place = Place::Settings(Section::Extras);
 const ASSISTANT: Place = Place::Settings(Section::Assistant);
 const BACKUP: Place = Place::Settings(Section::Backup);
 const FILES: Place = Place::Settings(Section::Files);
+const REPLACE: Place = Place::Settings(Section::Replace);
 const TIME: Place = Place::Settings(Section::Time);
 const CAPTURE: Place = Place::Settings(Section::Capture);
 const PRIVACY: Place = Place::Settings(Section::Privacy);
@@ -403,6 +405,23 @@ pub static SETTINGS: &[Setting] = &[
         EXTRAS,
     )
     .words("experimental explorer settings styler restyle theme"),
+    // In place of Windows' own tools (`config.json` › `replace`), each its own switch.
+    custom("replace_all", "Use Glaze for everything", "One switch for everything below", REPLACE)
+        .words("replace windows apps default everything"),
+    sw("replace_settings", "Settings", "Win+I", C, "/replace/settings", false, REPLACE)
+        .words("replace windows settings control panel shortcut"),
+    sw("replace_tasks", "Task Manager", "Ctrl+Shift+Esc", C, "/replace/tasks", false, REPLACE)
+        .words("replace windows task manager processes shortcut"),
+    sw("replace_search", "Search, Run and clipboard history", "Win+S, Win+Q, Win+R and Win+V", C, "/replace/search", false, REPLACE)
+        .words("replace windows launcher run box clipboard shortcut"),
+    sw("replace_calculator", "Calculator", "The keyboard's calculator key", C, "/replace/calculator", false, REPLACE)
+        .words("replace windows calculator key"),
+    sw("replace_notepad", "Text files", "Offers Notepad for them", C, "/replace/notepad", false, REPLACE)
+        .words("replace windows notepad txt log default app"),
+    sw("replace_photos", "Pictures", "Offers Photos for them", C, "/replace/photos", false, REPLACE)
+        .words("replace windows photos image viewer default app"),
+    sw("replace_media", "Music and video", "Offers Media for them", C, "/replace/media", false, REPLACE)
+        .words("replace windows media player movies default app"),
     // Time & calendar
     sel("hours", "Time format", "", C, "/time/hours",
         &[(r#""auto""#, "Like Windows"), (r#""12""#, "12 hour"), (r#""24""#, "24 hour")], r#""auto""#, TIME)

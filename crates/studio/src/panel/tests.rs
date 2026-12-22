@@ -555,6 +555,7 @@ fn panel_controls_stay_inside_laptop_and_scaled_widths() {
             Page::Time,
             Page::Capture,
             Page::Files,
+            Page::Replace,
             Page::Privacy,
             Page::Performance,
             Page::Widget,
@@ -1260,6 +1261,8 @@ fn settings_links_and_search_reach_their_controls() {
         ("privacy", Section::Privacy, "tracking", "usage"),
         ("performance", Section::Performance, "idle", "idle_fps"),
         ("files", Section::Files, "hidden files", "hidden"),
+        ("replace", Section::Replace, "task manager", "replace_tasks"),
+        ("replace", Section::Replace, "replace windows apps", "replace_all"),
         ("extras", Section::Extras, "jiggle", "booby_mode"),
         ("assistant", Section::Assistant, "ollama", "assistant"),
         ("backup", Section::Backup, "export", "setup_file"),
@@ -1280,6 +1283,20 @@ fn settings_links_and_search_reach_their_controls() {
             assert!(!crate::search::toggle(&mut app, i));
         }
     }
+}
+
+#[test]
+fn one_switch_puts_glaze_in_place_of_windows_and_takes_it_back() {
+    let ui = Ui::new().unwrap();
+    let mut app = app(&ui, true);
+    let before = app.docs.doc(DocId::Config).raw.clone();
+    super::run(&mut app, Command::ReplaceAll(true));
+    let config: glaze_config::Config = serde_json::from_value(app.docs.doc(DocId::Config).raw.clone()).unwrap();
+    let glaze_config::Replace { tasks, settings, search, notepad, photos, media, calculator } = config.replace;
+    assert!([tasks, settings, search, notepad, photos, media, calculator].iter().all(|on| *on));
+    assert!(config.experimental.files_default && config.capture.shortcuts);
+    app.docs.undo().unwrap();
+    assert_eq!(app.docs.doc(DocId::Config).raw, before);
 }
 
 #[test]
