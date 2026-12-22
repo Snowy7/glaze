@@ -990,38 +990,20 @@ fn idle() {
 #[test]
 #[ignore = "dev tool: sample this process's thread wakes while it runs"]
 fn idle_present() {
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
     let phase = |name: &str| {
         eprintln!("PHASE {name} pid {} at {:?}", std::process::id(), std::time::SystemTime::now());
         std::thread::sleep(Duration::from_secs(12));
     };
-    let _ = crate::window::register_class();
-    // SAFETY: the engine's registered class; a hidden popup this test owns (`Window` drops it).
-    let hwnd = unsafe {
-        CreateWindowExW(
-            Default::default(),
-            windows::core::w!("glaze.wallpaper"),
-            windows::core::w!("lab present"),
-            WS_POPUP,
-            0,
-            0,
-            640,
-            360,
-            None,
-            None,
-            None,
-            None,
-        )
-    }
-    .unwrap();
-    let windows = vec![crate::window::Window(hwnd)];
+    let windows = crate::window::Window::hidden(1).unwrap();
     let opening = crate::gpu::Opening::start(glaze_config::GpuPreference::Auto);
     let (gpu, surfaces) = Gpu::new(opening, &windows).unwrap();
     let window = windows.into_iter().next().unwrap();
     let surface = surfaces.into_iter().next().unwrap();
     let mut screen = crate::gpu::Screen::new(&gpu, surface, window).unwrap();
     for _ in 0..3 {
-        if let Some(texture) = screen.acquire(&gpu) {
+        let texture = screen.acquire(&gpu);
+        eprintln!("frame: {}", texture.is_some());
+        if let Some(texture) = texture {
             let view = texture.texture.create_view(&Default::default());
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             drop(sources::begin(&mut encoder, &view, wgpu::LoadOp::Clear(wgpu::Color::BLACK)));

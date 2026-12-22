@@ -34,6 +34,9 @@ pub enum DesktopHost {
     Legacy { workerw: HWND, icons: HWND },
 }
 
+// SAFETY: window handles are names that mean the same on every thread; none is owned here.
+unsafe impl Send for DesktopHost {}
+
 /// What a window in Progman's z-order is, for [`order_is_valid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layer {

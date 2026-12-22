@@ -1105,7 +1105,7 @@ mod tests {
     #[ignore = "starts WebView2"]
     fn a_real_page_is_told_its_settings() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
         };
         crate::window::init_com_apartment().unwrap();
         let dir = std::env::temp_dir().join(format!("glaze-web-{}", std::process::id()));
@@ -1119,12 +1119,9 @@ mod tests {
             "wallpaper_engine": { "audio": true, "properties": { "speed": { "type": "slider", "value": 3 } } } } }"#).unwrap();
         let theme = LoadedTheme::load(&dir).unwrap();
         let glaze_theme::Wallpaper::Web(config) = &theme.theme.wallpaper else { unreachable!() };
-        // SAFETY: a plain window of a system class, far off every screen; destroyed below.
-        let hwnd = unsafe {
-            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("Static"), None, WS_POPUP, -30000, -30000, 320, 200, None, None, None, None)
-        }
-        .unwrap();
-        let mut source = WebSource::new(&theme, config, &[hwnd]).unwrap();
+        // On a thread of their own, like the engine's.
+        let windows = crate::window::Window::hidden(1).unwrap();
+        let mut source = WebSource::new(&theme, config, &[windows[0].0]).unwrap();
         let mut title = String::new();
         let until = std::time::Instant::now() + Duration::from_secs(20);
         while !(title.contains("speed 3") && source.sound.is_some()) && std::time::Instant::now() < until {
@@ -1150,8 +1147,7 @@ mod tests {
         println!("the page says{title}");
         let hears = source.sound.is_some();
         drop(source);
-        // SAFETY: the window made above.
-        let _ = unsafe { DestroyWindow(hwnd) };
+        drop(windows);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(title.contains("speed 3") && hears, "{title:?}, hears: {hears}");
     }

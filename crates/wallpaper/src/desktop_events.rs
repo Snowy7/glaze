@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context, Result};
 use glaze_desktop::{DesktopEvents as Observer, DesktopHost};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE,
@@ -44,14 +44,6 @@ pub struct DesktopEvents {
 
 impl DesktopEvents {
     pub fn new(host: DesktopHost) -> Result<Self> {
-        // HWNDs are process-independent identifiers, passed as integers across the thread
-        // boundary. The observer only queries them; it owns neither Explorer window.
-        let (layered, a, b) = match host {
-            DesktopHost::Layered { progman, defview } => {
-                (true, progman.0 as usize, defview.0 as usize)
-            }
-            DesktopHost::Legacy { workerw, icons } => (false, workerw.0 as usize, icons.0 as usize),
-        };
         // SAFETY: a read of this consumer thread's id.
         let consumer = unsafe { GetCurrentThreadId() };
         let signals = Arc::new(Signals::default());
@@ -60,19 +52,6 @@ impl DesktopEvents {
         let thread = std::thread::Builder::new()
             .name("desktop-events".into())
             .spawn(move || {
-                let a = HWND(a as *mut _);
-                let b = HWND(b as *mut _);
-                let host = if layered {
-                    DesktopHost::Layered {
-                        progman: a,
-                        defview: b,
-                    }
-                } else {
-                    DesktopHost::Legacy {
-                        workerw: a,
-                        icons: b,
-                    }
-                };
                 let observer = match Observer::new(host) {
                     Ok(observer) => observer,
                     Err(error) => {
@@ -177,8 +156,8 @@ mod tests {
         // Null host identifiers exercise observer startup/shutdown without touching Explorer.
         // The observer creates only its own hidden, no-activate notification window.
         let observer = DesktopEvents::new(DesktopHost::Layered {
-            progman: HWND::default(),
-            defview: HWND::default(),
+            progman: Default::default(),
+            defview: Default::default(),
         })
         .unwrap();
         assert_ne!(

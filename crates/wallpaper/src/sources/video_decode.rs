@@ -6,6 +6,7 @@
 //! to system memory, tightly packed. Every COM object lives and dies on the
 //! worker thread.
 
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -13,7 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use windows::Win32::Foundation::{HMODULE, LUID};
+use windows::Win32::Foundation::{HANDLE, HMODULE, LUID, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11CreateDevice,
@@ -37,6 +38,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::{GUID, HSTRING, Interface};
 
 use super::share::{Handle, SLOTS, Slots, Writer};
@@ -49,6 +51,8 @@ pub const TICKS: i64 = 10_000_000;
 const AHEAD: usize = 2;
 /// Opening a local file and decoding one frame takes well under this.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// A worker told to stop ends within a frame, unless the driver holds it.
+const STOP_MS: u32 = 2000;
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
 /// One decoded 4:2:0 frame (`color.layout` says NV12 or P010).
@@ -116,14 +120,22 @@ pub struct Stream {
     pub thread: Thread,
 }
 
-/// Joins the worker on drop. Drop it after [`Stream::frames`]: the closed
+/// Waits for the worker on drop. Drop it after [`Stream::frames`]: the closed
 /// channel is what stops the worker.
 pub struct Thread(Option<JoinHandle<()>>);
 
 impl Drop for Thread {
     fn drop(&mut self) {
-        if let Some(thread) = self.0.take() {
+        let Some(thread) = self.0.take() else {
+            return;
+        };
+        let handle = HANDLE(thread.as_raw_handle());
+        // SAFETY: `thread` keeps its handle open during the wait.
+        if unsafe { WaitForSingleObject(handle, STOP_MS) } == WAIT_OBJECT_0 {
             let _ = thread.join();
+        } else {
+            // Everything it uses is its own or counted, so it may end whenever the driver lets it.
+            log::warn!("the video decoder did not stop; leaving it behind");
         }
     }
 }

@@ -194,17 +194,10 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
         Some(host) => {
             log::info!("desktop host: {host:?}");
             let monitors = wait_for_monitors(Duration::from_secs(3));
-            let windows = monitors
-                .iter()
-                .map(|m| Window::desktop(host, *m))
-                .collect::<Result<Vec<_>>>()?;
-            (windows, Some(monitors))
+            (Window::desktop(*host, &monitors)?, Some(monitors))
         }
         None => (
-            vec![Window::dev(&format!(
-                "Glaze - {} (dev)",
-                theme.theme.name
-            ))?],
+            Window::dev(&format!("Glaze - {} (dev)", theme.theme.name))?,
             None,
         ),
     };
@@ -377,7 +370,7 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
 /// Drains the message queue. Returns the exit code once `WM_QUIT` arrives.
 fn pump(engine: &mut Engine, live: &mut Live) -> Option<u8> {
     let mut msg = MSG::default();
-    // SAFETY: standard message pump on the thread that owns our windows.
+    // SAFETY: the standard message loop of this thread, where the hidden and glass windows live.
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             match msg.message {
