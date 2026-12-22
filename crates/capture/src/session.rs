@@ -971,6 +971,7 @@ fn send_picture(image: &Image, saved: Option<&Path>, describe: bool) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glaze_app::glaze_ui::{Button, Cursor, Point, Pointer};
 
     #[test]
     fn a_capture_is_saved_under_a_name_that_sorts_by_time_and_never_replaces_another() {
@@ -996,6 +997,77 @@ mod tests {
         );
         assert_eq!(picture::open(&paths[1]).unwrap().image.pixels, image.pixels);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Moves the pointer over a view in the kind of window Capture really shows it in, far off the
+    /// desktop and without focus. Returns the window and the pointer shapes it took.
+    fn sweep<M: glaze_app::Model>(model: M, size: (f32, f32)) -> (Overlay<M>, Vec<Cursor>) {
+        let place = Place {
+            at: (-30000, -30000),
+            size: (size.0 as u32, size.1 as u32),
+            scale: 1.0,
+        };
+        let mut view = Overlay::new("Capture test", false, model, place).unwrap();
+        let mut shapes = vec![];
+        for y in 0..24 {
+            for x in 0..24 {
+                let at = Point::new(size.0 * (x as f32 + 0.5) / 24.0, size.1 * (y as f32 + 0.5) / 24.0);
+                view.handle(&Event::Move(over(at)));
+                view.frame().unwrap();
+                if !shapes.contains(&view.cursor()) {
+                    shapes.push(view.cursor());
+                }
+            }
+        }
+        (view, shapes)
+    }
+    fn over(at: Point) -> Pointer {
+        Pointer {
+            at,
+            screen: (at.x as i32 - 30000, at.y as i32 - 30000),
+        }
+    }
+
+    #[test]
+    fn every_view_works_under_the_pointer_in_its_own_kind_of_window() {
+        let image = Arc::new(Image {
+            width: 1280,
+            height: 720,
+            pixels: vec![128; 1280 * 720 * 4],
+        });
+        let session = Rc::<RefCell<Session>>::default();
+        let display = Display {
+            at: (-30000, -30000),
+            scale: 1.0,
+            image: image.clone(),
+            windows: vec![],
+        };
+        let picker = Picker::new(session.clone(), 0, Rc::new(display), None);
+        let (mut picker, shapes) = sweep(picker, (1280.0, 720.0));
+        assert!(shapes.contains(&Cursor::Crosshair) && shapes.contains(&Cursor::Arrow));
+        // Drag an area, as far as the choice the session acts on.
+        let (from, to) = (over(Point::new(300.0, 300.0)), over(Point::new(500.0, 420.0)));
+        for event in [
+            Event::Press(from, Button::Left),
+            Event::Move(to),
+            Event::Release(to, Button::Left),
+        ] {
+            picker.handle(&event);
+            picker.frame().unwrap();
+        }
+        let Some(Choice::Area(0, area)) = session.borrow_mut().choice.take() else {
+            panic!("a drag chooses an area");
+        };
+        // The pixel under the pointer at each end is part of it.
+        assert_eq!((area.left, area.top, area.width(), area.height()), (300.0, 300.0, 201.0, 121.0));
+
+        let mut card = Card::new(Some(small(&image, 1.0)));
+        card.show();
+        assert!(sweep(card, card::SIZE).1.contains(&Cursor::Grab));
+        let pin = crate::pin::Pin::new(image);
+        assert!(sweep(pin, (640.0, 360.0)).1.contains(&Cursor::Move));
+        sweep(Pill::new(), Pill::SIZE);
+        sweep(Countdown::new(3), Countdown::SIZE);
     }
 
     #[test]

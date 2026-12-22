@@ -112,6 +112,10 @@ impl<M: Model> Overlay<M> {
     pub fn touch<R>(&mut self, look: impl FnOnce(&mut M) -> R) -> R {
         self.rt.touch(look)
     }
+    /// The pointer's shape over it.
+    pub fn cursor(&self) -> Cursor {
+        self.cursor
+    }
     /// Whether something still moves.
     pub fn animating(&self) -> bool {
         self.rt.animating()
