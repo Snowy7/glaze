@@ -20,6 +20,7 @@ pub enum Mode {
     Currency,
     Dates,
     Sheet,
+    Graph,
 }
 use Mode::*;
 
@@ -36,6 +37,7 @@ pub enum Message {
     Saved(Result<()>),
 }
 pub struct App {
+    pub graph: crate::graph::Graph,
     pub book: crate::sheet::Book,
     pub window: Window,
     pub handle: Handle<Message>,
@@ -60,6 +62,7 @@ impl App {
         let mut app = Self {
             window: Window::default(),
             handle,
+            graph: Default::default(),
             book: Default::default(),
             format: Format::default(),
             mode: Standard,
@@ -96,6 +99,8 @@ impl App {
                 app.recalculate();
             }
             app.switch(Sheet);
+        } else if args.first().is_some_and(|a| a == "graph") {
+            app.switch(Graph);
         } else {
             app.set(args.join(" "));
         }
@@ -108,6 +113,10 @@ impl App {
             return;
         }
         self.mode = mode;
+        if mode == Graph {
+            self.window.focus("curve/0");
+            return;
+        }
         if mode == Sheet {
             if self.book.lines.is_empty() {
                 self.open_sheet(0)
@@ -451,7 +460,7 @@ impl Model for App {
         !self.book.saving
     }
     fn shortcut(&mut self, event: &Event, mods: el::Modifiers) -> bool {
-        if self.mode != Sheet
+        if !matches!(self.mode, Sheet | Graph)
             && let Event::Key(67) = event
             && mods.ctrl
         {
@@ -463,7 +472,7 @@ impl Model for App {
     fn view(&self) -> El<Self> {
         if !self.window.is_headless() {
             ANSWER.with_borrow_mut(|s| {
-                *s = if self.mode == Sheet {
+                *s = if matches!(self.mode, Sheet | Graph) {
                     None
                 } else {
                     self.result().ok()

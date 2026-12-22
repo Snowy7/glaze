@@ -128,7 +128,13 @@ Open files in tabs, drop them in, or start with `glaze-notepad <file>`. Text you
 
 ## Calculator
 
-Type a sum or use the keys. Decimals are exact: 0.1 + 0.2 is 0.3. Switch to scientific or programmer keys, convert units and money, or count the days between dates. Exchange rates are fetched only when you open the money converter.
+Type a sum or use the keys. Decimal sums stay exact, so 0.1 + 0.2 gives 0.3. Use your Windows number format or Arabic digits. Enter saves an answer to History. Click an entry to reuse it. The pin keeps the window above other apps. Programmer shows all four bases together. Click any bit to flip it.
+
+Choose **Sheet** (Alt+7) to calculate a line at a time. Try `rent = 1200`, then `rent * 12`, `20% off 80`, `5 ft 11 in in cm`, `3 h 20 min + 45 min` or `2 weeks from today`. Enter adds a line. Click an answer to copy it. Use `above` for the last number. `sum` and `average` use the plain numbers since a blank line or a `#` heading, excluding earlier totals. Write notes after `//`. Each sheet is saved in Glaze’s sheets folder. The arrows switch sheets and Sheet reopens the last one. Money conversions such as `$40 in EUR` use cached exchange rates or fetch them from Exchange Rate API.
+
+Choose **Graph** (Alt+8) for up to four equations. Try `y = x^2 - 3` and `a*sin(b*x)`. Sliders change the letters. Drag or use the arrows to move, and scroll to zoom. Point at a curve to read it. Click a coordinate below the graph to copy it. Markers estimate zeros, crossings and turning points in view. Zoom in to separate nearby points.
+
+Agents can use `calculate` with a sum, multiple sheet lines, or equations beginning with `y =`. Graph answers cover −10 to 10 on both axes with sliders set to one.
 
 ## System Tools
 

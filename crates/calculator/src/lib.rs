@@ -2,6 +2,7 @@
 mod agent;
 mod app;
 mod engine;
+mod graph;
 mod programmer;
 mod sheet;
 mod view;

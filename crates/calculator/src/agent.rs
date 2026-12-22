@@ -11,7 +11,18 @@ struct Calculate {
 pub fn answer(call: &Call, _: SoFar) -> Result<Answer> {
     ensure!(call.tool == "calculate", "Unknown Calculator tool.");
     let Calculate { expression } = call.read()?;
-    if expression.contains('\n') {
+    if expression
+        .lines()
+        .next()
+        .is_some_and(|s| s.split_once('=').is_some_and(|(lhs, _)| lhs.trim() == "y"))
+        && expression.contains('x')
+    {
+        return crate::graph::inspect(&expression);
+    }
+    if expression.contains(['\n', '='])
+        || expression.contains(" from today")
+        || expression.contains(" min")
+    {
         let lines = expression.lines().map(str::to_owned).collect::<Vec<_>>();
         ensure!(lines.len() <= 500, "Use up to 500 lines.");
         let format = crate::engine::Format::default();

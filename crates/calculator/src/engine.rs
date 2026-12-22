@@ -40,7 +40,8 @@ impl Format {
             .replace('×', "*")
             .replace('÷', "/")
             .replace('π', "pi")
-            .replace('٫', ".")
+            .replace('٫', if self.group == "." { "," } else { "." })
+            .replace('٪', "%")
             .replace(['٬', '\u{a0}', '\u{202f}'], "")
             .chars()
             .map(|c| match c {
@@ -458,6 +459,7 @@ mod tests {
         assert_eq!(f.normalize("1,234.56 + 1.234,56"), "1234.56 + 1234.56");
         assert_eq!(f.normalize("0.125 × 0,5"), "0.125 * 0.5");
         assert_eq!(f.normalize("٢٫٥ + ١"), "2.5 + 1");
+        assert_eq!(f.normalize("١٫٢٣٤ + ٢٥٪"), "1.234 + 25%");
         assert!(evaluate(&f.normalize("1.2.3"), None).is_err());
     }
     #[test]

@@ -114,10 +114,10 @@ pub fn solve(
                 names.remove(&key.to_lowercase());
                 expr = rhs.trim();
             }
-            if expr.is_empty() || expr.ends_with('=') {
+            if expr.is_empty() || expr.ends_with(['=', '.', ',', '٫']) {
                 return None;
             }
-            let normalized = format.normalize(expr).to_lowercase().replace('٪', "%");
+            let normalized = format.normalize(expr).to_lowercase();
             let s = substitute(&normalized, &names)?;
             if let Some(value) = duration(&s).or_else(|| relative(&s, date)) {
                 return Some(value);

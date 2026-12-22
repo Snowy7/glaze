@@ -15,8 +15,8 @@ use glaze_app::{
     parts::{self, TitleBar},
 };
 type View = El<App>;
-const MODES: [Mode; 7] = [
-    Standard, Scientific, Programmer, Units, Currency, Dates, Sheet,
+const MODES: [Mode; 8] = [
+    Standard, Scientific, Programmer, Units, Currency, Dates, Sheet, Graph,
 ];
 
 fn control(label: &str, key: &str, press: impl Fn(&mut App) + 'static) -> View {
@@ -238,7 +238,7 @@ fn extras(m: &App) -> View {
                         .fill(token::WELL),
                 )
         }
-        Sheet => col(),
+        Sheet | Graph => col(),
         Dates => col()
             .gap(8.)
             .child(
@@ -305,7 +305,7 @@ fn menu(m: &App, which: &str) -> el::Overlay<App> {
 
 pub fn page(m: &App) -> View {
     let (w, h) = m.window.size();
-    let wide = w >= 620. && m.mode != Sheet;
+    let wide = w >= 620. && !matches!(m.mode, Sheet | Graph);
     let panel = m.panel && !wide;
     let title =
         TitleBar::new(if w < 355. { "Calc" } else { "Calculator" }).trailing(parts::chosen(
@@ -326,7 +326,9 @@ pub fn page(m: &App) -> View {
                 .child(el::icon(Icon::ChevronDown).size(14.)),
         )
         .child(el::el().grow(1.));
-    if m.mode == Sheet {
+    if m.mode == Graph {
+        head = head.child(crate::graph::controls(m))
+    } else if m.mode == Sheet {
         head = head
             .child(
                 small("‹", |m| m.open_sheet(m.book.id.saturating_sub(1)))
@@ -357,7 +359,9 @@ pub fn page(m: &App) -> View {
         .pad_x(12.)
         .pad_y(8.)
         .child(head);
-    if m.mode == Sheet {
+    if m.mode == Graph {
+        body = body.child(crate::graph::view(m))
+    } else if m.mode == Sheet {
         body = body.child(crate::sheet::view(m))
     } else if panel {
         body = body.child(history(m).h(0.).grow(1.))
@@ -483,6 +487,9 @@ pub fn page(m: &App) -> View {
             if m.menu.is_some() {
                 return Handled::No;
             }
+            if m.mode == Graph && !tx.modifiers().alt {
+                return Handled::No;
+            }
             if m.mode == Sheet && !tx.modifiers().alt {
                 if key == KeyCode(0x74) {
                     if m.book.id == 0 {
@@ -504,7 +511,7 @@ pub fn page(m: &App) -> View {
                 } else {
                     m.set(String::new())
                 }
-            } else if tx.modifiers().alt && (49..=55).contains(&key.0) {
+            } else if tx.modifiers().alt && (49..=56).contains(&key.0) {
                 m.switch(MODES[key.0 as usize - 49])
             } else if key == KeyCode(0x74) {
                 if m.mode == Currency {

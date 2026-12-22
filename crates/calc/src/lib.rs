@@ -422,6 +422,7 @@ fn base(query: &str) -> Option<Answer> {
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Num(f64),
+    Variable(usize),
     Plus,
     Minus,
     Star,
@@ -437,6 +438,7 @@ pub fn eval_raw(query: &str) -> Option<f64> {
     let tokens = tokenize(query)?;
     let mut parser = Parser {
         tokens: &tokens,
+        letters: &[0.; 26],
         pos: 0,
     };
     let val = parser.expr()?;
@@ -444,6 +446,39 @@ pub fn eval_raw(query: &str) -> Option<f64> {
 }
 
 fn tokenize(input: &str) -> Option<Vec<Token>> {
+    lex(input, false)
+}
+
+/// Tokenize once for all samples. Single letters only have meaning in graph mode.
+pub struct Curve(Vec<Token>);
+impl Curve {
+    pub fn parse(input: &str) -> Option<Self> {
+        if input.len() > 128 {
+            return None;
+        }
+        Some(Self(lex(input, true)?))
+    }
+    pub fn letters(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().filter_map(|t| {
+            if let Token::Variable(i) = t {
+                Some(*i)
+            } else {
+                None
+            }
+        })
+    }
+    pub fn at(&self, letters: &[f64; 26]) -> Option<f64> {
+        let mut parser = Parser {
+            tokens: &self.0,
+            pos: 0,
+            letters,
+        };
+        let n = parser.expr()?;
+        (parser.pos == self.0.len() && n.is_finite()).then_some(n)
+    }
+}
+
+fn lex(input: &str, graph: bool) -> Option<Vec<Token>> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = input.chars().collect();
     let mut i = 0;
@@ -509,7 +544,8 @@ fn tokenize(input: &str) -> Option<Vec<Token>> {
             }
             // "3 x 4"
             'x' | 'X'
-                if matches!(tokens.last(), Some(Token::Num(_) | Token::RParen))
+                if !graph
+                    && matches!(tokens.last(), Some(Token::Num(_) | Token::RParen))
                     && chars
                         .get(i + 1)
                         .is_some_and(|c| c.is_whitespace() || c.is_ascii_digit()) =>
@@ -526,6 +562,12 @@ fn tokenize(input: &str) -> Option<Vec<Token>> {
                 let lower = ident.to_ascii_lowercase();
                 // Allow only known math functions and constants so ordinary words fail fast.
                 match lower.as_str() {
+                    _ if graph && lower.len() == 1 && lower != "e" => {
+                        if matches!(tokens.last(), Some(Token::Num(_) | Token::RParen)) {
+                            tokens.push(Token::Star)
+                        }
+                        tokens.push(Token::Variable((lower.as_bytes()[0] - b'a') as usize))
+                    }
                     "pi" => tokens.push(Token::Num(std::f64::consts::PI)),
                     "e" => tokens.push(Token::Num(std::f64::consts::E)),
                     "sqrt" | "abs" | "sin" | "cos" | "tan" | "ln" | "log" | "floor" | "ceil"
@@ -541,6 +583,7 @@ fn tokenize(input: &str) -> Option<Vec<Token>> {
 
 struct Parser<'a> {
     tokens: &'a [Token],
+    letters: &'a [f64; 26],
     pos: usize,
 }
 
@@ -651,6 +694,7 @@ impl Parser<'_> {
     fn primary(&mut self) -> Option<f64> {
         match self.next()?.clone() {
             Token::Num(v) => Some(v),
+            Token::Variable(i) => Some(self.letters[i]),
             Token::LParen => {
                 let inner = self.expr()?;
                 matches!(self.next(), Some(Token::RParen)).then_some(inner)
