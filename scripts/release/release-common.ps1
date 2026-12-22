@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
-$GlazeVersion = '0.3.0'
+$GlazeVersion = '0.4.0'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
 # Programs of older versions that this one replaced: Studio has the settings, Task Manager the graphs.
 $GlazeFormerApps = 'glaze-settings.exe', 'glaze-performance.exe'
