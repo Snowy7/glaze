@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use glaze_config::Config;
+use glaze_config::programs::Program;
 use glaze_desktop::desktop_view::{DesktopView, IconSize};
 use glaze_tweaks::classic_menu::{Change, ClassicMenu};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -31,7 +32,7 @@ impl DesktopExtras {
             .ok();
         let mut extras = Self { classic };
         extras.apply_classic(config.classic_context_menu);
-        apply_folder_routing(config.experimental.files_default);
+        apply_routing(config);
         extras
     }
 
@@ -40,7 +41,7 @@ impl DesktopExtras {
         match Config::load() {
             Ok(config) => {
                 self.apply_classic(config.classic_context_menu);
-                apply_folder_routing(config.experimental.files_default);
+                apply_routing(&config);
             }
             Err(e) => log::warn!("desktop extras unchanged: {e:#}"),
         }
@@ -65,13 +66,25 @@ impl DesktopExtras {
 
 /// Persistent, journaled routing needs no resident process or worker. Config changes and
 /// startup reconcile it; disabling also recovers a journal left by an interrupted run.
-fn apply_folder_routing(enabled: bool) {
-    let result = (|| -> anyhow::Result<()> {
-        let executable = std::env::current_exe()?.with_file_name("glaze-files.exe");
-        glaze_tweaks::folder_routing::FolderRouting::new()?.set(enabled, &executable)?;
-        Ok(())
-    })();
-    if let Err(error) = result { log::warn!("folder routing unchanged: {error:#}"); }
+fn apply_routing(config: &Config) {
+    if let Err(error) = route_folders(config.experimental.files_default) {
+        log::warn!("folder routing unchanged: {error:#}");
+    }
+    for app in glaze_tweaks::app_routing::APPS {
+        if let Err(error) = route_app(app, config.replace.offers(app)) {
+            log::warn!("{app:?} is not offered to Windows: {error:#}");
+        }
+    }
+}
+
+pub fn route_folders(enabled: bool) -> anyhow::Result<bool> {
+    let executable = std::env::current_exe()?.with_file_name(Program::Files.exe());
+    glaze_tweaks::folder_routing::FolderRouting::new()?.set(enabled, &executable)
+}
+
+pub fn route_app(app: Program, offered: bool) -> anyhow::Result<bool> {
+    let executable = std::env::current_exe()?.with_file_name(app.exe());
+    glaze_tweaks::app_routing::set(app, offered, &executable)
 }
 
 /// Tells the user the classic menu change needs an Explorer restart. Shown on its own thread

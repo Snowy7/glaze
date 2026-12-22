@@ -11,6 +11,7 @@ mod engine;
 mod rotation;
 mod system;
 pub mod look;
+pub mod programs;
 pub mod themes;
 pub mod time;
 mod windows;
@@ -93,6 +94,8 @@ pub struct Config {
     pub assistant: AssistantConfig,
     #[serde(skip_serializing_if = "AgentsConfig::is_default")]
     pub agents: AgentsConfig,
+    #[serde(skip_serializing_if = "Replace::is_default")]
+    pub replace: Replace,
 }
 
 impl Default for Config {
@@ -119,7 +122,46 @@ impl Default for Config {
             fun: FunConfig::default(),
             assistant: AssistantConfig::default(),
             agents: AgentsConfig::default(),
+            replace: Replace::default(),
         }
+    }
+}
+
+/// Windows' own tools that Glaze's apps take the place of in all of Windows, each by choice
+/// ([`programs`]). Folders are `experimental.files_default`, screenshots `capture.shortcuts`, and
+/// the Windows key is `launcher.winKey` of the bars.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Replace {
+    /// Ctrl+Shift+Esc opens Task Manager.
+    pub tasks: bool,
+    /// Win+I opens Settings.
+    pub settings: bool,
+    /// Win+R, Win+S and Win+Q open the launcher, and Win+V its clipboard history.
+    pub search: bool,
+    /// Notepad is a choice for text files (`glaze_tweaks::app_routing`).
+    pub notepad: bool,
+    pub photos: bool,
+    pub media: bool,
+    /// The keyboard's calculator key.
+    pub calculator: bool,
+}
+
+impl Replace {
+    /// Whether Windows is offered `app` for its files or keys.
+    pub fn offers(&self, app: programs::Program) -> bool {
+        use programs::Program;
+        match app {
+            Program::Notepad => self.notepad,
+            Program::Photos => self.photos,
+            Program::Media => self.media,
+            Program::Calculator => self.calculator,
+            _ => false,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
     }
 }
 

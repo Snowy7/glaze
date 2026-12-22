@@ -335,6 +335,13 @@ fn doc_schema(doc: DocId) -> Value {
                 "/capture/cursor": { "type": "boolean", "default": false },
                 "/fun/booby_mode": { "type": "boolean", "default": false },
                 "/fun/booby_sound": { "type": "boolean", "default": true },
+                "/replace/tasks": { "type": "boolean", "default": false },
+                "/replace/settings": { "type": "boolean", "default": false },
+                "/replace/search": { "type": "boolean", "default": false },
+                "/replace/notepad": { "type": "boolean", "default": false },
+                "/replace/photos": { "type": "boolean", "default": false },
+                "/replace/media": { "type": "boolean", "default": false },
+                "/replace/calculator": { "type": "boolean", "default": false },
                 "/experimental/files_default": { "type": "boolean", "default": false },
                 "/experimental/file_index": { "type": "boolean", "default": false },
                 "/experimental/app_styler": { "type": "boolean", "default": false }

@@ -399,8 +399,8 @@ impl DesktopMenu {
                 }
             })),
             Command::EditWidgets => apps::toggle_widget_edit_mode(),
-            Command::Display => shell_open("ms-settings:display", None)?,
-            Command::Personalize => shell_open("ms-settings:personalization", None)?,
+            Command::Display => glaze_bars::system::open("ms-settings:display".into()),
+            Command::Personalize => glaze_bars::system::open("ms-settings:personalization".into()),
             Command::Terminal => open_terminal()?,
             Command::MoreOptions => replay_right_click(self.opened_at),
             Command::Custom { command, args } => run_custom(&command, &args)?,

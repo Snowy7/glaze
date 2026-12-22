@@ -7,7 +7,7 @@ use std::rc::Rc;
 use glaze_bars::config::{Link, Pinned, Snippet, WebSearch};
 use glaze_bars::flyouts::index::App;
 use glaze_config::themes;
-use glaze_ui::icons::Icon;
+use glaze_ui::icons::{Icon, IconPath};
 
 use super::command::{self, Command};
 use super::rank::Key;
@@ -459,6 +459,12 @@ pub fn pin(pin: &Pinned, apps: &[Rc<Item>], described: Option<&glaze_bars::icons
 
 // ---- Our own programs ------------------------------------------------------------------------------
 
+/// Lucide's calculator.
+const CALCULATOR: Icon = Icon::Path(&IconPath {
+    name: "calculator",
+    d: "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM8 6h8M16 14v4M16 10h.01M12 10h.01M8 10h.01M12 14h.01M8 14h.01M12 18h.01M8 18h.01",
+});
+
 /// Each owns a distinct process. Resolve only known siblings, never a cached path.
 const TOOLS: &[(&str, &str, &str, Icon)] = &[
     (
@@ -474,6 +480,9 @@ const TOOLS: &[(&str, &str, &str, Icon)] = &[
     ("photos", "Glaze Photos", "images picture viewer", Icon::Photo),
     ("desktop", "Glaze Desktop Preview", "independent desktop standalone shell", Icon::Desktop),
     ("files", "Glaze Files", "file explorer folders storage", Icon::Folder),
+    ("notepad", "Glaze Notepad", "text editor notes write txt", Icon::Edit),
+    ("calculator", "Glaze Calculator", "calc numbers math convert units", CALCULATOR),
+    ("tools", "Glaze System Tools", "registry editor event viewer device manager disk management", Icon::Wrench),
 ];
 
 fn tool(key: &str) -> Option<(&'static str, Icon)> {

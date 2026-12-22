@@ -270,6 +270,11 @@ fn launch(target: &str) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, w};
+    if let Some((app, page)) = glaze_config::programs::Program::in_place_of(target)
+        && glaze_bars::system::open_app(app, page.as_slice())
+    {
+        return Ok(());
+    }
     // SAFETY: shell extension activation is deliberately isolated from the UI thread.
     unsafe {
         let result = ShellExecuteW(

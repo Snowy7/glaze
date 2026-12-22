@@ -54,7 +54,7 @@ use glaze_bars::flyouts::index::Builder;
 use glaze_bars::flyouts::mixer::MixerLane;
 use glaze_bars::flyouts::quick::QuickLane;
 use glaze_bars::flyouts::wifi::WifiLane;
-use glaze_bars::flyouts::winkey::{self, WinKey};
+use glaze_bars::flyouts::winkey::{self, Wants, WinKey};
 use glaze_bars::flyouts::{self as providers, Done, Lane, Watched};
 use glaze_bars::wake::{Msg, Waker};
 use glaze_desktop::Monitor;
@@ -696,8 +696,6 @@ pub struct Flyouts {
     replies: Receiver<Reply>,
     release_due: Option<Instant>,
     winkey: Option<WinKey>,
-    /// The Windows key, Win+N and Win+A are ours too, not only Capture's keys.
-    panel_keys: bool,
     /// The foreground window last seen, to follow fullscreen apps for the Windows key.
     foreground: HWND,
     menu: Option<glaze_ui::Menu<PanelCommand>>,
@@ -800,7 +798,6 @@ impl Flyouts {
             replies,
             release_due: None,
             winkey: None,
-            panel_keys: false,
             foreground: HWND::default(),
             menu: Some(glaze_ui::Menu::new("App commands")?),
             index_due: Some(Instant::now() + Duration::from_secs(8)),
@@ -869,21 +866,17 @@ impl Flyouts {
     }
 
     fn follow_win_key(&mut self, main: HWND) {
-        WinKey::set_files_enabled(files_shortcut_enabled());
-        let capture = capture_has_shortcuts();
-        WinKey::set_capture_enabled(capture);
         let hidden = glaze_bars::config::path()
             .and_then(|p| glaze_bars::BarsConfig::load(&p))
             .is_ok_and(|c| c.taskbar_mode() == glaze_bars::TaskbarMode::Hide);
-        self.panel_keys = self.look.win_key && hidden;
-        let wanted = self.panel_keys || capture;
-        if wanted != self.winkey.is_some() {
-            self.winkey = wanted
+        let wants = wanted_keys().with(Wants::PANELS, self.look.win_key && hidden);
+        WinKey::set_wants(wants);
+        if wants.any() != self.winkey.is_some() {
+            self.winkey = wants
+                .any()
                 .then(|| WinKey::start(self.lanes.waker.clone(), main))
                 .flatten();
         }
-        // The hook lets every key through until it is enabled.
-        WinKey::set_enabled(self.winkey.is_some() && self.panel_keys);
     }
 
     /// Whether `id` is the flyout's window.
@@ -914,7 +907,7 @@ impl Flyouts {
                 self.dismiss(ui);
             }
         }
-        WinKey::set_enabled(self.winkey.is_some() && self.panel_keys && bars.can_open_flyouts());
+        WinKey::set_enabled(self.winkey.is_some() && bars.can_open_flyouts());
         if !bars.can_open_flyouts() && (self.open.is_some() || self.closing.is_some()) {
             self.hide();
         }
@@ -928,9 +921,10 @@ impl Flyouts {
                         self.win_key(ui, bars, target);
                     } else {
                         match target {
-                            winkey::Target::Files => open_files_shortcut(),
-                            winkey::Target::Capture => open_capture(),
-                            winkey::Target::Launcher => glaze_bars::system::start_menu(),
+                            winkey::Target::Files | winkey::Target::Settings | winkey::Target::Tasks | winkey::Target::Capture => {
+                                self.win_key(ui, bars, target)
+                            }
+                            winkey::Target::Launcher | winkey::Target::Clipboard => glaze_bars::system::start_menu(),
                             winkey::Target::Quick => {
                                 glaze_bars::system::action_center(glaze_bars::actions::Panel::Quick)
                             }
@@ -1128,15 +1122,18 @@ impl Flyouts {
         }
     }
 
-    /// Win, Win+N, Win+A: the launcher, notifications or quick settings, anchored where Windows
-    /// puts them (the top bar's right end). The launcher opens on the monitor under the mouse;
-    /// the others on the monitor of the app in front.
+    /// A shortcut of the Windows key. An app opens as itself; the launcher, notifications and
+    /// quick settings are anchored where Windows puts them (the top bar's right end). The launcher
+    /// opens on the monitor under the mouse; the others on the monitor of the app in front.
     fn win_key(&mut self, ui: &mut Ui, bars: &mut Bars, target: winkey::Target) {
-        let kind = match target {
-            winkey::Target::Launcher => Kind::Launcher,
-            winkey::Target::Notifications => Kind::Notifications,
-            winkey::Target::Quick => Kind::Quick,
-            winkey::Target::Files => return open_files_shortcut(),
+        let (kind, command) = match target {
+            winkey::Target::Launcher => (Kind::Launcher, None),
+            winkey::Target::Clipboard => (Kind::Launcher, launcher::command("clipboard")),
+            winkey::Target::Notifications => (Kind::Notifications, None),
+            winkey::Target::Quick => (Kind::Quick, None),
+            winkey::Target::Files => return open_files(),
+            winkey::Target::Settings => return glaze_bars::system::open("ms-settings:".into()),
+            winkey::Target::Tasks => return glaze_bars::system::open("taskmgr.exe".into()),
             winkey::Target::Capture => return open_capture(),
         };
         let (found, center) = if kind == Kind::Launcher {
@@ -1177,7 +1174,7 @@ impl Flyouts {
                 anchor,
                 monitor,
                 at: Instant::now(),
-                command: None,
+                command,
             },
         );
     }
@@ -2251,61 +2248,42 @@ fn position(open: &Open, now: Instant) -> (i32, i32) {
 /// Hit ids: a panel's controls are small numbers; list items `LIST + index`.
 pub const LIST: HitId = 1000;
 
-/// Config reload supplies the hook's atomic gate; missing executables leave Win+E untouched.
-fn files_shortcut_enabled() -> bool {
-    glaze_config::Config::load().is_ok_and(|c| c.experimental.files_default)
-        && std::env::current_exe().is_ok_and(|p| p.with_file_name("glaze-files.exe").is_file())
+/// The shortcuts of Windows' own tools that Glaze's apps have (`config.json`). An app that isn't
+/// installed leaves its shortcut to Windows.
+fn wanted_keys() -> Wants {
+    use glaze_config::programs::Program;
+    let Ok(config) = glaze_config::Config::load() else {
+        return Wants::default();
+    };
+    let has = |app: Program| app.path().is_some();
+    Wants::default()
+        .with(Wants::FILES, config.experimental.files_default && has(Program::Files))
+        .with(Wants::CAPTURE, config.capture.shortcuts && has(Program::Capture))
+        .with(Wants::TASKS, config.replace.tasks && has(Program::Tasks))
+        .with(Wants::SETTINGS, config.replace.settings && has(Program::Settings))
+        .with(Wants::SEARCH, config.replace.search)
 }
 
-fn capture_has_shortcuts() -> bool {
-    glaze_config::Config::load().is_ok_and(|c| c.capture.shortcuts) && capture_exe().is_some()
+fn open_files() {
+    use glaze_config::programs::Program;
+    if !glaze_bars::system::open_app(Program::Files, &[]) {
+        glaze_bars::system::open("shell:profile".into());
+    }
 }
 
-fn capture_exe() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?.with_file_name("glaze-capture.exe");
-    exe.is_file().then_some(exe)
-}
-
-/// Starts Capture, with the keyboard as well as the screen: our injected key was the last input,
-/// so the right to come to the front is ours to pass on.
+/// Capture gets the keyboard as well as the screen: our injected key was the last input, so the
+/// right to come to the front is ours to pass on.
 fn open_capture() {
-    let started = capture_exe().map(|exe| std::process::Command::new(exe).spawn());
-    match started {
-        // SAFETY: plain call with the id of the process just started.
-        Some(Ok(child)) => unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
-        },
-        Some(Err(error)) => log::warn!("starting Capture: {error}"),
-        None => glaze_bars::system::open("ms-screenclip:".into()),
+    use glaze_config::programs::Program;
+    if !glaze_bars::system::open_app(Program::Capture, &[]) {
+        glaze_bars::system::open("ms-screenclip:".into());
     }
 }
 
 /// Files' map of what fills `drive`, or the drive in Explorer where Files isn't installed.
 pub(crate) fn open_storage(drive: char) {
-    let started = std::env::current_exe().and_then(|path| {
-        std::process::Command::new(path.with_file_name("glaze-files.exe"))
-            .args(["--", &format!("storage:{drive}:\\")])
-            .spawn()
-    });
-    match started {
-        // SAFETY: plain call with the id of the process just started.
-        Ok(child) => unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
-        },
-        Err(_) => glaze_bars::system::open(format!("{drive}:\\")),
+    use glaze_config::programs::Program;
+    if !glaze_bars::system::open_app(Program::Files, &["--", &format!("storage:{drive}:\\")]) {
+        glaze_bars::system::open(format!("{drive}:\\"));
     }
-}
-
-fn open_files_shortcut() {
-    use std::os::windows::process::CommandExt;
-    if files_shortcut_enabled()
-        && let Ok(path) = std::env::current_exe()
-        && std::process::Command::new(path.with_file_name("glaze-files.exe"))
-            .creation_flags(0x08000000)
-            .spawn()
-            .is_ok()
-    {
-        return;
-    }
-    glaze_bars::system::open("shell:profile".into());
 }

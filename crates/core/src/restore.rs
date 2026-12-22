@@ -186,9 +186,13 @@ fn restore_all(report: &mut Report) {
         let mut menu = glaze_tweaks::classic_menu::ClassicMenu::new()?;
         Ok(menu.set(false)? == glaze_tweaks::classic_menu::Change::Applied)
     });
-    step("folder-routing", &mut || {
-        let files = std::env::current_exe()?.with_file_name("glaze-files.exe");
-        glaze_tweaks::folder_routing::FolderRouting::new()?.set(false, &files)
+    step("folder-routing", &mut || crate::desktop_extras::route_folders(false));
+    step("app-routing", &mut || {
+        let mut changed = false;
+        for app in glaze_tweaks::app_routing::APPS {
+            changed |= crate::desktop_extras::route_app(app, false)?;
+        }
+        Ok(changed)
     });
     step("wallpaper", &mut || glaze_desktop::desktop_wallpaper::restore());
     step("desktop", &mut || {

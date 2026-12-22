@@ -8,6 +8,7 @@ pub use end_task::EndTask;
 
 use std::time::Instant;
 
+use glaze_config::programs::Program;
 use serde::Serialize;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, LUID, WPARAM};
 use windows::Win32::Security::{
@@ -30,7 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, IsWindow, PostMessageW, SC_MINIMIZE, SC_RESTORE, SC_TASKLIST, SW_SHOWNORMAL,
+    AllowSetForegroundWindow, IsIconic, IsWindow, PostMessageW, SC_MINIMIZE, SC_RESTORE, SC_TASKLIST, SW_SHOWNORMAL,
     SetForegroundWindow, WM_CLOSE, WM_SYSCOMMAND,
 };
 use windows::core::{HSTRING, PCWSTR, w};
@@ -86,12 +87,34 @@ pub fn close(window: HWND) {
     let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
 
+/// Starts one of Glaze's own apps and lets it come to the front. Whether it is installed.
+pub fn open_app(app: Program, args: &[&str]) -> bool {
+    let Some(path) = app.path() else { return false };
+    match std::process::Command::new(path).args(args).spawn() {
+        Ok(child) => {
+            // SAFETY: plain call with the id of the process just started.
+            let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+            true
+        }
+        Err(e) => {
+            log::warn!("starting {}: {e}", app.exe());
+            false
+        }
+    }
+}
+
 /// Opens a path, `shell:` path or URI with its default handler, off the main thread (shell
-/// execution can block on slow shares and shell extensions).
+/// execution can block on slow shares and shell extensions). A tool of Windows that Glaze has an
+/// app for opens in that app.
 pub fn open(target: String) {
     let spawned = std::thread::Builder::new()
         .name("open".into())
         .spawn(move || {
+            if let Some((app, page)) = Program::in_place_of(&target)
+                && open_app(app, page.as_slice())
+            {
+                return;
+            }
             // SAFETY: COM for ShellExecute on this short-lived thread; valid strings.
             let opened = unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

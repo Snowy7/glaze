@@ -48,7 +48,8 @@ impl<S: Store> FolderRouting<S> {
     }
 }
 
-fn announce() {
+/// Tells Windows that what opens something changed.
+pub(crate) fn announce() {
     use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
     // SAFETY: association-change notification takes no item pointers.
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };

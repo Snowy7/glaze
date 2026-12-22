@@ -26,6 +26,7 @@ pub mod color;
 pub mod cursor_art;
 pub mod cursors;
 pub mod dwm;
+pub mod app_routing;
 pub mod folder_routing;
 pub mod game_activity;
 pub mod palette;
