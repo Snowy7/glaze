@@ -15,7 +15,7 @@ mod windows;
 pub use engine::{DuringGames, EngineConfig, GpuPreference, RenderOptions, RenderSettings};
 pub use system::{PowerMode, SystemConfig};
 pub use apps::{AppRules, AppsStyle};
-pub use apps_options::{CaptureConfig, FunConfig, PrivacyConfig};
+pub use apps_options::{AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig};
 pub use look::Look;
 pub use time::TimeConfig;
 pub use windows::{Backdrop, Color, Corners, Paint, WindowsStyle};
@@ -77,6 +77,9 @@ pub struct Config {
     pub capture: CaptureConfig,
     #[serde(skip_serializing_if = "FunConfig::is_default")]
     pub fun: FunConfig,
+    /// The opt-in helper in Glaze's apps.
+    #[serde(skip_serializing_if = "AssistantConfig::is_default")]
+    pub assistant: AssistantConfig,
 }
 
 impl Default for Config {
@@ -99,6 +102,7 @@ impl Default for Config {
             privacy: PrivacyConfig::default(),
             capture: CaptureConfig::default(),
             fun: FunConfig::default(),
+            assistant: AssistantConfig::default(),
         }
     }
 }

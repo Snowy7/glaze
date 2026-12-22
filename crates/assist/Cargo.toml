@@ -1,0 +1,19 @@
+[package]
+name = "glaze-assist"
+description = "The opt-in helper Glaze's apps can ask: a thin client for the glaze-assistant program"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+glaze-config.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_Foundation", "Win32_Security_Credentials"]
+
+[lints]
+workspace = true

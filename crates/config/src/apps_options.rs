@@ -1,4 +1,4 @@
-//! Choices for Glaze's own apps: what is shared with the developers, how screenshots are taken,
+//! Choices for Glaze's own apps: what is shared with the developers, how screenshots are taken, who may help,
 //! and the silly one.
 
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,33 @@ impl Default for FunConfig {
 }
 
 impl FunConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// Who answers when an app offers help with something. Off until the person chooses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssistantProvider {
+    #[default]
+    Off,
+    /// Claude, with the person's own API key (kept by Windows, never in this file).
+    Claude,
+    /// A model on this PC, through Ollama.
+    Local,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AssistantConfig {
+    pub provider: AssistantProvider,
+    /// The provider's own model name; its best one when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl AssistantConfig {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }

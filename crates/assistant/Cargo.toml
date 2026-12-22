@@ -1,0 +1,38 @@
+[package]
+name = "glaze-assistant"
+description = "Answers one question for a Glaze app, then exits"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+
+# Its own workspace: see `exclude` in the root Cargo.toml.
+[workspace]
+
+[[bin]]
+name = "glaze-assistant"
+path = "src/main.rs"
+
+[dependencies]
+# No reqwest and no tokio: Windows' own HTTP client carries the requests (src/http.rs).
+anthropic = { version = "0.4", default-features = false }
+anyhow = "1"
+glaze-assist = { path = "../assist" }
+glaze-config = { path = "../config" }
+pollster = "0.4"
+serde_json = "1"
+
+[dependencies.windows]
+version = "0.62"
+features = ["Win32_Foundation", "Win32_Networking_WinHttp"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

@@ -1541,6 +1541,7 @@ dependencies = [
  "stillkit",
  "stillkit-kit",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -1559,6 +1560,17 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "glaze-assist"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-config",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -1642,6 +1654,7 @@ dependencies = [
  "anyhow",
  "env_logger",
  "glaze-app",
+ "glaze-assist",
  "glaze-bars",
  "glaze-config",
  "glaze-index",
@@ -1649,8 +1662,10 @@ dependencies = [
  "glaze-theme",
  "glaze-tweaks",
  "log",
+ "regex",
  "serde",
  "serde_json",
+ "sha2",
  "stillkit",
  "windows",
  "windows-core",
@@ -1725,6 +1740,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "glaze-app",
+ "glaze-assist",
  "glaze-config",
  "log",
  "serde",
@@ -1830,6 +1846,7 @@ dependencies = [
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",
+ "glaze-index",
  "glaze-theme",
  "windows",
 ]
@@ -1895,6 +1912,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "glaze-app",
+ "glaze-assist",
  "serde",
  "serde_json",
  "windows",
