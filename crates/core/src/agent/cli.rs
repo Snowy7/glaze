@@ -63,6 +63,7 @@ pub fn run_from_env() -> ExitCode {
 
 /// `glaze-ctl mcp`: serves an agent until it closes our input.
 fn serve(global: &GlobalOpts) -> ExitCode {
+    glaze_telemetry::used(glaze_telemetry::Feature::Agents);
     match resolve_paths(global) {
         Ok(paths) => {
             Server::new(desk(paths, global)).run(std::io::stdin().lock(), std::io::stdout());

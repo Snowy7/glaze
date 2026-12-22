@@ -7,8 +7,8 @@ license.workspace = true
 
 [dependencies]
 glaze-telemetry = { path = "../telemetry" }
+glaze-desktop.workspace = true
 anyhow.workspace = true
-env_logger.workspace = true
 log.workspace = true
 glaze-plugin-api = { path = "../plugin-api" }
 glaze-plugin-sdk = { path = "../plugin-sdk" }

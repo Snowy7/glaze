@@ -292,7 +292,10 @@ pub fn overlays<T: Send + 'static>(
     process: glaze_telemetry::Process,
     body: impl FnOnce(Handle<T>, Receiver<T>) -> Result<()>,
 ) -> std::process::ExitCode {
-    exit(process, || prepared(body))
+    exit(process, || {
+        glaze_desktop::health::watch();
+        prepared(body)
+    })
 }
 
 /// One quiet window of a process that has no other ([`crate::ask`]).
@@ -340,6 +343,9 @@ fn run<M: Model>(
         } else {
             None
         };
+        if !flags.headless() {
+            glaze_desktop::health::watch();
+        }
         let model = start(&args, handle.clone())?;
         if flags.headless() {
             headless(options, &flags, model, &handle, &inbox)
@@ -368,6 +374,7 @@ fn prepared<T: Send + 'static>(body: impl FnOnce(Handle<T>, Receiver<T>) -> Resu
         busy: Arc::default(),
     };
     crate::when::follow();
+    system::on_wait(Some(glaze_desktop::health::waiting));
     let result = body(handle, inbox);
     // SAFETY: balances the successful OleInitialize above.
     unsafe { OleUninitialize() };

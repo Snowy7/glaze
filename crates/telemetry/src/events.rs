@@ -28,8 +28,21 @@ closed!(Process {
     NativeHost,
     Guard,
     Ctl,
-    Compat
+    Compat,
+    Assistant
 });
+impl Process {
+    /// By the name of its program: "glaze-files".
+    pub(crate) fn of_program(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        match name.strip_prefix("glaze-")? {
+            "styler" => Some(Self::AppStyler),
+            other => serde_json::from_value(other.replace('-', "_").into()).ok(),
+        }
+    }
+}
+// Who noticed: the program itself, or Windows, which also sees what a program can't say.
+closed!(SeenBy { Glaze, Windows });
 closed!(App {
     Files,
     Photos,
@@ -53,7 +66,24 @@ closed!(Feature {
     Tasks,
     Plugins,
     DesktopMenu,
-    BoobyMode
+    BoobyMode,
+    Launcher,
+    Assistant,
+    Agents,
+    Theme,
+    WallpaperChosen,
+    WallpaperAdded,
+    WallpaperMade,
+    Workshop,
+    Rotation,
+    WidgetAdded,
+    EditMode,
+    FileSearch,
+    FileOperation,
+    StorageMap,
+    ScreenRecording,
+    ColorPicker,
+    InPlaceOfWindows
 });
 closed!(HealthCause {
     RepeatedVisibility,
@@ -252,6 +282,7 @@ impl From<String> for ThreadName {
     fn from(name: String) -> Self {
         match name.as_str() {
             "main"
+            | "health"
             | "audio"
             | "backdrop"
             | "desktop-events"
@@ -321,16 +352,18 @@ pub struct Frame(String);
 impl TryFrom<String> for Frame {
     type Error = &'static str;
     fn try_from(symbol: String) -> Result<Self, Self::Error> {
-        if symbol.starts_with("glaze_")
-            && symbol.contains("::")
-            && symbol.len() <= 200
-            && symbol
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_:".contains(&c))
-        {
+        // "glaze_apps+0x12ab34": a program or library of ours or of Windows and a place in it.
+        // `glaze_desktop::health` never names another.
+        let place = |(module, offset): (&str, &str)| {
+            (1..=60).contains(&module.len())
+                && module.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.".contains(&c))
+                && (1..=12).contains(&offset.len())
+                && offset.bytes().all(|c| c.is_ascii_hexdigit())
+        };
+        if matches!(symbol.as_str(), "driver" | "other") || symbol.split_once("+0x").is_some_and(place) {
             Ok(Self(symbol))
         } else {
-            Err("not a Glaze symbol")
+            Err("not a place in our code")
         }
     }
 }
@@ -398,7 +431,10 @@ events! {
     AppOpened { app: App },
     FeatureUsed { feature: Feature },
     Panic { process: Process, message: Scrubbed, location: Option<Source>, thread: ThreadName, frames: Vec<Frame> },
-    ChildRestarted { process: Process },
+    Crashed { process: Process, code: u32, stack: Vec<Frame>, seen_by: SeenBy },
+    Froze { process: Process, milliseconds: u32, over: bool, stack: Vec<Frame>, seen_by: SeenBy },
+    Problem { process: Process, error: bool, source: Source, code: Option<i32> },
+    ChildRestarted { process: Process, code: Option<i32> },
     SurfaceFailed { surface: Surface, hresult: i32 },
     DeviceLost { hresult: i32 },
     PluginTrapped { plugin: Plugin },
@@ -417,6 +453,9 @@ impl Event {
             | Self::FeatureUsed { .. }
             | Self::Displays { .. } => false,
             Self::Panic { .. }
+            | Self::Crashed { .. }
+            | Self::Froze { .. }
+            | Self::Problem { .. }
             | Self::ChildRestarted { .. }
             | Self::SurfaceFailed { .. }
             | Self::DeviceLost { .. }

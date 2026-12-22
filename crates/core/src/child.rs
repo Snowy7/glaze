@@ -80,7 +80,7 @@ impl Supervised {
                 log::warn!("{name} exited ({code:?}); restarting in {delay:?}");
                 // A child that asks for a fresh start (a new display layout) isn't a problem.
                 if code != Some(i32::from(glaze_desktop::EXIT_RESTART)) {
-                    glaze_telemetry::child_restarted(name);
+                    glaze_telemetry::child_restarted(name, code);
                 }
                 self.restart_at = Some(Instant::now() + delay);
                 Outcome::Restarting

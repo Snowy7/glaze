@@ -47,6 +47,7 @@ use crate::wakes::{Cause, Wakes};
 fn main() -> ExitCode {
     glaze_desktop::init_logging();
     glaze_telemetry::init(glaze_telemetry::Process::Shell);
+    glaze_desktop::health::watch();
     glaze_desktop::enable_dpi_awareness();
     glaze_desktop::quit_on_ctrl_c();
     // Glaze's window names (Studio, Files and tools find these classes); the engine's glass
@@ -163,14 +164,14 @@ fn run() -> Result<()> {
         };
         wakes.spent("wait setup", start);
         // SAFETY: the parent's handle stays open for the whole loop.
-        let woke = unsafe {
+        let woke = glaze_desktop::health::wait(|| unsafe {
             MsgWaitForMultipleObjectsEx(
                 (!raw.is_empty()).then_some(raw.as_slice()),
                 timeout,
                 QS_ALLINPUT,
                 MWMO_INPUTAVAILABLE,
             )
-        };
+        });
         let mut at = Instant::now();
         wakes.resume();
         if parent.is_some() && woke == WAIT_OBJECT_0 {

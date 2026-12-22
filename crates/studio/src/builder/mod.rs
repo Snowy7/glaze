@@ -1238,6 +1238,7 @@ fn hover_preview(app: &mut App, now: Instant) {
 }
 
 fn save(app: &mut App, apply: bool) -> Result<()> {
+    glaze_telemetry::used(glaze_telemetry::Feature::WallpaperMade);
     if active(app).unwrap().pending_code.is_some() {
         flush_code(app)?;
     }

@@ -132,6 +132,7 @@ pub fn bring_in(app: &mut App, item: Item, display: Option<usize>) {
     if app.workshop.making.is_some() {
         return app.toast("One moment: another wallpaper is still being made ready", None);
     }
+    glaze_telemetry::used(glaze_telemetry::Feature::Workshop);
     app.workshop.making = Some(item.dir.clone());
     let roots = app.workshop.roots.clone();
     work(app, move || Done::Made(display, made(&item, &roots).map_err(|e| format!("{e:#}"))));

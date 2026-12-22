@@ -211,6 +211,7 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
         });
     }
     app.apply(&format!("Use {}", w.name), edits);
+    glaze_telemetry::used(glaze_telemetry::Feature::WallpaperChosen);
     if !app.wallpaper_enabled() || !is_shown(app, i) {
         return;
     }
@@ -328,6 +329,7 @@ pub fn add_files(app: &mut App, files: Vec<std::path::PathBuf>) {
         }
     }
     if !added.is_empty() {
+        glaze_telemetry::used(glaze_telemetry::Feature::WallpaperAdded);
         app.rescan();
         app.nav.filter = Default::default();
         app.overlay = None;

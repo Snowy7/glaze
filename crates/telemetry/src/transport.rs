@@ -18,6 +18,7 @@ use windows::{
 const NORMAL: Duration = Duration::from_secs(1800);
 const START: Duration = Duration::from_secs(120);
 const CRASH: Duration = Duration::from_secs(15);
+const LOOK: Duration = Duration::from_secs(1800);
 
 fn backoff(failures: u32) -> Duration {
     Duration::from_secs(1800 << failures.saturating_sub(1).min(4))
@@ -64,6 +65,15 @@ fn heartbeat(config: &Config) -> Event {
     if config.fun.booby_mode {
         features.push(Feature::BoobyMode);
     }
+    if config.rotation.every > 0 {
+        features.push(Feature::Rotation);
+    }
+    if config.assistant.provider != glaze_config::AssistantProvider::Off {
+        features.push(Feature::Assistant);
+    }
+    if config.replace != Default::default() {
+        features.push(Feature::InPlaceOfWindows);
+    }
     if bars["top"]["enabled"].as_bool().unwrap_or(true) || bars["dock"]["enabled"] == true {
         features.push(Feature::Bars);
     }
@@ -91,6 +101,7 @@ pub(crate) fn run(rx: mpsc::Receiver<()>) {
     let mut failures = 0u32;
     let mut usage = false;
     let mut previous_day = None;
+    let mut looked: Option<Instant> = None;
     loop {
         let privacy = Config::load().map(|c| c.privacy).unwrap_or_default();
         if !privacy.shares_usage() && !privacy.shares_errors() {
@@ -123,6 +134,13 @@ pub(crate) fn run(rx: mpsc::Receiver<()>) {
             }
             usage = privacy.shares_usage();
             let now = Instant::now();
+            // Windows writes its entry a moment after a program ended, and there is no hurry.
+            if privacy.shares_errors() && looked.is_none_or(|at| now >= at + LOOK) {
+                looked = Some(now);
+                if let Err(error) = spool::look() {
+                    log::info!("reading Windows' list of crashes: {error:#}");
+                }
+            }
             let snapshot = spool::snapshot().unwrap_or_default();
             if snapshot.queued().next().is_none() {
                 due = None;
@@ -132,7 +150,7 @@ pub(crate) fn run(rx: mpsc::Receiver<()>) {
                 if failures == 0
                     && snapshot
                         .queued()
-                        .any(|r| matches!(r.event, Event::Panic { .. } | Event::ChildRestarted { .. }))
+                        .any(|r| matches!(r.event, Event::Panic { .. } | Event::Crashed { .. } | Event::Froze { .. } | Event::ChildRestarted { .. }))
                 {
                     *deadline = (*deadline).min(now + CRASH);
                 }
@@ -170,6 +188,7 @@ pub(crate) fn payload(record: &Record, id: &str) -> Value {
     props["distinct_id"] = json!(id);
     props["app_version"] = json!(format!("{major}.{minor}.{patch}"));
     props["windows_build"] = json!(record.windows_build);
+    props["build"] = json!(format!("{:08x}", record.build));
     props["$geoip_disable"] = json!(true);
     props["$process_person_profile"] = json!(false);
     json!({"event":event["event"], "properties":props})

@@ -79,6 +79,7 @@ pub fn main() -> ExitCode {
     }
     glaze_desktop::init_logging();
     glaze_telemetry::init(glaze_telemetry::Process::Studio);
+    glaze_desktop::health::watch();
     glaze_desktop::enable_dpi_awareness();
     // Glaze's window names: a second launch finds this window by its `glaze.ui.app` class.
     let _ = glaze_ui::set_identity(glaze_ui::Identity {
@@ -588,7 +589,7 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
             d.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128 - 1) as u32
         });
         // SAFETY: waits on this thread's queue only.
-        unsafe { MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        glaze_desktop::health::wait(|| unsafe { MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) });
         // SAFETY: the standard pump on the thread that owns the window.
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

@@ -41,6 +41,7 @@ pub struct Session {
 impl Session {
     /// Clears the desktop and turns Studio's window into the docked panel at `bounds`.
     pub fn enter(window: HWND, bounds: (i32, i32, i32, i32)) -> Self {
+        glaze_telemetry::used(glaze_telemetry::Feature::EditMode);
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         // SAFETY: our own window; `placement` is a correctly sized out-parameter.
         let _ = unsafe { GetWindowPlacement(window, &mut placement) };

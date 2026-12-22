@@ -124,9 +124,7 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
         keeping: 0,
     };
     capture.start(args)?;
-    glaze_telemetry::report(glaze_telemetry::Event::FeatureUsed {
-        feature: glaze_telemetry::Feature::Capture,
-    });
+    glaze_telemetry::used(glaze_telemetry::Feature::Capture);
     while !capture.done() {
         while let Some((id, event)) = next_event() {
             capture.input(id, &event);
@@ -369,6 +367,7 @@ impl Capture {
             });
         }
         self.stage = Stage::Recording(pill, Instant::now() + Duration::from_secs(3), Some(target));
+        glaze_telemetry::used(glaze_telemetry::Feature::ScreenRecording);
         Ok(())
     }
 
@@ -576,6 +575,9 @@ impl Capture {
         };
         let Some(window) = self.answer.take() else { return };
         let window = HWND(window as _);
+        if color.is_some() {
+            glaze_telemetry::used(glaze_telemetry::Feature::ColorPicker);
+        }
         let color = color.map_or(0, |[r, g, b]| 1 << 24 | usize::from(r) << 16 | usize::from(g) << 8 | usize::from(b));
         // SAFETY: a message without pointers; a window that is gone makes both calls fail.
         unsafe {

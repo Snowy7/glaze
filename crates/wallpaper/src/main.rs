@@ -122,6 +122,7 @@ fn main() -> ExitCode {
         .and_then(|name| name.to_str())
         .unwrap_or_default();
     let settings = config.engine.resolve(id, theme.theme.engine);
+    glaze_desktop::health::watch();
     // Settings select the one device; opening still overlaps creation of the desktop windows.
     let gpu = gpu::Opening::start(settings.gpu);
     match run(args, config, theme, gpu) {

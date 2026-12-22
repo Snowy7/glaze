@@ -1364,9 +1364,15 @@ impl App {
         self.dirty = true;
     }
 
+    /// Says what didn't work.
+    #[track_caller]
     pub fn alert(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !self.fixture {
+            glaze_desktop::health::shown(&text);
+        }
         self.toast = Some(Toast {
-            text: text.into(),
+            text,
             action: None,
             until: Instant::now() + Duration::from_secs(8),
         });

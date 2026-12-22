@@ -9,7 +9,7 @@ use windows::{
         Foundation::*,
         System::{Com::CoCreateGuid, Threading::*},
     },
-    core::w,
+    core::{PCWSTR, w},
 };
 
 const LIMIT: usize = 256 * 1024;
@@ -55,6 +55,9 @@ pub(crate) struct Record {
     pub sent: bool,
     pub version: [u32; 3],
     pub windows_build: u32,
+    /// When the program was linked: which symbols belong to its places in the code.
+    #[serde(default)]
+    pub build: u32,
     pub event: Event,
 }
 
@@ -64,7 +67,35 @@ pub(crate) struct Spool {
     seq: u64,
     version: Option<[u32; 3]>,
     day: Option<u64>,
+    /// Up to when Windows' own log was read.
+    #[serde(default)]
+    looked: Option<u64>,
+    #[serde(deserialize_with = "known")]
     pub records: VecDeque<Record>,
+}
+
+/// Leaves out what another version of Glaze wrote and this one doesn't know: one such record
+/// must not stop all others.
+fn known<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<VecDeque<Record>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|record| serde_json::from_value(record).ok()).collect())
+}
+
+/// The link time in the header of the program or library this code is in.
+fn linked() -> u32 {
+    use windows::Win32::System::LibraryLoader::*;
+    let mut module = HMODULE::default();
+    // SAFETY: the address is this function's own, so its image stays loaded; a loaded image starts
+    // with the headers read here.
+    unsafe {
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        if GetModuleHandleExW(flags, PCWSTR(linked as fn() -> u32 as *const u16), &mut module).is_err() {
+            return 0;
+        }
+        let base = module.0.cast::<u8>();
+        let header = base.add(0x3c).cast::<u32>().read_unaligned();
+        base.add(header as usize + 8).cast::<u32>().read_unaligned()
+    }
 }
 
 fn version() -> [u32; 3] {
@@ -143,6 +174,7 @@ impl Spool {
             sent: false,
             version: version(),
             windows_build: build(),
+            build: linked(),
             event,
         });
         Ok(())
@@ -192,6 +224,25 @@ pub(crate) fn snapshot() -> Result<Spool> {
         spool.save()?;
     }
     Ok(spool)
+}
+
+/// Adds what Windows wrote down about our programs since it was last read.
+pub(crate) fn look() -> Result<()> {
+    let _lock = Lock::take()?;
+    let privacy = Config::load()?.privacy;
+    if !privacy.shares_errors() {
+        return Ok(());
+    }
+    let mut spool = Spool::read()?;
+    let now = crate::seconds();
+    // The first time there is nothing to catch up on: sharing starts now.
+    let since = spool.looked.replace(now).map_or(0, |last| now.saturating_sub(last));
+    if since > 0 {
+        for event in crate::windows_log::since(std::time::Duration::from_secs(since))?.into_iter().take(20) {
+            spool.push(event)?;
+        }
+    }
+    spool.save()
 }
 
 pub(crate) fn daily(day: u64, heartbeat: impl FnOnce(&Config) -> Event) -> Result<()> {

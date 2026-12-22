@@ -72,6 +72,7 @@ fn main() -> ExitCode {
     clean_env::reset();
     glaze_desktop::init_logging();
     glaze_telemetry::init(glaze_telemetry::Process::Core);
+    glaze_desktop::health::watch();
     glaze_desktop::quit_on_ctrl_c();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -242,7 +243,7 @@ fn run() -> Result<()> {
         });
         let wait_on = (!handles.is_empty()).then_some(handles.as_slice());
         // SAFETY: each handle stays valid while its child is alive (owned by `Supervised`).
-        let woke = unsafe { MsgWaitForMultipleObjects(wait_on, false, timeout, QS_ALLINPUT) };
+        let woke = glaze_desktop::health::wait(|| unsafe { MsgWaitForMultipleObjects(wait_on, false, timeout, QS_ALLINPUT) });
 
         let exited = (woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize) < handles.len();
         if exited {

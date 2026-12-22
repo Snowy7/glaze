@@ -1315,6 +1315,7 @@ impl App {
         match command {
             Command::StorageAction(a) => self.storage_action(a)?,
             Command::Storage => {
+                glaze_telemetry::used(glaze_telemetry::Feature::StorageMap);
                 let path = self
                     .folder_target()
                     .filter(|p| Path::new(p).is_absolute())
@@ -1745,6 +1746,7 @@ impl App {
 
     fn complete_operation(&mut self, result: std::result::Result<(), String>) -> Result<()> {
         self.busy = false;
+        glaze_telemetry::used(glaze_telemetry::Feature::FileOperation);
         for dir in self.operation_dirs.drain(..) {
             self.cache.invalidate(&dir);
         }
@@ -1772,7 +1774,10 @@ impl App {
         }
         match result {
             Ok(()) => self.status = self.operation_done.into(),
-            Err(error) => self.status = error,
+            Err(error) => {
+                glaze_desktop::health::shown(&error);
+                self.status = error;
+            }
         }
         Ok(())
     }
@@ -1854,6 +1859,7 @@ impl App {
             self.backend
                 .sort(self.entries.clone(), self.sort, self.sizes.clone())
         } else {
+            glaze_telemetry::used(glaze_telemetry::Feature::FileSearch);
             self.search_again()
         };
         self.selection.clear();
@@ -3403,7 +3409,10 @@ impl App {
                     }
                     match result {
                         Ok(()) => self.status = "Operation complete".into(),
-                        Err(error) => self.status = error,
+                        Err(error) => {
+                            glaze_desktop::health::shown(&error);
+                            self.status = error;
+                        }
                     }
                 }
                 Reply::Operation(result) => {
@@ -3416,6 +3425,7 @@ impl App {
                     self.loading = false;
                     self.refreshing = false;
                     self.pending_history = false;
+                    glaze_desktop::health::shown(&message);
                     self.error = Some(message);
                     let failed_path = self.tabs[self.active_tab].path.clone();
                     self.cache.invalidate(&failed_path);

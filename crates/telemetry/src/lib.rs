@@ -5,15 +5,17 @@ mod spool;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod windows_log;
 
 use anyhow::Result;
 pub use events::*;
 use glaze_config::{Config, PrivacyConfig};
+use glaze_desktop::health::{self, Trouble};
 use glaze_fswatch::Watch;
 use std::{
     sync::{
-        OnceLock,
-        atomic::{AtomicU8, Ordering},
+        Mutex, OnceLock,
+        atomic::{AtomicU8, AtomicU32, Ordering},
         mpsc,
     },
     time::SystemTime,
@@ -23,6 +25,7 @@ const USAGE: u8 = 1;
 const ERRORS: u8 = 2;
 static CONSENT: AtomicU8 = AtomicU8::new(0);
 static WAKE: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
+static PROCESS: OnceLock<Process> = OnceLock::new();
 
 pub fn available() -> bool {
     option_env!("GLAZE_POSTHOG_KEY").is_some_and(|key| !key.trim().is_empty())
@@ -105,7 +108,44 @@ pub fn displays_changed(moved_widgets: u32, healed_widgets: u32) {
     }
 }
 
-pub fn child_restarted(name: &str) {
+/// Counts that something was used, at most once a run.
+pub fn used(feature: Feature) {
+    static USED: Mutex<Vec<Feature>> = Mutex::new(Vec::new());
+    if !available() || CONSENT.load(Ordering::Acquire) & USAGE == 0 {
+        return;
+    }
+    let first = USED.lock().is_ok_and(|mut used| !used.contains(&feature) && { used.push(feature); true });
+    if first {
+        report(Event::FeatureUsed { feature });
+    }
+}
+
+/// What `glaze_desktop::health` noticed in this process.
+fn trouble(trouble: &Trouble) {
+    /// A freeze that comes back every minute is one report too many after a while.
+    const MOST: u32 = 10;
+    static SENT: AtomicU32 = AtomicU32::new(0);
+    let Some(&process) = PROCESS.get() else { return };
+    let places = |stack: &[String]| stack.iter().filter_map(|at| Frame::try_from(at.clone()).ok()).collect();
+    match *trouble {
+        Trouble::Froze { milliseconds, over, stack } => {
+            if SENT.fetch_add(1, Ordering::Relaxed) < MOST {
+                report(Event::Froze { process, milliseconds, over, stack: places(stack), seen_by: SeenBy::Glaze });
+            }
+        }
+        // The process ends as soon as this returns.
+        Trouble::Crashed { code, stack } => {
+            if CONSENT.load(Ordering::Acquire) & ERRORS != 0 {
+                let _ = spool::append(Event::Crashed { process, code, stack: places(stack), seen_by: SeenBy::Glaze });
+            }
+        }
+        Trouble::Logged { error, file, line, code } => {
+            report(Event::Problem { process, error, source: Source::new(file, line), code });
+        }
+    }
+}
+
+pub fn child_restarted(name: &str, code: Option<i32>) {
     let process = match name {
         "shell" => Process::Shell,
         "wallpaper" => Process::Wallpaper,
@@ -114,7 +154,7 @@ pub fn child_restarted(name: &str) {
         "plugins" => Process::Plugins,
         _ => return,
     };
-    report(Event::ChildRestarted { process });
+    report(Event::ChildRestarted { process, code });
 }
 
 /// One JSON line per queued or recently delivered event, newest first.
@@ -156,7 +196,7 @@ pub fn consent_changed() -> Result<()> {
 
 pub const INCLUDED: [&str; 3] = [
     "Glaze features and apps used, widget and plugin counts, screen layout and graphics hardware.",
-    "Crashes, display problems and errors with cleaned diagnostics, Glaze and Windows versions and a random install ID.",
+    "Crashes, freezes, display problems and errors with cleaned diagnostics, Glaze and Windows versions and a random install ID.",
     "No personal files, window titles, messages, wallpaper, clipboard, keystrokes or names of other apps.",
 ];
 
@@ -203,20 +243,7 @@ fn panic_hook(process: Process) {
                 .or_else(|| info.payload().downcast_ref::<&str>().copied())
                 .unwrap_or("panic");
             let location = info.location().map(|l| Source::new(l.file(), l.line()));
-            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
-            let frames = backtrace
-                .lines()
-                .filter_map(|line| {
-                    let (_, symbol) = line.trim().split_once(": ")?;
-                    let symbol = symbol
-                        .trim_start_matches('<')
-                        .split(['<', ' ', '{'])
-                        .next()?
-                        .trim_end_matches(':');
-                    Frame::try_from(symbol.to_owned()).ok()
-                })
-                .take(8)
-                .collect();
+            let frames = health::here().into_iter().filter_map(|at| Frame::try_from(at).ok()).collect();
             let thread = std::thread::current()
                 .name()
                 .unwrap_or("unnamed")
@@ -240,6 +267,9 @@ pub fn init(process: Process) {
         return;
     }
     panic_hook(process);
+    if PROCESS.set(process).is_ok() {
+        health::tell(trouble);
+    }
     static WATCHING: std::sync::Once = std::sync::Once::new();
     WATCHING.call_once(watch);
     let app = match process {

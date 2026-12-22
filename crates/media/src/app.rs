@@ -1832,6 +1832,7 @@ impl Model for Media {
                     .is_some_and(|t| queue::same_path(&t.path, &path))
                 {
                     let (title, detail) = probe::explain_error(&path, code, hresult, &probe);
+                    log::warn!("playing {}: {title} ({hresult:#010x})", path.display());
                     self.error = Some(PlaybackError { title, detail });
                     self.playing = false;
                     self.wake_hud();

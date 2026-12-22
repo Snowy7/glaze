@@ -186,6 +186,7 @@ pub fn run(app: &mut App, command: Command) {
             let before = app.docs.undo_count();
             app.apply(&format!("Use {}", theme.name), ops);
             if app.docs.undo_count() > before {
+                glaze_telemetry::used(glaze_telemetry::Feature::Theme);
                 app.toast_undo(format!("Using {}", theme.name));
             }
         }

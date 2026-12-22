@@ -49,8 +49,8 @@ use anyhow::Result;
 use glaze_plugin_api::wire::{self, HostMsg};
 
 fn main() -> Result<()> {
+    glaze_desktop::init_logging_to_stderr();
     glaze_telemetry::init(glaze_telemetry::Process::Plugins);
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (cache, data) = runtime::default_dirs();
     match args.first().map(String::as_str) {

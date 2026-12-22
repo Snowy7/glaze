@@ -24,8 +24,14 @@ fn scrubber_and_plugin_ids_are_closed() {
             .unwrap()
             .contains("crates/shell/src/main.rs")
     );
-    assert!(Frame::try_from("glaze_shell::widgets::draw".to_owned()).is_ok());
-    assert!(Frame::try_from("other::draw".to_owned()).is_err());
+    for (place, fits) in [
+        ("glaze_apps+0x12ab34", true), ("ntdll+0xa0", true), ("driver", true), ("other", true),
+        ("secret", false), ("C:\\Users\\alice+0x1", false), ("ntdll+0xalice", false), ("+0x1", false),
+    ] {
+        assert_eq!(Frame::try_from(place.to_owned()).is_ok(), fits, "{place}");
+    }
+    assert_eq!(Process::of_program("glaze-native-host"), Some(Process::NativeHost));
+    assert_eq!((Process::of_program("glaze-styler"), Process::of_program("glaze-nothing")), (Some(Process::AppStyler), None));
 }
 
 #[test]

@@ -280,7 +280,7 @@ impl Waiter {
                 let _ = SetWaitableTimer(self.timer, &due, 0, None, None, false);
                 handles.push(self.timer);
             }
-            MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            glaze_desktop::health::wait(|| MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE));
         }
     }
 }

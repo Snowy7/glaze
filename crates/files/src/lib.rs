@@ -25,8 +25,9 @@ pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }
+    glaze_desktop::init_logging();
     glaze_telemetry::init(glaze_telemetry::Process::Files);
-    env_logger::init();
+    glaze_desktop::health::watch();
     // Glaze's window names, as the shell and Studio set them.
     let _ = glaze_ui::set_identity(glaze_ui::Identity {
         prefix: "glaze.ui",
@@ -264,9 +265,9 @@ fn run() -> anyhow::Result<()> {
         });
         drop(borrowed);
         // SAFETY: the thread waits on its own message queue with no borrowed kernel-handle array.
-        unsafe {
+        glaze_desktop::health::wait(|| unsafe {
             MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        }
+        });
     }
     transfer::flush();
     native::set_geometry_hook(None);

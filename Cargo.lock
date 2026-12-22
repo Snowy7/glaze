@@ -1704,12 +1704,12 @@ name = "glaze-files"
 version = "0.5.0"
 dependencies = [
  "anyhow",
- "env_logger",
  "glaze-agent",
  "glaze-app",
  "glaze-assist",
  "glaze-bars",
  "glaze-config",
+ "glaze-desktop",
  "glaze-index",
  "glaze-telemetry",
  "glaze-theme",
@@ -1749,6 +1749,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "glaze-config",
+ "glaze-desktop",
  "glaze-fswatch",
  "glaze-telemetry",
  "glaze-tweaks",
@@ -1896,7 +1897,7 @@ name = "glaze-plugins"
 version = "0.5.0"
 dependencies = [
  "anyhow",
- "env_logger",
+ "glaze-desktop",
  "glaze-native-host",
  "glaze-plugin-api",
  "glaze-plugin-sdk",
@@ -2031,6 +2032,7 @@ dependencies = [
  "glaze-config",
  "glaze-desktop",
  "glaze-fswatch",
+ "log",
  "serde",
  "serde_json",
  "windows",

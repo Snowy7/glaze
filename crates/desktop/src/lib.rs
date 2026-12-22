@@ -10,6 +10,7 @@ pub mod desktop_wallpaper;
 pub mod display_gpu;
 mod explorer;
 mod fullscreen;
+pub mod health;
 pub mod hold;
 mod host;
 mod monitors;
@@ -50,8 +51,7 @@ use windows::core::BOOL;
 /// use the Windows subsystem so double-clicking opens no terminal), so they
 /// append to `%LOCALAPPDATA%\glaze\glaze.log`. Filter with `RUST_LOG`.
 pub fn init_logging() {
-    let env = env_logger::Env::default().default_filter_or("info");
-    let mut builder = env_logger::Builder::from_env(env);
+    let mut builder = logging();
     if !cfg!(debug_assertions)
         && let Some(file) = log_file()
     {
@@ -66,20 +66,37 @@ pub fn init_logging() {
         }
         builder.target(env_logger::Target::Pipe(Box::new(file)));
     }
-    builder.init();
+    install(builder);
+}
+
+/// The same for a program whose stderr someone reads: its lines go there.
+pub fn init_logging_to_stderr() {
+    install(logging());
+}
+
+fn logging() -> env_logger::Builder {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+}
+
+fn install(mut builder: env_logger::Builder) {
+    let logger = builder.build();
+    let most = logger.filter();
+    if log::set_boxed_logger(Box::new(health::Logger(logger))).is_ok() {
+        log::set_max_level(most);
+    }
     install_panic_hook();
+    health::start();
 }
 
 /// Release builds use `panic = "abort"` and have no console, so a panic used to end the process
-/// (0xC0000409) without a word. The hook logs the message, its location and a backtrace, and
-/// flushes, before the abort.
+/// (0xC0000409) without a word. The hook logs the message, its location and the calls that led
+/// there ([`health::here`]), and flushes, before the abort.
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let thread = std::thread::current();
-        let backtrace = std::backtrace::Backtrace::force_capture();
         log::error!(
-            "PANIC on thread '{}': {info}\nbacktrace:\n{backtrace}",
-            thread.name().unwrap_or("<unnamed>")
+            target: health::TOLD, "PANIC on thread '{}': {info}\n  {}",
+            thread.name().unwrap_or("<unnamed>"), health::here().join("\n  ")
         );
         log::logger().flush();
     }));

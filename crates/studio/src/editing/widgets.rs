@@ -819,7 +819,10 @@ pub fn run(app: &mut App, action: Action) {
             app.texts.remove(&FieldId::WidgetSearch);
             app.overlay = Some(Overlay::AddWidget);
         }
-        Action::AddWidget(id) => add(app, &id),
+        Action::AddWidget(id) => {
+            glaze_telemetry::used(glaze_telemetry::Feature::WidgetAdded);
+            add(app, &id);
+        }
         Action::DuplicateWidget => {
             let Some(id) = app.nav.widget.clone() else {
                 return;
