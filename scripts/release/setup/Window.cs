@@ -13,10 +13,10 @@ namespace Glaze {
 
         internal static readonly string VersionName = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
         readonly Label title = new Label(), description = new Label(), status = new Label();
-        readonly Button action = new Button(), cancel = new Button();
+        readonly Button action = new Button(), cancel = new Button(), other = new Button();
         readonly ProgressBar progress = new ProgressBar();
         bool busy;
-        Func<Task> next;
+        Func<Task> next, instead, closing;
 
         public SetupWindow() {
             AutoScaleDimensions = new SizeF(96, 96);
@@ -44,20 +44,27 @@ namespace Glaze {
             Controls.Add(progress);
             AddButton(cancel, 191, 123, Color.FromArgb(54, 56, 64), Color.White);
             AddButton(action, 324, 152, Color.FromArgb(192, 212, 255), Color.FromArgb(19, 30, 54));
-            cancel.Text = "Cancel";
+            AddButton(other, 34, 128, Color.FromArgb(54, 56, 64), Color.White);
             cancel.Click += delegate { Close(); };
             CancelButton = cancel;
-            FormClosing += (s, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
-            action.Click += async delegate {
-                if (next == null) { Close(); return; }
-                Busy(true);
-                try { await next(); }
-                catch (Exception ex) {
-                    Busy(false);
-                    MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    status.Text = "Please check the message and try again.";
-                }
+            FormClosing += (s, e) => {
+                if (e.CloseReason != CloseReason.UserClosing) return;
+                e.Cancel = busy || closing != null;
+                if (closing != null) Begin(closing);
             };
+            action.Click += delegate { if (next == null) Close(); else Begin(next); };
+            other.Click += delegate { Begin(instead); };
+        }
+        /// Runs one step, unless another is under way, and shows what went wrong.
+        public async void Begin(Func<Task> step) {
+            if (busy) return;
+            Busy(true);
+            try { await step(); }
+            catch (Exception ex) {
+                Busy(false);
+                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                status.Text = "Please check the message and try again.";
+            }
         }
 
         void AddLabel(Label l, int x, int y, int width, int height) {
@@ -75,7 +82,7 @@ namespace Glaze {
         void Busy(bool value) {
             busy = value;
             progress.Visible = value;
-            action.Enabled = cancel.Enabled = !value;
+            action.Enabled = cancel.Enabled = other.Enabled = !value;
         }
         public void Stage(string heading, string body, string detail, string button, Func<Task> onClick) {
             Busy(false);
@@ -85,7 +92,21 @@ namespace Glaze {
             status.Text = detail;
             action.Text = button;
             cancel.Visible = onClick != null;
+            cancel.Text = "Cancel";
+            other.Visible = false;
+            closing = null;
             AcceptButton = onClick == null ? action : null;
+        }
+        /// One more choice at this stage.
+        public void Offer(string button, Func<Task> onClick) {
+            instead = onClick;
+            other.Text = button;
+            other.Visible = true;
+        }
+        /// The name of the button that closes the window, and what has to happen first, if anything.
+        public void BeforeClosing(string button, Func<Task> step) {
+            closing = step;
+            cancel.Text = button;
         }
         public void Report(string message) { status.Text = message; }
 

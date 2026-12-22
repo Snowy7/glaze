@@ -30,6 +30,15 @@ the optional Windows identity, shortcuts and settings, and rolls back a failed s
 Glaze refuses to overwrite an unrelated installation or install an older version.
 You can delete the downloaded installer or extracted ZIP after installation.
 
+## Trying Glaze without installing it
+
+On a PC without Glaze, **Try it first** in Setup runs it from a temporary folder for 15 minutes: no
+entry under Apps, no start at sign-in, no shortcuts and no Windows identity (so no live
+notifications). When the time is up, or on **Stop**, Glaze restores the desktop, closes, and deletes
+its settings and files. If the PC is turned off meanwhile, the next sign-in does that. **Keep Glaze**
+installs it with everything set up during the trial. Settings that an earlier installation left are
+used and never deleted.
+
 ## Wallpaper files
 
 Setup holds the picture of every wallpaper, but leaves out its files over 256 KB: films and big

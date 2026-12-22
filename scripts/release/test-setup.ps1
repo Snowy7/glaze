@@ -67,6 +67,25 @@ try { $assembly.GetType('Glaze.Installer').GetMethod('Install', $flags).Invoke($
 catch { $message = $_.Exception.GetBaseException().Message }
 if ($message -ne "Setup could not finish.`n`nPlain words.") { throw "Setup shows a failure badly: $message" }
 Write-Host 'PASS setup contents, feed selection and signed updates'
+# A trial, in a profile that already has caches of an earlier Glaze but no settings.
+$trial = Join-Path $TestRoot 'trial'
+$caches = "$trial\Local\glaze"
+$settings = "$trial\Roaming\glaze"
+New-Item -ItemType Directory -Path $caches | Out-Null
+[IO.File]::WriteAllText("$caches\old.txt", 'old')
+$unpacked = $assembly.GetType('Glaze.Installer').GetMethod('Extract', $flags).Invoke($null, @("$trial\GlazeSetup-test"))
+function Invoke-Trial([string[]]$Options) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$unpacked\try.ps1" -Isolated -ProfileRoot $trial @Options
+    if ($LASTEXITCODE) { throw "try.ps1 $Options failed." }
+}
+Invoke-Trial @()
+if (-not (Test-Path -LiteralPath "$settings\config.json")) { throw 'A trial must start with settings.' }
+Invoke-Trial '-End', '-Keep'
+if (-not (Test-Path -LiteralPath "$settings\config.json") -or -not (Test-Path -LiteralPath $unpacked)) { throw 'Keeping a trial deleted it.' }
+Invoke-Trial '-End'
+if ((Test-Path -LiteralPath $settings) -or (Test-Path -LiteralPath "$trial\GlazeSetup-test") -or
+    [IO.File]::ReadAllText("$caches\old.txt") -ne 'old') { throw 'A trial must leave exactly what was there before.' }
+Write-Host 'PASS a trial leaves what was there before'
 if ($CheckGitHub) {
     # A PowerShell-hosted assembly may negotiate a different protocol than the actual EXE.
     $check = Start-Process -FilePath "$root\payload\GlazeUpdate.exe" -WindowStyle Hidden -Wait -PassThru `

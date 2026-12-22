@@ -121,7 +121,7 @@ try {
     foreach ($file in 'uninstall.ps1','uninstall.cmd','release-common.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $payload
     }
-    foreach ($file in 'install.ps1','install.cmd','upgrade.ps1','wallpaper-files.ps1','release-common.ps1') {
+    foreach ($file in 'install.ps1','install.cmd','try.ps1','upgrade.ps1','wallpaper-files.ps1','release-common.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $root
     }
     $docs = Join-Path $payload 'docs'
