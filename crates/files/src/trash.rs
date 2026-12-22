@@ -353,7 +353,7 @@ mod tests {
         assert!(restore(&Which::Undo { paths, since }, HWND::default()).is_err());
 
         // What programs are given for a deleted item names it as it was.
-        let data = crate::transfer::data_object(std::slice::from_ref(&list[0].path))?;
+        let data = crate::transfer::data_object(&[(&list[0]).into()])?;
         assert_eq!(crate::transfer::files(&data)?, [list[0].path.clone()]);
 
         // A folder goes back whole, and an item can be moved somewhere else instead.

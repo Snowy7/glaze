@@ -137,7 +137,7 @@ fn run() -> anyhow::Result<()> {
                     match app.drag_over(point, accepts, std::time::Instant::now()) {
                         Ok(true) => {}
                         Ok(false) => return,
-                        Err(error) => app.error = Some(format!("{error:#}")),
+                        Err(error) => app.fail(format!("{error:#}")),
                     }
                 }
                 native::GeometryChange::DragEnd => {
@@ -152,7 +152,7 @@ fn run() -> anyhow::Result<()> {
                             return;
                         }
                     }
-                    Err(error) => app.error = Some(format!("{error:#}")),
+                    Err(error) => app.fail(format!("{error:#}")),
                 },
             }
             if let Err(error) = view::draw(app, ui) {
@@ -190,31 +190,31 @@ fn run() -> anyhow::Result<()> {
             match app.event(ui, id, event) {
                 Ok(changed) => redraw |= changed,
                 Err(error) => {
-                    app.error = Some(format!("{error:#}"));
+                    app.fail(format!("{error:#}"));
                     redraw = true;
                 }
             }
-            if let Some(paths) = app.pending_drag.take() {
+            if let Some(items) = app.pending_drag.take() {
                 // OLE may call our own drop target synchronously. Release the
                 // app first so the target can scroll and update its hit map.
                 let window = app.surface.hwnd();
                 app.carrying = true;
-                let picture = app.drag_picture(ui, paths.len());
+                let picture = app.drag_picture(ui, items.len());
                 if let Err(error) = view::draw(app, ui) {
                     log::warn!("Files drag: {error:#}");
                 }
                 drop(borrowed);
-                let result = transfer::drag(window, &paths, picture);
+                let result = transfer::drag(window, &items, picture);
                 let mut state = state.borrow_mut();
                 state.0.carrying = false;
                 match result {
                     Ok(true) => {
                         if let Err(error) = state.0.refresh() {
-                            state.0.error = Some(format!("{error:#}"));
+                            state.0.fail(format!("{error:#}"));
                         }
                     }
                     Ok(false) => {}
-                    Err(error) => state.0.error = Some(format!("{error:#}")),
+                    Err(error) => state.0.fail(format!("{error:#}")),
                 }
                 redraw = true;
             }
@@ -235,7 +235,7 @@ fn run() -> anyhow::Result<()> {
                 }
             };
             if let Err(error) = result {
-                app.error = Some(format!("{error:#}"));
+                app.fail(format!("{error:#}"));
             }
             redraw = true;
         }

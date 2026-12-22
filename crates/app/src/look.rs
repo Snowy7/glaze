@@ -26,14 +26,23 @@ pub fn load(override_scheme: Option<Scheme>) -> Theme {
     resolve(&Config::load().unwrap_or_default(), &bars, override_scheme)
 }
 
-/// The look these settings describe.
+/// The look these settings describe. Reads the wallpaper they name from disk.
 pub fn resolve(config: &Config, bars: &glaze_bars::BarsConfig, override_scheme: Option<Scheme>) -> Theme {
-    let system = glaze_bars::accent::read();
     let wallpaper = glaze_theme::locate(Some(&config.theme))
         .and_then(glaze_theme::LoadedTheme::load)
         .ok();
+    resolve_with(config, bars, override_scheme, wallpaper.as_ref())
+}
+
+/// [`resolve`] for someone who already has the wallpaper that `config` names.
+pub fn resolve_with(
+    config: &Config,
+    bars: &glaze_bars::BarsConfig,
+    override_scheme: Option<Scheme>,
+    wallpaper: Option<&glaze_theme::LoadedTheme>,
+) -> Theme {
+    let system = glaze_bars::accent::read();
     let inherited = wallpaper
-        .as_ref()
         .and_then(|loaded| loaded.theme.bars.as_ref())
         .and_then(|skin| skin.appearance.as_ref())
         .cloned()
@@ -43,7 +52,6 @@ pub fn resolve(config: &Config, bars: &glaze_bars::BarsConfig, override_scheme: 
     let palette = glaze_tweaks::palette::read()
         .filter(|snapshot| {
             wallpaper
-                .as_ref()
                 .is_some_and(|loaded| snapshot.is_for(&loaded.dir))
         })
         .map(|snapshot| snapshot.palette);

@@ -808,12 +808,18 @@ impl App {
                         self.navigate(address(&path), true)?;
                         self.storage.zoom = rect.map(|r| (r, Instant::now()));
                     } else {
-                        shell::open(&path)?;
+                        self.ask_shell(move |_| shell::open(&path));
                     }
                 }
             }
-            Properties => shell::properties(self.surface.hwnd(), &selected())?,
-            Copy => transfer::copy(&selected(), false)?,
+            Properties => {
+                let paths = selected();
+                self.ask_shell(move |owner| shell::properties(owner, &paths));
+            }
+            Copy => {
+                let items: Vec<_> = st.selected.items.iter().filter_map(|i| st.items.get(*i)).map(Into::into).collect();
+                transfer::copy(&items, false)?;
+            }
             CopyPath => native::copy_text(self.surface.hwnd(), &selected().join("\r\n"))?,
             Exclude => {
                 st.tiles = None;

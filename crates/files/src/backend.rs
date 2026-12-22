@@ -42,6 +42,12 @@ pub enum Reply {
     Changed {
         path: String,
     },
+    /// The clipboard's files, to be put where they were asked for.
+    Paste(Operation),
+    /// Windows' own menu is closed, and what it did is done.
+    ShellMenu(Result<(), String>),
+    /// Something asked of Windows' shell went wrong.
+    Failed(String),
     Folder {
         epoch: u64,
         sort: Sort,
@@ -729,6 +735,17 @@ impl Backend {
                 send(&out, hwnd, Reply::Palette(update));
             })?;
         Ok(())
+    }
+
+    /// Asks Windows' shell for something, with our window as its owner. It may take as long as it
+    /// wants: the window goes on, and hears of the answer or of what went wrong.
+    pub fn ask_shell(&self, ask: impl FnOnce(HWND) -> anyhow::Result<Option<Reply>> + Send + 'static) {
+        let (out, hwnd) = (self.sender.clone(), self.hwnd);
+        glaze_app::aside("files-shell", move || {
+            if let Some(reply) = ask(HWND(hwnd as _)).unwrap_or_else(|error| Some(Reply::Failed(format!("{error:#}")))) {
+                send(&out, hwnd, reply);
+            }
+        });
     }
 
     pub fn operation(&self, operation: Operation) -> anyhow::Result<()> {

@@ -1,6 +1,6 @@
 //! Explorer-compatible OLE clipboard and drag/drop. The shell supplies IDataObject, including
 //! CF_HDROP and shell namespace formats; file mutations still go through IFileOperation.
-use crate::{app::App, backend::WAKE, shell::Operation};
+use crate::{app::App, backend::WAKE, native::Picked, shell::Operation};
 use anyhow::{Result, ensure};
 use glaze_ui::{Point, Rect};
 use std::{
@@ -41,8 +41,8 @@ impl Drop for Medium {
     }
 }
 
-pub fn data_object(paths: &[String]) -> Result<IDataObject> {
-    crate::native::selection_object(HWND::default(), paths)
+pub fn data_object(items: &[Picked]) -> Result<IDataObject> {
+    crate::native::selection_object(HWND::default(), items)
 }
 
 fn effect_format() -> u16 {
@@ -75,8 +75,8 @@ fn set_data(data: &IDataObject, id: u16, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn copy(paths: &[String], cutting: bool) -> Result<()> {
-    let data = data_object(paths)?;
+pub fn copy(items: &[Picked], cutting: bool) -> Result<()> {
+    let data = data_object(items)?;
     let effect = if cutting {
         DROPEFFECT_MOVE
     } else {
@@ -115,8 +115,10 @@ pub fn files(data: &IDataObject) -> Result<Vec<String>> {
     Ok(paths)
 }
 
+/// What pasting would do here. The program that copied answers for it, so ask on a thread that
+/// may wait (`glaze_app::aside`).
 pub fn paste(destination: String) -> Result<Operation> {
-    // SAFETY: the UI thread has initialized OLE and receives an owned clipboard IDataObject.
+    // SAFETY: this thread has initialized OLE and receives an owned clipboard IDataObject.
     let data = unsafe { OleGetClipboard() }?;
     let paths = files(&data)?;
     // SAFETY: the format descriptor is live and a successful returned medium is immediately guarded.
@@ -209,8 +211,8 @@ pub fn offer(picture: Option<Picture>) {
 
 /// Drags items out of `window` until they are dropped. The shell moves `picture` along with
 /// the pointer, over every program, and says what a drop would do.
-pub fn drag(window: HWND, paths: &[String], picture: Option<Picture>) -> Result<bool> {
-    let data = data_object(paths)?;
+pub fn drag(window: HWND, items: &[Picked], picture: Option<Picture>) -> Result<bool> {
+    let data = data_object(items)?;
     offer(picture);
     // SAFETY: the OLE UI thread retains the data object through the synchronous drag loop.
     // Canceling is not an error: it ends with no effect.
@@ -758,8 +760,7 @@ mod tests {
             path: "hovered folder".into(),
             opens: Opens::Folder,
         });
-        let source = std::env::current_exe()?.to_string_lossy().into_owned();
-        let data = data_object(&[source])?;
+        let data = data_object(&[Picked::read(&std::env::current_exe()?.to_string_lossy())])?;
         for x in [-1100, 760] {
             // SAFETY: the window stays hidden. This target only queues operations
             // for our test receiver. No clipboard or file operation is invoked.

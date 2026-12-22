@@ -1050,7 +1050,7 @@ impl Media {
 
     pub fn reveal(&mut self, path: PathBuf) {
         let handle = self.handle.clone();
-        self.window.modal(move |_| {
+        glaze_app::aside("media-reveal", move || {
             if let Err(why) = files::reveal(&path) {
                 handle.send(Message::Toast(Icon::Warning, glaze_app::explain(&why)));
             }

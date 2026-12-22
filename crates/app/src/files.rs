@@ -4,28 +4,69 @@ use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use windows::{
     Win32::{
-        Foundation::HWND,
-        System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
+        Foundation::{E_NOTIMPL, FILETIME, HWND},
+        Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, WIN32_FIND_DATAW},
+        System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, CreateBindCtx, IBindCtx},
         UI::Shell::*,
     },
-    core::{GUID, HSTRING},
+    core::{GUID, HSTRING, implement},
 };
 
-/// A folder Windows knows by what it is for, wherever the person moved it.
+/// A folder Windows knows by what it is for, wherever the person moved it, if it is there.
 pub fn known(folder: &GUID) -> Option<PathBuf> {
+    meant(folder).filter(|path| path.is_dir())
+}
+
+/// Like [`known`], without asking the drive whether the folder exists.
+pub fn meant(folder: &GUID) -> Option<PathBuf> {
     // SAFETY: the shell's string is copied and freed once.
     unsafe {
-        let name = SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None).ok()?;
+        let name = SHGetKnownFolderPath(folder, KF_FLAG_DONT_VERIFY, None).ok()?;
         let path = name.to_string().ok();
         CoTaskMemFree(Some(name.0.cast()));
-        path.map(PathBuf::from).filter(|p| p.is_dir())
+        path.map(PathBuf::from)
     }
 }
 
-/// Moves files to the Recycle Bin, with Windows' own prompts where it has any. Call it from
-/// [`Window::modal`](crate::Window::modal). `false` when the person said no.
+/// Tells the shell what a file is while it reads the file's name, so that it doesn't ask the
+/// drive: a sleeping one would hold up whoever starts a drag. `modified` is in Windows' file times.
+pub fn known_file(directory: bool, size: u64, modified: u64) -> windows::core::Result<IBindCtx> {
+    let modified = FILETIME { dwLowDateTime: modified as u32, dwHighDateTime: (modified >> 32) as u32 };
+    let known: IFileSystemBindData = Known(WIN32_FIND_DATAW {
+        dwFileAttributes: if directory { FILE_ATTRIBUTE_DIRECTORY.0 } else { FILE_ATTRIBUTE_NORMAL.0 },
+        ftCreationTime: modified,
+        ftLastAccessTime: modified,
+        ftLastWriteTime: modified,
+        nFileSizeHigh: (size >> 32) as u32,
+        nFileSizeLow: size as u32,
+        ..Default::default()
+    })
+    .into();
+    // SAFETY: the context keeps its own reference to the object it is given.
+    unsafe {
+        let context = CreateBindCtx(0)?;
+        context.RegisterObjectParam(windows::core::w!("File System Bind Data"), &known)?;
+        Ok(context)
+    }
+}
+
+#[implement(IFileSystemBindData)]
+struct Known(WIN32_FIND_DATAW);
+impl IFileSystemBindData_Impl for Known_Impl {
+    fn SetFindData(&self, _: *const WIN32_FIND_DATAW) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetFindData(&self, into: *mut WIN32_FIND_DATAW) -> windows::core::Result<()> {
+        // SAFETY: the shell passes a writable structure for the length of the call.
+        unsafe { into.write(self.0) };
+        Ok(())
+    }
+}
+
+/// Moves files to the Recycle Bin, with Windows' own prompts where it has any. That may take a
+/// while: call it on a thread of its own ([`aside`](crate::aside)). `false` when the person said no.
 pub fn recycle(owner: HWND, paths: &[PathBuf]) -> Result<bool> {
-    // SAFETY: the app's UI thread joined OLE; the items live through the operation.
+    // SAFETY: the thread joined OLE; the items live through the operation.
     unsafe {
         let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         work.SetOwnerWindow(owner)?;
@@ -40,7 +81,7 @@ pub fn recycle(owner: HWND, paths: &[PathBuf]) -> Result<bool> {
     }
 }
 
-/// Opens the file's folder with the file selected.
+/// Opens the file's folder with the file selected. Waits for Explorer: see [`aside`](crate::aside).
 pub fn reveal(path: &Path) -> Result<()> {
     let mut id = std::ptr::null_mut();
     // SAFETY: the item list lives through the call and is freed once, whatever it returned.

@@ -37,7 +37,8 @@ pub fn pictures(paths: &[PathBuf], thumbnail: Option<&Image>) -> Result<bool> {
     let items = unsafe {
         let parsed = paths.iter().try_for_each(|path| {
             let mut id = std::ptr::null_mut();
-            SHParseDisplayName(&HSTRING::from(path.as_path()), None, &mut id, 0, None)?;
+            let known = crate::files::known_file(false, 0, 0)?;
+            SHParseDisplayName(&HSTRING::from(path.as_path()), &known, &mut id, 0, None)?;
             ids.push(id.cast_const());
             windows::core::Result::Ok(())
         });

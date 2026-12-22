@@ -138,27 +138,20 @@ impl Preview {
 
     /// Order changed renames so A -> B runs after B -> C when both are in the batch.
     pub fn operations(&self) -> Vec<(String, String)> {
-        let mut pending: Vec<(String, String, String)> = self
-            .rows
-            .iter()
-            .filter(|r| r.changed && r.problem.is_none())
-            .map(|r| {
-                (
-                    r.path.clone(),
-                    r.old_name.to_lowercase(),
-                    r.new_name.clone(),
-                )
-            })
-            .collect();
-        let mut ordered = Vec::with_capacity(pending.len());
-        while !pending.is_empty() {
-            let sources: HashSet<String> = pending.iter().map(|(_, old, _)| old.clone()).collect();
-            let ready = pending
-                .iter()
-                .position(|(_, _, new)| !sources.contains(&new.to_lowercase()));
-            let idx = ready.unwrap_or(0);
-            let (path, _, new) = pending.remove(idx);
-            ordered.push((path, new));
+        let rows: Vec<&PreviewRow> = self.rows.iter().filter(|r| r.changed && r.problem.is_none()).collect();
+        let place = |row: &PreviewRow, name: &str| (Path::new(&row.path).parent().map(Path::to_owned), name.to_lowercase());
+        let holders: HashMap<_, usize> = rows.iter().enumerate().map(|(i, r)| (place(r, &r.old_name), i)).collect();
+        let mut done = vec![false; rows.len()];
+        let mut ordered = Vec::with_capacity(rows.len());
+        for first in 0..rows.len() {
+            // Whoever holds the name someone waits for goes before them.
+            let mut waiting = Vec::new();
+            let mut next = Some(first);
+            while let Some(i) = next.filter(|i| !std::mem::replace(&mut done[*i], true)) {
+                waiting.push((rows[i].path.clone(), rows[i].new_name.clone()));
+                next = holders.get(&place(rows[i], &rows[i].new_name)).copied();
+            }
+            ordered.extend(waiting.into_iter().rev());
         }
         ordered
     }

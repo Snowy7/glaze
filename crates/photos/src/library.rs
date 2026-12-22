@@ -79,8 +79,18 @@ impl Place {
     }
 }
 
-/// The places Windows and phones put pictures, without those this PC doesn't have.
+/// The places Windows and phones put pictures, without those this PC doesn't have. A drive that
+/// takes long to say keeps its place: its pictures come when it answers.
 pub fn places() -> Vec<Place> {
+    use std::{sync::mpsc, time::{Duration, Instant}};
+    let (asked, missing) = mpsc::channel();
+    let ids = [FOLDERID_Pictures, FOLDERID_CameraRoll, FOLDERID_Screenshots, FOLDERID_Downloads, FOLDERID_Desktop];
+    std::thread::spawn(move || ids.iter().try_for_each(|id| asked.send(files::known(id).is_none())));
+    let until = Instant::now() + Duration::from_millis(300);
+    let missing: Vec<bool> = ids
+        .iter()
+        .map(|_| missing.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(false))
+        .collect();
     [
         (Icon::Images, "Pictures", &FOLDERID_Pictures, true),
         (Icon::Camera, "Camera Roll", &FOLDERID_CameraRoll, true),
@@ -89,11 +99,13 @@ pub fn places() -> Vec<Place> {
         (Icon::Apps, "Desktop", &FOLDERID_Desktop, false),
     ]
     .into_iter()
-    .filter_map(|(glyph, name, id, deep)| {
+    .zip(missing)
+    .filter(|(_, missing)| !missing)
+    .filter_map(|((glyph, name, id, deep), _)| {
         Some(Place {
             glyph,
             name: name.into(),
-            folder: files::known(id)?,
+            folder: files::meant(id)?,
             deep,
         })
     })

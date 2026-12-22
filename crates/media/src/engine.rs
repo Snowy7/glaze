@@ -977,15 +977,22 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        // SAFETY: shuts down MF engine cleanly before releasing DComp and MFShutdown.
-        unsafe {
-            let _ = self.engine.Shutdown();
-        }
-        self.dcomp = None;
-        if self.mf_started {
-            // SAFETY: balances MFStartup in `new`.
-            let _ = unsafe { MFShutdown() };
-        }
+        // Shutting down waits for whatever a decoder or a drive is still busy with, and the
+        // window mustn't.
+        let engine = SendEngine(self.engine.clone());
+        let started = std::mem::take(&mut self.mf_started);
+        std::thread::spawn(move || {
+            let engine = engine;
+            // SAFETY: Media Foundation's engine takes calls from any thread. Its shutdown comes
+            // before the one that balances MFStartup in `new`.
+            unsafe {
+                let _ = engine.0.Shutdown();
+                drop(engine);
+                if started {
+                    let _ = MFShutdown();
+                }
+            }
+        });
     }
 }
 

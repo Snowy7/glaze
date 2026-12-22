@@ -111,30 +111,6 @@ unsafe extern "system" fn subclass(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    if matches!(
-        msg,
-        WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR
-    ) {
-        let result = CONTEXT.with_borrow(|menu| {
-            menu.as_ref().map(|menu| {
-                let mut result = LRESULT(0);
-                // SAFETY: the original menu message is forwarded to its live COM handler with writable result storage.
-                let handled = if let Some(menu) = &menu.three {
-                    // SAFETY: forwards this menu's original message with valid result storage.
-                    unsafe { menu.HandleMenuMsg2(msg, w, l, Some(&mut result)) }.is_ok()
-                } else if let Some(menu) = &menu.two {
-                    // SAFETY: forwards the original owner-draw/submenu message to its handler.
-                    unsafe { menu.HandleMenuMsg(msg, w, l) }.is_ok()
-                } else {
-                    false
-                };
-                handled.then_some(result)
-            })
-        });
-        if let Some(Some(result)) = result {
-            return result;
-        }
-    }
     if msg == WM_COPYDATA {
         // SAFETY: this is the parameter of the WM_COPYDATA being handled.
         if let Some(message) = unsafe { crate::tab_drag::receive(l) } {
@@ -262,51 +238,92 @@ impl Drop for Popup {
     }
 }
 
-/// The quick way for many files of one folder: the folder is looked up once, and the shell takes
-/// what we know of each file instead of looking it up again.
-fn siblings<T: Interface>(owner: HWND, paths: &[String]) -> Option<T> {
-    use std::os::windows::fs::MetadataExt as _;
-    use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
-    let time = |ticks: u64| FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let folder = std::path::Path::new(&paths[0]).parent()?;
-    if paths.len() < 8 || !folder.is_absolute() {
+/// Something a person chose, with what its folder's listing said of it. The shell takes that
+/// instead of asking the drive again, which a window would have to wait for.
+#[derive(Debug, Clone)]
+pub struct Picked {
+    pub path: String,
+    pub directory: bool,
+    pub size: u64,
+    /// As Windows' file times.
+    pub modified: u64,
+}
+impl From<&crate::model::Entry> for Picked {
+    fn from(entry: &crate::model::Entry) -> Self {
+        use crate::model::Size;
+        Self {
+            path: entry.path.clone(),
+            directory: entry.directory,
+            size: match entry.size {
+                Some(Size::Exact(bytes) | Size::LowerBound(bytes)) if !entry.directory => bytes,
+                _ => 0,
+            },
+            modified: entry.modified,
+        }
+    }
+}
+impl From<&glaze_index::Hit> for Picked {
+    fn from(hit: &glaze_index::Hit) -> Self {
+        /// From Unix time to Windows' file times.
+        const EPOCH: u64 = 11_644_473_600;
+        Self {
+            path: hit.path.clone(),
+            directory: hit.directory,
+            size: if hit.directory { 0 } else { hit.size },
+            modified: (u64::from(hit.modified) + EPOCH) * 10_000_000,
+        }
+    }
+}
+impl Picked {
+    fn folder(path: &std::path::Path) -> Self {
+        Self { path: path.to_string_lossy().into_owned(), directory: true, size: 0, modified: 0 }
+    }
+    /// Asks the drive, for where nothing was listed.
+    pub fn read(path: &str) -> Self {
+        use std::os::windows::fs::MetadataExt as _;
+        let file = std::fs::symlink_metadata(path).ok();
+        Self {
+            path: path.into(),
+            directory: file.as_ref().is_some_and(|file| file.is_dir()),
+            size: file.as_ref().map_or(0, |file| file.file_size()),
+            modified: file.as_ref().map_or(0, |file| file.last_write_time()),
+        }
+    }
+    fn context(&self) -> windows::core::Result<IBindCtx> {
+        glaze_app::files::known_file(self.directory, self.size, self.modified)
+    }
+    /// The shell's name for it, absolute. `into` frees it.
+    fn parse(&self, into: &mut Ids) -> Result<()> {
+        let known = std::path::Path::new(&self.path).parent().is_some_and(|folder| folder.is_absolute());
+        let context = known.then(|| self.context()).transpose()?;
+        let mut id = std::ptr::null_mut();
+        // SAFETY: a terminated name, a live context and a writable slot for the list.
+        unsafe { SHParseDisplayName(&HSTRING::from(self.path.as_str()), context.as_ref(), &mut id, 0, None)? };
+        into.0.push(id);
+        Ok(())
+    }
+}
+
+/// The quick way for items of one folder: the folder is looked up once.
+fn siblings<T: Interface>(owner: HWND, items: &[Picked]) -> Option<T> {
+    use std::path::Path;
+    let folder = Path::new(&items[0].path).parent().filter(|folder| folder.is_absolute())?;
+    if items.iter().any(|item| Path::new(&item.path).parent() != Some(folder)) {
         return None;
     }
-    let mut ids = Ids(Vec::with_capacity(paths.len()));
-    // SAFETY: the bind context, names and child identifiers live through each synchronous call,
+    let mut ids = Ids(Vec::with_capacity(items.len()));
+    // SAFETY: the bind contexts, names and child identifiers live through each synchronous call,
     // and the returned object owns its references.
     unsafe {
-        let parent: IShellFolder = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None)
-            .ok()?
-            .BindToHandler(None, &BHID_SFObject)
-            .ok()?;
-        let context = CreateBindCtx(0).ok()?;
-        for path in paths {
-            let path = std::path::Path::new(path);
-            if path.parent() != Some(folder) {
-                return None;
-            }
-            let file = path.symlink_metadata().ok()?;
-            let known: IFileSystemBindData = Known(WIN32_FIND_DATAW {
-                dwFileAttributes: file.file_attributes(),
-                ftCreationTime: time(file.creation_time()),
-                ftLastAccessTime: time(file.last_access_time()),
-                ftLastWriteTime: time(file.last_write_time()),
-                nFileSizeHigh: (file.file_size() >> 32) as u32,
-                nFileSizeLow: file.file_size() as u32,
-                ..Default::default()
-            })
-            .into();
-            context
-                .RegisterObjectParam(windows::core::w!("File System Bind Data"), &known)
+        let parent: IShellFolder =
+            SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), &Picked::folder(folder).context().ok()?)
+                .ok()?
+                .BindToHandler(None, &BHID_SFObject)
                 .ok()?;
+        for item in items {
             let mut id = std::ptr::null_mut();
-            parent
-                .ParseDisplayName(owner, &context, &HSTRING::from(path.file_name()?), None, &mut id, &mut 0)
-                .ok()?;
+            let name = HSTRING::from(Path::new(&item.path).file_name()?);
+            parent.ParseDisplayName(owner, &item.context().ok()?, &name, None, &mut id, &mut 0).ok()?;
             ids.0.push(id);
         }
         let children: Vec<_> = ids.0.iter().map(|&id| id.cast_const()).collect();
@@ -314,42 +331,21 @@ fn siblings<T: Interface>(owner: HWND, paths: &[String]) -> Option<T> {
     }
 }
 
-#[windows::core::implement(IFileSystemBindData)]
-struct Known(windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW);
-impl IFileSystemBindData_Impl for Known_Impl {
-    fn SetFindData(
-        &self,
-        _: *const windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW,
-    ) -> windows::core::Result<()> {
-        Err(E_NOTIMPL.into())
-    }
-    fn GetFindData(
-        &self,
-        into: *mut windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW,
-    ) -> windows::core::Result<()> {
-        // SAFETY: the shell passes a writable structure for the length of the call.
-        unsafe { into.write(self.0) };
-        Ok(())
-    }
-}
-
 /// Items from one directory can use its native extensions. For a search
 /// spanning directories, absolute PIDLs are relative to the desktop.
-pub fn selection_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T> {
-    ensure!(!paths.is_empty(), "No items selected");
-    if paths.iter().any(|path| crate::trash::holds(path)) {
-        let items = crate::trash::items(paths)?;
+pub fn selection_object<T: Interface>(owner: HWND, items: &[Picked]) -> Result<T> {
+    ensure!(!items.is_empty(), "No items selected");
+    if items.iter().any(|item| crate::trash::holds(&item.path)) {
+        let paths: Vec<_> = items.iter().map(|item| item.path.clone()).collect();
+        let items = crate::trash::items(&paths)?;
         return object(owner, &Ids::of(items.into_iter().map(|(item, _)| item))?);
     }
-    if let Some(object) = siblings(owner, paths) {
+    if let Some(object) = siblings(owner, items) {
         return Ok(object);
     }
-    let mut ids = Ids(Vec::with_capacity(paths.len()));
-    for path in paths {
-        let mut id = std::ptr::null_mut();
-        // SAFETY: a terminated name and a writable slot for the list, which the guard frees.
-        unsafe { SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)? };
-        ids.0.push(id);
+    let mut ids = Ids(Vec::with_capacity(items.len()));
+    for item in items {
+        item.parse(&mut ids)?;
     }
     object(owner, &ids)
 }
@@ -419,41 +415,44 @@ pub fn run_verb(owner: HWND, items: &[IShellItem], verb: PCSTR, wait: bool) -> R
     Ok(())
 }
 
-/// The actual shell IContextMenu, including owner-drawn extensions and dynamic submenus.
+/// The actual shell IContextMenu, including owner-drawn extensions and dynamic submenus. It loads
+/// and runs other people's extensions, so it belongs on a thread of its own (`glaze_app::aside`),
+/// with a window of its own there. `owner` is the window what they open belongs to.
 pub fn context_menu(
     owner: HWND,
-    paths: &[String],
+    items: &[Picked],
     background: Option<&str>,
     at: (i32, i32),
 ) -> Result<()> {
-    // SAFETY: this UI thread owns an initialized STA; PIDLs, menus and invoke strings outlive each shell call.
+    // SAFETY: this thread owns an initialized STA; PIDLs, menus and invoke strings outlive each shell call.
     unsafe {
-        let menu: IContextMenu = if paths.is_empty() {
+        let menu: IContextMenu = if items.is_empty() {
             let folder = crate::shell::item(background.unwrap_or("shell:Desktop"))?;
             let folder: IShellFolder = folder.BindToHandler(None, &BHID_SFObject)?;
             folder.CreateViewObject(owner)?
         } else {
-            selection_object(owner, paths)?
+            selection_object(owner, items)?
         };
         let popup = Popup(CreatePopupMenu()?);
         menu.QueryContextMenu(popup.0, 0, 1, 0x7fff, CMF_NORMAL)
             .ok()?;
+        let stage = Stage::new(at)?;
         CONTEXT.with_borrow_mut(|slot| {
             *slot = Some(Context {
                 three: menu.cast().ok(),
                 two: menu.cast().ok(),
             })
         });
-        let command = TrackPopupMenuEx(
-            popup.0,
-            TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0,
-            at.0,
-            at.1,
-            owner,
-            None,
-        )
-        .0;
+        // The person may have gone on to another program while the extensions loaded.
+        let command = if GetForegroundWindow() == owner && SetForegroundWindow(stage.0).as_bool() {
+            TrackPopupMenuEx(popup.0, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, at.0, at.1, stage.0, None).0
+        } else {
+            0
+        };
         CONTEXT.with_borrow_mut(|slot| *slot = None);
+        if GetForegroundWindow() == stage.0 {
+            let _ = SetForegroundWindow(owner);
+        }
         if command > 0 {
             let info = CMINVOKECOMMANDINFO {
                 cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
@@ -468,6 +467,53 @@ pub fn context_menu(
     Ok(())
 }
 
+/// The unseen window a menu needs on its own thread: it gets the menu's messages, and the menu
+/// closes when it stops being the active one.
+struct Stage(HWND);
+impl Stage {
+    fn new(at: (i32, i32)) -> Result<Self> {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        let class = windows::core::w!("glaze.files.menu");
+        // SAFETY: a constant class of this module, registered again without harm, and a window
+        // this thread destroys.
+        unsafe {
+            let module = GetModuleHandleW(None)?.into();
+            RegisterClassW(&WNDCLASSW { hInstance: module, lpszClassName: class, lpfnWndProc: Some(stage), ..Default::default() });
+            Ok(Self(CreateWindowExW(WS_EX_TOOLWINDOW, class, None, WS_POPUP, at.0, at.1, 0, 0, None, None, Some(module), None)?))
+        }
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        // SAFETY: made by this thread.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
+unsafe extern "system" fn stage(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if matches!(msg, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
+        let result = CONTEXT.with_borrow(|menu| {
+            let menu = menu.as_ref()?;
+            let mut result = LRESULT(0);
+            let handled = if let Some(menu) = &menu.three {
+                // SAFETY: forwards this menu's original message with valid result storage.
+                unsafe { menu.HandleMenuMsg2(msg, w, l, Some(&mut result)) }.is_ok()
+            } else if let Some(menu) = &menu.two {
+                // SAFETY: forwards the original owner-draw/submenu message to its handler.
+                unsafe { menu.HandleMenuMsg(msg, w, l) }.is_ok()
+            } else {
+                false
+            };
+            handled.then_some(result)
+        });
+        if let Some(result) = result {
+            return result;
+        }
+    }
+    // SAFETY: the message as it came.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,22 +523,33 @@ mod tests {
         use anyhow::Context as _;
         let _sta = crate::shell::Apartment::new()?;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let paths =
-            ["Cargo.toml", r"src\lib.rs"].map(|p| root.join(p).to_string_lossy().into_owned());
-        let _menu: IContextMenu = selection_object(HWND::default(), &paths).context("menu")?;
-        let data = crate::transfer::data_object(&paths).context("data")?;
+        let picked = |path: std::path::PathBuf| Picked {
+            directory: path.is_dir(),
+            path: path.to_string_lossy().into_owned(),
+            size: 1,
+            modified: 1,
+        };
+        let paths = |items: &[Picked]| items.iter().map(|item| item.path.clone()).collect::<Vec<_>>();
+        let items = ["Cargo.toml", r"src\lib.rs"].map(|p| picked(root.join(p)));
+        let _menu: IContextMenu = selection_object(HWND::default(), &items).context("menu")?;
+        let data = crate::transfer::data_object(&items).context("data")?;
         let files = crate::transfer::files(&data).context("files")?;
-        assert_eq!(files, paths);
+        assert_eq!(files, paths(&items));
         // Many files of one folder take the quick way, folders among them.
         let mut many: Vec<_> = std::fs::read_dir(root.join("src"))?
             .flatten()
-            .map(|e| e.path().to_string_lossy().into_owned())
+            .map(|e| picked(e.path()))
             .collect();
-        many.sort();
-        assert!(many.len() > 8 && siblings::<IDataObject>(HWND::default(), &many).is_some());
+        many.sort_by(|a, b| a.path.cmp(&b.path));
+        assert!(many.iter().any(|item| item.directory) && siblings::<IDataObject>(HWND::default(), &many).is_some());
         let mut found = crate::transfer::files(&crate::transfer::data_object(&many)?)?;
         found.sort();
-        assert_eq!(found, many);
+        assert_eq!(found, paths(&many));
+        // None of it asks the drive: nothing is at these places.
+        let gone = [r"D:\glaze-nowhere\a\b.txt", r"D:\glaze-nowhere\a\c.txt", r"\\glaze-nowhere\x\d.txt"].map(|p| picked(p.into()));
+        for some in [&gone[..2], &gone[..]] {
+            assert_eq!(crate::transfer::files(&crate::transfer::data_object(some)?)?, paths(some));
+        }
         Ok(())
     }
 }

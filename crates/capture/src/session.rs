@@ -382,7 +382,7 @@ impl Capture {
                 let (stop, done, close, reveal) = pill.touch(|p| (p.stop.clone(), p.done, p.close, p.reveal));
                 if close || reveal || (!done && pending.is_some() && stop.load(Ordering::Relaxed)) {
                     if reveal && let Some(path) = pill.touch(|p| p.result.clone()) {
-                        self.handle.spawn("show-recording", move |_| {
+                        glaze_app::aside("show-recording", move || {
                             let _ = files::reveal(&path);
                         });
                     }
@@ -689,20 +689,11 @@ impl Capture {
                             });
                         }
                     }
-                    Act::Delete => {
-                        if let Some(path) = saved {
-                            let result = files::recycle(owner, &[path]);
-                            card.update(|c| match result {
-                                Ok(true) => c.leave(),
-                                Err(e) => c.say(e.to_string()),
-                                _ => {}
-                            });
-                        }
-                    }
                     _ => {
                         let (image, id, hwnd) = (shot.image.clone(), shot.taken, owner.0 as isize);
+                        let h = self.handle.clone();
                         shot.busy += 1;
-                        self.handle.spawn("capture-action", move |h| {
+                        glaze_app::aside("capture-action", move || {
                             let result = perform(act, HWND(hwnd as _), &image, saved.as_deref());
                             h.send(Reply::Action(id, result));
                         });
@@ -956,6 +947,8 @@ fn perform(act: Act, owner: HWND, image: &Image, saved: Option<&Path>) -> Result
         (Act::History, _) => history().map(|_| None),
         (Act::Copy, _) => picture::copy(owner, image).map(|()| Some("Copied".into())),
         (Act::Reveal, Some(path)) => files::reveal(path).map(|()| None),
+        (Act::Delete, Some(path)) => Ok((!files::recycle(owner, &[path.to_owned()])?).then(|| "Kept".into())),
+        (Act::Delete, None) => Ok(None),
 
         (Act::Describe | Act::Suggest, Some(path)) => {
             let flag = if act == Act::Describe {

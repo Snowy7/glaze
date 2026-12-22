@@ -473,15 +473,18 @@ impl Photos {
     fn delete(&mut self, path: PathBuf) {
         let handle = self.handle.clone();
         self.window
-            .modal(move |owner| match files::recycle(owner, std::slice::from_ref(&path)) {
-                Ok(true) => handle.send(Message::Gone(path)),
-                Ok(false) => {}
-                Err(why) => handle.send(problem(&why)),
+            .modal(move |owner| {
+                let owner = owner.0 as isize;
+                glaze_app::aside("photos-delete", move || match files::recycle(windows::Win32::Foundation::HWND(owner as _), std::slice::from_ref(&path)) {
+                    Ok(true) => handle.send(Message::Gone(path)),
+                    Ok(false) => {}
+                    Err(why) => handle.send(problem(&why)),
+                });
             });
     }
     pub fn reveal(&mut self, path: PathBuf) {
         let handle = self.handle.clone();
-        self.window.modal(move |_| {
+        glaze_app::aside("photos-reveal", move || {
             if let Err(why) = files::reveal(&path) {
                 handle.send(problem(&why));
             }

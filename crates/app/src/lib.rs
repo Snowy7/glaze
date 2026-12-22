@@ -20,6 +20,7 @@
 //! `--snap out.png`, `--tree out.json`, `--script steps.json`, `--size 1100x720`, `--scale 1.5`,
 //! `--light` / `--dark`, `--at seconds` and `--reduced`. `--inactive` opens it without focus.
 
+mod aside;
 pub mod ask;
 pub mod backdrop;
 pub mod files;
@@ -38,6 +39,7 @@ mod pool;
 mod underlay;
 pub mod when;
 
+pub use aside::aside;
 pub use glaze_ui;
 pub use glaze_telemetry::Process;
 pub use host::{Handle, Model, Options, Window, Working, main, overlays};

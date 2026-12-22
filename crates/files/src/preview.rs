@@ -5,83 +5,191 @@ use glaze_ui::Image;
 use std::{
     io::Read,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicIsize, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
 };
-use windows::Win32::{
-    Foundation::{HWND, LPARAM, WPARAM},
-    UI::WindowsAndMessaging::PostMessageW,
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM},
+        System::{
+            Com::*,
+            Threading::{CreateEventW, SetEvent},
+        },
+        UI::{
+            Shell::{PropertiesSystem::*, *},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{HSTRING, Interface, PCWSTR, PWSTR, w},
 };
 
 pub const TEXT_LIMIT: usize = 64 * 1024;
 
-/// Use the shell's surrogate for other formats. Never load a third-party preview DLL in Files.
-/// Missing/non-surrogated handlers simply keep the kit's unavailable-preview state.
-pub struct ShellHandler(windows::Win32::UI::Shell::IPreviewHandler);
-impl ShellHandler {
-    pub fn open(
-        path: &str,
-        hwnd: HWND,
-        rect: windows::Win32::Foundation::RECT,
-    ) -> anyhow::Result<Self> {
-        use windows::{
-            Win32::{
-                System::Com::*,
-                UI::Shell::{PropertiesSystem::*, *},
-            },
-            core::{HSTRING, Interface, PWSTR, w},
-        };
-        let extension = std::path::Path::new(path)
-            .extension()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| anyhow::anyhow!("No preview extension"))?;
-        let mut class = [0u16; 80];
-        let mut length = class.len() as u32;
-        // SAFETY: bounded association output and terminated names; our UI thread owns an OLE STA.
-        unsafe {
-            AssocQueryStringW(
-                ASSOCF_NONE,
-                ASSOCSTR_SHELLEXTENSION,
-                &HSTRING::from(format!(".{extension}")),
-                w!("{8895b1c6-b41f-4c1c-a562-0d564250836f}"),
-                Some(PWSTR(class.as_mut_ptr())),
-                &mut length,
-            )
-            .ok()?;
-            let clsid = CLSIDFromString(windows::core::PCWSTR(class.as_ptr()))?;
-            let handler: IPreviewHandler = CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER)?;
-            let handler = Self(handler);
-            if let Ok(initialize) = handler.0.cast::<IInitializeWithStream>() {
-                let stream = SHCreateStreamOnFileEx(
-                    &HSTRING::from(path),
-                    (STGM_READ | STGM_SHARE_DENY_NONE).0,
-                    0,
-                    false,
-                    None,
-                )?;
-                initialize.Initialize(&stream, STGM_READ.0)?;
-            } else {
-                handler
-                    .0
-                    .cast::<IInitializeWithFile>()?
-                    .Initialize(&HSTRING::from(path), STGM_READ.0)?;
-            }
-            handler.0.SetWindow(hwnd, &rect)?;
-            handler.0.DoPreview()?;
-            Ok(handler)
+/// Another program's preview, such as Word's or a PDF reader's, in a child of our window. Windows
+/// runs it in a process of its own; talking to that may take seconds, so a thread does it. Never
+/// load a third-party preview DLL in Files. A file whose preview is missing or fails keeps the
+/// kit's unavailable-preview state.
+pub struct ShellHandler(Arc<Wanted>);
+
+/// What the window wants of the thread.
+struct Wanted {
+    /// Where the preview goes, until it is closed.
+    place: Mutex<Option<RECT>>,
+    changed: Event,
+    /// The preview's window once there is one.
+    host: AtomicIsize,
+}
+
+struct Event(HANDLE);
+// SAFETY: a kernel handle, open until the last owner drops it.
+unsafe impl Send for Event {}
+// SAFETY: as above; setting and waiting are thread-safe.
+unsafe impl Sync for Event {}
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: the last owner closes it once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+impl Wanted {
+    fn place(&self) -> Option<RECT> {
+        *self.place.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn want(&self, place: Option<RECT>) {
+        let before = std::mem::replace(&mut *self.place.lock().unwrap_or_else(PoisonError::into_inner), place);
+        if before != place {
+            // SAFETY: our own event.
+            let _ = unsafe { SetEvent(self.changed.0) };
         }
     }
-    pub fn place(&self, rect: windows::Win32::Foundation::RECT) {
-        // SAFETY: the retained COM preview is live; the rectangle is copied by SetRect.
-        let _ = unsafe { self.0.SetRect(&rect) };
+}
+
+impl ShellHandler {
+    pub fn open(path: &str, window: HWND, place: RECT) -> anyhow::Result<Self> {
+        // SAFETY: an unnamed event, closed by its guard.
+        let changed = Event(unsafe { CreateEventW(None, false, false, None) }?);
+        let wanted = Arc::new(Wanted { place: Mutex::new(Some(place)), changed, host: AtomicIsize::new(0) });
+        let (path, window, theirs) = (path.to_owned(), window.0 as isize, wanted.clone());
+        glaze_app::aside("files-preview-handler", move || {
+            if let Err(error) = show(&path, HWND(window as _), &theirs) {
+                log::debug!("Shell preview unavailable: {error:#}");
+            }
+        });
+        Ok(Self(wanted))
+    }
+    pub fn place(&self, rect: RECT) {
+        self.0.want(Some(rect));
     }
 }
 impl Drop for ShellHandler {
     fn drop(&mut self) {
-        // SAFETY: unload before releasing the final interface, while the host HWND still exists.
+        self.0.want(None);
+        let host = self.0.host.load(Ordering::Acquire);
+        if host != 0 {
+            // SAFETY: only posts to that window's thread, which may be waiting for the handler.
+            let _ = unsafe { ShowWindowAsync(HWND(host as _), SW_HIDE) };
+        }
+    }
+}
+
+/// Shows the preview until `wanted` has no place for it.
+fn show(path: &str, window: HWND, wanted: &Wanted) -> anyhow::Result<()> {
+    let handler = handler(path)?;
+    let Some(place) = wanted.place() else {
+        return Ok(());
+    };
+    let size = |at: RECT| (at.right - at.left, at.bottom - at.top);
+    let inside = |at: RECT| RECT { left: 0, top: 0, right: size(at).0, bottom: size(at).1 };
+    // SAFETY: this thread's apartment owns the handler and the host window, unloaded and
+    // destroyed in that order; it handles their messages while it waits.
+    unsafe {
+        let host = Host(CreateWindowExW(
+            WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            place.left, place.top, size(place).0, size(place).1, Some(window), None, None, None,
+        )?);
+        wanted.host.store(host.0.0 as isize, Ordering::Release);
+        handler.0.SetWindow(host.0, &inside(place))?;
+        handler.0.DoPreview()?;
+        let (mut at, mut shown) = (place, false);
+        let mut message = MSG::default();
+        while let Some(place) = wanted.place() {
+            if place != at {
+                SetWindowPos(host.0, None, place.left, place.top, size(place).0, size(place).1, SWP_NOZORDER | SWP_NOACTIVATE)?;
+                handler.0.SetRect(&inside(place))?;
+                at = place;
+            }
+            if !std::mem::replace(&mut shown, true) {
+                let _ = ShowWindow(host.0, SW_SHOWNA);
+            }
+            MsgWaitForMultipleObjectsEx(Some(&[wanted.changed.0]), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        wanted.host.store(0, Ordering::Release);
+        drop(handler);
+        drop(host);
+    }
+    Ok(())
+}
+
+struct Host(HWND);
+impl Drop for Host {
+    fn drop(&mut self) {
+        // SAFETY: made by this thread; gone already when the whole window closed.
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
+struct Handler(IPreviewHandler);
+impl Drop for Handler {
+    fn drop(&mut self) {
+        // SAFETY: the interface is alive until this returns.
         let _ = unsafe { self.0.Unload() };
+    }
+}
+
+/// The handler Windows knows for this kind of file, with the file open.
+fn handler(path: &str) -> anyhow::Result<Handler> {
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow::anyhow!("No preview extension"))?;
+    let mut class = [0u16; 80];
+    let mut length = class.len() as u32;
+    // SAFETY: bounded association output and terminated names; this thread owns an OLE STA.
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_SHELLEXTENSION,
+            &HSTRING::from(format!(".{extension}")),
+            w!("{8895b1c6-b41f-4c1c-a562-0d564250836f}"),
+            Some(PWSTR(class.as_mut_ptr())),
+            &mut length,
+        )
+        .ok()?;
+        let clsid = CLSIDFromString(PCWSTR(class.as_ptr()))?;
+        let handler = Handler(CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER)?);
+        if let Ok(initialize) = handler.0.cast::<IInitializeWithStream>() {
+            let stream = SHCreateStreamOnFileEx(
+                &HSTRING::from(path),
+                (STGM_READ | STGM_SHARE_DENY_NONE).0,
+                0,
+                false,
+                None,
+            )?;
+            initialize.Initialize(&stream, STGM_READ.0)?;
+        } else {
+            handler
+                .0
+                .cast::<IInitializeWithFile>()?
+                .Initialize(&HSTRING::from(path), STGM_READ.0)?;
+        }
+        Ok(handler)
     }
 }
 

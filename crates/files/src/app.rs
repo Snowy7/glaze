@@ -240,7 +240,9 @@ pub struct App {
     pub carried_from: Option<windows::Win32::Foundation::HWND>,
     /// Never comes to the front by itself (tests on a used desktop).
     pub no_activate: bool,
-    pub pending_drag: Option<Vec<String>>,
+    pub pending_drag: Option<Vec<native::Picked>>,
+    /// Windows' own menu was asked for and isn't closed yet.
+    shell_menu: bool,
     /// The selected items are under the pointer, on their way somewhere.
     pub carrying: bool,
     pub sizes: HashMap<String, crate::model::Size>,
@@ -375,6 +377,7 @@ impl App {
             carried_from: None,
             no_activate: false,
             pending_drag: None,
+            shell_menu: false,
             carrying: false,
             sizes: HashMap::new(),
             drive_spaces: HashMap::new(),
@@ -1197,6 +1200,22 @@ impl App {
             .collect()
     }
 
+    fn picked(&self) -> Vec<native::Picked> {
+        self.selection.items.iter().filter_map(|index| self.shown.get(*index).map(Into::into)).collect()
+    }
+
+    /// Asks Windows' shell for something whose only answer is what went wrong.
+    pub fn ask_shell(&self, ask: impl FnOnce(windows::Win32::Foundation::HWND) -> Result<()> + Send + 'static) {
+        self.backend.ask_shell(move |owner| ask(owner).map(|()| None));
+    }
+
+    /// Says what went wrong, and writes it down.
+    #[track_caller]
+    pub fn fail(&mut self, message: String) {
+        glaze_desktop::health::shown(&message);
+        self.error = Some(message);
+    }
+
     pub fn can_modify_selection(&self) -> bool {
         let mut items = self
             .selection
@@ -1257,7 +1276,7 @@ impl App {
             } else if entry.directory {
                 self.navigate(entry.path, true)?;
             } else {
-                shell::open(&entry.path)?;
+                self.ask_shell(move |_| shell::open(&entry.path));
             }
         }
         Ok(())
@@ -1368,10 +1387,10 @@ impl App {
                 }
             }
             Command::Explorer => {
-                if let Some(entry) = self.single_item().filter(|e| e.from.is_none()) {
-                    shell::explorer(&entry.path, true)?;
-                } else if let Some(location) = &self.location {
-                    shell::explorer(&location.path, false)?;
+                let item = self.single_item().filter(|e| e.from.is_none()).map(|e| e.path.clone());
+                let select = item.is_some();
+                if let Some(path) = item.or_else(|| self.location.as_ref().map(|l| l.path.clone())) {
+                    self.ask_shell(move |_| shell::explorer(&path, select));
                 }
             }
             Command::Properties => {
@@ -1382,7 +1401,7 @@ impl App {
                     paths.push(location.path.clone());
                 }
                 if !paths.is_empty() {
-                    shell::properties(self.surface.hwnd(), &paths)?;
+                    self.ask_shell(move |owner| shell::properties(owner, &paths));
                 }
             }
             Command::Copy | Command::Cut => {
@@ -1395,7 +1414,7 @@ impl App {
                 if self.selection.items.is_empty() || !able {
                     return Ok(());
                 }
-                transfer::copy(&self.selected_paths(), cutting)?;
+                transfer::copy(&self.picked(), cutting)?;
                 self.status = if cutting {
                     "Ready to move"
                 } else {
@@ -1411,7 +1430,8 @@ impl App {
                 if let Some(location) = self.location.as_ref().filter(|l| l.filesystem)
                     && clipboard_has_files()
                 {
-                    self.operation(transfer::paste(location.path.clone())?)?;
+                    let folder = location.path.clone();
+                    self.backend.ask_shell(move |_| Ok(Some(Reply::Paste(transfer::paste(folder)?))));
                 }
             }
             Command::Delete => self.delete_selection(false)?,
@@ -1473,7 +1493,8 @@ impl App {
             Command::Refresh => self.refresh()?,
             Command::Terminal => {
                 if let Some(folder) = self.folder_target().filter(|p| Path::new(p).is_absolute()) {
-                    shell::terminal(folder)?;
+                    let folder = folder.to_owned();
+                    self.ask_shell(move |_| shell::terminal(&folder));
                 }
             }
             Command::CopyPath => {
@@ -1547,13 +1568,14 @@ impl App {
             }
             Command::Shell => {
                 self.focus(Field::None)?;
-                native::context_menu(
-                    self.surface.hwnd(),
-                    &self.selected_paths(),
-                    self.location.as_ref().map(|l| l.path.as_str()),
-                    self.menu_at,
-                )?;
-                self.refresh()?;
+                if !std::mem::replace(&mut self.shell_menu, true) {
+                    let (items, at) = (self.picked(), self.menu_at);
+                    let folder = self.location.as_ref().map(|l| l.path.clone());
+                    self.backend.ask_shell(move |owner| {
+                        let done = native::context_menu(owner, &items, folder.as_deref(), at);
+                        Ok(Some(Reply::ShellMenu(done.map_err(|error| format!("{error:#}")))))
+                    });
+                }
             }
             Command::SortBy(_) | Command::GroupBy(_) => {
                 match command {
@@ -2870,9 +2892,9 @@ impl App {
                         self.interaction.pressed = None;
                         // SAFETY: the current UI thread releases the mouse capture taken by its own surface.
                         let _ = unsafe { ReleaseCapture() };
-                        let paths = self.selected_paths();
-                        if !paths.is_empty() {
-                            self.pending_drag = Some(paths);
+                        let items = self.picked();
+                        if !items.is_empty() {
+                            self.pending_drag = Some(items);
                         }
                     }
                     _ => {
@@ -3419,14 +3441,33 @@ impl App {
                     changed = true;
                     self.complete_operation(result)?;
                 }
+                Reply::Paste(operation) => {
+                    changed = true;
+                    if self.busy {
+                        self.status = "An operation is already running".into();
+                    } else {
+                        self.operation(operation)?;
+                    }
+                }
+                Reply::ShellMenu(done) => {
+                    changed = true;
+                    self.shell_menu = false;
+                    if let Err(message) = done {
+                        self.fail(message);
+                    }
+                    self.refresh()?;
+                }
+                Reply::Failed(message) => {
+                    changed = true;
+                    self.fail(message);
+                }
                 Reply::Error { epoch, message } if epoch == self.epoch => {
                     changed = true;
                     let was_refreshing = self.refreshing;
                     self.loading = false;
                     self.refreshing = false;
                     self.pending_history = false;
-                    glaze_desktop::health::shown(&message);
-                    self.error = Some(message);
+                    self.fail(message);
                     let failed_path = self.tabs[self.active_tab].path.clone();
                     self.cache.invalidate(&failed_path);
                     if was_refreshing {
@@ -5066,7 +5107,7 @@ mod tests {
         let paths: Vec<_> = std::fs::read_dir(r"C:\Windows\System32")?
             .flatten()
             .filter(|e| e.path().is_file())
-            .map(|e| e.path().to_string_lossy().into_owned())
+            .map(|e| native::Picked::read(&e.path().to_string_lossy()))
             .take(2000)
             .collect();
         for count in [1, 20, 200, 2000] {

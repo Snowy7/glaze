@@ -475,9 +475,10 @@ pub fn modified_label(ticks: u64) -> String {
     )
 }
 
+/// Without asking the drive it may have been moved to whether it is there.
 pub fn known_folder(id: &windows::core::GUID) -> Option<String> {
     // SAFETY: the known-folder API returns a task-allocated string released by text().
-    text(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?).ok()
+    text(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) }.ok()?).ok()
 }
 
 pub fn drives() -> Vec<String> {
@@ -489,6 +490,8 @@ pub fn drives() -> Vec<String> {
         .collect()
 }
 
+/// Opens a file as a double click does. This and the next three may wait for a drive, for the
+/// program or for an extension: only on a thread that can (`Backend::ask_shell`).
 pub fn open(path: &str) -> Result<()> {
     // SAFETY: all terminated strings outlive the synchronous ShellExecuteW call.
     let result = unsafe {
@@ -560,7 +563,8 @@ pub fn properties(owner: HWND, paths: &[String]) -> Result<()> {
             "Windows could not show properties for this item"
         );
     } else {
-        let data = crate::transfer::data_object(paths)?;
+        let items: Vec<_> = paths.iter().map(|path| crate::native::Picked::read(path)).collect();
+        let data = crate::transfer::data_object(&items)?;
         // SAFETY: our STA keeps the shell data object alive for the entire call.
         unsafe { SHMultiFileProperties(&data, 0) }?;
     }
