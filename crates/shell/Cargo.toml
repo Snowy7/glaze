@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+glaze-calc = { path = "../calc" }
 glaze-telemetry = { path = "../telemetry" }
 glaze-plugin-api = { path = "../plugin-api" }
 glaze-plugin-sdk = { path = "../plugin-sdk" }
