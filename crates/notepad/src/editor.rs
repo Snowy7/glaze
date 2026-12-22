@@ -224,7 +224,7 @@ impl Editor {
     pub fn place(&self, r: Rect, t: &Theme, font: &str, size: i32, zoom: usize, wrap: bool) {
         let style = Style {
             family: if font.is_empty() {
-                t.font.family.to_string()
+                "Consolas".into()
             } else {
                 font.into()
             },

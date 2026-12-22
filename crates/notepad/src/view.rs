@@ -241,7 +241,7 @@ fn panel(m: &App, p: Panel) -> View {
         Panel::Font => {
             bar = bar
                 .child(
-                    field("font", "Theme font", &m.font, |m, s| m.font = s.into())
+                    field("font", "Consolas", &m.font, |m, s| m.font = s.into())
                         .on_submit(|m, _| m.dismiss()),
                 )
                 .child(button("Default", "default", |m| {
