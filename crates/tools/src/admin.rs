@@ -14,9 +14,22 @@ pub enum Task {
     Registry(Vec<registry::Change>),
     Device(devices::Action, String, String),
     Disk(disks::Request),
+    System(crate::system::Change),
 }
 impl Task {
     pub fn run(&self) -> Result<bool> {
+        if let Task::System(change) = self {
+            if change.page == crate::app::Page::Scheduled {
+                match change.apply() {
+                    Err(e)
+                        if e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) => {}
+                    other => return other.map(|()| false),
+                }
+            } else if !change.admin() {
+                return change.apply().map(|()| false);
+            }
+        }
         if let Task::Registry(plan) = self {
             match registry::execute(plan) {
                 Err(e)
@@ -63,6 +76,7 @@ pub fn apply(data: &str) -> Result<bool> {
     match serde_json::from_slice(&glaze_agent::from_base64(data)?)? {
         Task::Device(action, id, folder) => devices::execute(action, &id, &folder),
         Task::Registry(plan) => registry::execute(&plan).map(|()| false),
+        Task::System(change) => change.apply().map(|()| false),
         Task::Disk(req) => req.execute().map(|()| false),
     }
 }

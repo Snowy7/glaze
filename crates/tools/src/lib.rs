@@ -8,6 +8,7 @@ mod events;
 mod fixture;
 mod regfile;
 mod registry;
+mod system;
 mod view;
 
 pub fn main() -> std::process::ExitCode {

@@ -97,7 +97,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "calculate",
         title: "Calculate",
-        about: "Solve a sum, percentage, unit or currency conversion, or a multiline sheet with names, sum, average and above. Rates may be cached.",
+        about: "Solve a sum, percentage, unit or currency conversion, a multiline sheet, or graph points for y = expressions. Rates may be cached.",
         program: Program::Calculator,
         effect: Reads,
         first: "expression",
@@ -491,6 +491,24 @@ pub static TOOLS: &[Tool] = &[
         })),
     },
     // --- System Tools -----------------------------------------------------------------------
+    Tool {
+        name: "system_list",
+        title: "Inspect System Tools",
+        about: "List variables, hosts, scheduled tasks, connections, start-up times or fonts. Only look up a remote address on request.",
+        program: Program::Tools,
+        effect: Reads,
+        first: "page",
+        input: || object(&["page"], json!({"page":{"type":"string","enum":["variables","hosts","scheduled","connections","startup","fonts"]},"find":text("Filter"),"lookup":text("Connected IP")})),
+    },
+    Tool {
+        name: "system_change",
+        title: "Change a system item",
+        about: "Asks before changing one item from system_list. Save creates a variable (You/name or PC/name) or host (name) with value. Install takes a font path.",
+        program: Program::Tools,
+        effect: Asks,
+        first: "page",
+        input: || object(&["page","id","action"], json!({"page":text("As system_list"),"id":text("Item ID"),"action":{"type":"string","enum":["save","remove","enable","disable","run","stop","install","clean","up","down"]},"value":text("Value or address"),"index":{"type":"integer","minimum":0}})),
+    },
     Tool {
         name: "registry_read",
         title: "Read a registry key",

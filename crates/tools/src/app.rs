@@ -5,6 +5,7 @@ use crate::{
     events::{self, Filter, Groups},
     fixture, regfile,
     registry::{self as reg, Change, Key, Value},
+    system::{self, Action, Entry},
     view,
 };
 use anyhow::{Context, Result, ensure};
@@ -23,22 +24,46 @@ use std::{
     },
 };
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Page {
     #[default]
     Registry,
     Events,
     Devices,
     Disks,
+    Variables,
+    Hosts,
+    Scheduled,
+    Connections,
+    Startup,
+    Fonts,
 }
 impl Page {
-    pub const ALL: [Page; 4] = [Self::Registry, Self::Events, Self::Devices, Self::Disks];
+    pub const ALL: [Page; 10] = [
+        Self::Registry,
+        Self::Events,
+        Self::Devices,
+        Self::Disks,
+        Self::Variables,
+        Self::Hosts,
+        Self::Scheduled,
+        Self::Connections,
+        Self::Startup,
+        Self::Fonts,
+    ];
     pub fn title(self) -> &'static str {
         match self {
             Self::Registry => "Registry",
             Self::Events => "Events",
             Self::Devices => "Devices",
             Self::Disks => "Disks",
+            Self::Variables => "Variables",
+            Self::Hosts => "Hosts",
+            Self::Scheduled => "Scheduled tasks",
+            Self::Connections => "Connections",
+            Self::Startup => "Start-up",
+            Self::Fonts => "Fonts",
         }
     }
 }
@@ -54,6 +79,7 @@ pub enum Message {
 }
 #[derive(Clone)]
 pub enum Prompt {
+    Edit(Entry),
     Menu,
     History,
     Favourites,
@@ -70,6 +96,12 @@ pub enum Prompt {
 #[derive(Default)]
 pub struct State {
     pub page: Page,
+    pub all: Vec<Entry>,
+    pub shown: Vec<usize>,
+    pub sentence: String,
+    pub names: std::collections::HashMap<String, String>,
+    pub updating: bool,
+    pub tick: u64,
     pub path: String,
     pub address: String,
     pub key: Key,
@@ -207,6 +239,9 @@ impl App {
         self.groups = Groups::default();
         self.devices.clear();
         self.disks.clear();
+        self.all.clear();
+        self.shown.clear();
+        self.updating = false;
         self.hits.clear();
         self.rows = VirtualRows::new(46.);
         if !self.preview.is_empty() {
@@ -291,6 +326,15 @@ impl App {
                             m.reset_rows()
                         })
                     }
+                    Page::Variables
+                    | Page::Hosts
+                    | Page::Scheduled
+                    | Page::Connections
+                    | Page::Startup
+                    | Page::Fonts => {
+                        let rows = system::list(page)?;
+                        update(h, version, move |m| m.replace(rows))
+                    }
                     Page::Disks => {
                         let disks = disks::list()?;
                         update(h, version, move |m| m.disks = disks)
@@ -362,6 +406,23 @@ impl App {
                     self.device(devices::Action::Disable)
                 }
             }
+            Page::Variables
+            | Page::Hosts
+            | Page::Scheduled
+            | Page::Connections
+            | Page::Startup
+            | Page::Fonts => {
+                self.replace(fixture::system(self.page));
+                if self.preview == "edit" {
+                    self.edit_entry(false, false)
+                }
+                if self.preview == "clean" {
+                    self.act(Action::Clean, 0)
+                }
+                if self.preview == "confirm" {
+                    self.act(Action::Disable, 0)
+                }
+            }
             Page::Disks => {
                 self.disks = fixture::disks();
                 if self.preview == "format" {
@@ -384,6 +445,120 @@ impl App {
             self.rows.reveal(format!("item/{i}"))
         }
     }
+    pub fn selected_entry(&self) -> Option<&Entry> {
+        self.all.get(*self.shown.get(self.selected)?)
+    }
+    pub fn filter_entries(&mut self, s: &str) {
+        self.query = s.into();
+        let q = s.to_lowercase();
+        self.shown = self
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                q.is_empty()
+                    || [&e.name, &e.summary, &e.detail]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        self.selected = 0;
+        self.reset_rows()
+    }
+    fn replace(&mut self, entries: Vec<Entry>) {
+        let old = self.selected_entry().map(|e| e.id.clone());
+        self.all = entries;
+        self.filter_entries(&self.query.clone());
+        if let Some(id) = old
+            && let Some(i) = self.shown.iter().position(|i| self.all[*i].id == id)
+        {
+            self.selected = i
+        }
+    }
+    pub fn poll(&mut self) {
+        if self.updating
+            || !self.preview.is_empty()
+            || self.window.is_headless()
+            || self.page != Page::Connections
+        {
+            return;
+        }
+        self.updating = true;
+        let v = self.version;
+        self.handle.spawn("connections", move |h| {
+            let rows = system::list(Page::Connections);
+            update(h, v, move |m| {
+                m.updating = false;
+                m.tick += 1;
+                match rows {
+                    Ok(rows) => m.replace(rows),
+                    Err(_) => m.notice = "Couldn’t update connections. Press F5 to retry.".into(),
+                }
+            })
+        })
+    }
+    pub fn lookup(&mut self) {
+        let Some(ip) = self.selected_entry().map(|i| i.original.clone()) else {
+            return;
+        };
+        if !self.preview.is_empty() {
+            self.names.insert(ip, "example.org".into());
+            return;
+        }
+        self.names.insert(ip.clone(), "Looking up name…".into());
+        let v = self.version;
+        self.handle.spawn("address-name", move |h| {
+            let name = system::lookup(&ip).unwrap_or_else(|_| "No name found".into());
+            update(h, v, move |m| {
+                m.names.insert(ip, name);
+            })
+        })
+    }
+    pub fn edit_entry(&mut self, new: bool, pc: bool) {
+        let item = if new {
+            Entry {
+                summary: if pc { "PC" } else { "You" }.into(),
+                ..Default::default()
+            }
+        } else if let Some(i) = self.selected_entry() {
+            i.clone()
+        } else {
+            return;
+        };
+        self.ask(Prompt::Edit(item.clone()));
+        self.input = if new {
+            String::new()
+        } else if self.page == Page::Hosts {
+            item.summary
+        } else {
+            item.detail
+        };
+        self.name = item.name;
+        self.window.focus(
+            if self.page == Page::Fonts || (!new && self.page == Page::Variables) {
+                "input"
+            } else {
+                "name"
+            },
+        )
+    }
+    pub fn review(&mut self, change: system::Change) {
+        self.ask(Prompt::Confirm(
+            format!("{} · {}", change.action.label(), self.page.title()),
+            change.description(),
+            Task::System(change),
+            false,
+        ))
+    }
+    pub fn act(&mut self, action: Action, index: usize) {
+        if let Some(i) = self.selected_entry().cloned() {
+            match system::plan(self.page, i, action, String::new(), index) {
+                Ok(c) => self.review(c),
+                Err(e) => self.notice = e.to_string(),
+            }
+        }
+    }
     pub fn hit(&mut self, i: usize) {
         if let Some((path, name)) = self.hits.get(i).cloned() {
             self.reveal_value = Some(name);
@@ -397,6 +572,7 @@ impl App {
             Page::Events => self.groups.rows.len(),
             Page::Devices => self.devices.len(),
             Page::Disks => 0,
+            _ => self.shown.len(),
         }
     }
     fn reset_rows(&self) {
@@ -616,6 +792,28 @@ impl App {
         };
         let path = self.path.clone();
         let (title, task) = match p {
+            Prompt::Edit(mut item) => {
+                item.name = self.name.trim().into();
+                if self.page == Page::Variables {
+                    item.id = format!("{}/{}", item.summary, item.name)
+                }
+                if self.page == Page::Fonts {
+                    item.name = self.input.clone()
+                }
+                let change = system::plan(
+                    self.page,
+                    item,
+                    if self.page == Page::Fonts {
+                        Action::Install
+                    } else {
+                        Action::Save
+                    },
+                    self.input.clone(),
+                    0,
+                )?;
+                self.review(change);
+                return Ok(());
+            }
             Prompt::Search => {
                 ensure!(!self.input.trim().is_empty(), "Enter a name or some data.");
                 self.find = self.input.clone();
@@ -809,7 +1007,7 @@ impl App {
                             .map(|back| (title, Task::Device(back, id, String::new())))
                         }
                     }
-                    Task::Disk(_) => {}
+                    Task::Disk(_) | Task::System(_) => {}
                 }
                 self.notice = if reboot {
                     "Restart Windows to finish."
@@ -869,8 +1067,11 @@ impl Model for App {
         let page = Page::ALL
             .into_iter()
             .find(|p| {
-                args.first()
-                    .is_some_and(|arg| arg.eq_ignore_ascii_case(p.title()))
+                args.first().is_some_and(|arg| {
+                    arg.eq_ignore_ascii_case(p.title())
+                        || (*p == Page::Scheduled && arg.eq_ignore_ascii_case("scheduled"))
+                        || (*p == Page::Startup && arg.eq_ignore_ascii_case("startup"))
+                })
             })
             .unwrap_or_default();
         if page == Page::Registry {

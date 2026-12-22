@@ -142,8 +142,16 @@ Agents can use `calculate` with a sum, multiple sheet lines, or equations beginn
 - **Events** groups what went wrong lately and filters the logs by words, level and time.
 - **Devices** lists hardware by kind with its driver, and turns one off or on.
 - **Disks** shows partitions and formats, resizes or changes a letter. It checks again that the disk is the same one just before it writes, leaves the partitions Windows starts from alone, and asks you to type the name of what will be erased.
+- **Variables** separates your settings from the PC’s. Select Path to reorder folders. Clean up shows missing and repeated folders before removing them from the list. Windows tells running programs about changes. Some programs need to reopen.
+- **Hosts** maps names to addresses. Switch entries on or off, or edit a name and address. A dated copy stays beside the hosts file before each change.
+- **Scheduled tasks** shows what runs, when it runs and how the last run ended. You can run or stop a task, or switch its schedule off.
+- **Connections** shows programs, addresses and listening ports. The list updates every five seconds while open. Choose Look up name to request a name for a remote address.
+- **Start-up** shows recent Windows start times and reported delays. Switches control programs registered in the user and PC Run keys. Some delays have no matching switch.
+- **Fonts** previews your sentence in installed families. Drop a TrueType or OpenType file to install it for your account. You can remove personal fonts. Windows fonts stay in place.
 
-Each change that needs an administrator asks through Windows' own prompt.
+Use Ctrl+1 through Ctrl+0 to choose a page in order, Ctrl+F to search, arrows to select a row and F5 to refresh. Review each change before applying it. Changes that need administrator access use Windows’ own prompt.
+
+Agents can read these six pages with `system_list` and request a single change with `system_change`. The page names are `variables`, `hosts`, `scheduled`, `connections`, `startup` and `fonts`. Changes ask for confirmation.
 
 ## In place of Windows
 

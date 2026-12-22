@@ -178,3 +178,119 @@ pub fn disks() -> Vec<Disk> {
     })
     .collect()
 }
+
+pub fn system(page: crate::app::Page) -> Vec<crate::system::Entry> {
+    use crate::{
+        app::Page,
+        system::{Entry, Folder},
+    };
+    let row = |name: &str, summary: &str, detail: &str, enabled| Entry {
+        id: name.into(),
+        name: name.into(),
+        summary: summary.into(),
+        detail: detail.into(),
+        enabled,
+        ..Default::default()
+    };
+    match page {
+        Page::Variables => vec![
+            Entry {
+                id: "You/Path".into(),
+                folders: [
+                    (r"C:\Windows\System32", ""),
+                    (r"C:\Tools\bin", ""),
+                    (r"C:\Old SDK", "Missing"),
+                    (r"C:\Tools\bin", "Repeated"),
+                ]
+                .map(|(path, issue)| Folder {
+                    path: path.into(),
+                    issue: issue.into(),
+                })
+                .to_vec(),
+                ..row(
+                    "Path",
+                    "You",
+                    r"C:\Windows\System32;C:\Tools\bin;C:\Old SDK;C:\Tools\bin",
+                    None,
+                )
+            },
+            row("Path", "PC", r"%SystemRoot%\System32", None),
+            row("TEMP", "You", r"%USERPROFILE%\AppData\Local\Temp", None),
+            row("OS", "PC", "Windows_NT", None),
+        ],
+        Page::Hosts => crate::system::hosts(
+            "127.0.0.1 localhost\n192.0.2.4 studio.local\n# 192.0.2.5 test.local\n300.2.1.5 printer.local\n",
+        ),
+        Page::Scheduled => vec![
+            row(
+                "Back up photos",
+                "Ready  ·  Daily",
+                "Photos.exe /backup\nLast run yesterday at 8:00 PM  ·  Finished successfully\nNext run today at 8:00 PM",
+                Some(true),
+            ),
+            row(
+                "Sync calendar",
+                "Running  ·  At sign-in",
+                "Calendar.exe",
+                Some(true),
+            ),
+            row(
+                "Archive downloads",
+                "Off  ·  Weekly",
+                "Archive.exe",
+                Some(false),
+            ),
+        ],
+        Page::Connections => vec![
+            Entry {
+                original: "192.0.2.40".into(),
+                ..row(
+                    "Browser",
+                    "TCP 51240  →  192.0.2.40  port 443",
+                    "Connected  ·  Process 5284\nThis PC  192.0.2.1  port 51240",
+                    None,
+                )
+            },
+            row(
+                "Music",
+                "TCP 8090  ·  Listening",
+                "Process 4216\nThis PC  127.0.0.1  port 8090",
+                None,
+            ),
+            row("Messages", "UDP 5353  ·  Listening", "Process 1380", None),
+        ],
+        Page::Startup => vec![
+            row(
+                "Cloud sync",
+                "Added 4.3 seconds at start-up",
+                "Cloud.exe",
+                Some(true),
+            ),
+            row(
+                "Today at 8:04 AM",
+                "18.2 seconds",
+                "Includes background work.",
+                None,
+            ),
+            row(
+                "Yesterday at 9:10 AM",
+                "14.8 seconds",
+                "Includes background work.",
+                None,
+            ),
+            row("Messages", "No delay reported", "Messages.exe", Some(true)),
+        ],
+        Page::Fonts => [
+            "Georgia",
+            "Segoe UI",
+            "Consolas",
+            "Arial",
+            "Cambria",
+            "Verdana",
+            "Times New Roman",
+        ]
+        .map(|s| row(s, "Installed", "Managed by Windows.", None))
+        .to_vec(),
+        _ => vec![],
+    }
+}

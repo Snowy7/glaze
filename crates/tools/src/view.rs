@@ -1,6 +1,7 @@
 use crate::{
     app::{App, Page, Prompt},
     devices, disks, registry as reg,
+    system::{self, Action},
 };
 use glaze_app::{
     files::size,
@@ -24,6 +25,12 @@ fn glyph(p: Page) -> Icon {
         Page::Events => Icon::Activity,
         Page::Devices => Icon::Cpu,
         Page::Disks => DISK,
+        Page::Variables => Icon::Controls,
+        Page::Hosts => Icon::Globe,
+        Page::Scheduled => Icon::Calendar,
+        Page::Connections => Icon::Ethernet,
+        Page::Startup => Icon::Power,
+        Page::Fonts => Icon::Notes,
     }
 }
 fn line() -> View {
@@ -98,6 +105,16 @@ fn empty(m: &App) -> View {
                 "Clear the search or show hidden devices.",
             ),
             Page::Disks => ("No disks found", "Connect a drive and refresh."),
+            _ if !m.query.is_empty() => ("No matches", "Try another name or clear the search."),
+            Page::Variables => ("No variables", "Choose New to add one."),
+            Page::Hosts => ("No entries", "Choose Add to give an address a name."),
+            Page::Scheduled => ("No scheduled tasks", "Refresh to check again."),
+            Page::Connections => ("No connections", "New connections will appear here."),
+            Page::Startup => (
+                "No start-up records",
+                "Windows hasn’t reported a recent start.",
+            ),
+            Page::Fonts => ("No fonts", "Drop a font file here to install it."),
         }
     };
     parts::empty(
@@ -128,9 +145,9 @@ pub fn page(m: &App) -> View {
             m.ask(Prompt::History)
         }))
     }
-    let mut side = parts::sidebar(if narrow { 56. } else { 156. }).gap(5.);
+    let mut side = parts::sidebar(if narrow { 56. } else { 188. }).gap(5.);
     for (i, p) in Page::ALL.into_iter().enumerate() {
-        let hint = format!("{} (Ctrl+{})", p.title(), i + 1);
+        let hint = format!("{} (Ctrl+{})", p.title(), (i + 1) % 10);
         let g = glyph(p);
         side = side.child(
             if narrow {
@@ -163,6 +180,7 @@ pub fn page(m: &App) -> View {
             m.devices.iter().filter(|d| d.code > 0).count()
         ),
         Page::Disks => format!("{} disks", m.disks.len()),
+        _ => format!("{}", m.len()),
     };
     if !narrow || m.page == Page::Disks {
         head = head.child(quiet(if m.loading {
@@ -208,7 +226,15 @@ pub fn page(m: &App) -> View {
             .child(button("Look for changes", |m| {
                 m.device(devices::Action::Scan)
             })),
-        Page::Disks => head,
+        Page::Variables => head
+            .child(button("New for me", |m| m.edit_entry(true, false)))
+            .child(button("New for PC", |m| m.edit_entry(true, true))),
+        Page::Hosts => head.child(button("Add", |m| m.edit_entry(true, false))),
+        Page::Fonts => head
+            .child(quiet("Drop a .ttf or .otf file"))
+            .child(button("Install…", |m| m.edit_entry(true, false))),
+        Page::Connections => head.child(quiet("Live  ·  Every 5 seconds")),
+        _ => head,
     };
     let mut body = col()
         .w(0.)
@@ -223,6 +249,7 @@ pub fn page(m: &App) -> View {
         Page::Events => events(m),
         Page::Devices => devices_page(m),
         Page::Disks => disks_page(m),
+        _ => system_page(m),
     });
     if !m.notice.is_empty() || m.busy {
         body = body.child(
@@ -255,6 +282,30 @@ pub fn page(m: &App) -> View {
                     }
                 }),
         )
+    }
+    if m.page == Page::Connections
+        && !m.loading
+        && !m.updating
+        && m.preview.is_empty()
+        && !m.window.is_headless()
+        && m.error.is_empty()
+    {
+        page = page.child(
+            el::el()
+                .key(format!("live/{}", m.tick))
+                .absolute(0., 0.)
+                .size(0.)
+                .on_timeout(std::time::Duration::from_secs(5), App::poll),
+        )
+    }
+    if m.page == Page::Fonts && m.prompt.is_none() {
+        page = page.on_drop_files(|m, files| {
+            if let Some(file) = files.first() {
+                m.edit_entry(true, false);
+                m.input = file.display().to_string();
+                m.confirm()
+            }
+        })
     }
     page.on_key(keys)
         .overlay(m.prompt.as_ref().map(|p| prompt(m, p)))
@@ -807,6 +858,30 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
     let mut extra = col().gap(12.);
     let input = |label: &str| field(label, "input", &m.input, |m, s| m.input = s.into());
     let title = match p {
+        Prompt::Edit(i) => {
+            if m.page == Page::Fonts {
+                extra = extra.child(input("Path to a .ttf or .otf file"));
+                "Install a personal font"
+            } else {
+                if m.page == Page::Variables && !i.id.is_empty() {
+                    extra = extra.child(text(i.name.clone()))
+                } else {
+                    extra = extra.child(field("Name", "name", &m.name, |m, s| m.name = s.into()))
+                }
+                extra = extra.child(input(if m.page == Page::Hosts {
+                    "Address"
+                } else {
+                    "Value"
+                }));
+                if m.page == Page::Hosts {
+                    "Hosts entry"
+                } else if i.summary == "PC" {
+                    "Variable for this PC"
+                } else {
+                    "Personal variable"
+                }
+            }
+        }
         Prompt::Menu => {
             submit = "";
             let menu = quiet(m.path.clone()).wrap(6);
@@ -1091,8 +1166,8 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
                         .wrap(4),
                     )
                 }
-            } else {
-                extra = extra.child(quiet("Windows will ask for administrator approval.").wrap(2))
+            } else if !matches!(task,crate::admin::Task::System(c) if !c.admin()) {
+                extra = extra.child(quiet("Windows may ask for administrator approval.").wrap(2))
             }
             title
         }
@@ -1139,10 +1214,10 @@ fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
     }
     let mods = tx.modifiers();
     let ctrl = mods.ctrl;
-    if ctrl && (49..=52).contains(&k.0) {
-        m.go(Page::ALL[(k.0 - 49) as usize])
+    if ctrl && (48..=57).contains(&k.0) {
+        m.go(Page::ALL[((k.0 - 48 + 9) % 10) as usize])
     } else if ctrl && k == KeyCode::TAB {
-        m.go(Page::ALL[(m.page as usize + 1) % 4])
+        m.go(Page::ALL[(m.page as usize + 1) % Page::ALL.len()])
     } else if k == KeyCode(0x74) {
         m.refresh()
     } else if k == KeyCode::ESCAPE {
@@ -1156,8 +1231,8 @@ fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
     } else if ctrl && k == KeyCode::of('F') {
         match m.page {
             Page::Registry => m.ask(Prompt::Search),
-            Page::Events | Page::Devices => tx.focus("search"),
-            _ => return Handled::No,
+            Page::Disks => return Handled::No,
+            _ => tx.focus("search"),
         }
     } else if ctrl && k == KeyCode::of('Z') && matches!(m.page, Page::Registry | Page::Devices) {
         m.undo()
@@ -1199,6 +1274,21 @@ fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
         m.edit(Some(m.selected))
     } else if m.page == Page::Registry && !m.searching && m.len() > 0 && k == KeyCode::DELETE {
         m.ask(Prompt::Delete(Some(m.key.values[m.selected].clone())))
+    } else if k == KeyCode::ENTER && m.selected_entry().is_some() {
+        match m.page {
+            Page::Variables | Page::Hosts => m.edit_entry(false, false),
+            Page::Connections => m.lookup(),
+            Page::Scheduled => m.act(Action::Run, 0),
+            Page::Startup => m.act(
+                if m.selected_entry().is_some_and(|i| i.enabled == Some(true)) {
+                    Action::Disable
+                } else {
+                    Action::Enable
+                },
+                0,
+            ),
+            _ => return Handled::No,
+        }
     } else if ctrl && k == KeyCode::of('C') {
         match m.page {
             Page::Registry => m.copy(m.path.clone()),
@@ -1210,4 +1300,170 @@ fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
         return Handled::No;
     }
     Handled::Yes
+}
+
+fn system_page(m: &App) -> View {
+    let mut page = col().h(0.).grow(1.).gap(10.);
+    let mut search = line().child(
+        SearchField::new("")
+            .key("search")
+            .placeholder(match m.page {
+                Page::Connections => "Program, address or port",
+                Page::Variables => "Name or value",
+                Page::Hosts => "Name or address",
+                _ => "Search",
+            })
+            .value(m.query.clone())
+            .on_input(App::filter_entries)
+            .build()
+            .w(0.)
+            .grow(1.),
+    );
+    if m.page == Page::Fonts {
+        search = search.child(
+            el::text_input("sentence")
+                .label("Preview text")
+                .placeholder("Type a sentence")
+                .value(m.sentence.clone())
+                .on_input(|m: &mut App, s| m.sentence = s.into())
+                .w(0.)
+                .grow(1.5)
+                .h(34.)
+                .pad_x(10.)
+                .fill(token::WELL)
+                .radius(7.),
+        )
+    }
+    page = page.child(search);
+    let Some(item) = m.selected_entry() else {
+        return page.child(empty(m));
+    };
+    let list = el::variable_list("system", &m.rows, |n| {
+        let e = &m.all[m.shown[n]];
+        let mut value = col()
+            .gap(4.)
+            .w(0.)
+            .grow(1.)
+            .child(text(e.name.clone()).tooltip(e.name.clone()));
+        if m.page == Page::Fonts {
+            let sample = if m.sentence.is_empty() {
+                "The quick brown fox".to_owned()
+            } else {
+                m.sentence.clone()
+            };
+            value = value.child(
+                text(sample.clone())
+                    .tooltip(sample)
+                    .family(e.name.clone())
+                    .text_size(20.),
+            )
+        } else {
+            value = value.child(quiet(e.summary.clone()).tooltip(e.summary.clone()))
+        }
+        let mut row = choose(e.name.clone(), n == m.selected, move |m| m.selected = n)
+            .key(format!("item/{n}"))
+            .h(if m.page == Page::Fonts { 72. } else { 56. })
+            .child(value);
+        if let Some(on) = e.enabled {
+            row = row.child(
+                Switch::new(format!("{} on", e.name), on)
+                    .key(format!("switch/{n}"))
+                    .on_toggle(move |m: &mut App| {
+                        m.selected = n;
+                        m.act(if on { Action::Disable } else { Action::Enable }, 0)
+                    })
+                    .build(),
+            );
+        }
+        if m.page == Page::Hosts && !e.detail.is_empty()
+            || e.folders.iter().any(|f| !f.issue.is_empty())
+        {
+            row = row.child(icon(Icon::Warning).size(15.).color(parts::DANGER))
+        }
+        row
+    })
+    .w(0.)
+    .grow(if m.page == Page::Fonts { 1.25 } else { 0.84 })
+    .h_full();
+    let mut info = detail()
+        .child(heading(item.name.clone()).wrap(5))
+        .child(quiet(item.summary.clone()).wrap(5));
+    if item.folders.is_empty() && !item.detail.is_empty() {
+        for line in item.detail.lines() {
+            info = info.child(text(line.to_owned()).wrap(12).tooltip(line.to_owned()))
+        }
+    }
+    let mut actions = line().flow_wrap();
+    let edit = button("Edit", |m| m.edit_entry(false, false));
+    let remove = button("Remove", |m| m.act(Action::Remove, 0));
+    match m.page {
+        Page::Variables | Page::Hosts => {
+            actions = actions.child(edit).child(remove);
+            if !item.folders.is_empty() {
+                actions = actions.child(
+                    button("Clean up", |m| m.act(Action::Clean, 0))
+                        .disabled(system::removed(&item.folders).is_empty()),
+                );
+                info = info.child(actions);
+                actions = line();
+                for (i, folder) in item.folders.iter().enumerate() {
+                    let mut path = col().w(0.).grow(1.).child(
+                        text(folder.path.clone())
+                            .tooltip(folder.path.clone())
+                            .wrap(6),
+                    );
+                    if !folder.issue.is_empty() {
+                        path = path.child(quiet(folder.issue.clone()))
+                    }
+                    info = info.child(
+                        line()
+                            .child(path)
+                            .child(
+                                tool(Icon::ArrowUp, "Move up", move |m| m.act(Action::Up, i))
+                                    .key(format!("up/{i}"))
+                                    .disabled(i == 0),
+                            )
+                            .child(
+                                tool(Icon::ArrowDown, "Move down", move |m| {
+                                    m.act(Action::Down, i)
+                                })
+                                .key(format!("down/{i}"))
+                                .disabled(i + 1 == item.folders.len()),
+                            ),
+                    )
+                }
+            }
+        }
+        Page::Connections if !item.original.is_empty() => {
+            if let Some(name) = m.names.get(&item.original) {
+                info = info.child(text(name.clone()).wrap(6))
+            }
+            actions = actions.child(button("Look up name", App::lookup))
+        }
+        Page::Scheduled => {
+            actions = actions
+                .child(
+                    button("Run now", |m| m.act(Action::Run, 0))
+                        .disabled(item.enabled != Some(true)),
+                )
+                .child(button("Stop", |m| m.act(Action::Stop, 0)))
+        }
+        Page::Fonts => {
+            info = info.child(
+                text(if m.sentence.is_empty() {
+                    "The quick brown fox jumps over the lazy dog. 0123456789".into()
+                } else {
+                    m.sentence.clone()
+                })
+                .family(item.name.clone())
+                .text_size(28.)
+                .wrap(16),
+            );
+            if !item.original.is_empty() {
+                actions = actions.child(remove)
+            }
+        }
+        _ => {}
+    }
+    page.child(line().h(0.).grow(1.).child(list).child(info.child(actions)))
 }
