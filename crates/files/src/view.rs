@@ -24,7 +24,7 @@ const SCISSORS: Icon = Icon::Path(&IconPath {
 
 /// Keep these symbols local to the display list. Opening a tab never waits for
 /// an image worker or swaps a placeholder for a shell thumbnail.
-fn location_icon(f: &mut Frame<'_>, rect: Rect, icon: Icon, size: f32) {
+pub(crate) fn location_icon(f: &mut Frame<'_>, rect: Rect, icon: Icon, size: f32) {
     let ink = match icon {
         _ if f.theme.style == Style::Mono => f.theme.color.label,
         Icon::Pin | Icon::Home => f.theme.color.accent,
@@ -90,7 +90,7 @@ fn fit_columns(widths: [f32; 4], width: f32, scale: f32) -> [f32; 4] {
     })
 }
 
-fn fit_image(slot: Rect, width: u32, height: u32) -> Rect {
+pub(crate) fn fit_image(slot: Rect, width: u32, height: u32) -> Rect {
     let scale = slot.width().min(slot.height()) / width.max(height).max(1) as f32;
     slot.place(
         (width as f32 * scale).round().max(1.0),
@@ -283,32 +283,84 @@ pub(crate) fn compose_scaled(
     app.surface.set_chrome(&chrome);
 
     let tab_area = tabs.inset(Insets::xy(0.0, px(7.0)));
-    let overflow = app.tabs.len() as f32 * px(142.0) + px(38.0) > tab_area.width();
+    // A tab on its way leaves the row, and the others keep a place free where it would go.
+    let carried = app.tab_drag.carried().map(|c| c.index);
+    let gap = app
+        .tab_drag
+        .gap()
+        .or(carried.filter(|_| app.tabs.len() == 1).map(|_| 0));
+    let places = app.tabs.len() - usize::from(carried.is_some()) + usize::from(gap.is_some());
+    let overflow = places as f32 * px(142.0) + px(38.0) > tab_area.width();
     let available = tab_area.width() - px(if overflow { 76.0 } else { 38.0 });
-    let visible_tabs = app
-        .tabs
-        .len()
-        .min((available / px(142.0)).floor().max(1.0) as usize);
-    let first_tab = app
-        .active_tab
-        .saturating_sub(visible_tabs - 1)
-        .min(app.tabs.len() - visible_tabs);
+    let visible_tabs = places.min((available / px(142.0)).floor().max(1.0) as usize);
+    let place_of = |index: usize| {
+        let place = index - usize::from(carried.is_some_and(|c| index > c));
+        place + usize::from(gap.is_some_and(|g| place >= g))
+    };
+    let shown_place = match gap {
+        Some(gap) if carried.is_some() => gap,
+        _ => place_of(app.active_tab),
+    };
+    let first_tab = if app.tab_drag.moving() {
+        app.tab_drag.strip.first.min(places - visible_tabs)
+    } else {
+        shown_place
+            .saturating_sub(visible_tabs - 1)
+            .min(places - visible_tabs)
+    };
     let tab_width = (available / visible_tabs as f32).min(px(212.0)).floor();
-    for (index, tab) in app
-        .tabs
-        .iter()
-        .enumerate()
-        .skip(first_tab)
-        .take(visible_tabs)
-    {
-        let rect = Rect::new(
-            tab_area.left + tab_width * (index - first_tab) as f32,
-            tab_area.top,
-            tab_width - px(4.0),
-            tab_area.height(),
-        );
+    let left_of = |place: usize| tab_area.left + tab_width * (place as f32 - first_tab as f32);
+    let goal = (0..app.tabs.len()).map(|i| left_of(place_of(i))).collect();
+    let moving = app.tab_drag.moving();
+    let strip = &mut app.tab_drag.strip;
+    strip.area = Rect::new(tab_area.left, tab_area.top, available, tab_area.height());
+    strip.step = tab_width;
+    strip.first = first_tab;
+    let lefts = strip.slide(goal, moving, now);
+    let tab_rect = |left: f32| Rect::new(left, tab_area.top, tab_width - px(4.0), tab_area.height());
+    if let (Some(gap), Some(guest)) = (gap, app.tab_drag.guest.as_ref()) {
+        // Another window's tab is held here: this is where it lands.
+        let rect = tab_rect(left_of(gap));
+        f.fill(rect, px(8.0), color.accent_wash);
+        f.push(Op::Stroke {
+            rect: rect.inflate(-px(1.0) / 2.0),
+            radius: px(8.0),
+            width: px(1.5),
+            color: color.accent,
+        });
+        let (symbol, label) = rect.inset(Insets::xy(px(5.0), 0.0)).take_left(px(30.0), px(3.0));
+        location_icon(&mut f, symbol, guest.tab.presentation(&app.sidebar).0, 18.0);
+        f.text_in(label, &guest.name, TextRole::Headline, color.label, Align::Start);
+    } else if carried.is_some() && let Some(gap) = gap {
+        f.fill(tab_rect(left_of(gap)), px(8.0), color.fill.with_alpha(color.fill.a * 0.5));
+    }
+    let held = app.tab_drag.carried().filter(|c| c.state != crate::tab_drag::Place::Away);
+    // The carried tab last, over the others.
+    let order = (0..app.tabs.len())
+        .filter(|&i| Some(i) != carried)
+        .filter(|&i| (first_tab..first_tab + visible_tabs).contains(&place_of(i)))
+        .chain(held.map(|c| c.index));
+    for index in order {
+        let tab = &app.tabs[index];
+        let float = held.filter(|c| c.index == index);
+        let rect = tab_rect(match float {
+            Some(carry) => carry
+                .left()
+                .clamp(tab_area.left, left_of(first_tab + visible_tabs - 1)),
+            None => lefts[index],
+        });
         let id = TAB + index as u32;
         let selected = index == app.active_tab;
+        if float.is_some() {
+            f.push(Op::Shadow {
+                rect,
+                radius: px(8.0),
+                spread: px(8.0),
+                drop: px(2.0),
+                color: color.shadow.with_alpha(color.shadow.a * 0.5),
+            });
+            f.fill(rect, px(8.0), color.elevated.with_alpha(1.0));
+        }
         if selected {
             f.fill(rect, px(8.0), color.fill);
             let mark = rect
@@ -316,7 +368,7 @@ pub(crate) fn compose_scaled(
                 .0
                 .inset(Insets::xy(px(14.0), 0.0));
             f.fill(mark, px(2.0), color.accent);
-        } else if index > first_tab && index != app.active_tab + 1 {
+        } else if index > 0 && index != app.active_tab + 1 && !moving {
             f.separator_v(
                 rect.top + px(9.0),
                 rect.bottom - px(9.0),
@@ -867,6 +919,7 @@ pub(crate) fn compose_scaled(
                     sizes: &app.sizes,
                     selection: &app.selection,
                     scroll: &mut app.scroll,
+                    carrying: app.carrying,
                     indexed,
                     query_text: &app.query_text,
                     loading: app.loading,
@@ -903,6 +956,7 @@ pub(crate) fn compose_scaled(
                         sizes: &other.sizes,
                         selection: &other.selection,
                         scroll: &mut other.scroll,
+                        carrying: false,
                         indexed: other_indexed,
                         query_text: &other.query_text,
                         loading: other.loading,
@@ -944,6 +998,7 @@ pub(crate) fn compose_scaled(
                     sizes: &app.sizes,
                     selection: &app.selection,
                     scroll: &mut app.scroll,
+                    carrying: app.carrying,
                     indexed,
                     query_text: &app.query_text,
                     loading: app.loading,
@@ -1098,7 +1153,10 @@ pub(crate) fn compose_scaled(
         }
     }
     if let Some(hover) = &app.drag_hover {
-        f.fill(hover.rect, px(6.0), color.accent_wash);
+        // The open folder takes the drop: only its edge lights up, so the files stay readable.
+        if !hover.whole {
+            f.fill(hover.rect, px(6.0), color.accent_wash);
+        }
         let width = px(1.5);
         f.push(Op::Stroke {
             rect: hover.rect.inflate(-width / 2.0),
@@ -1296,6 +1354,8 @@ struct PaneInput<'a> {
     sizes: &'a std::collections::HashMap<String, model::Size>,
     selection: &'a model::Selection,
     scroll: &'a mut Scroll,
+    /// The selected items are being dragged: they stay as faint placeholders.
+    carrying: bool,
     indexed: bool,
     query_text: &'a str,
     loading: bool,
@@ -1551,6 +1611,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 rows.push((index, rect.intersect(content)));
                 let id = p.item_base + index as u32;
                 let selected = p.selection.items.contains(&index);
+                let start = f.list.ops.len();
                 if selected {
                     f.fill(rect, px(5.0), color.accent_wash);
                 }
@@ -1768,6 +1829,9 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                         true,
                         false,
                     );
+                }
+                if p.carrying && selected {
+                    glaze_ui::el::fade(&mut f.list.ops[start..], 0.4);
                 }
             }
         }

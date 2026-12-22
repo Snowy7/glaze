@@ -30,6 +30,8 @@ mod rows;
 mod shell;
 #[path = "../src/storage/mod.rs"]
 mod storage;
+#[path = "../src/tab_drag.rs"]
+mod tab_drag;
 #[path = "../src/tabs.rs"]
 mod tabs;
 #[path = "../src/transfer.rs"]

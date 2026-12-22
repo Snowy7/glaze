@@ -117,10 +117,6 @@ pub enum Field {
 }
 
 pub enum Drag {
-    Tab {
-        index: usize,
-        start: Point,
-    },
     Item {
         start: Point,
     },
@@ -214,7 +210,15 @@ pub struct App {
     pub(crate) drag_scrolled: Instant,
     pub(crate) drag_hover: Option<transfer::Hover>,
     pub drag: Option<Drag>,
+    pub tab_drag: crate::tab_drag::TabDrag,
+    /// Started for a tab dragged out of this window; out of sight and without a session of its
+    /// own until the tab is dropped.
+    pub carried_from: Option<windows::Win32::Foundation::HWND>,
+    /// Never comes to the front by itself (tests on a used desktop).
+    pub no_activate: bool,
     pub pending_drag: Option<Vec<String>>,
+    /// The selected items are under the pointer, on their way somewhere.
+    pub carrying: bool,
     pub sizes: HashMap<String, crate::model::Size>,
     pub drive_spaces: HashMap<String, Option<crate::model::DriveSpace>>,
     pub decorations: images::Cache,
@@ -338,7 +342,11 @@ impl App {
             drag_scrolled: Instant::now(),
             drag_hover: None,
             drag: None,
+            tab_drag: Default::default(),
+            carried_from: None,
+            no_activate: false,
             pending_drag: None,
+            carrying: false,
             sizes: HashMap::new(),
             drive_spaces: HashMap::new(),
             decorations: images::Cache::default(),
@@ -519,7 +527,7 @@ impl App {
         };
     }
 
-    fn request_close(&mut self) {
+    pub(crate) fn request_close(&mut self) {
         if self.busy || !self.transfers.is_empty() {
             self.status =
                 "Finish or cancel the current file operation before closing Files.".into();
@@ -672,7 +680,7 @@ impl App {
         }
     }
 
-    fn snapshot_tab(&mut self) {
+    pub(crate) fn snapshot_tab(&mut self) {
         use crate::tabs::Tab;
         self.tabs[self.active_tab] = Tab {
             path: self.tabs[self.active_tab].path.clone(),
@@ -694,6 +702,9 @@ impl App {
     }
 
     pub fn save_session(&mut self) -> Result<()> {
+        if self.carried_from.is_some() {
+            return Ok(());
+        }
         let tabs: Vec<String> = self.tabs.iter().map(|t| t.path.clone()).collect();
         if self.saved_session.0 == tabs && self.saved_session.1 == self.active_tab {
             return Ok(());
@@ -705,7 +716,7 @@ impl App {
         Ok(())
     }
 
-    fn save_session_best_effort(&mut self) {
+    pub(crate) fn save_session_best_effort(&mut self) {
         if let Err(error) = self.save_session() {
             log::warn!("Saving Files session: {error:#}");
         }
@@ -824,7 +835,7 @@ impl App {
         self.remove_tab(index, true)
     }
 
-    fn remove_tab(&mut self, index: usize, remember: bool) -> Result<()> {
+    pub(crate) fn remove_tab(&mut self, index: usize, remember: bool) -> Result<()> {
         if index >= self.tabs.len() {
             return Ok(());
         }
@@ -2188,6 +2199,10 @@ impl App {
     }
 
     pub fn key(&mut self, ui: &mut Ui, key: u16, modifiers: native::Modifiers) -> Result<()> {
+        if key == 0x1b && self.cancel_tab_drag() {
+            self.interaction.pressed = None;
+            return Ok(());
+        }
         if modifiers.control
             && ((key == 0x50 && modifiers.shift) || (key == 0x4b && !modifiers.shift))
         {
@@ -2588,15 +2603,7 @@ impl App {
                         widths: widths.map(|v| v / self.surface.scale()),
                     });
                 } else if let Some(id) = target.filter(|id| (TAB..TAB + 32).contains(id)) {
-                    // Keep the release when a tab is dragged outside this window.
-                    // SAFETY: this UI thread captures the pointer for its own live surface.
-                    unsafe {
-                        SetCapture(self.surface.hwnd());
-                    }
-                    self.drag = Some(Drag::Tab {
-                        index: (id - TAB) as usize,
-                        start: pointer.at,
-                    });
+                    self.press_tab((id - TAB) as usize, pointer.at)?;
                 } else if let Some(id) = target.filter(|id| *id >= crate::columns::HIT_BASE) {
                     let _ = self.column_hit(id)?;
                 } else if let Some(id) = target.filter(|id| *id >= crate::pane::OTHER_ITEM) {
@@ -2656,6 +2663,9 @@ impl App {
                     self.focus(Field::None)?;
                 }
             }
+            Event::Move(pointer) if self.tab_drag.carry.is_some() => {
+                return self.move_tab(ui, pointer.at, pointer.screen);
+            }
             Event::Move(pointer) => {
                 let hover = hit(self, pointer.at);
                 let changed = self.interaction.hover != hover;
@@ -2694,25 +2704,14 @@ impl App {
                     }
                 }
             }
+            Event::Release(pointer, Button::Left) if self.tab_drag.carry.is_some() => {
+                self.interaction.pressed = None;
+                self.drop_tab(pointer.screen)?;
+            }
             Event::Release(pointer, Button::Left) => {
                 let target = hit(self, pointer.at);
                 let drag = self.drag.take();
-                if let Some(Drag::Tab { index, start }) = drag {
-                    // SAFETY: balances this tab's pointer capture before opening another window.
-                    let _ = unsafe { ReleaseCapture() };
-                    if !self
-                        .geometry
-                        .tabs
-                        .inflate(24.0 * self.surface.scale())
-                        .contains(pointer.at)
-                        && (pointer.at.x - start.x).abs() + (pointer.at.y - start.y).abs()
-                            > 42.0 * self.surface.scale()
-                    {
-                        self.detach_tab(index)?;
-                    } else {
-                        self.switch_tab(index)?;
-                    }
-                } else if matches!(drag, Some(Drag::Column { .. })) {
+                if matches!(drag, Some(Drag::Column { .. })) {
                     // SAFETY: release the header drag capture before persisting.
                     let _ = unsafe { ReleaseCapture() };
                     self.preferences.save()?;
@@ -2878,6 +2877,7 @@ impl App {
                 self.interaction.hover = None;
             }
             Event::CaptureLost => {
+                self.cancel_tab_drag();
                 self.drag = None;
                 self.interaction.pressed = None;
             }
@@ -3433,6 +3433,7 @@ impl App {
             .as_mut()
             .map_or((false, None), |s| s.other.scroll.tick(Instant::now()));
         let g_tick = self.columns.tick();
+        let tabs = self.tick_tabs(Instant::now());
         let next = match (a.1, b.1) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -3448,9 +3449,13 @@ impl App {
             .chain(f_tick.1)
             .chain(g_tick.1)
             .min();
-        let next = next.map(|at| at.saturating_duration_since(Instant::now()));
+        let next = next
+            .map(|at| at.saturating_duration_since(Instant::now()))
+            .into_iter()
+            .chain(tabs.1)
+            .min();
         (
-            boxed || a.0 || b.0 || c.0 || d.0 || e.0 || f_tick.0 || g_tick.0,
+            boxed || tabs.0 || a.0 || b.0 || c.0 || d.0 || e.0 || f_tick.0 || g_tick.0,
             if boxed {
                 Some(next.map_or(Duration::from_millis(16), |n| {
                     n.min(Duration::from_millis(16))
@@ -4482,6 +4487,181 @@ mod tests {
         app.drag_over(tab, false, after(950))?;
         assert_eq!(app.active_tab, 1);
         assert!(app.drag_end() && !app.drag_end());
+        Ok(())
+    }
+
+    /// Three tabs in a window that is never shown, and the strip as the view lays it out.
+    fn three_tabs(ui: &mut Ui) -> Result<App> {
+        let mut app = grouped(12)?;
+        app.carried_from = Some(Default::default()); // no session of its own
+        for path in [r"D:\Archive", r"D:\Music"] {
+            let mut tab = crate::tabs::Tab::new(path.into());
+            tab.loaded = true;
+            tab.location = Some(Location {
+                path: path.into(),
+                name: path[3..].into(),
+                parent: None,
+                filesystem: true,
+            });
+            app.tabs.push(tab);
+        }
+        crate::view::compose_scaled(&mut app, ui, (1280, 800), 12.0, false, 1.0);
+        Ok(app)
+    }
+
+    #[test]
+    fn a_dragged_tab_takes_the_place_it_is_dropped_at() -> Result<()> {
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        let mut app = three_tabs(&mut ui)?;
+        let strip = app.tab_drag.strip.area;
+        let step = app.tab_drag.strip.step;
+        let y = strip.center().y;
+        let paths = |app: &App| app.tabs.iter().map(|t| t.path.clone()).collect::<Vec<_>>();
+        let before = paths(&app);
+
+        app.press_tab(0, Point::new(strip.left + 20.0, y))?;
+        assert!(!app.move_tab(&mut ui, Point::new(strip.left + 22.0, y), (0, 0))?, "a click");
+        app.move_tab(&mut ui, Point::new(strip.left + 20.0 + step * 1.2, y), (0, 0))?;
+        assert_eq!(app.tab_drag.gap(), Some(1));
+        app.drop_tab((0, 0))?;
+        assert_eq!(paths(&app), [&before[1], &before[0], &before[2]].map(Clone::clone));
+        assert_eq!(app.active_tab, 1, "the moved tab stays the open one");
+
+        // Escape puts it back.
+        app.press_tab(1, Point::new(strip.left + step + 20.0, y))?;
+        app.move_tab(&mut ui, Point::new(strip.left + step * 2.5, y), (0, 0))?;
+        assert!(app.cancel_tab_drag() && !app.cancel_tab_drag());
+        assert_eq!(app.active_tab, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn another_windows_tab_shows_its_place_and_lands_there() -> Result<()> {
+        use crate::tab_drag::Message;
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        let mut app = three_tabs(&mut ui)?;
+        let (left, top) = native::origin(app.surface.hwnd());
+        let strip = app.tab_drag.strip.area;
+        let at = |place: f32| {
+            let x = strip.left + app.tab_drag.strip.step * (place + 0.5);
+            (left + x as i32, top + strip.center().y as i32)
+        };
+        let ((x, y), below) = (at(1.0), top + 400);
+        let over = |x, y| Message::Over { x, y, name: "Films".into(), path: r"E:\Films".into() };
+        assert_eq!(app.tab_message(over(x, y))?, (true, true));
+        assert_eq!(app.tab_message(over(x + 3, y))?, (true, false), "nothing new to draw");
+        assert_eq!(app.tab_drag.gap(), Some(1));
+        assert_eq!(app.tab_message(over(x, below))?, (false, true), "only the strip takes tabs");
+        assert_eq!(app.tab_message(Message::Drop { x, y: below, path: r"E:\Films".into() })?, (false, true));
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(app.tab_message(Message::Drop { x, y, path: r"E:\Films".into() })?, (true, true));
+        assert_eq!((app.active_tab, app.tabs[1].path.as_str()), (1, r"E:\Films"));
+        Ok(())
+    }
+
+    #[test]
+    fn windows_gets_our_picture_of_the_dragged_files() -> Result<()> {
+        use windows::Win32::UI::{Shell::SHDRAGIMAGE, WindowsAndMessaging::SendMessageW};
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        let mut app = three_tabs(&mut ui)?;
+        app.selection.choose(2, false, false);
+        let picture = app.drag_picture(&mut ui, 3).unwrap();
+        let (size, grab) = ((picture.image.width as i32, picture.image.height as i32), picture.grab);
+        assert!(grab.0 < size.0 && grab.1 < size.1);
+        let ask = || {
+            let mut into = SHDRAGIMAGE::default();
+            // SAFETY: our own window and a writable structure for the synchronous call.
+            let given = unsafe {
+                SendMessageW(
+                    app.surface.hwnd(),
+                    transfer::image_message(),
+                    None,
+                    Some(windows::Win32::Foundation::LPARAM(&raw mut into as isize)),
+                )
+            };
+            (given.0, into.sizeDragImage.cx, into.sizeDragImage.cy)
+        };
+        assert_eq!(ask(), (0, 0, 0), "no drag, no picture");
+        transfer::offer(Some(picture));
+        assert_eq!(ask(), (1, size.0, size.1));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_drags() -> Result<()> {
+        use crate::tab_drag::{Message, picture};
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        for scheme in [Scheme::Dark, Scheme::Light] {
+            let mut app = three_tabs(&mut ui)?;
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            let tone = if scheme == Scheme::Dark { "dark" } else { "light" };
+            let shot = |app: &mut App, ui: &mut Ui, name: &str| -> Result<()> {
+                crate::view::compose_scaled(app, ui, (1280, 800), 12.0, false, 1.0);
+                std::thread::sleep(Duration::from_millis(170)); // tabs at rest
+                let list = crate::view::compose_scaled(app, ui, (1280, 800), 12.0, false, 1.0);
+                let image = glaze_ui::render(ui, &list, 1280, 800)?;
+                glaze_ui::golden::write(&image, &output.join(format!("drag-{name}-{tone}.png")))
+            };
+            let strip = app.tab_drag.strip.area;
+            let y = strip.center().y;
+            app.press_tab(0, Point::new(strip.left + 20.0, y))?;
+            app.move_tab(&mut ui, Point::new(strip.left + 300.0, y + 4.0), (0, 0))?;
+            shot(&mut app, &mut ui, "strip")?;
+            app.cancel_tab_drag();
+            let (left, top) = native::origin(app.surface.hwnd());
+            app.tab_message(Message::Over {
+                x: left + strip.left as i32 + 330,
+                y: top + y as i32,
+                name: "Films".into(),
+                path: r"E:\Films".into(),
+            })?;
+            shot(&mut app, &mut ui, "guest")?;
+            app.tab_message(Message::Left)?;
+            app.selection.choose(3, false, false);
+            app.selection.choose(5, true, false);
+            app.carrying = true;
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (1280, 800), 12.0, false, 1.0);
+            *app.drop_target.regions.lock().unwrap() = app.drop_regions(&list.hits);
+            app.drag_over(app.geometry.viewport.center(), true, Instant::now())?;
+            shot(&mut app, &mut ui, "files")?;
+            let rows: Vec<_> = app.shown.iter().take(6).map(|e| (e, None)).collect();
+            let (list, size, _) =
+                picture(&mut ui, &app.theme, 1.5, (Icon::Download, "Downloads"), &rows);
+            let image = glaze_ui::render(&mut ui, &list, size.0, size.1)?;
+            glaze_ui::golden::write(&image, &output.join(format!("drag-ghost-{tone}.png")))?;
+            for count in [1, 12] {
+                let started = Instant::now();
+                let picture = app.drag_picture(&mut ui, count).unwrap();
+                println!("picture of {count}: {:?}", started.elapsed());
+                glaze_ui::golden::write(&picture.image, &output.join(format!("drag-card{count}-{tone}.png")))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures how long a drag takes to start"]
+    fn drag_start_costs() -> Result<()> {
+        let _ole = OleGuard::init();
+        let paths: Vec<_> = std::fs::read_dir(r"C:\Windows\System32")?
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| e.path().to_string_lossy().into_owned())
+            .take(2000)
+            .collect();
+        for count in [1, 20, 200, 2000] {
+            let started = Instant::now();
+            let data = transfer::data_object(&paths[..count.min(paths.len())])?;
+            println!("{count} items: {:?}", started.elapsed());
+            drop(data);
+        }
         Ok(())
     }
 

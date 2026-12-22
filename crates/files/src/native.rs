@@ -17,6 +17,7 @@ thread_local! {
     static INPUT: RefCell<VecDeque<Input>> = const { RefCell::new(VecDeque::new()) };
     static FIELD: Cell<bool> = const { Cell::new(false) };
     static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
+    static ANSWER: Cell<bool> = const { Cell::new(false) };
     static GEOMETRY_HOOK: RefCell<Option<GeometryHook>> = const { RefCell::new(None) };
 }
 
@@ -26,6 +27,8 @@ pub enum GeometryChange {
     DragOver(i32, i32, bool),
     /// It left, or was dropped.
     DragEnd,
+    /// Another Files window has a tab for this one. Reply with [`answer`].
+    Tab(crate::tab_drag::Message),
 }
 type GeometryHook = Box<dyn FnMut(GeometryChange)>;
 
@@ -57,6 +60,12 @@ pub enum Input {
     Character(char),
     Back(bool),
     Key(u16, Modifiers),
+    /// A window started for a carried tab has loaded.
+    Carried(HWND),
+}
+/// Whether the message that is being handled was taken.
+pub fn answer(taken: bool) {
+    ANSWER.set(taken);
 }
 pub fn next() -> Option<Input> {
     INPUT.with_borrow_mut(VecDeque::pop_front)
@@ -125,6 +134,22 @@ unsafe extern "system" fn subclass(
         if let Some(Some(result)) = result {
             return result;
         }
+    }
+    if msg == WM_COPYDATA {
+        // SAFETY: this is the parameter of the WM_COPYDATA being handled.
+        if let Some(message) = unsafe { crate::tab_drag::receive(l) } {
+            ANSWER.set(false);
+            geometry_changed(GeometryChange::Tab(message));
+            return LRESULT(ANSWER.get() as isize);
+        }
+    }
+    if msg == crate::transfer::image_message() {
+        // SAFETY: the shell passes a writable SHDRAGIMAGE with this message.
+        return LRESULT(unsafe { crate::transfer::give_image(l) } as isize);
+    }
+    if msg == crate::tab_drag::READY {
+        INPUT.with_borrow_mut(|input| input.push_back(Input::Carried(HWND(w.0 as _))));
+        return LRESULT(0);
     }
     if msg == WM_CHAR && !FIELD.get() {
         let modifiers = Modifiers::read();
@@ -227,11 +252,85 @@ impl Drop for Popup {
     }
 }
 
+/// The quick way for many files of one folder: the folder is looked up once, and the shell takes
+/// what we know of each file instead of looking it up again.
+fn siblings<T: Interface>(owner: HWND, paths: &[String]) -> Option<T> {
+    use std::os::windows::fs::MetadataExt as _;
+    use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+    let time = |ticks: u64| FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let folder = std::path::Path::new(&paths[0]).parent()?;
+    if paths.len() < 8 || !folder.is_absolute() {
+        return None;
+    }
+    let mut ids = Ids(Vec::with_capacity(paths.len()));
+    // SAFETY: the bind context, names and child identifiers live through each synchronous call,
+    // and the returned object owns its references.
+    unsafe {
+        let parent: IShellFolder = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None)
+            .ok()?
+            .BindToHandler(None, &BHID_SFObject)
+            .ok()?;
+        let context = CreateBindCtx(0).ok()?;
+        for path in paths {
+            let path = std::path::Path::new(path);
+            if path.parent() != Some(folder) {
+                return None;
+            }
+            let file = path.symlink_metadata().ok()?;
+            let known: IFileSystemBindData = Known(WIN32_FIND_DATAW {
+                dwFileAttributes: file.file_attributes(),
+                ftCreationTime: time(file.creation_time()),
+                ftLastAccessTime: time(file.last_access_time()),
+                ftLastWriteTime: time(file.last_write_time()),
+                nFileSizeHigh: (file.file_size() >> 32) as u32,
+                nFileSizeLow: file.file_size() as u32,
+                ..Default::default()
+            })
+            .into();
+            context
+                .RegisterObjectParam(windows::core::w!("File System Bind Data"), &known)
+                .ok()?;
+            let mut id = std::ptr::null_mut();
+            parent
+                .ParseDisplayName(owner, &context, &HSTRING::from(path.file_name()?), None, &mut id, &mut 0)
+                .ok()?;
+            ids.0.push(id);
+        }
+        let children: Vec<_> = ids.0.iter().map(|&id| id.cast_const()).collect();
+        parent.GetUIObjectOf(owner, &children, None).ok()
+    }
+}
+
+#[windows::core::implement(IFileSystemBindData)]
+struct Known(windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW);
+impl IFileSystemBindData_Impl for Known_Impl {
+    fn SetFindData(
+        &self,
+        _: *const windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW,
+    ) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetFindData(
+        &self,
+        into: *mut windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW,
+    ) -> windows::core::Result<()> {
+        // SAFETY: the shell passes a writable structure for the length of the call.
+        unsafe { into.write(self.0) };
+        Ok(())
+    }
+}
+
 /// Items from one directory can use its native extensions. For a search
 /// spanning directories, absolute PIDLs are relative to the desktop.
 pub fn selection_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T> {
     use anyhow::Context as _;
     ensure!(!paths.is_empty(), "No items selected");
+    if let Some(object) = siblings(owner, paths) {
+        return Ok(object);
+    }
     let mut ids = Ids(Vec::with_capacity(paths.len()));
     // SAFETY: all names, absolute PIDLs and their child pointers stay alive
     // through GetUIObjectOf. The returned COM interface owns its references.
@@ -343,6 +442,16 @@ mod tests {
         let data = crate::transfer::data_object(&paths).context("data")?;
         let files = crate::transfer::files(&data).context("files")?;
         assert_eq!(files, paths);
+        // Many files of one folder take the quick way, folders among them.
+        let mut many: Vec<_> = std::fs::read_dir(root.join("src"))?
+            .flatten()
+            .map(|e| e.path().to_string_lossy().into_owned())
+            .collect();
+        many.sort();
+        assert!(many.len() > 8 && siblings::<IDataObject>(HWND::default(), &many).is_some());
+        let mut found = crate::transfer::files(&crate::transfer::data_object(&many)?)?;
+        found.sort();
+        assert_eq!(found, many);
         Ok(())
     }
 }

@@ -18,7 +18,7 @@ use windows::{
         System::{
             Com::*, DataExchange::RegisterClipboardFormatW, Memory::*, Ole::*, SystemServices::*,
         },
-        UI::{Shell::*, WindowsAndMessaging::PostMessageW},
+        UI::{Shell::*, WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW}},
     },
     core::{Ref, implement},
 };
@@ -158,10 +158,60 @@ pub fn flush() {
     let _ = unsafe { OleFlushClipboard() };
 }
 
-/// Drags items out of `window` until they are dropped. The shell draws them under the pointer,
-/// with a count and what a drop would do.
-pub fn drag(window: HWND, paths: &[String]) -> Result<bool> {
+/// What is under the pointer during a drag, and where the pointer is in it.
+pub struct Picture {
+    pub image: glaze_ui::Image,
+    pub grab: (i32, i32),
+}
+
+thread_local! {
+    static PICTURE: RefCell<Option<Picture>> = const { RefCell::new(None) };
+}
+
+/// The shell asks the window for the drag's picture with this message.
+pub fn image_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    // SAFETY: registers a constant name.
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(DI_GETDRAGIMAGE) })
+}
+
+/// Fills in our picture. Whether there was one.
+///
+/// # Safety
+/// `into` must be the parameter of an [`image_message`] that is being handled.
+pub unsafe fn give_image(into: LPARAM) -> bool {
+    use windows::Win32::Graphics::Gdi::CreateBitmap;
+    let into = into.0 as *mut SHDRAGIMAGE;
+    let Some(Picture { image, grab }) = PICTURE.take().filter(|_| !into.is_null()) else {
+        return false;
+    };
+    // SAFETY: the pixels are `width * height` BGRA; the shell owns the bitmap from here on.
+    unsafe {
+        let (width, height) = (image.width as i32, image.height as i32);
+        let bitmap = CreateBitmap(width, height, 1, 32, Some(image.pixels.as_ptr().cast()));
+        if bitmap.is_invalid() {
+            return false;
+        }
+        *into = SHDRAGIMAGE {
+            sizeDragImage: SIZE { cx: width, cy: height },
+            ptOffset: POINT { x: grab.0, y: grab.1 },
+            hbmpDragImage: bitmap,
+            crColorKey: COLORREF(u32::MAX),
+        };
+    }
+    true
+}
+
+/// Sets the picture of the drag that starts next.
+pub fn offer(picture: Option<Picture>) {
+    PICTURE.set(picture);
+}
+
+/// Drags items out of `window` until they are dropped. The shell moves `picture` along with
+/// the pointer, over every program, and says what a drop would do.
+pub fn drag(window: HWND, paths: &[String], picture: Option<Picture>) -> Result<bool> {
     let data = data_object(paths)?;
+    offer(picture);
     // SAFETY: the OLE UI thread retains the data object through the synchronous drag loop.
     // Canceling is not an error: it ends with no effect.
     let effect = unsafe {
@@ -454,6 +504,8 @@ fn at(point: &POINTL) -> POINT {
 /// The place a drag is over, drawn highlighted.
 pub struct Hover {
     pub rect: Rect,
+    /// The whole list, for a drop into the open folder.
+    pub whole: bool,
     path: String,
     opens: Opens,
     since: Instant,
@@ -480,6 +532,9 @@ impl App {
                 .filter(|r| accepts || matches!(r.opens, Opens::Tab(_)))
                 .map(|r| (r.rect, r.path.clone(), r.opens))
         });
+        let view = self.geometry.viewport;
+        let whole = over.is_none() && accepts && view.contains(point);
+        let over = over.or_else(|| whole.then(|| (view, String::new(), Opens::Nothing)));
         match (&mut self.drag_hover, over) {
             (None, None) => {}
             (Some(hover), Some((rect, path, opens)))
@@ -502,6 +557,7 @@ impl App {
             (_, over) => {
                 self.drag_hover = over.map(|(rect, path, opens)| Hover {
                     rect,
+                    whole,
                     path,
                     opens,
                     since: now,
@@ -513,10 +569,105 @@ impl App {
         Ok(changed)
     }
 
+    /// The items as they follow the pointer: the first one's icon and name, and how many.
+    pub fn drag_picture(&self, ui: &mut glaze_ui::Ui, count: usize) -> Option<Picture> {
+        let entry = self
+            .selection
+            .focus
+            .filter(|i| self.selection.items.contains(i))
+            .or_else(|| self.selection.items.first().copied())
+            .and_then(|i| self.shown.get(i))?;
+        let icon = self.icon_size();
+        let image = self
+            .decorations
+            .get(entry, icon, icon)
+            .and_then(|d| d.image.clone());
+        let scale = self.surface.scale();
+        let (list, size) = card(ui, &self.theme, scale, entry, image, count);
+        match glaze_ui::render(ui, &list, size.0, size.1) {
+            Ok(image) => Some(Picture {
+                image,
+                grab: ((28.0 * scale) as i32, (34.0 * scale) as i32),
+            }),
+            Err(error) => {
+                log::warn!("Files drag picture: {error:#}");
+                None
+            }
+        }
+    }
+
     /// The drag left the window or was dropped.
     pub fn drag_end(&mut self) -> bool {
         self.drag_hover.take().is_some()
     }
+}
+
+/// The first item on a small card, with more cards behind it and a count for several.
+pub fn card(
+    ui: &mut glaze_ui::Ui,
+    theme: &glaze_ui::Theme,
+    scale: f32,
+    entry: &crate::model::Entry,
+    image: Option<Arc<glaze_ui::Image>>,
+    count: usize,
+) -> (glaze_ui::DisplayList, (u32, u32)) {
+    use glaze_ui::{Align, Frame, Interaction, Op, TextRole, icons::Icon};
+    let px = |v: f32| (v * scale).round();
+    let interaction = Interaction::default();
+    let mut f = Frame::new(&mut ui.text, theme, scale, &interaction);
+    let color = theme.color;
+    let style = f.font(TextRole::Body);
+    let name = f.text.measure(&entry.name, &style).0.min(px(170.0)).ceil();
+    let (edge, height) = (px(14.0), px(44.0));
+    let width = px(52.0) + name + px(14.0);
+    let size = (width + edge * 2.0 + px(8.0), height + edge * 2.0 + px(8.0));
+    for behind in (0..count.min(3)).rev() {
+        let by = px(4.0) * behind as f32;
+        let rect = Rect::new(edge + by, edge + by, width, height);
+        f.push(Op::Shadow {
+            rect,
+            radius: px(10.0),
+            spread: px(8.0),
+            drop: px(3.0),
+            color: color.shadow.with_alpha(color.shadow.a * 0.35),
+        });
+        f.fill(rect, px(10.0), color.elevated.with_alpha(1.0));
+        f.push(Op::Stroke {
+            rect: rect.inflate(-px(1.0) / 2.0),
+            radius: px(10.0),
+            width: px(1.0),
+            color: color.separator,
+        });
+    }
+    let slot = Rect::new(edge + px(12.0), edge + px(8.0), px(28.0), px(28.0));
+    if let Some(image) = image {
+        f.push(Op::Image {
+            rect: crate::view::fit_image(slot, image.width, image.height),
+            image,
+            opacity: 1.0,
+            source: None,
+        });
+    } else if entry.directory {
+        crate::view::location_icon(&mut f, slot, Icon::Folder, 24.0);
+    } else {
+        f.icon(slot, Icon::File, 22.0, color.secondary);
+    }
+    f.text_in(
+        Rect::new(edge + px(52.0), edge, name + px(2.0), height),
+        &entry.name,
+        TextRole::Body,
+        color.label,
+        Align::Start,
+    );
+    if count > 1 {
+        let text = if count > 999 { "999+".into() } else { count.to_string() };
+        let wide = px(12.0) + f.text.measure(&text, &f.font(TextRole::Footnote)).0;
+        let wide = wide.max(px(18.0));
+        let badge = Rect::new(edge + width - wide + px(6.0), edge - px(8.0), wide, px(18.0));
+        f.fill(badge, px(9.0), color.accent);
+        f.text_in(badge, &text, TextRole::Footnote, color.on_accent, Align::Center);
+    }
+    (f.list, (size.0 as u32, size.1 as u32))
 }
 
 pub struct DropTarget {

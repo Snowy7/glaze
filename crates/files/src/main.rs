@@ -16,6 +16,7 @@ mod recycle;
 mod rows;
 mod shell;
 mod storage;
+mod tab_drag;
 mod tabs;
 mod transfer;
 mod view;
@@ -57,11 +58,19 @@ fn run() -> anyhow::Result<()> {
     let mut path = String::new();
     let mut scheme = None;
     let mut no_activate = false;
+    let mut carried = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--light" => scheme = Some(Scheme::Light),
             "--dark" => scheme = Some(Scheme::Dark),
             "--no-activate" => no_activate = true,
+            // Started for a tab that is being dragged out: loads out of sight until it is dropped.
+            "--carried" => {
+                carried = args
+                    .next()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .map(|value| HWND(value as _));
+            }
             "--restore-routing" => {
                 let mut config = glaze_config::Config::load()?;
                 config.experimental.files_default = false;
@@ -96,8 +105,13 @@ fn run() -> anyhow::Result<()> {
             let _ = unsafe { PostMessageW(Some(HWND(hwnd as _)), reload, WPARAM(0), LPARAM(0)) };
         })?);
     }
+    app.no_activate = no_activate;
+    app.carried_from = carried;
+    tab_drag::accept_tabs(app.surface.hwnd());
     view::draw(&mut app, &mut ui)?;
-    app.show(no_activate);
+    if carried.is_none() {
+        app.show(no_activate);
+    }
     // The first, opaque frame is drawn while hidden. Only request the compositor
     // plate once Windows can actually show it, even on a quiet, empty folder.
     if app.glass_active {
@@ -130,12 +144,22 @@ fn run() -> anyhow::Result<()> {
                         return;
                     }
                 }
+                native::GeometryChange::Tab(message) => match app.tab_message(message) {
+                    Ok((taken, changed)) => {
+                        native::answer(taken);
+                        if !changed {
+                            return;
+                        }
+                    }
+                    Err(error) => app.error = Some(format!("{error:#}")),
+                },
             }
             if let Err(error) = view::draw(app, ui) {
                 log::warn!("Files resize: {error:#}");
             }
         }
     })));
+    let mut announced = carried.is_none();
     let mut message = MSG::default();
     while !state.borrow().0.closing {
         let mut redraw = false;
@@ -173,9 +197,15 @@ fn run() -> anyhow::Result<()> {
                 // OLE may call our own drop target synchronously. Release the
                 // app first so the target can scroll and update its hit map.
                 let window = app.surface.hwnd();
+                app.carrying = true;
+                let picture = app.drag_picture(ui, paths.len());
+                if let Err(error) = view::draw(app, ui) {
+                    log::warn!("Files drag: {error:#}");
+                }
                 drop(borrowed);
-                let result = transfer::drag(window, &paths);
+                let result = transfer::drag(window, &paths, picture);
                 let mut state = state.borrow_mut();
+                state.0.carrying = false;
                 match result {
                     Ok(true) => {
                         if let Err(error) = state.0.refresh() {
@@ -198,6 +228,10 @@ fn run() -> anyhow::Result<()> {
                 }
                 native::Input::Back(forward) => app.travel(forward),
                 native::Input::Key(key, modifiers) => app.key(ui, key, modifiers),
+                native::Input::Carried(window) => {
+                    app.spare_ready(window);
+                    Ok(())
+                }
             };
             if let Err(error) = result {
                 app.error = Some(format!("{error:#}"));
@@ -205,8 +239,19 @@ fn run() -> anyhow::Result<()> {
             redraw = true;
         }
         redraw |= app.replies()?;
-        let (moving, next) = app.tick();
+        let (moving, mut next) = app.tick();
         redraw |= moving;
+        if let Some(source) = app.carried_from.filter(|_| carried.is_some()) {
+            // Ready once the folder is in. Gone with the window the tab came from.
+            if !announced && !app.loading {
+                announced = tab_drag::announce(source, app.surface.hwnd());
+            }
+            // SAFETY: a query on a window that may have closed.
+            if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(source)) }.as_bool() {
+                break;
+            }
+            next = Some(next.unwrap_or(std::time::Duration::from_secs(1)));
+        }
         if redraw && !app.closing {
             view::draw(app, ui)?;
         }
