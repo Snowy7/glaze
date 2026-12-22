@@ -236,6 +236,16 @@ pub fn copy_text(owner: HWND, value: &str) -> Result<()> {
 }
 
 struct Ids(Vec<*mut Common::ITEMIDLIST>);
+impl Ids {
+    fn of(items: impl IntoIterator<Item = IShellItem>) -> Result<Self> {
+        let mut ids = Self(Vec::new());
+        for item in items {
+            // SAFETY: a live shell item; the returned list is owned and freed by this guard.
+            ids.0.push(unsafe { SHGetIDListFromObject(&item) }?);
+        }
+        Ok(ids)
+    }
+}
 impl Drop for Ids {
     fn drop(&mut self) {
         for id in &self.0 {
@@ -326,20 +336,29 @@ impl IFileSystemBindData_Impl for Known_Impl {
 /// Items from one directory can use its native extensions. For a search
 /// spanning directories, absolute PIDLs are relative to the desktop.
 pub fn selection_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T> {
-    use anyhow::Context as _;
     ensure!(!paths.is_empty(), "No items selected");
+    if paths.iter().any(|path| crate::trash::holds(path)) {
+        let items = crate::trash::items(paths)?;
+        return object(owner, &Ids::of(items.into_iter().map(|(item, _)| item))?);
+    }
     if let Some(object) = siblings(owner, paths) {
         return Ok(object);
     }
     let mut ids = Ids(Vec::with_capacity(paths.len()));
-    // SAFETY: all names, absolute PIDLs and their child pointers stay alive
-    // through GetUIObjectOf. The returned COM interface owns its references.
+    for path in paths {
+        let mut id = std::ptr::null_mut();
+        // SAFETY: a terminated name and a writable slot for the list, which the guard frees.
+        unsafe { SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)? };
+        ids.0.push(id);
+    }
+    object(owner, &ids)
+}
+
+fn object<T: Interface>(owner: HWND, ids: &Ids) -> Result<T> {
+    use anyhow::Context as _;
+    // SAFETY: the absolute PIDLs and their child pointers stay alive through GetUIObjectOf.
+    // The returned COM interface owns its references.
     unsafe {
-        for path in paths {
-            let mut id = std::ptr::null_mut();
-            SHParseDisplayName(&HSTRING::from(path), None, &mut id, 0, None)?;
-            ids.0.push(id);
-        }
         // Parentage in the shell namespace can differ from the path strings,
         // including on Home and in libraries.
         let mixed = if ids.0.len() == 1 {
@@ -376,6 +395,28 @@ pub fn selection_object<T: Interface>(owner: HWND, paths: &[String]) -> Result<T
             .GetUIObjectOf(owner, &children, None)
             .context("Loading shell selection")
     }
+}
+
+/// Runs one of the shell's own commands on items of one folder, such as Restore. With `wait` it
+/// has finished when this returns.
+pub fn run_verb(owner: HWND, items: &[IShellItem], verb: PCSTR, wait: bool) -> Result<()> {
+    let ids = Ids::of(items.iter().cloned())?;
+    // SAFETY: this thread's apartment owns the menu, which outlives the command.
+    unsafe {
+        let menu: IContextMenu = object(owner, &ids)?;
+        let popup = Popup(CreatePopupMenu()?);
+        menu.QueryContextMenu(popup.0, 0, 1, 0x7fff, CMF_NORMAL)
+            .ok()?;
+        menu.InvokeCommand(&CMINVOKECOMMANDINFO {
+            cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+            fMask: if wait { SEE_MASK_NOASYNC } else { 0 },
+            hwnd: owner,
+            lpVerb: verb,
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        })?;
+    }
+    Ok(())
 }
 
 /// The actual shell IContextMenu, including owner-drawn extensions and dynamic submenus.

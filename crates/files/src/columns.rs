@@ -2,7 +2,7 @@
 //! a child-folder column or a file preview in the rightmost column.
 use crate::{
     app::{App, ITEM, LOOK_OPEN},
-    model::{self, Entry, View},
+    model::{self, Entry},
     preview::Content,
     shell, tabs,
 };
@@ -576,7 +576,7 @@ fn draw_file_preview_column(f: &mut Frame<'_>, p: &ColumnDrawInput<'_>, entry: &
 impl App {
     /// Ensure ancestor and selected child folders needed by Column view are loaded asynchronously.
     pub fn sync_columns(&mut self) {
-        if self.preferences.view != View::Columns || self.storage.active() || self.drive_tiles() {
+        if !self.columns_open() {
             return;
         }
         let Some(loc) = self.location.as_ref().filter(|l| l.filesystem) else {
@@ -642,7 +642,7 @@ impl App {
     }
 
     pub fn column_arrow(&mut self, key: u16) -> Result<bool> {
-        if self.preferences.view != View::Columns || self.drive_tiles() || self.storage.active() {
+        if !self.columns_open() {
             return Ok(false);
         }
         match key {

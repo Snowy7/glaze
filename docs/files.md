@@ -137,7 +137,8 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 
 `Ctrl+C/X/V`, `F2`, `Delete`, `Shift+Delete` and `Ctrl+Shift+N` use Windows' `IFileOperation`.
 Rename selects the filename stem and preserves its extension unless the user edits it.
-Windows owns conflicts, elevation, recycle behavior and undo records.
+Windows owns conflicts, elevation, recycle behavior and undo records. `Ctrl+Z` puts back the last
+thing deleted in this window, until another operation starts.
 
 Copies and moves run side by side, each with a card in the corner that shows the current item,
 speed and time left, with Pause and Cancel. A copy that takes less than 0.4 seconds shows none.
@@ -188,6 +189,25 @@ Pins, the chosen view, column widths, tabs, active tab and preview preference ar
 Each folder keeps the sorting and grouping chosen for it, in `%APPDATA%\glaze\files-folders.json`
 (the 500 folders ordered last). Every Files window reads it when it opens a folder. A folder
 without a choice of its own is sorted by name, and sorting search results changes no folder.
+
+## Recycle Bin
+
+**Recycle Bin** in the sidebar lists what was deleted on every drive, newest first, with the folder
+each item was in and when it was deleted. With **Open folders in Glaze Files** on, the desktop icon
+and the dock's bin open it too.
+
+- **Restore** in the toolbar or on a right click puts the selected items back, and **Restore all**
+  everything. Folders that are gone are made again, and Windows asks before anything is replaced.
+- Drag an item onto a folder, or cut and paste it, to put it somewhere else. Drop anything on the
+  bin in the sidebar to delete it.
+- Opening a deleted file shows it in Quick Look, where nothing can be saved into the bin by mistake.
+  A folder has to be restored first.
+- **Delete permanently** (`Delete`) and **Empty Recycle Bin** always show Windows' own question.
+- The search field searches the bin instead of every drive.
+
+Everything goes through the bin's own shell items (`src/trash.rs`): restoring runs the shell's
+`undelete` command, the one Explorer's Restore runs. Undo finds an item by its old path and by the
+exact deletion time in the bin's `$I` note, because the shell rounds that time to seconds.
 
 ## Search and folder sizes
 

@@ -8,9 +8,25 @@ pub struct Entry {
     pub name: String,
     pub directory: bool,
     pub size: Option<Size>,
+    /// For what is in the Recycle Bin, this is when it was deleted.
     pub modified: u64,
     pub kind: String,
     pub hidden: bool,
+    /// The folder it was in, for what is in the Recycle Bin and for nothing else.
+    pub from: Option<Box<str>>,
+}
+
+impl Entry {
+    /// The path a person knows it by: for a deleted item, the one it had.
+    pub fn known_path(&self) -> String {
+        match &self.from {
+            Some(from) => std::path::Path::new(&**from)
+                .join(&self.name)
+                .to_string_lossy()
+                .into_owned(),
+            None => self.path.clone(),
+        }
+    }
 }
 
 /// Space available to this user (quotas included), queried independently for each drive.
@@ -453,6 +469,7 @@ mod tests {
                     modified: 0,
                     kind: String::new(),
                     hidden: false,
+                    from: None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -542,6 +559,7 @@ mod tests {
             modified: 0,
             kind: String::new(),
             hidden: false,
+            from: None,
         };
         for descending in [false, true] {
             let sort = Sort {

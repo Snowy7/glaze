@@ -43,6 +43,8 @@ mod tab_drag;
 mod tabs;
 #[path = "../src/transfer.rs"]
 mod transfer;
+#[path = "../src/trash.rs"]
+mod trash;
 #[path = "../src/view.rs"]
 mod view;
 
@@ -79,6 +81,7 @@ fn main() -> anyhow::Result<()> {
             directory: true,
             size: None,
             modified: 0,
+            from: None,
             kind: "Folder".into(),
             hidden: false,
         });

@@ -229,6 +229,14 @@ pub fn drag(window: HWND, paths: &[String], picture: Option<Picture>) -> Result<
 /// within a drive and copies to another. Items never go into themselves, and moving them to
 /// the folder they are in does nothing.
 fn wanted(copy: bool, shift: bool, paths: &[String], destination: &str) -> DROPEFFECT {
+    // The Recycle Bin takes things and gives them back, and never copies.
+    let deleted = paths.iter().any(|path| crate::trash::holds(path));
+    if crate::trash::is(destination) {
+        return if deleted { DROPEFFECT_NONE } else { DROPEFFECT_MOVE };
+    }
+    if deleted {
+        return DROPEFFECT_MOVE;
+    }
     let volume = |path: &str| -> String {
         let parts = if path.starts_with(r"\\") { 4 } else { 1 };
         let parts: Vec<_> = path.split('\\').take(parts).collect();
@@ -810,6 +818,12 @@ mod tests {
             wanted(false, false, &share, r"\\nas\backup"),
             DROPEFFECT_COPY
         );
+        // The Recycle Bin takes everything and gives it back, but never makes copies.
+        let deleted = paths(&[r"C:\$Recycle.Bin\S-1-5-21-1\$RABCDEF.txt"]);
+        let bin = crate::trash::PATH;
+        assert_eq!(wanted(true, false, &one, bin), DROPEFFECT_MOVE);
+        assert_eq!(wanted(false, false, &deleted, bin), DROPEFFECT_NONE);
+        assert_eq!(wanted(true, false, &deleted, r"D:\Work"), DROPEFFECT_MOVE);
     }
 
     #[test]

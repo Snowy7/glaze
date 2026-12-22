@@ -33,6 +33,9 @@ pub fn identity<'a>(path: &str, places: &'a [(String, String, Icon)]) -> (Icon, 
     if crate::shell::is_this_pc(path) {
         return (COMPUTER, Some("This PC"));
     }
+    if crate::trash::is(path) {
+        return (Icon::Delete, Some("Recycle Bin"));
+    }
     if let Some((prefix, alias)) = path.split_once(':')
         && prefix.eq_ignore_ascii_case("shell")
     {

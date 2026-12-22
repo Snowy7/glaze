@@ -36,7 +36,7 @@ Any other MCP client takes this:
 | Themes | `themes`, `theme_use` |
 | Wallpapers | `wallpapers`, `wallpaper_show`, `wallpaper_use`, `wallpaper_add`, `wallpaper_guide`, `wallpaper_make`, `wallpaper_remove` |
 | Widgets | `widgets`, `widgets_change` |
-| Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle` |
+| Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle`, `recycle_bin`, `files_restore` |
 | Programs | `programs`, `program_end`, `startup_programs`, `startup_change` |
 | Music and pictures | `playing`, `play`, `music_find`, `playlist_save`, `photo_edit` |
 

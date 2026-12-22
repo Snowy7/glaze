@@ -403,6 +403,7 @@ impl Backend {
                                             kind: if hit.directory { "Folder" } else { "File" }
                                                 .into(),
                                             hidden: false,
+                                            from: None,
                                         })
                                         .collect::<Vec<_>>()
                                 } else if text.is_empty() {
@@ -906,6 +907,7 @@ mod tests {
                 modified: 1,
                 kind: "TXT file".into(),
                 hidden: false,
+                from: None,
             },
             Entry {
                 path: r"C:\a.txt".into(),
@@ -915,6 +917,7 @@ mod tests {
                 modified: 2,
                 kind: "TXT file".into(),
                 hidden: false,
+                from: None,
             },
         ]);
         let first = backend.sort(

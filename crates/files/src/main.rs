@@ -20,6 +20,7 @@ mod storage;
 mod tab_drag;
 mod tabs;
 mod transfer;
+mod trash;
 mod view;
 
 fn main() -> std::process::ExitCode {

@@ -422,6 +422,7 @@ mod tests {
             modified: modified as u64,
             kind: kind.into(),
             hidden: false,
+            from: None,
         }
     }
 

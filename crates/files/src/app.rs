@@ -7,6 +7,7 @@ use crate::{
     shell::{self, Location, Operation},
     storage,
     transfer::{self, DropTarget},
+    trash,
 };
 use anyhow::Result;
 use glaze_ui::{icons::Icon, *};
@@ -52,6 +53,9 @@ pub const PREVIEW_CLOSE: u32 = 27;
 pub const TAB_LIST: u32 = 28;
 pub const CLEAR_SEARCH: u32 = 29;
 pub const LOOK_OPEN: u32 = 30;
+pub const RESTORE: u32 = 34;
+pub const RESTORE_ALL: u32 = 35;
+pub const EMPTY_BIN: u32 = 36;
 pub const HEADER: u32 = 100;
 pub const SIDEBAR: u32 = 200;
 pub const CRUMB: u32 = 500;
@@ -81,7 +85,13 @@ pub enum Command {
     Copy,
     Paste,
     Rename,
+    /// To the Recycle Bin, and from there for good.
     Delete,
+    /// The last deletion.
+    Undo,
+    Restore,
+    RestoreAll,
+    EmptyBin,
     NewFolder,
     NewFile,
     /// Windows' own setting, so Explorer shows the same.
@@ -102,6 +112,16 @@ pub enum Command {
     MoveOther,
     SortBy(Column),
     GroupBy(Option<Column>),
+}
+
+fn action(label: &str, command: Command, glyph: char, enabled: bool) -> Entry<Command> {
+    Entry::Action {
+        label: label.into(),
+        command,
+        checked: None,
+        enabled,
+    }
+    .with_icon(MenuIcon::Glyph(glyph))
 }
 
 #[derive(Clone, PartialEq)]
@@ -190,6 +210,10 @@ pub struct App {
     pub transfer_actions: Vec<crate::progress::CardAction>,
     next_transfer_id: u64,
     operation_dirs: Vec<String>,
+    /// What the running operation says when it is done.
+    operation_done: &'static str,
+    /// What Ctrl+Z puts back, until the next operation.
+    undo: Option<trash::Which>,
     pub entries: Arc<Vec<FileEntry>>,
     pub shown: Arc<Vec<FileEntry>>,
     pub history: History,
@@ -327,6 +351,8 @@ impl App {
             transfer_actions: Vec::new(),
             next_transfer_id: 1,
             operation_dirs: Vec::new(),
+            operation_done: "",
+            undo: None,
             entries: Arc::default(),
             shown: Arc::default(),
             history: History::default(),
@@ -413,6 +439,7 @@ impl App {
             storage::address(&format!("{system}\\")),
             storage::SYMBOL,
         ));
+        sidebar.push(("Recycle Bin".into(), trash::PATH.into(), Icon::Delete));
         sidebar.push((
             "This PC".into(),
             "shell:MyComputerFolder".into(),
@@ -426,6 +453,21 @@ impl App {
             ));
         }
         self.sidebar = sidebar;
+    }
+
+    pub fn in_bin(&self) -> bool {
+        trash::is(match &self.location {
+            Some(location) => &location.path,
+            None => &self.tabs[self.active_tab].path,
+        })
+    }
+
+    /// The Recycle Bin has no folders to walk through, so it is a list there.
+    pub fn columns_open(&self) -> bool {
+        self.preferences.view == View::Columns
+            && !self.storage.active()
+            && !self.drive_tiles()
+            && !self.in_bin()
     }
 
     pub fn drive_tiles(&self) -> bool {
@@ -646,12 +688,7 @@ impl App {
             self.drop_target
                 .destination
                 .lock()
-                .map(|mut d| {
-                    *d = folder
-                        .location
-                        .filesystem
-                        .then(|| folder.location.path.clone())
-                })
+                .map(|mut d| *d = folder.location.drop_path())
                 .ok();
             self.drop_target
                 .enabled
@@ -784,7 +821,7 @@ impl App {
             self.drop_target
                 .destination
                 .lock()
-                .map(|mut d| *d = location.filesystem.then(|| location.path.clone()))
+                .map(|mut d| *d = location.drop_path())
                 .ok();
             self.drop_target
                 .enabled
@@ -923,9 +960,7 @@ impl App {
     pub fn update_preview(&mut self) -> Result<()> {
         let want_preview = self.preferences.preview
             || self.quick_look
-            || (self.preferences.view == View::Columns
-                && !self.storage.active()
-                && !self.drive_tiles());
+            || self.columns_open();
         let target = want_preview
             .then(|| {
                 self.preview_entry()
@@ -1169,7 +1204,8 @@ impl App {
             .iter()
             .filter_map(|index| self.shown.get(*index))
             .peekable();
-        items.peek().is_some() && items.all(|item| !shell::drive_root(&item.path))
+        items.peek().is_some()
+            && items.all(|item| item.from.is_none() && !shell::drive_root(&item.path))
     }
 
     pub fn can_rename_selection(&self) -> bool {
@@ -1177,7 +1213,9 @@ impl App {
             return self.can_modify_selection();
         }
         self.single_item().is_some_and(|entry| {
-            !shell::drive_root(&entry.path) && Path::new(&entry.path).file_name().is_some()
+            entry.from.is_none()
+                && !shell::drive_root(&entry.path)
+                && Path::new(&entry.path).file_name().is_some()
         })
     }
 
@@ -1210,7 +1248,13 @@ impl App {
             .and_then(|index| self.shown.get(index))
             .cloned();
         if let Some(entry) = selected {
-            if entry.directory {
+            if entry.from.is_some() {
+                // A program would save into the bin. Looking is safe.
+                self.quick_look = !entry.directory;
+                if entry.directory {
+                    self.status = "Restore this folder to open it".into();
+                }
+            } else if entry.directory {
                 self.navigate(entry.path, true)?;
             } else {
                 shell::open(&entry.path)?;
@@ -1323,7 +1367,7 @@ impl App {
                 }
             }
             Command::Explorer => {
-                if let Some(entry) = self.single_item() {
+                if let Some(entry) = self.single_item().filter(|e| e.from.is_none()) {
                     shell::explorer(&entry.path, true)?;
                 } else if let Some(location) = &self.location {
                     shell::explorer(&location.path, false)?;
@@ -1342,7 +1386,12 @@ impl App {
             }
             Command::Copy | Command::Cut => {
                 let cutting = matches!(command, Command::Cut);
-                if self.selection.items.is_empty() || (cutting && !self.can_modify_selection()) {
+                let able = if self.in_bin() {
+                    cutting
+                } else {
+                    !cutting || self.can_modify_selection()
+                };
+                if self.selection.items.is_empty() || !able {
                     return Ok(());
                 }
                 transfer::copy(&self.selected_paths(), cutting)?;
@@ -1364,15 +1413,19 @@ impl App {
                     self.operation(transfer::paste(location.path.clone())?)?;
                 }
             }
-            Command::Delete => {
-                if self.can_modify_selection() {
+            Command::Delete => self.delete_selection(false)?,
+            Command::Undo => match self.undo.clone() {
+                Some(which) => self.operation(Operation::Restore(which))?,
+                None => self.status = "Nothing to undo. Ctrl+Z takes back a deletion".into(),
+            },
+            Command::Restore => {
+                if self.in_bin() && !self.selection.items.is_empty() {
                     let paths = self.selected_paths();
-                    self.operation(Operation::Delete {
-                        paths,
-                        permanent: false,
-                    })?;
+                    self.operation(Operation::Restore(trash::Which::Items(paths)))?;
                 }
             }
+            Command::RestoreAll => self.operation(Operation::Restore(trash::Which::All))?,
+            Command::EmptyBin => self.operation(Operation::EmptyBin)?,
             Command::Rename => {
                 if self.busy {
                     self.status = "An operation is already running".into();
@@ -1423,7 +1476,12 @@ impl App {
                 }
             }
             Command::CopyPath => {
-                let mut paths = self.selected_paths();
+                let mut paths: Vec<_> = self
+                    .selection
+                    .items
+                    .iter()
+                    .filter_map(|index| self.shown.get(*index).map(FileEntry::known_path))
+                    .collect();
                 if paths.is_empty()
                     && let Some(location) = &self.location
                 {
@@ -1518,6 +1576,15 @@ impl App {
         Ok(())
     }
 
+    fn delete_selection(&mut self, permanent: bool) -> Result<()> {
+        let deleted = self.in_bin() && !self.selection.items.is_empty();
+        if deleted || self.can_modify_selection() {
+            let paths = self.selected_paths();
+            self.operation(Operation::Delete { paths, permanent })?;
+        }
+        Ok(())
+    }
+
     fn operation_directories(operation: &Operation) -> Vec<String> {
         let mut dirs = Vec::new();
         let mut push_parent = |path: &str| {
@@ -1540,7 +1607,11 @@ impl App {
                 }
                 dirs.push(destination.clone());
             }
-            Operation::Delete { paths, .. } | Operation::Archive { paths, .. } => {
+            Operation::Restore(trash::Which::All | trash::Which::Items(_))
+            | Operation::EmptyBin => {}
+            Operation::Delete { paths, .. }
+            | Operation::Archive { paths, .. }
+            | Operation::Restore(trash::Which::Undo { paths, .. }) => {
                 for path in paths {
                     push_parent(path);
                 }
@@ -1571,6 +1642,28 @@ impl App {
     }
 
     fn operation(&mut self, operation: Operation) -> Result<()> {
+        // Dropping on the Recycle Bin is another way to delete.
+        let operation = match operation {
+            Operation::Copy {
+                paths, destination, ..
+            } if trash::is(&destination) => Operation::Delete {
+                paths,
+                permanent: false,
+            },
+            other => other,
+        };
+        if !self.busy {
+            self.undo = match &operation {
+                Operation::Delete {
+                    paths,
+                    permanent: false,
+                } if !paths.iter().any(|path| trash::holds(path)) => Some(trash::Which::Undo {
+                    paths: paths.clone(),
+                    since: trash::now(),
+                }),
+                _ => None,
+            };
+        }
         // Copy and move operations stack independently with live progress cards.
         if let Operation::Copy {
             ref paths,
@@ -1582,15 +1675,22 @@ impl App {
             let id = self.next_transfer_id;
             self.next_transfer_id += 1;
             let verb = if moving { "Moving" } else { "Copying" };
+            let deleted = paths.first().filter(|path| trash::holds(path));
             let from = paths
                 .first()
                 .and_then(|p| Path::new(p).parent().and_then(|d| d.to_str()))
-                .map(crate::progress::folder_label)
+                .map(|folder| crate::progress::folder_label(deleted.map_or(folder, |_| trash::PATH)))
                 .unwrap_or_default();
             let to = crate::progress::folder_label(destination);
             let first_item = paths
                 .first()
-                .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+                .and_then(|p| match deleted {
+                    Some(path) => {
+                        let entry = self.shown.iter().find(|e| &e.path == path)?;
+                        Some(entry.name.as_str())
+                    }
+                    None => Path::new(p).file_name().and_then(|n| n.to_str()),
+                })
                 .unwrap_or_default()
                 .to_owned();
             let total_items = paths.len() as u64;
@@ -1627,6 +1727,7 @@ impl App {
             return Ok(());
         }
         let dirs = Self::operation_directories(&operation);
+        self.operation_done = operation.done();
         self.backend.operation(operation)?;
         self.operation_dirs = dirs;
         self.busy = true;
@@ -1657,13 +1758,7 @@ impl App {
         self.drop_target
             .destination
             .lock()
-            .map(|mut d| {
-                *d = self
-                    .location
-                    .as_ref()
-                    .filter(|l| l.filesystem)
-                    .map(|l| l.path.clone())
-            })
+            .map(|mut d| *d = self.location.as_ref().and_then(Location::drop_path))
             .ok();
         // A navigation in flight still owns the previous location until its first reply.
         // Defer refresh until that navigation finishes, rather than cancelling its epoch.
@@ -1676,7 +1771,7 @@ impl App {
             self.refresh_other_pane();
         }
         match result {
-            Ok(()) => self.status = "Operation complete".into(),
+            Ok(()) => self.status = self.operation_done.into(),
             Err(error) => self.status = error,
         }
         Ok(())
@@ -1741,6 +1836,17 @@ impl App {
         self.run_search();
     }
 
+    /// Files searches every drive, except from the Recycle Bin: that searches itself.
+    fn search_again(&self) -> u64 {
+        let text = if self.in_bin() && !self.query_text.starts_with("here:") {
+            format!("here: {}", self.query_text)
+        } else {
+            self.query_text.clone()
+        };
+        self.backend
+            .search(text, self.entries.clone(), self.sort, self.sizes.clone())
+    }
+
     fn run_search(&mut self) {
         let text = self.search.text().unwrap_or_default();
         self.query_text = text.clone();
@@ -1748,29 +1854,18 @@ impl App {
             self.backend
                 .sort(self.entries.clone(), self.sort, self.sizes.clone())
         } else {
-            self.backend
-                .search(text, self.entries.clone(), self.sort, self.sizes.clone())
+            self.search_again()
         };
         self.selection.clear();
         self.scroll.reset();
     }
 
-    pub fn context(&mut self, ui: &mut Ui, at: (i32, i32)) -> Result<()> {
-        self.focus(Field::None)?;
-        self.menu_at = at;
+    /// What the menu offers for the items, or for the open folder.
+    fn item_actions(&self) -> Vec<Entry<Command>> {
         let mut items = Vec::new();
         let selection = self.selection.items.len();
         let folder = self.single_item().is_some_and(|e| e.directory);
         let writable = self.location.as_ref().is_some_and(|l| l.filesystem) && !self.busy;
-        let action = |label: &str, command, glyph, enabled| {
-            Entry::Action {
-                label: label.into(),
-                command,
-                checked: None,
-                enabled,
-            }
-            .with_icon(MenuIcon::Glyph(glyph))
-        };
         if folder
             || selection == 0
                 && self
@@ -1859,7 +1954,7 @@ impl App {
                     action(
                         "Move to other pane (Shift+F6)",
                         Command::MoveOther,
-                        Icon::Move.glyph(),
+                        '\u{E7C2}',
                         modifiable,
                     ),
                 ]);
@@ -1903,54 +1998,100 @@ impl App {
                 true,
             ));
         }
+        items
+    }
+
+    /// The same in the Recycle Bin.
+    fn bin_actions(&self) -> Vec<Entry<Command>> {
+        let ready = !self.busy && !self.shown.is_empty();
+        if self.selection.items.is_empty() {
+            return vec![
+                action("Restore all items", Command::RestoreAll, '\u{E7A7}', ready),
+                action("Empty Recycle Bin…", Command::EmptyBin, Icon::Delete.glyph(), ready),
+            ];
+        }
+        let mut items = vec![action("Restore", Command::Restore, '\u{E7A7}', ready)];
+        if self.single_item().is_some_and(|e| !e.directory) {
+            items.push(action("Quick look", Command::Open, '\u{E890}', true));
+        }
+        items.extend([
+            action("Cut", Command::Cut, '\u{E8C6}', ready),
+            action("Copy original path", Command::CopyPath, '\u{E71B}', true),
+            action("Delete permanently…", Command::Delete, Icon::Delete.glyph(), ready),
+        ]);
+        items
+    }
+
+    pub fn context(&mut self, ui: &mut Ui, at: (i32, i32)) -> Result<()> {
+        self.focus(Field::None)?;
+        self.menu_at = at;
+        let items = self.menu_items();
+        self.menu
+            .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())
+    }
+
+    fn menu_items(&self) -> Vec<Entry<Command>> {
+        let bin = self.in_bin();
+        let mut items = if bin {
+            self.bin_actions()
+        } else {
+            self.item_actions()
+        };
+        let selection = self.selection.items.len();
         items.push(Entry::Separator);
         let drive_tiles = self.drive_tiles();
+        let modified = if bin { "Date deleted" } else { "Date modified" };
         if !drive_tiles {
+            let mut views = vec![
+                Entry::radio(
+                    "Details",
+                    Command::Details,
+                    self.preferences.view == View::Details,
+                ),
+                Entry::radio(
+                    "Icons",
+                    Command::Icons,
+                    self.preferences.view == View::Icons,
+                ),
+            ];
+            if !bin {
+                views.push(Entry::radio(
+                    "Columns",
+                    Command::Columns,
+                    self.preferences.view == View::Columns,
+                ));
+            }
+            views.extend([
+                Entry::Separator,
+                Entry::radio(
+                    "Compact rows",
+                    Command::Density(crate::model::Density::Compact),
+                    self.preferences.density == crate::model::Density::Compact,
+                ),
+                Entry::radio(
+                    "Comfortable rows",
+                    Command::Density(crate::model::Density::Comfortable),
+                    self.preferences.density == crate::model::Density::Comfortable,
+                ),
+                Entry::Separator,
+                Entry::action("Larger icons (Ctrl++)", Command::IconZoom(1)),
+                Entry::action("Smaller icons (Ctrl+-)", Command::IconZoom(-1)),
+                Entry::Separator,
+                Entry::check(
+                    "Preview pane (Alt+P)",
+                    Command::Preview,
+                    self.preferences.preview,
+                ),
+                Entry::check(
+                    "Hidden items (Ctrl+H)",
+                    Command::HiddenItems,
+                    shell::hidden_settings().0,
+                ),
+            ]);
             items.push(
                 Entry::Submenu {
                     label: "View".into(),
-                    items: vec![
-                        Entry::radio(
-                            "Details",
-                            Command::Details,
-                            self.preferences.view == View::Details,
-                        ),
-                        Entry::radio(
-                            "Icons",
-                            Command::Icons,
-                            self.preferences.view == View::Icons,
-                        ),
-                        Entry::radio(
-                            "Columns",
-                            Command::Columns,
-                            self.preferences.view == View::Columns,
-                        ),
-                        Entry::Separator,
-                        Entry::radio(
-                            "Compact rows",
-                            Command::Density(crate::model::Density::Compact),
-                            self.preferences.density == crate::model::Density::Compact,
-                        ),
-                        Entry::radio(
-                            "Comfortable rows",
-                            Command::Density(crate::model::Density::Comfortable),
-                            self.preferences.density == crate::model::Density::Comfortable,
-                        ),
-                        Entry::Separator,
-                        Entry::action("Larger icons (Ctrl++)", Command::IconZoom(1)),
-                        Entry::action("Smaller icons (Ctrl+-)", Command::IconZoom(-1)),
-                        Entry::Separator,
-                        Entry::check(
-                            "Preview pane (Alt+P)",
-                            Command::Preview,
-                            self.preferences.preview,
-                        ),
-                        Entry::check(
-                            "Hidden items (Ctrl+H)",
-                            Command::HiddenItems,
-                            shell::hidden_settings().0,
-                        ),
-                    ],
+                    items: views,
                 }
                 .with_icon(MenuIcon::Glyph('\u{E8A9}')),
             );
@@ -1974,7 +2115,7 @@ impl App {
         }
         let sort = [
             (Column::Name, "Name"),
-            (Column::Modified, "Date modified"),
+            (Column::Modified, modified),
             (Column::Type, "Type"),
             (Column::Size, "Size"),
         ]
@@ -2002,11 +2143,11 @@ impl App {
             }
             .with_icon(MenuIcon::Glyph('\u{E8CB}')),
         );
-        if !drive_tiles && self.preferences.view != View::Columns {
+        if !drive_tiles && !self.columns_open() {
             let groups = [
                 (None, "None"),
                 (Some(Column::Name), "Name"),
-                (Some(Column::Modified), "Date modified"),
+                (Some(Column::Modified), modified),
                 (Some(Column::Type), "Type"),
                 (Some(Column::Size), "Size"),
             ];
@@ -2028,7 +2169,7 @@ impl App {
             Entry::Separator,
             action("Properties", Command::Properties, Icon::Info.glyph(), true),
             action(
-                if selection == 1 {
+                if selection == 1 && !bin {
                     "Show in File Explorer"
                 } else {
                     "Open folder in File Explorer"
@@ -2044,9 +2185,7 @@ impl App {
                 true,
             ),
         ]);
-        self.menu
-            .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
-        Ok(())
+        items
     }
 
     fn activate(&mut self, ui: &mut Ui, id: u32) -> Result<()> {
@@ -2128,6 +2267,9 @@ impl App {
             PASTE => self.command(Command::Paste)?,
             RENAME => self.command(Command::Rename)?,
             DELETE => self.command(Command::Delete)?,
+            RESTORE => self.command(Command::Restore)?,
+            RESTORE_ALL => self.command(Command::RestoreAll)?,
+            EMPTY_BIN => self.command(Command::EmptyBin)?,
             DETAILS => self.command(Command::Details)?,
             ICONS => self.command(Command::Icons)?,
             COLUMNS => self.command(Command::Columns)?,
@@ -2344,6 +2486,9 @@ impl App {
                 0x43 if self.field == Field::None => self.command(Command::Copy)?,
                 0x58 if self.field == Field::None => self.command(Command::Cut)?,
                 0x56 if self.field == Field::None => self.command(Command::Paste)?,
+                0x5a if self.field == Field::None && !modifiers.shift => {
+                    self.command(Command::Undo)?
+                }
                 0x4e if modifiers.shift => self.command(Command::NewFolder)?,
                 0x48 if self.field == Field::None => self.command(Command::HiddenItems)?,
                 0x4e => {
@@ -2381,15 +2526,7 @@ impl App {
                 self.command(Command::MoveOther)?
             }
             0x75 if self.field == Field::None => self.command(Command::Split)?,
-            0x2e if self.field == Field::None => {
-                if self.can_modify_selection() {
-                    let paths = self.selected_paths();
-                    self.operation(Operation::Delete {
-                        paths,
-                        permanent: modifiers.shift,
-                    })?;
-                }
-            }
+            0x2e if self.field == Field::None => self.delete_selection(modifiers.shift)?,
             0x79 if modifiers.shift && self.field == Field::None => {
                 self.menu_at = self.keyboard_menu_point();
                 self.command(Command::Shell)?;
@@ -2509,7 +2646,13 @@ impl App {
         };
         match event {
             Event::Close => self.request_close(),
-            Event::Activated => return Ok(true),
+            Event::Activated => {
+                // Other programs delete too, and nothing watches the Recycle Bin.
+                if self.in_bin() && !self.loading && !self.busy {
+                    self.refresh()?;
+                }
+                return Ok(true);
+            }
             Event::SettingChanged | Event::DpiChanged(_) => self.reload_look()?,
             Event::Key(key) => self.key(ui, key, native::Modifiers::read())?,
             Event::TextSubmit => {
@@ -2577,7 +2720,7 @@ impl App {
                     && self.preferences.view == View::Icons
                 {
                     self.command(Command::IconZoom(if delta > 0 { 1 } else { -1 }))?;
-                } else if self.preferences.view == View::Columns
+                } else if self.columns_open()
                     && self
                         .columns
                         .scroll_at(pointer.at, delta, self.surface.scale())
@@ -3114,7 +3257,7 @@ impl App {
                     self.drop_target
                         .destination
                         .lock()
-                        .map(|mut d| *d = location.filesystem.then(|| location.path.clone()))
+                        .map(|mut d| *d = location.drop_path())
                         .ok();
                     self.drop_target
                         .enabled
@@ -3157,12 +3300,7 @@ impl App {
                                 self.sizes.clone(),
                             );
                         } else {
-                            self.query = self.backend.search(
-                                self.query_text.clone(),
-                                self.entries.clone(),
-                                self.sort,
-                                self.sizes.clone(),
-                            );
+                            self.query = self.search_again();
                         }
                     } else {
                         if complete {
@@ -3181,12 +3319,7 @@ impl App {
                             }
                             self.sync_columns();
                         } else {
-                            self.query = self.backend.search(
-                                self.query_text.clone(),
-                                self.entries.clone(),
-                                self.sort,
-                                self.sizes.clone(),
-                            );
+                            self.query = self.search_again();
                         }
                     }
                     if complete {
@@ -3223,12 +3356,7 @@ impl App {
                                 self.sizes.clone(),
                             );
                         } else {
-                            self.query = self.backend.search(
-                                self.query_text.clone(),
-                                self.entries.clone(),
-                                self.sort,
-                                self.sizes.clone(),
-                            );
+                            self.query = self.search_again();
                         }
                     } else {
                         self.remember_folder();
@@ -3344,6 +3472,9 @@ impl App {
     /// Where a drop goes to a folder other than the open one.
     fn drop_regions(&self, hits: &[glaze_ui::Hit]) -> Vec<transfer::DropRegion> {
         use transfer::Opens;
+        let takes = |entry: &FileEntry| {
+            entry.directory && entry.from.is_none() && Path::new(&entry.path).is_absolute()
+        };
         let region = |rect: Rect, path: String| transfer::DropRegion {
             rect,
             path,
@@ -3356,7 +3487,7 @@ impl App {
             .filter_map(|(index, rect)| {
                 self.shown
                     .get(*index)
-                    .filter(|e| e.directory && Path::new(&e.path).is_absolute())
+                    .filter(|e| takes(e))
                     .map(|e| region(*rect, e.path.clone()))
             })
             .collect::<Vec<_>>();
@@ -3379,11 +3510,13 @@ impl App {
                 _ => continue,
             };
             let open = self.location.as_ref().map(|l| l.path.as_str());
-            if let Some(path) = path.filter(|path| Path::new(path).is_absolute()) {
+            if let Some(path) =
+                path.filter(|path| Path::new(path).is_absolute() || trash::is(path))
+            {
                 regions.push(transfer::DropRegion {
                     rect: hit.rect,
                     path: path.clone(),
-                    opens: if open == Some(path) {
+                    opens: if open == Some(path) || trash::is(path) && self.in_bin() {
                         Opens::Nothing
                     } else {
                         opens
@@ -3397,17 +3530,17 @@ impl App {
                     .other
                     .shown
                     .get(*index)
-                    .filter(|e| e.directory && Path::new(&e.path).is_absolute())
+                    .filter(|e| takes(e))
                 {
                     regions.push(region(*rect, e.path.clone()));
                 }
             }
-            if let Some(loc) = split.other.location.as_ref().filter(|l| l.filesystem)
+            if let Some(path) = split.other.location.as_ref().and_then(Location::drop_path)
                 && !split.other.rect.is_empty()
             {
                 regions.push(transfer::DropRegion {
                     rect: split.other.rect,
-                    path: loc.path.clone(),
+                    path,
                     opens: Opens::Nothing,
                 });
             }
@@ -3642,6 +3775,7 @@ mod tests {
                     size: None,
                     hidden: false,
                     modified: 0,
+                    from: None,
                 })
                 .to_vec(),
         );
@@ -3689,6 +3823,7 @@ mod tests {
             modified: 134100000000000000,
             kind: "JPEG image".into(),
             hidden: false,
+            from: None,
         })
         .collect();
         app.entries = Arc::new(entries.clone());
@@ -3874,6 +4009,7 @@ mod tests {
                         modified: 134100000000000000,
                         kind: if *dir { "Folder" } else { "File" }.into(),
                         hidden: false,
+                        from: None,
                     })
                     .collect(),
             )
@@ -4178,6 +4314,7 @@ mod tests {
                 )),
                 modified: 134100000000000000,
                 hidden: false,
+                from: None,
             })
             .collect(),
         );
@@ -4222,6 +4359,161 @@ mod tests {
         Ok(())
     }
 
+    /// An app showing a Recycle Bin of made-up items, without reading the real one.
+    fn bin_app() -> Result<App> {
+        let mut app = App::new(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            Some(Scheme::Dark),
+        )?;
+        app.location = Some(Location {
+            path: "::{645FF040-5081-101B-9F08-00AA002F954E}".into(),
+            name: "Recycle Bin".into(),
+            parent: None,
+            filesystem: false,
+        });
+        app.tabs[0] = crate::tabs::Tab::new(trash::PATH.into());
+        app.epoch = u64::MAX;
+        app.loading = false;
+        app.sort = crate::order::of(trash::PATH).unwrap();
+        let midnight = shell::days().midnight;
+        app.shown = Arc::new(
+            [
+                ("Holiday plans.docx", r"D:\Documents\Travel", 48_200, "Word document", 0),
+                ("Old project", r"D:\Projects", 184_000_000, "File folder", 0),
+                ("Screenshot 14.png", r"C:\Users\Alex\Pictures", 2_310_000, "PNG image", 1),
+                ("setup.exe", r"C:\Users\Alex\Downloads", 91_400_000, "Application", 3),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, from, size, kind, days))| FileEntry {
+                path: format!(r"C:\$Recycle.Bin\S-1-5-21-1\$R{i}ABCDE"),
+                name: name.into(),
+                directory: i == 1,
+                size: Some(crate::model::Size::Exact(size)),
+                modified: (midnight + (14 - i as i64 * 2) * 36_000_000_000 - days * 864_000_000_000)
+                    as u64,
+                kind: kind.into(),
+                hidden: false,
+                from: Some(from.into()),
+            })
+            .collect(),
+        );
+        app.entries = app.shown.clone();
+        Ok(app)
+    }
+
+    #[test]
+    fn the_recycle_bin_offers_to_put_things_back() -> Result<()> {
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        let mut app = bin_app()?;
+        assert!(app.sort.descending && app.sort.column == Column::Modified);
+        assert!(app.sidebar.iter().any(|(name, path, _)| name == "Recycle Bin" && trash::is(path)));
+        // Columns stays the choice for folders, but the bin is a list.
+        app.preferences.view = View::Columns;
+        assert!(!app.columns_open());
+        let mut compose = |app: &mut App, width| {
+            crate::view::compose_scaled(app, &mut ui, (width, 700), 12.0, false, 1.0)
+        };
+        let enabled = |list: &DisplayList, id| {
+            list.hits.iter().find(|h| h.id == id).map(|h| h.enabled)
+        };
+        for width in [1280, 900] {
+            app.selection.clear();
+            let list = compose(&mut app, width);
+            assert_eq!(enabled(&list, RESTORE), Some(false));
+            assert_eq!(enabled(&list, RESTORE_ALL), Some(true));
+            assert_eq!(enabled(&list, EMPTY_BIN), Some(true));
+            assert!(enabled(&list, NEW).is_none() && enabled(&list, COLUMNS).is_none());
+            app.selection.choose(0, false, false);
+            assert_eq!(enabled(&compose(&mut app, width), RESTORE), Some(true));
+        }
+
+        // The usual commands would work on the made-up file names in there.
+        assert!(!app.can_modify_selection() && !app.can_rename_selection());
+        let labels = |items: Vec<Entry<Command>>| -> Vec<String> {
+            let label = |item| match item {
+                Entry::Action { label, .. } => Some(label),
+                Entry::Iconic { item, .. } => match *item {
+                    Entry::Action { label, .. } => Some(label),
+                    _ => None,
+                },
+                _ => None,
+            };
+            items.into_iter().filter_map(label).collect()
+        };
+        assert_eq!(labels(app.menu_items())[0], "Restore", "first on a right click");
+        let unknown = Some(MenuIcon::Glyph(Icon::Undo.glyph()));
+        assert!(app.menu_items().iter().all(|item| item.icon() != unknown.as_ref()));
+        assert_eq!(
+            labels(app.bin_actions()),
+            ["Restore", "Quick look", "Cut", "Copy original path", "Delete permanently…"]
+        );
+        app.selection.clear();
+        assert_eq!(labels(app.bin_actions()), ["Restore all items", "Empty Recycle Bin…"]);
+
+        // A file opens in Quick Look, where nothing can be saved into the bin; a folder waits.
+        app.selection.choose(0, false, false);
+        app.open_selection()?;
+        assert!(app.quick_look);
+        app.selection.choose(1, false, false);
+        app.open_selection()?;
+        assert!(!app.quick_look && app.status.contains("Restore this folder"));
+        assert_eq!(app.shown[1].known_path(), r"D:\Projects\Old project");
+
+        // Things can be dropped on the bin, but not into a deleted folder.
+        let list = compose(&mut app, 1280);
+        let regions = app.drop_regions(&list.hits);
+        assert!(regions.iter().any(|r| trash::is(&r.path)));
+        assert!(!regions.iter().any(|r| trash::holds(&r.path)));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_the_recycle_bin() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = bin_app()?;
+        app.sidebar.retain(|(_, _, icon)| *icon != Icon::Pin);
+        for (_, path, _) in &mut app.sidebar {
+            if !trash::is(path) {
+                *path = String::new();
+            }
+        }
+        for (file, scheme, view, width, chosen) in [
+            ("bin-dark", Scheme::Dark, View::Details, 1280, Some(0)),
+            ("bin-light", Scheme::Light, View::Details, 1100, None),
+            ("bin-narrow", Scheme::Dark, View::Details, 900, Some(1)),
+            ("bin-icons", Scheme::Light, View::Icons, 1100, Some(2)),
+            ("bin-empty", Scheme::Dark, View::Details, 1100, None),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.preferences.view = view;
+            app.selection.clear();
+            if let Some(index) = chosen {
+                app.selection.choose(index, false, false);
+            }
+            if file == "bin-empty" {
+                app.shown = Arc::default();
+            }
+            let list =
+                crate::view::compose_scaled(&mut app, &mut ui, (width, 640), 12.0, false, 1.0);
+            let image = glaze_ui::render(&mut ui, &list, width, 640)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+            let items = app.menu_items();
+            let tokens = app.theme.tokens();
+            let layout = glaze_ui::menu::layout(&items, &tokens, 1.0, &mut ui.text);
+            let list = glaze_ui::menu::view(&items, &layout, Some(0), &tokens);
+            let (w, h) = layout.size();
+            let image = glaze_ui::render(&mut ui, &list, w as u32 + 64, h as u32 + 64)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}-menu.png")))?;
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
     fn render_columns() -> Result<()> {
@@ -4256,6 +4548,7 @@ mod tests {
                         modified: 134100000000000000,
                         kind: (*kind).into(),
                         hidden: false,
+                        from: None,
                     })
                     .collect(),
             )
@@ -4363,6 +4656,7 @@ mod tests {
                 modified: 134100000000000000,
                 kind: if dir { "Folder" } else { "Image" }.into(),
                 hidden: false,
+                from: None,
             })
             .collect(),
         );
@@ -4437,6 +4731,7 @@ mod tests {
                 modified: 134100000000000000,
                 kind: if dir { "Folder" } else { "File" }.into(),
                 hidden: false,
+                from: None,
             })
             .collect(),
         );
@@ -4513,6 +4808,7 @@ mod tests {
                 modified: (shell::days().midnight - (i * i) as i64 * 20_000_000_000 + 1) as u64,
                 kind: format!("{} file", kinds[i % 4]),
                 hidden: false,
+                from: None,
             })
             .collect();
         app.sort.apply(&mut entries);
@@ -4949,6 +5245,7 @@ mod tests {
             modified: 1,
             kind: "TXT file".into(),
             hidden: false,
+            from: None,
         };
         let entries = Arc::new(vec![entry]);
         app.location = Some(Location {
@@ -5003,6 +5300,7 @@ mod tests {
                 modified: 0,
                 kind: "Drive".into(),
                 hidden: false,
+                from: None,
             },
             FileEntry {
                 path: path.join("item.txt").to_string_lossy().into_owned(),
@@ -5012,6 +5310,7 @@ mod tests {
                 modified: 0,
                 kind: "TXT file".into(),
                 hidden: false,
+                from: None,
             },
         ]);
         app.selection.choose(0, false, false);

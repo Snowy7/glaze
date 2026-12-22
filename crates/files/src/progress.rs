@@ -361,6 +361,9 @@ impl IOperationsProgressDialog_Impl for Dialog_Impl {
 }
 
 pub fn folder_label(path: &str) -> String {
+    if crate::trash::is(path) {
+        return "Recycle Bin".into();
+    }
     Path::new(path)
         .file_name()
         .and_then(|s| s.to_str())

@@ -121,6 +121,7 @@ mod tests {
                 modified: 1,
                 kind: "File".into(),
                 hidden: false,
+                from: None,
             })
             .collect::<Vec<_>>();
         let icon = Decoration {

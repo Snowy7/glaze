@@ -2,7 +2,7 @@
 //!
 //! It has its own file, read again for every folder: each Files window writes all of its
 //! preferences at once, so an older window would undo what a newer one remembered.
-use crate::model::Sort;
+use crate::model::{Column, Sort};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -26,9 +26,17 @@ fn file() -> anyhow::Result<PathBuf> {
     Ok(glaze_config::dir()?.join("files-folders.json"))
 }
 
-/// The order chosen for a folder, if there is one.
+/// The order chosen for a folder, if there is one. The Recycle Bin starts with what was
+/// deleted last.
 pub fn of(path: &str) -> Option<Sort> {
-    find(&read(&file().ok()?), path)
+    let chosen = file().ok().and_then(|file| find(&read(&file), path));
+    chosen.or_else(|| {
+        crate::trash::is(path).then_some(Sort {
+            column: Column::Modified,
+            descending: true,
+            group: None,
+        })
+    })
 }
 
 pub fn remember(path: &str, sort: Sort) -> anyhow::Result<()> {
@@ -71,7 +79,6 @@ fn write(file: &Path, path: &str, sort: Sort) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Column;
 
     #[test]
     fn each_folder_keeps_its_own_order() {

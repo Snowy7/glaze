@@ -380,6 +380,24 @@ pub static TOOLS: &[Tool] = &[
             "why": text("One short sentence the person reads before deciding"),
         })),
     },
+    Tool {
+        name: "recycle_bin",
+        title: "What is in the Recycle Bin",
+        about: "What was deleted and can still come back, newest first, by the path each item had. files_restore puts items back.",
+        program: Files,
+        effect: Reads,
+        first: "words",
+        input: || object(&[], json!({"words": text("Parts of the old path"), "limit": limit(200, 40)})),
+    },
+    Tool {
+        name: "files_restore",
+        title: "Put deleted files back",
+        about: "Takes files and folders out of the Recycle Bin, back to where they were. The newest one when several had the same path. Never replaces what is there now.",
+        program: Files,
+        effect: Changes,
+        first: "paths",
+        input: || object(&["paths"], json!({"paths": texts("Their old full paths, from recycle_bin")})),
+    },
     // --- Programs ---------------------------------------------------------------------------
     Tool {
         name: "programs",

@@ -3,7 +3,9 @@
 //! goes through the same guards as the Storage page, and nothing is ever deleted for good.
 use crate::{
     recycle::{self, Receipt, Work},
+    shell::Apartment,
     storage::{self, Mode, Update, data},
+    trash,
 };
 use anyhow::{Context, Result, bail, ensure};
 use glaze_agent::{Answer, Call, SoFar, Then};
@@ -24,6 +26,8 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
         "storage_suggestions" => suggestions(&call.read()?, so_far),
         "files_recycle" | "_recycle" => recycle(call, so_far),
         "_restore" => restore(&call.read()?),
+        "recycle_bin" => bin(&call.read()?),
+        "files_restore" => put_back(&call.read()?),
         other => bail!("Files has no tool {other}."),
     }
 }
@@ -299,6 +303,68 @@ fn recycle(call: &Call, so_far: SoFar) -> Result<Answer> {
     Ok(Answer { value, pictures: Vec::new(), then: vec![Then::Recycled { summary, receipts }] })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bin {
+    #[serde(default)]
+    words: String,
+    #[serde(default = "forty")]
+    limit: usize,
+}
+
+/// Newest first, by the paths things had.
+fn bin(Bin { words, limit }: &Bin) -> Result<Answer> {
+    let _apartment = Apartment::new()?;
+    let words = words.to_lowercase();
+    let mut items = trash::entries(|| false, |_| {})?;
+    items.retain(|e| words.split_whitespace().all(|word| e.known_path().to_lowercase().contains(word)));
+    items.sort_by_key(|e| std::cmp::Reverse(e.modified));
+    let limit = (*limit).clamp(1, 200);
+    let rows: Vec<_> = items
+        .iter()
+        .take(limit)
+        .map(|e| {
+            let seconds = (e.modified / 10_000_000).saturating_sub(11_644_473_600);
+            let mut row = json!({"path": e.known_path(), "deleted": day(seconds as u32)});
+            if e.directory {
+                row["folder"] = json!(true);
+            }
+            if let Some(bytes) = e.size.map(|size| size.bytes()) {
+                row["size"] = json!(size(bytes));
+            }
+            row
+        })
+        .collect();
+    Ok(json!({"items": rows, "more": items.len() > limit}).into())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutBack {
+    paths: Vec<String>,
+}
+
+/// Out of the bin by the paths things had, the newest of each, and never over something else.
+fn put_back(input: &PutBack) -> Result<Answer> {
+    ensure!(!input.paths.is_empty(), "Which files?");
+    let _apartment = Apartment::new()?;
+    let mut items = trash::entries(|| false, |_| {})?;
+    items.sort_by_key(|e| std::cmp::Reverse(e.modified));
+    let (mut held, mut back) = (Vec::new(), Vec::new());
+    for path in &input.paths {
+        let path = path.trim_end_matches(['\\', '/']).replace('/', "\\");
+        let item = items.iter().find(|e| e.known_path().eq_ignore_ascii_case(&path));
+        let item = item.with_context(|| format!("{path} is not in the Recycle Bin. Nothing was put back"))?;
+        ensure!(!Path::new(&path).try_exists()?, "There is another {path} now. Nothing was put back.");
+        if !held.contains(&item.path) {
+            held.push(item.path.clone());
+            back.push(item.known_path());
+        }
+    }
+    trash::restore(&trash::Which::Items(held), Default::default())?;
+    Ok(json!({"put_back": back}).into())
+}
+
 fn folder_of(path: &str) -> String {
     Path::new(path).parent().unwrap_or(Path::new("")).display().to_string()
 }
@@ -459,6 +525,19 @@ mod tests {
         let answer = call("files_recycle", json!({"paths": [film]}))?;
         ensure!(!film.exists(), "it moved");
         let [Then::Recycled { receipts, .. }] = answer.then.as_slice() else { bail!("no receipts") };
+        // The bin lists it by its old path, and gives it back by that too, once.
+        let listed = call("recycle_bin", json!({"words": film.to_string_lossy()}))?;
+        assert_eq!(listed.value["items"][0]["path"], json!(film));
+        std::fs::create_dir(&film)?;
+        assert!(call("files_restore", json!({"paths": [film]})).is_err(), "never over another");
+        std::fs::remove_dir(&film)?;
+        call("files_restore", json!({"paths": [film]}))?;
+        assert_eq!(std::fs::metadata(film.join("film.mkv"))?.len(), 300_000);
+        assert!(call("files_restore", json!({"paths": [film]})).is_err());
+        let answer = call("files_recycle", json!({"paths": [film]}))?;
+        let [Then::Recycled { receipts: again, .. }] = answer.then.as_slice() else { bail!("no receipts") };
+        assert_eq!(receipts.len(), again.len());
+        let receipts = again;
         call("_restore", json!({"receipts": receipts}))?;
         assert_eq!(std::fs::metadata(film.join("film.mkv"))?.len(), 300_000);
         std::fs::remove_dir_all(root)?;

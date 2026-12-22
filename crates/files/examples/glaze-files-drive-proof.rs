@@ -38,6 +38,8 @@ mod tab_drag;
 mod tabs;
 #[path = "../src/transfer.rs"]
 mod transfer;
+#[path = "../src/trash.rs"]
+mod trash;
 #[path = "../src/view.rs"]
 mod view;
 use std::{

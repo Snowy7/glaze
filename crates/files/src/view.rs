@@ -4,7 +4,7 @@ use crate::{
     app::*,
     model::{self, View},
     rows::{Grouping, Rows},
-    shell, tabs,
+    shell, tabs, trash,
 };
 use anyhow::Result;
 use glaze_ui::{
@@ -489,7 +489,11 @@ pub(crate) fn compose_scaled(
             &mut f,
             search,
             &app.search,
-            "Search files",
+            if app.in_bin() {
+                "Search the Recycle Bin"
+            } else {
+                "Search files"
+            },
             app.field == Field::Search,
             Some(Icon::Search),
         )
@@ -599,7 +603,8 @@ pub(crate) fn compose_scaled(
             let current = &app.tabs[app.active_tab].path;
             let selected = current.eq_ignore_ascii_case(path)
                 || (*icon == crate::storage::SYMBOL && app.storage.active())
-                || (*icon == tabs::COMPUTER && shell::is_this_pc(current));
+                || (*icon == tabs::COMPUTER && shell::is_this_pc(current))
+                || (trash::is(path) && trash::is(current));
             let id = SIDEBAR + index as u32;
             if selected {
                 f.fill(rect, px(6.0), color.accent_wash);
@@ -681,6 +686,38 @@ pub(crate) fn compose_scaled(
             TextRole::Title3,
             color.label,
             Align::Start,
+        );
+    } else if app.in_bin() {
+        let ready = !app.busy && !app.shown.is_empty();
+        let chosen = !app.selection.items.is_empty();
+        let all = [
+            (RESTORE, "Restore", Icon::Undo, ready && chosen),
+            (RESTORE_ALL, "Restore all", Icon::Layers, ready),
+            (EMPTY_BIN, "Empty Recycle Bin…", Icon::Delete, ready),
+        ];
+        let widths = all.map(|(_, label, ..)| f.button_size(label, true).0);
+        let roomy = widths.iter().sum::<f32>() + px(24.0) <= actions.width();
+        for ((id, label, icon, enabled), width) in all.into_iter().zip(widths) {
+            if roomy || id == RESTORE {
+                let (rect, rest) = actions.take_left(width, px(8.0));
+                actions = rest;
+                f.button(id, rect, label, Some(icon), ButtonKind::Plain, enabled);
+            } else {
+                let (rect, rest) = actions.take_left(px(36.0), px(2.0));
+                actions = rest;
+                f.quiet_icon_button(id, rect, icon, label, enabled, false);
+            }
+        }
+        f.segmented(
+            DETAILS,
+            modes.take_right(px(144.0), 0.0).0,
+            &["Details", "Icons"],
+            usize::from(app.preferences.view == View::Icons),
+        );
+        f.separator_v(
+            modes.top + px(6.0),
+            modes.bottom - px(6.0),
+            modes.right + px(8.0),
         );
     } else {
         let new_width = f.button_size("New folder", true).0;
@@ -812,6 +849,7 @@ pub(crate) fn compose_scaled(
     f.separator(commands.left, commands.right, commands.bottom);
 
     let indexed = app.indexed && !app.query_text.is_empty();
+    let bin = app.in_bin();
     let rubber = if let Some(Drag::Rubber { start, now, .. }) = &app.drag {
         // It starts at a place in the list, which may have scrolled since.
         let start = app.from_list(*start);
@@ -826,7 +864,7 @@ pub(crate) fn compose_scaled(
     };
 
     let (active_out, mut size_tooltip) =
-        if app.split.is_none() && !this_pc && app.preferences.view == View::Columns {
+        if app.split.is_none() && app.columns_open() {
             let current_path = app
                 .location
                 .as_ref()
@@ -921,6 +959,7 @@ pub(crate) fn compose_scaled(
                     scroll: &mut app.scroll,
                     carrying: app.carrying,
                     indexed,
+                    bin,
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
@@ -958,6 +997,7 @@ pub(crate) fn compose_scaled(
                         scroll: &mut other.scroll,
                         carrying: false,
                         indexed: other_indexed,
+                        bin: trash::is(&other.path),
                         query_text: &other.query_text,
                         loading: other.loading,
                         error: other.error.as_deref(),
@@ -1000,6 +1040,7 @@ pub(crate) fn compose_scaled(
                     scroll: &mut app.scroll,
                     carrying: app.carrying,
                     indexed,
+                    bin,
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
@@ -1034,6 +1075,8 @@ pub(crate) fn compose_scaled(
             "{n} result{suffix} · {}",
             if app.indexed {
                 "Indexed files"
+            } else if app.in_bin() {
+                "Recycle Bin"
             } else {
                 "This folder"
             }
@@ -1124,6 +1167,7 @@ pub(crate) fn compose_scaled(
         .cloned()
         && !hit.label.is_empty()
     {
+        let known;
         let tip = match hit.id {
             id if (crate::progress::HIT_BASE..crate::storage::DRIVE).contains(&id) => {
                 Some(hit.label.as_ref())
@@ -1139,10 +1183,13 @@ pub(crate) fn compose_scaled(
                 .tabs
                 .get((id - TAB) as usize)
                 .map(|tab| tab.path.as_str()),
-            id if indexed && id >= ITEM => app
-                .shown
-                .get((id - ITEM) as usize)
-                .map(|entry| entry.path.as_str()),
+            id if (indexed || app.in_bin()) && id >= ITEM => {
+                known = app
+                    .shown
+                    .get((id - ITEM) as usize)
+                    .map(model::Entry::known_path);
+                known.as_deref()
+            }
             _ => None,
         };
         if let Some(tip) = tip {
@@ -1357,6 +1404,8 @@ struct PaneInput<'a> {
     /// The selected items are being dragged: they stay as faint placeholders.
     carrying: bool,
     indexed: bool,
+    /// The Recycle Bin, where every item has an old folder and was deleted at some time.
+    bin: bool,
     query_text: &'a str,
     loading: bool,
     error: Option<&'a str>,
@@ -1400,10 +1449,11 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
             heading.bottom - px(1.0),
         );
         let mut x = heading.left + inset;
-        let modified = if widths[1] < px(120.0) {
-            "Date"
-        } else {
-            "Date modified"
+        let modified = match (p.bin, widths[1] < px(120.0)) {
+            (false, true) => "Date",
+            (false, false) => "Date modified",
+            (true, true) => "Deleted",
+            (true, false) => "Date deleted",
         };
         for (index, name) in ["Name", modified, "Type", "Size"].into_iter().enumerate() {
             let rect = Rect::new(
@@ -1445,7 +1495,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
 
     let mut rows = Vec::new();
     let mut size_tooltip = None;
-    let max_exact = if p.indexed {
+    let max_exact = if p.indexed || p.bin {
         p.shown
             .iter()
             .filter(|e| e.directory)
@@ -1466,7 +1516,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
             (content.width() / px(300.0)).floor().max(1.0) as usize,
         )
     } else if p.view != View::Icons {
-        let subtitle = if p.indexed {
+        let subtitle = if p.indexed || p.bin {
             f.line(TextRole::Footnote)
         } else {
             0.0
@@ -1557,6 +1607,13 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 "No matching files",
                 Some("Try another name, or clear the search."),
             );
+        } else if p.bin {
+            f.empty(
+                center,
+                Some(Icon::Delete),
+                "The Recycle Bin is empty",
+                Some("What you delete waits here, so you can put it back."),
+            );
         } else {
             f.empty(
                 center,
@@ -1620,7 +1677,10 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                     f.focus_ring(id, rect, px(5.0));
                 }
                 let decoration = p.decorations.get(entry, icon_size, alternate);
-                let name = decoration.map_or(entry.name.as_str(), |d| d.name.as_str());
+                // Windows only knows the made-up name a deleted file has now.
+                let name = decoration
+                    .filter(|_| entry.from.is_none())
+                    .map_or(entry.name.as_str(), |d| d.name.as_str());
                 let label_color = if entry.hidden {
                     color.secondary
                 } else {
@@ -1711,16 +1771,21 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                         widths[0] - px(48.0),
                         rect.height(),
                     );
-                    if p.indexed
-                        && let Some(parent) = std::path::Path::new(&entry.path).parent()
-                    {
+                    let parent = match &entry.from {
+                        Some(from) => Some(from.as_ref().into()),
+                        None if p.indexed => std::path::Path::new(&entry.path)
+                            .parent()
+                            .map(|parent| parent.to_string_lossy()),
+                        None => None,
+                    };
+                    if let Some(parent) = parent {
                         let (title, subtitle) = name_rect
                             .inset(Insets::xy(0.0, px(4.0)))
                             .take_top(f.line(TextRole::Body), 0.0);
                         f.text_in(title, name, TextRole::Body, label_color, Align::Start);
                         f.text_in(
                             subtitle,
-                            &parent.to_string_lossy(),
+                            &parent,
                             TextRole::Footnote,
                             color.secondary,
                             Align::Start,
@@ -1991,8 +2056,9 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
         Some(crate::preview::Content::Text {
             truncated: true, ..
         }) => "First 64 KB".to_owned(),
+        _ if !modified.is_empty() && entry.from.is_some() => format!("Deleted {modified}"),
         _ if !modified.is_empty() => format!("Modified {modified}"),
-        _ => entry.path.clone(),
+        _ => entry.known_path(),
     };
     f.text_in(
         info,

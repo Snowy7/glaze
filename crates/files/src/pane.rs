@@ -167,7 +167,7 @@ impl App {
             self.drop_target
                 .destination
                 .lock()
-                .map(|mut d| *d = loc.filesystem.then(|| loc.path.clone()))
+                .map(|mut d| *d = loc.drop_path())
                 .ok();
             self.drop_target
                 .enabled

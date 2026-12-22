@@ -721,6 +721,14 @@ impl App {
                 kind: EntryKind::OpenBatchRename,
             });
         }
+        items.push(PaletteItem {
+            group: "Commands",
+            label: "Open the Recycle Bin".into(),
+            subtitle: Some("Restore what was deleted".into()),
+            shortcut: None,
+            icon: Icon::Delete,
+            kind: EntryKind::Navigate(crate::trash::PATH.into()),
+        });
         let mut cmd =
             |label: &str, shortcut: Option<&'static str>, icon: Icon, command: Command| {
                 items.push(PaletteItem {
@@ -905,6 +913,17 @@ impl App {
             Icon::Delete,
             Command::Delete,
         );
+        cmd(
+            "Undo the last deletion",
+            Some("Ctrl+Z"),
+            Icon::Undo,
+            Command::Undo,
+        );
+        if self.in_bin() {
+            cmd("Restore", None, Icon::Undo, Command::Restore);
+            cmd("Restore all items", None, Icon::Undo, Command::RestoreAll);
+            cmd("Empty Recycle Bin…", None, Icon::Delete, Command::EmptyBin);
+        }
         cmd("Compress to ZIP", None, Icon::Package, Command::Compress);
         cmd(
             "Extract ZIP to new folder",
@@ -1255,6 +1274,7 @@ mod tests {
                 modified: 0,
                 kind: "JPEG".into(),
                 hidden: false,
+                from: None,
             },
             Entry {
                 path: r"C:\Work\notes.txt".into(),
@@ -1264,6 +1284,7 @@ mod tests {
                 modified: 0,
                 kind: "TXT".into(),
                 hidden: false,
+                from: None,
             },
         ];
         let raw = vec![

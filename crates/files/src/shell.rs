@@ -1,6 +1,6 @@
 //! Shell names, namespace enumeration and image extraction. All slow shell calls run on STAs
 //! owned by the browser's workers, never on the drawing thread.
-use crate::model::Entry;
+use crate::{model::Entry, trash};
 use anyhow::{Context, Result, ensure};
 use glaze_ui::Image;
 use std::{path::Path, sync::Arc};
@@ -62,6 +62,11 @@ pub struct Location {
 impl Location {
     pub fn is_this_pc(&self) -> bool {
         is_this_pc(&self.path)
+    }
+
+    /// Where a drop on the open folder goes. On the Recycle Bin it deletes.
+    pub fn drop_path(&self) -> Option<String> {
+        (self.filesystem || trash::is(&self.path)).then(|| self.path.clone())
     }
 }
 
@@ -204,6 +209,7 @@ fn from_find(parent: &str, data: &WIN32_FIND_DATAW) -> Entry {
             | u64::from(data.ftLastWriteTime.dwLowDateTime),
         kind,
         hidden: data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN.0 != 0,
+        from: None,
     }
 }
 
@@ -221,6 +227,9 @@ pub fn enumerate(
     cancelled: impl Fn() -> bool,
     first: impl Fn(&[Entry]),
 ) -> Result<Vec<Entry>> {
+    if trash::is(&location.path) {
+        return trash::entries(cancelled, first);
+    }
     let (hidden, protected) = hidden_settings();
     let mut entries = Vec::new();
     if location.filesystem {
@@ -303,6 +312,7 @@ pub fn enumerate(
                 }
                 .into(),
                 hidden: attrs.contains(SFGAO_HIDDEN),
+                from: None,
             });
             if entries.len() == 128 {
                 first(&entries);
@@ -529,6 +539,10 @@ pub fn explorer(path: &str, select: bool) -> Result<()> {
 }
 
 pub fn properties(owner: HWND, paths: &[String]) -> Result<()> {
+    if paths.iter().any(|path| trash::holds(path)) {
+        let items: Vec<_> = trash::items(paths)?.into_iter().map(|(item, _)| item).collect();
+        return crate::native::run_verb(owner, &items, windows::core::s!("properties"), false);
+    }
     if let [path] = paths
         && Path::new(path).is_absolute()
     {
@@ -595,6 +609,37 @@ pub enum Operation {
         name: String,
         folder: bool,
     },
+    /// Out of the Recycle Bin, back to where things were.
+    Restore(trash::Which),
+    EmptyBin,
+}
+impl Operation {
+    /// What the status bar says once it is done.
+    pub fn done(&self) -> &'static str {
+        match self {
+            Self::Delete { paths, permanent } if !permanent && !in_bin(paths) => {
+                "Moved to the Recycle Bin. Ctrl+Z puts it back"
+            }
+            Self::Delete { .. } => "Deleted permanently",
+            Self::Restore(_) => "Put back where it was",
+            Self::EmptyBin => "The Recycle Bin is empty",
+            _ => "Operation complete",
+        }
+    }
+}
+
+fn in_bin(paths: &[String]) -> bool {
+    paths.iter().any(|path| trash::holds(path))
+}
+
+/// The items to work on. Those out of the Recycle Bin also need the name they get, as the one
+/// they have there is made up.
+fn sources(paths: &[String]) -> Result<Vec<(IShellItem, Option<HSTRING>)>> {
+    if in_bin(paths) {
+        let items = trash::items(paths)?;
+        return Ok(items.into_iter().map(|(item, name)| (item, Some(name))).collect());
+    }
+    paths.iter().map(|path| Ok((item(path)?, None))).collect()
 }
 
 fn normalized_path(path: &str) -> String {
@@ -649,6 +694,8 @@ pub fn operate_with_dialog(
         Operation::Archive { paths, extract } => {
             return crate::archive::run(&paths, extract).map(|_| ());
         }
+        Operation::Restore(which) => return trash::restore(&which, owner),
+        Operation::EmptyBin => return trash::empty(owner),
         Operation::Copy {
             paths,
             destination,
@@ -660,6 +707,8 @@ pub fn operate_with_dialog(
                     "Cannot copy or move a folder into itself"
                 );
             }
+            // Nothing is copied out of the Recycle Bin: it leaves it.
+            let moving = moving || in_bin(&paths);
             let paths: Vec<String> = if moving {
                 paths
                     .into_iter()
@@ -681,6 +730,7 @@ pub fn operate_with_dialog(
             for path in &paths {
                 ensure!(!drive_root(path), "Cannot delete a drive");
             }
+            let permanent = permanent || in_bin(&paths);
             Operation::Delete { paths, permanent }
         }
         Operation::Rename { path, name } => {
@@ -764,10 +814,10 @@ pub fn operate_with_dialog(
                 moving,
             } => {
                 let to = item(&destination)?;
-                for path in paths {
-                    let from = item(&path)?;
+                for (from, name) in sources(&paths)? {
                     if moving {
-                        file.MoveItem(&from, &to, PCWSTR::null(), None)?;
+                        let name = name.as_ref().map_or(PCWSTR::null(), |name| PCWSTR(name.as_ptr()));
+                        file.MoveItem(&from, &to, name, None)?;
                     } else {
                         file.CopyItem(&from, &to, PCWSTR::null(), None)
                             .context("queuing copy")?;
@@ -775,8 +825,8 @@ pub fn operate_with_dialog(
                 }
             }
             Operation::Delete { paths, .. } => {
-                for path in paths {
-                    file.DeleteItem(&item(&path)?, None)?;
+                for (item, _) in sources(&paths)? {
+                    file.DeleteItem(&item, None)?;
                 }
             }
             Operation::Rename { path, name } => {
@@ -796,7 +846,7 @@ pub fn operate_with_dialog(
                     }
                 }
             }
-            Operation::Archive { .. } => unreachable!(),
+            Operation::Archive { .. } | Operation::Restore(_) | Operation::EmptyBin => unreachable!(),
             Operation::New {
                 destination,
                 name,
