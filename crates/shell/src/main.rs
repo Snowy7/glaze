@@ -108,6 +108,7 @@ fn run() -> Result<()> {
 
     let mut msg = MSG::default();
     let mut wakes = Wakes::new();
+    let mut failed = false;
     // Bars::new has already presented its first frame. Yield through the message loop before
     // any widget windows, fonts, providers or fetchers are initialized.
     let mut widgets_pending = true;
@@ -197,7 +198,7 @@ fn run() -> Result<()> {
         };
         // Every posted message so far was the pointer moving over (or leaving) a bar or the dock.
         let mut bar_pointer = true;
-        // SAFETY: standard message pump on the thread that owns every window of the shell.
+        // SAFETY: pump the shell's visible windows on their owning thread.
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 wakes.message(&msg);
@@ -210,6 +211,8 @@ fn run() -> Result<()> {
                     cause = Some(Cause::Message);
                 }
                 if msg.message == WM_QUIT {
+                    // A failed Explorer owner asks core to restart us after normal cleanup.
+                    failed = msg.wParam.0 != 0;
                     break 'run;
                 }
                 if let Some(widgets) = &mut shell.widgets {
@@ -314,6 +317,7 @@ fn run() -> Result<()> {
         let _ = unsafe { CloseHandle(parent) };
     }
     log::info!("stopped ({})", stopped.join(", "));
+    anyhow::ensure!(!failed, "shell worker failed");
     Ok(())
 }
 

@@ -61,19 +61,8 @@ impl JournalLease {
     }
 
     fn named(name: PCWSTR) -> Result<Self> {
-        // SAFETY: owned session-local mutex, held and released on this thread only.
-        let handle = unsafe { CreateMutexW(None, false, name)? };
-        // SAFETY: valid owned mutex; abandoned ownership is safe after a crashed shell.
-        let status = unsafe { WaitForSingleObject(handle, INFINITE) };
-        if status != WAIT_OBJECT_0 && status != WAIT_ABANDONED {
-            // SAFETY: handle is owned, but the mutex was not acquired.
-            let _ = unsafe { CloseHandle(handle) };
-            bail!("acquiring taskbar journal: {status:?}");
-        }
-        Ok(Self {
-            handle,
-            _thread: std::marker::PhantomData,
-        })
+        Self::named_timeout(name, Duration::from_secs(2))?
+            .ok_or_else(|| anyhow::anyhow!("timed out acquiring taskbar journal"))
     }
 
     fn named_timeout(name: PCWSTR, timeout: Duration) -> Result<Option<Self>> {

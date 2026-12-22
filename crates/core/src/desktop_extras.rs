@@ -25,26 +25,17 @@ pub struct DesktopExtras {
 }
 
 impl DesktopExtras {
-    /// Applies the classic-menu switch of `config`.
-    pub fn new(config: &Config) -> Self {
+    /// The settings worker owns this controller and its undo journal.
+    pub fn new() -> Self {
         let classic = ClassicMenu::new()
             .inspect_err(|e| log::warn!("classic menu switch unavailable: {e:#}"))
             .ok();
-        let mut extras = Self { classic };
-        extras.apply_classic(config.classic_context_menu);
-        apply_routing(config);
-        extras
+        Self { classic }
     }
 
-    /// `config.json` changed: bring the switch in line.
-    pub fn follow_config(&mut self) {
-        match Config::load() {
-            Ok(config) => {
-                self.apply_classic(config.classic_context_menu);
-                apply_routing(&config);
-            }
-            Err(e) => log::warn!("desktop extras unchanged: {e:#}"),
-        }
+    pub fn apply(&mut self, config: &Config) {
+        self.apply_classic(config.classic_context_menu);
+        apply_routing(config);
     }
 
     /// Turns the classic context menu on or off to match the config. Explorer reads the
@@ -64,8 +55,7 @@ impl DesktopExtras {
     }
 }
 
-/// Persistent, journaled routing needs no resident process or worker. Config changes and
-/// startup reconcile it; disabling also recovers a journal left by an interrupted run.
+/// Reconcile routing on startup and config changes. Disabling also recovers interrupted writes.
 fn apply_routing(config: &Config) {
     if let Err(error) = route_folders(config.experimental.files_default) {
         log::warn!("folder routing unchanged: {error:#}");
@@ -132,8 +122,10 @@ pub fn set_icon_size(size: IconSize) {
 }
 
 /// Shows or hides the desktop icons.
-pub fn set_icons_visible(visible: bool) {
-    on_desktop_view("desktop icons", move |view| view.set_icons_visible(visible));
+pub fn toggle_icons() {
+    on_desktop_view("desktop icons", |view| {
+        view.set_icons_visible(!view.icons_visible()?)
+    });
 }
 
 fn on_desktop_view(

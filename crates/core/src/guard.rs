@@ -84,7 +84,7 @@ fn open_mutex(name: PCWSTR, wait: bool) -> Result<Option<MutexHandle>> {
     }
 }
 
-fn wait_for_shell(name: PCWSTR, millis: u32) -> Result<bool> {
+fn wait_for_exit(name: PCWSTR, millis: u32) -> Result<bool> {
     let Some(mutex) = open_mutex(name, true)? else {
         return Ok(true);
     };
@@ -101,11 +101,12 @@ fn wait_for_shell(name: PCWSTR, millis: u32) -> Result<bool> {
 }
 
 fn recover() -> Result<()> {
-    // A surviving shell sees its parent exit and normally restores the taskbar itself.
+    // Core can also close the pipe early after a failed replay. Wait for it to finish
+    // shutting down before retrying. A replacement is checked again under the lease.
     // SAFETY: SM_SHUTTINGDOWN is a read-only metric.
     if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
-        || open_mutex(CORE, false)?.is_some()
-        || !wait_for_shell(SHELL, 5000)?
+        || !wait_for_exit(CORE, 5000)?
+        || !wait_for_exit(SHELL, 5000)?
     {
         return Ok(());
     }
@@ -143,7 +144,7 @@ mod tests {
         let name = format!("Local\\glaze.guard.test.{}", std::process::id());
         let wide = HSTRING::from(&name);
         let raw = PCWSTR(wide.as_ptr());
-        assert!(wait_for_shell(raw, 0).unwrap());
+        assert!(wait_for_exit(raw, 0).unwrap());
         assert!(open_mutex(raw, false).unwrap().is_none());
         let (ready, started) = std::sync::mpsc::channel();
         let (stop, exit) = std::sync::mpsc::channel();
@@ -155,11 +156,11 @@ mod tests {
             exit.recv().unwrap();
         });
         started.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(!wait_for_shell(raw, 0).unwrap());
+        assert!(!wait_for_exit(raw, 0).unwrap());
         let inherited = open_mutex(raw, false).unwrap().unwrap();
         stop.send(()).unwrap();
         worker.join().unwrap();
-        assert!(wait_for_shell(raw, 1000).unwrap());
+        assert!(wait_for_exit(raw, 1000).unwrap());
         drop(inherited);
         assert!(open_mutex(raw, false).unwrap().is_none());
     }

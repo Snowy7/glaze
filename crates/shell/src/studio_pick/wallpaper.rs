@@ -35,58 +35,8 @@ pub fn still_path(theme: &LoadedTheme) -> Option<PathBuf> {
     })
 }
 
-/// Decode at a display-sized bound, retaining native dimensions for pixel-for-pixel Center.
 fn load_still(path: &std::path::Path, max: (u32, u32)) -> anyhow::Result<(Image, (f32, f32))> {
-    use windows::Win32::{
-        Foundation::GENERIC_READ,
-        Graphics::Imaging::*,
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-    };
-    // SAFETY: Ui initialized COM on this thread; local WIC objects copy into a bounded BGRA buffer.
-    unsafe {
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let decoder = wic.CreateDecoderFromFilename(
-            &windows::core::HSTRING::from(path.as_os_str()),
-            None,
-            GENERIC_READ,
-            WICDecodeMetadataCacheOnLoad,
-        )?;
-        let frame = decoder.GetFrame(0)?;
-        let (mut w, mut h) = (0, 0);
-        frame.GetSize(&mut w, &mut h)?;
-        anyhow::ensure!(
-            w > 0 && h > 0 && w <= 65536 && h <= 65536,
-            "wallpaper still dimensions"
-        );
-        let native = (w as f32, h as f32);
-        let scale = (max.0.min(4096) as f64 / w as f64)
-            .min(max.1.min(4096) as f64 / h as f64)
-            .min(1.);
-        let width = (w as f64 * scale).round().max(1.) as u32;
-        let height = (h as f64 * scale).round().max(1.) as u32;
-        let scaler = wic.CreateBitmapScaler()?;
-        scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
-        let converter = wic.CreateFormatConverter()?;
-        converter.Initialize(
-            &scaler,
-            &GUID_WICPixelFormat32bppPBGRA,
-            WICBitmapDitherTypeNone,
-            None,
-            0.,
-            WICBitmapPaletteTypeCustom,
-        )?;
-        let mut pixels = vec![0; width as usize * height as usize * 4];
-        converter.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
-        Ok((
-            Image {
-                width,
-                height,
-                pixels,
-            },
-            native,
-        ))
-    }
+    crate::bitmap::decode(path, max, 65536)
 }
 
 fn fit(theme: &LoadedTheme) -> Fit {
@@ -117,7 +67,35 @@ fn image_rect(size: (f32, f32), screen: Rect, fit: Fit) -> Rect {
 #[derive(Default)]
 pub struct Still {
     stamp: Option<Stamp>,
+    worker: Option<std::sync::mpsc::Sender<Request>>,
+    pending: Option<std::sync::mpsc::Receiver<anyhow::Result<Option<StillImage>>>>,
     surfaces: Vec<Surface>,
+}
+
+type StillImage = (Image, (f32, f32));
+
+struct Request {
+    theme: LoadedTheme,
+    max: (u32, u32),
+    reply: std::sync::mpsc::Sender<anyhow::Result<Option<StillImage>>>,
+}
+
+fn decoder() -> std::sync::mpsc::Sender<Request> {
+    let (send, requests) = std::sync::mpsc::channel::<Request>();
+    std::thread::spawn(move || {
+        while let Ok(first) = requests.recv() {
+            let request = requests.try_iter().last().unwrap_or(first);
+            let result = glaze_desktop::desktop_wallpaper::Apartment::enter().and_then(|_sta| {
+                still_path(&request.theme)
+                    .map(|path| load_still(&path, request.max))
+                    .transpose()
+            });
+            if request.reply.send(result).is_ok() {
+                crate::inbox::post(windows::Win32::UI::WindowsAndMessaging::WM_APP + 48, 0);
+            }
+        }
+    });
+    send
 }
 
 #[derive(PartialEq)]
@@ -130,6 +108,7 @@ impl Still {
     pub fn clear(&mut self) {
         self.surfaces.clear();
         self.stamp = None;
+        self.pending = None;
     }
 
     /// Called after widget reconciliation so new still HWNDs are below all previewed widgets.
@@ -153,18 +132,37 @@ impl Still {
                 .collect(),
             parent: parent.0 as isize,
         };
-        if self.stamp.as_ref() == Some(&stamp) {
-            return self.keep_bottom(parent, true);
+        if self.stamp.as_ref() != Some(&stamp) {
+            if self
+                .stamp
+                .as_ref()
+                .is_some_and(|old| old.parent != stamp.parent || old.monitors != stamp.monitors)
+            {
+                self.clear();
+            }
+            let max = monitors.iter().fold((1, 1), |(w, h), m| {
+                (w.max(m.rect.width as u32), h.max(m.rect.height as u32))
+            });
+            let (reply, pending) = std::sync::mpsc::channel();
+            self.worker
+                .get_or_insert_with(decoder)
+                .send(Request {
+                    theme: theme.clone(),
+                    max,
+                    reply,
+                })
+                .map_err(|_| anyhow::anyhow!("wallpaper decoder stopped"))?;
+            self.pending = Some(pending);
+            self.stamp = Some(stamp);
         }
-        self.clear();
-        self.stamp = Some(stamp);
-        let Some(path) = still_path(theme) else {
+        let Some(result) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return self.keep_bottom(parent, true);
+        };
+        self.pending = None;
+        self.surfaces.clear();
+        let Some((image, native)) = result? else {
             return Ok(());
         };
-        let max = monitors.iter().fold((1, 1), |(w, h), m| {
-            (w.max(m.rect.width as u32), h.max(m.rect.height as u32))
-        });
-        let (image, native) = load_still(&path, max)?;
         let image = Arc::new(image);
         for monitor in monitors {
             let r = monitor.rect;
@@ -308,8 +306,8 @@ mod tests {
             prepare(window.hwnd()).unwrap();
         }
         let still = Still {
-            stamp: None,
             surfaces: vec![first, second],
+            ..Default::default()
         };
         let foreground = unsafe { GetForegroundWindow() };
         // Arrange only our hidden HWNDs; no real desktop/window or synthetic input is used.

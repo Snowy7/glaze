@@ -421,7 +421,7 @@ fn register_hwnd(hwnd: HWND, callback: u32) -> bool {
 }
 
 /// Other bars may shrink the work area further. Only intrusion into our band is a loss.
-fn work_excludes_band(work: Rect, band: Rect, edge: Edge) -> bool {
+pub fn work_excludes_band(work: Rect, band: Rect, edge: Edge) -> bool {
     match edge {
         Edge::Top => work.y >= band.y + band.height,
         Edge::Bottom => work.y + work.height <= band.y,

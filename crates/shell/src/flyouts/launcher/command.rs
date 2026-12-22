@@ -307,13 +307,13 @@ fn display_of(window: HWND) -> Option<(RECT, RECT)> {
 fn place(window: HWND, target: impl FnOnce((i32, i32)) -> RECT) {
     use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsIconic, IsZoomed, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+        GetWindowRect, IsIconic, IsZoomed, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
     };
     // SAFETY: queries and moves of another window by its handle; a stale one just fails. The
     // move is asynchronous, so an app that hangs cannot hold up the shell.
     unsafe {
         if IsZoomed(window).as_bool() || IsIconic(window).as_bool() {
-            let _ = ShowWindow(window, SW_RESTORE);
+            let _ = ShowWindowAsync(window, SW_RESTORE);
         }
         let (mut outer, mut seen) = (RECT::default(), RECT::default());
         if GetWindowRect(window, &mut outer).is_err() {

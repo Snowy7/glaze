@@ -163,8 +163,11 @@ pub fn run_as_admin(path: &str) {
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};
     let target = HSTRING::from(path);
-    // SAFETY: `target` outlives the call.
-    unsafe { ShellExecuteW(None, w!("runas"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    std::thread::spawn(move || {
+        let _sta = glaze_desktop::desktop_wallpaper::Apartment::enter().ok();
+        // SAFETY: the worker owns target until the elevation prompt has closed.
+        unsafe { ShellExecuteW(None, w!("runas"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    });
 }
 
 /// Opens the folder `path` is in with it selected.

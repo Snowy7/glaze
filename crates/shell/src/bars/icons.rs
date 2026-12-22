@@ -5,7 +5,7 @@ use glaze_ui::{Image, Rgba, Ui};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc},
 };
 
 pub struct Pack {
@@ -15,9 +15,36 @@ pub struct Pack {
 /// Upper bound on cached scaled/tinted icons across mixed-DPI multi-monitor docks.
 const IMAGE_CACHE_CAP: usize = 512;
 
+enum Load {
+    Pack(Option<String>),
+    Icon { key: String, path: PathBuf, tint: Option<Rgba>, px: Option<u32>, recolor: Option<Option<Rgba>> },
+}
+
+enum Loaded {
+    Pack(Option<Pack>),
+    Icon(String, Option<Arc<Image>>),
+}
+
+struct Loader {
+    send: mpsc::Sender<(Load, mpsc::Sender<Loaded>)>,
+    reply: mpsc::Sender<Loaded>,
+    results: mpsc::Receiver<Loaded>,
+}
+
+impl Loader {
+    fn request(&self, job: Load) {
+        let _ = self.send.send((job, self.reply.clone()));
+    }
+}
+
 #[derive(Default)]
 pub struct Images {
+    loader: Option<Loader>,
+    /// Icons asked for and not here yet.
+    loading: usize,
     images: HashMap<String, (u64, Option<Arc<Image>>)>,
+    /// The icons of the last theme stand in until the new ones are here, so none blinks.
+    stale: HashMap<String, Arc<Image>>,
     clock: u64,
     pack: Option<Pack>,
     pub(super) pack_name: Option<String>,
@@ -35,9 +62,64 @@ impl Images {
     pub fn configure(&mut self, pack: Option<&str>, theme: PathBuf) {
         self.pack_name = pack.map(str::to_owned);
         self.theme = theme;
-        self.images.clear();
+        let old = std::mem::take(&mut self.images);
         self.clock = 0;
-        self.pack = pack
+        if let Some(loader) = &mut self.loader {
+            // A new channel makes every outstanding answer from the old theme obsolete.
+            (loader.reply, loader.results) = mpsc::channel();
+            self.loading = 0;
+            self.stale.extend(old.into_iter().filter_map(|(key, (_, image))| Some((key, image?))));
+            loader.request(Load::Pack(self.pack_name.clone()));
+        } else {
+            self.pack = Self::pack(pack);
+        }
+    }
+
+    /// Live bars have a wake target. Standalone renders need all assets in one pass.
+    pub(super) fn live(wake: glaze_bars::wake::Waker) -> Self {
+        let (send, jobs) = mpsc::channel::<(Load, mpsc::Sender<Loaded>)>();
+        let (reply, results) = mpsc::channel();
+        std::thread::spawn(move || {
+            for (job, reply) in jobs {
+                let result = match job {
+                    Load::Pack(name) => Loaded::Pack(Self::pack(name.as_deref())),
+                    Load::Icon { key, path, tint, px, recolor } => {
+                        let _sta = glaze_desktop::desktop_wallpaper::Apartment::enter().ok();
+                        Loaded::Icon(key, Self::decode(&path, "", tint, px, recolor))
+                    }
+                };
+                if reply.send(result).is_ok() { wake.wake(); }
+            }
+        });
+        Self { loader: Some(Loader { send, reply, results }), ..Default::default() }
+    }
+
+    pub(super) fn collect(&mut self) -> bool {
+        let Some(loader) = &self.loader else { return false };
+        let mut changed = false;
+        for result in loader.results.try_iter() {
+            match result {
+                Loaded::Pack(pack) => {
+                    self.pack = pack;
+                    changed = true;
+                }
+                Loaded::Icon(key, image) => {
+                    if let Some(entry) = self.images.get_mut(&key) {
+                        changed |= image.is_some() || entry.1.is_some();
+                        entry.1 = image;
+                    }
+                    self.loading -= 1;
+                    if self.loading == 0 {
+                        self.stale.clear();
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn pack(pack: Option<&str>) -> Option<Pack> {
+        pack
             .and_then(|name| {
                 glaze_config::dir()
                     .ok()
@@ -49,7 +131,7 @@ impl Images {
                     dir: PathBuf::from("@builtin/mono"),
                     data: glaze_bars::icon_pack::bundled_mono(),
                 })
-            });
+            })
     }
     pub fn app(&self, app: &Item) -> Option<(String, bool)> {
         let p = self.pack.as_ref()?;
@@ -148,7 +230,7 @@ impl Images {
     }
     /// `source` decoded once (an SVG at 96 px), recoloured with `tint` when given.
     pub fn load(&mut self, ui: &Ui, source: &str, tint: Option<Rgba>) -> Option<Arc<Image>> {
-        self.cached(ui, source, tint, None)
+        self.cached(ui, source, tint, None, None)
     }
 
     /// `source` at exactly `px` device pixels on its longer side, so it is drawn 1:1 and stays
@@ -161,7 +243,7 @@ impl Images {
         tint: Option<Rgba>,
         px: u32,
     ) -> Option<Arc<Image>> {
-        self.cached(ui, source, tint, Some(px.max(1)))
+        self.cached(ui, source, tint, Some(px.max(1)), None)
     }
 
     /// An app's icon as the dock wants it: its own colors, gray, or in `ink` alone.
@@ -170,29 +252,18 @@ impl Images {
             return self.sized(ui, source, None, px);
         }
         let ink = (look == AppIcons::Mono).then_some(ink);
-        let key = format!("{source}:{look:?}:{ink:?}:{px}");
-        if let Some(entry) = self.images.get_mut(&key) {
-            self.clock = self.clock.wrapping_add(1);
-            entry.0 = self.clock;
-            return entry.1.clone();
-        }
-        let image = self.sized(ui, source, None, px).map(|image| {
-            let mut image = (*image).clone();
-            recolor(&mut image.pixels, ink);
-            Arc::new(image)
-        });
-        self.images.insert(key, (self.clock, image.clone()));
-        image
+        self.cached(ui, source, None, Some(px.max(1)), Some(ink))
     }
 
     fn cached(
         &mut self,
-        ui: &Ui,
+        _ui: &Ui,
         source: &str,
         tint: Option<Rgba>,
         px: Option<u32>,
+        recolor: Option<Option<Rgba>>,
     ) -> Option<Arc<Image>> {
-        let key = format!("{source}:{tint:?}:{px:?}");
+        let key = format!("{source}:{tint:?}:{px:?}:{recolor:?}");
         if let Some(entry) = self.images.get_mut(&key) {
             self.clock = self.clock.wrapping_add(1);
             entry.0 = self.clock;
@@ -204,6 +275,24 @@ impl Images {
         } else {
             self.theme.join(path)
         };
+        let bundled = source.starts_with("@glyph/") || source.starts_with("@builtin/mono/")
+            || source.starts_with(r"@builtin/mono\");
+        let image = if let Some(loader) = &self.loader && !bundled {
+            loader.request(Load::Icon { key: key.clone(), path, tint, px, recolor });
+            self.loading += 1;
+            self.stale.remove(&key)
+        } else {
+            Self::decode(&path, source, tint, px, recolor)
+        };
+        if self.images.len() >= IMAGE_CACHE_CAP {
+            self.evict_oldest_half();
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.images.insert(key, (self.clock, image.clone()));
+        image
+    }
+
+    fn decode(path: &Path, source: &str, tint: Option<Rgba>, px: Option<u32>, colors: Option<Option<Rgba>>) -> Option<Arc<Image>> {
         let raster = px.unwrap_or(96);
         let mut image = if path
             .extension()
@@ -228,9 +317,9 @@ impl Images {
                     .and_then(|b| svg_bytes(&b, raster))
             }
         } else {
-            Image::load(ui, &path)
+            crate::bitmap::decode(path, (4096, 4096), 4096)
                 .ok()
-                .map(|image| px.map_or_else(|| image.clone(), |px| shrink(&image, px)))
+                .map(|(image, _)| if let Some(px) = px { shrink(&image, px) } else { image })
         };
         if let (Some(image), Some(color)) = (&mut image, tint) {
             for pixel in image.pixels.as_chunks_mut::<4>().0 {
@@ -241,13 +330,10 @@ impl Images {
                 pixel[3] = alpha.round() as u8;
             }
         }
-        let image = image.map(Arc::new);
-        if self.images.len() >= IMAGE_CACHE_CAP {
-            self.evict_oldest_half();
+        if let (Some(image), Some(ink)) = (&mut image, colors) {
+            recolor(&mut image.pixels, ink);
         }
-        self.clock = self.clock.wrapping_add(1);
-        self.images.insert(key, (self.clock, image.clone()));
-        image
+        image.map(Arc::new)
     }
 
     /// Drops only the least-recently-used half of the cache so mixed-DPI multi-monitor docks

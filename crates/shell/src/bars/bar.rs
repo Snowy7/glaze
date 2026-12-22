@@ -14,7 +14,6 @@ use glaze_bars::{
     appbar::{self, Edge},
     apps::Item,
     config::{DockHide, DockPosition, DockStyle, TopPosition},
-    events::Reservation,
 };
 use glaze_desktop::{Monitor, Rect as DesktopRect};
 use glaze_ui::reveal::{Reveal, Snapshot, Transform};
@@ -91,7 +90,7 @@ pub struct Bar {
     /// When what the fold hides goes away again.
     fold_at: Option<Instant>,
     pub pointer: Option<Point>,
-    pub reservation: Option<Reservation>,
+    pub(super) reservation: Option<super::explorer::Band>,
     pub band: DesktopRect,
     pub edge_surface: Option<Surface>,
     slide: Value,
@@ -111,8 +110,6 @@ pub struct Bar {
     /// visible smoothness): the zoom is laid out at most this often.
     frame_interval: Duration,
     pub animate: bool,
-    /// Explorer has accepted this bar's current work-area reservation.
-    pub reserved: bool,
     magnify_animate: bool,
     magnify_settings: motion::Settings,
     bounce_settings: motion::Settings,
@@ -198,7 +195,6 @@ impl Bar {
             Role::Toolbar,
         )?;
         let autohide = hide_mode(kind, &config) == DockHide::Always;
-        let reserved = autohide || !reserves(kind, &config);
         let reservation = None;
         let edge_surface = autohide.then(|| reveal_strip(kind)).transpose()?;
         let band = monitor.rect;
@@ -280,7 +276,6 @@ impl Bar {
                 .mul_f32(0.85)
                 .max(Duration::from_millis(8)),
             animate: slide_settings.enabled,
-            reserved,
             magnify_animate: magnify_settings.enabled,
             magnify_settings,
             bounce_settings,
@@ -655,14 +650,6 @@ impl Bar {
     }
     pub fn reserve(&mut self) {
         if self.studio_only || self.studio_base.is_some() { return; }
-        if !self.holds_space() {
-            self.reservation = None;
-        }
-        if self.reservation.is_none() && self.holds_space() {
-            self.reservation = Reservation::new(edge(self.kind, &self.config))
-                .inspect_err(|e| log::error!("app-bar reservation: {e:#}"))
-                .ok();
-        }
         let thickness = ((if self.kind == BarKind::Top {
             self.config.top.band()
         } else {
@@ -670,28 +657,24 @@ impl Bar {
         }) as f32
             * self.scale())
         .round() as i32;
-        let old_band = self.band;
-        let granted = self
-            .reservation
-            .as_mut()
-            .and_then(|r| r.try_reserve(self.monitor.rect, thickness));
-        self.reserved = granted.is_some() || !self.holds_space();
-        self.band = appbar::resolve_band(
-            self.monitor.rect,
-            edge(self.kind, &self.config),
-            thickness,
-            granted,
-        );
-        if self.band != old_band {
+        let edge = edge(self.kind, &self.config);
+        let monitor = self.monitor.rect;
+        let request = self.holds_space().then_some(super::explorer::Band { monitor, edge, thickness });
+        if self.reservation != request || request.is_none() {
+            self.reservation = request;
+            self.grant(appbar::settle(monitor, edge, thickness));
+        }
+    }
+
+    pub(super) fn grant(&mut self, band: DesktopRect) {
+        if let Some(saved) = &mut self.studio_band {
+            *saved = band;
+        } else if self.band != band {
+            self.band = band;
             self.dirty = true;
         }
     }
-    pub fn next_repair(&self) -> Option<Instant> {
-        if self.studio_only || self.studio_base.is_some() || !self.holds_space() {
-            return None;
-        }
-        self.reservation.as_ref().and_then(Reservation::next_repair)
-    }
+
     pub fn reveal(&mut self, now: Instant) {
         // An always-on-top app may have entered the band after our windows were shown.
         if self.hide_at.is_none() {
@@ -705,20 +688,10 @@ impl Bar {
     }
 
     /// Reconcile only cheap native facts; healthy bars allocate and repaint nothing here.
-    pub fn recover(&mut self, work: DesktopRect, now: Instant) {
+    /// True when Windows no longer keeps other windows out of this bar's space.
+    pub fn recover(&mut self, work: DesktopRect, now: Instant) -> bool {
         if self.studio_only || self.studio_base.is_some() {
-            return;
-        }
-        if let Some(r) = &mut self.reservation {
-            r.observe_work(work);
-        }
-        if !self.reserved
-            || self
-                .reservation
-                .as_ref()
-                .is_some_and(|r| r.repair_due(work, now))
-        {
-            self.reserve();
+            return false;
         }
         if self.auto_hides() && self.edge_surface.is_none() {
             self.edge_surface = reveal_strip(self.kind)
@@ -737,6 +710,7 @@ impl Bar {
             }
         }
         self.recover_edge();
+        self.reservation.is_some_and(|held| !appbar::work_excludes_band(work, self.band, held.edge))
     }
 
     pub fn recover_edge(&self) {
@@ -1670,7 +1644,6 @@ mod tests {
         let mut over = offscreen_top(r#"{"top":{"reserve":false}}"#);
         over.reserve();
         assert!(!over.auto_hides() && over.reservation.is_none());
-        assert_eq!(over.next_repair(), None);
         over.paint(&mut ui, &model, &mut images, now, false).unwrap();
         assert!(over.surface.is_visible());
     }

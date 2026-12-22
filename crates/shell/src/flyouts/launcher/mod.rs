@@ -212,6 +212,9 @@ pub struct Launcher {
     before: isize,
     // Separate from the app lane: a cold AppsFolder build must not delay files.
     file_lane: Option<Lane<()>>,
+    path_lane: Option<Lane<()>>,
+    typed_path: Option<Item>,
+    probing: bool,
     details_lane: Option<Lane<()>>,
     rates_lane: Option<Lane<()>>,
     generation: Arc<AtomicU64>,
@@ -260,6 +263,9 @@ impl Launcher {
             loading: false,
             before: 0,
             file_lane: None,
+            path_lane: None,
+            typed_path: None,
+            probing: false,
             details_lane: None,
             rates_lane: None,
             generation: Arc::default(),
@@ -499,7 +505,7 @@ impl Launcher {
         }
         let links = self.links();
         let ask = ask::offered(self.provider, query).filter(|_| self.answer.is_none()).map(item::ask);
-        let direct = item::typed(query, &links).or_else(|| command::with_number(query).map(|(command, name)| item::level(command, name)));
+        let direct = self.typed_path.clone().or_else(|| item::typed(query, &links)).or_else(|| command::with_number(query).map(|(command, name)| item::level(command, name)));
         let everywhere = self.apps.iter().chain(self.own(|_| true)).chain(&self.windows);
         let found = self.ranked(everywhere, query).into_iter().take(RESULTS);
         list.add("Results", Cells::Rows, ask.into_iter().chain(direct).map(Rc::new).chain(found));
@@ -507,7 +513,7 @@ impl Launcher {
             Some(files) => list.add("Files", Cells::Rows, files.iter().take(FILES).cloned()),
             None => list.add("Files", Cells::Rows, self.ranked(&self.recent_files, query).into_iter().take(FILES)),
         }
-        if self.searched {
+        if self.searched && !self.probing {
             list.add("Look elsewhere", Cells::Rows, item::elsewhere(self.config.web, query, &links).into_iter().map(Rc::new));
         }
     }
@@ -576,6 +582,18 @@ impl Launcher {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.files = None;
         self.searched = true;
+        self.typed_path = None;
+        self.probing = false;
+        let (scope, query) = self.asked_for();
+        if scope == Scope::All && let Some(path) = item::path(query) {
+            let (query, latest) = (query.to_owned(), self.generation.clone());
+            self.probing = true;
+            super::Lanes::run(&mut self.path_lane, "launcher-path", || (), &cx.lanes.replies, &cx.lanes.waker, move |_| {
+                if latest.load(Ordering::Relaxed) != generation { return Reply::Done; }
+                let directory = std::fs::metadata(&path).ok().map(|m| m.is_dir());
+                Reply::TypedPath { query, generation, path, directory }
+            });
+        }
         let (scope, query) = self.asked_for();
         if !self.config.files || query.is_empty() || !matches!(scope, Scope::All | Scope::Files) {
             return;
@@ -1125,6 +1143,14 @@ impl Panel for Launcher {
                     self.config.currency = false;
                 }
                 self.answer = (self.scope == Scope::All).then(|| answer::evaluate(self.asked_for().1, self.rates.as_ref())).flatten();
+            }
+            Reply::TypedPath { query, generation, path, directory } => {
+                if !self.probing || *generation != self.generation.load(Ordering::Relaxed)
+                    || self.asked_for() != (Scope::All, query.as_str()) {
+                    return false;
+                }
+                self.probing = false;
+                self.typed_path = directory.map(|dir| item::path_item(path.clone(), dir));
             }
             Reply::IndexedFiles { query, hits } => {
                 if query != self.asked_for().1 {

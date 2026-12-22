@@ -6,6 +6,7 @@
 pub mod apps;
 mod awake;
 pub mod bars;
+mod bitmap;
 pub mod cycles;
 pub mod desktop_menu;
 pub mod flyouts;

@@ -1073,7 +1073,7 @@ impl Widgets {
             self.service_message(ui, msg, now, instant);
         }
         while let Some(answer) = self.worker.next() {
-            self.answer(ui, answer, now, instant);
+            self.answer(answer, now, instant);
         }
         let measured = Instant::now();
         let deliveries = if self.drag.is_some() { Vec::new() } else { self.stats.tick(instant) };
@@ -1776,7 +1776,7 @@ impl Widgets {
         }
         m.dirty = true;
     }
-    fn answer(&mut self, ui: &mut Ui, answer: data::Answer, now: Stamp, instant: Instant) {
+    fn answer(&mut self, answer: data::Answer, now: Stamp, instant: Instant) {
         match answer {
             data::Answer::Activated {
                 instance,
@@ -1853,16 +1853,7 @@ impl Widgets {
                 if !m.visible {
                     return;
                 }
-                match result.and_then(|bytes| {
-                    ui.decode_image(
-                        &bytes,
-                        (
-                            (entry.rect.width() * 1.5).min(1200.0) as u32,
-                            (entry.rect.height() * 1.5).min(1200.0) as u32,
-                        ),
-                    )
-                    .map_err(|e| e.to_string())
-                }) {
+                match result {
                     Ok(image) => {
                         let image = photo_bitmap(m, entry.rect, entry.dpi_scale, image);
                         m.photo.previous = m.photo.current.take();
@@ -1936,9 +1927,15 @@ impl Widgets {
             PathBuf::from(value)
         };
         m.fetching = true;
+        // A second click can advance the slideshow before the previous decode returns.
+        m.generation += 1;
         self.worker.send(data::Work::Photo {
             instance: id.into(),
             generation: m.generation,
+            max: (
+                (entry.rect.width() * 1.5).min(1200.0) as u32,
+                (entry.rect.height() * 1.5).min(1200.0) as u32,
+            ),
             path,
         });
     }

@@ -66,7 +66,7 @@ impl Supervised {
     /// Reaps the exited child and applies the restart policy.
     pub fn on_exit(&mut self) -> Result<Outcome> {
         let mut exited = self.child.take().context("child vanished")?;
-        let code = exited.wait()?.code();
+        let code = exited.try_wait()?.context("child is still running")?.code();
         let name = self.name;
         Ok(match self.restarts.on_exit(code, Instant::now()) {
             Decision::RestartAfter(delay) => {
@@ -118,8 +118,7 @@ impl Supervised {
     pub fn stop(&mut self) {
         self.restart_at = None;
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate(&mut child);
         }
     }
 
@@ -137,9 +136,16 @@ impl Supervised {
         let exited = asked && unsafe { WaitForSingleObject(handle, millis) } == WAIT_OBJECT_0;
         if !exited {
             log::warn!("the {} didn't exit in time; killing it", self.name);
-            let _ = child.kill();
+            terminate(&mut child);
         }
-        let _ = child.wait();
         exited
+    }
+}
+
+fn terminate(child: &mut Child) {
+    let _ = child.kill();
+    // SAFETY: child owns the process handle. A stuck driver can delay termination.
+    if unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 200) } != WAIT_OBJECT_0 {
+        log::warn!("process {} is still terminating", child.id());
     }
 }

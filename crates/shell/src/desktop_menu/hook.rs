@@ -64,7 +64,7 @@ impl HookThread {
             .spawn(move || hook_main(tx))
             .context("spawning the mouse hook thread")?;
         let thread_id = rx
-            .recv()
+            .recv_timeout(std::time::Duration::from_millis(500))
             .context("the mouse hook thread died while starting")?;
         Ok(Self {
             thread_id,
@@ -91,7 +91,10 @@ impl Drop for HookThread {
         // SAFETY: posting to a thread id is always safe; failure means it is gone.
         let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::{Foundation::HANDLE, System::Threading::WaitForSingleObject};
+            // SAFETY: thread owns the handle; a late worker still sees WM_QUIT.
+            let _ = unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 200) };
         }
     }
 }
@@ -104,7 +107,9 @@ fn hook_main(ready: mpsc::Sender<u32>) {
     // SAFETY: creates this thread's message queue before its id is published.
     let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
     // SAFETY: no preconditions.
-    let _ = ready.send(unsafe { GetCurrentThreadId() });
+    if ready.send(unsafe { GetCurrentThreadId() }).is_err() {
+        return;
+    }
 
     let mut hook: Option<HHOOK> = None;
     // SAFETY: standard message loop; the hook procedure runs inside `GetMessageW`.

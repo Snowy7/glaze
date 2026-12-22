@@ -50,7 +50,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::child::{Outcome, Supervised};
-use crate::desktop_extras::DesktopExtras;
 use crate::styling::{Styling, WM_STYLE_CONFIG, WM_STYLE_PALETTE};
 use crate::tray::{Tray, WM_RESTART_WALLPAPER};
 
@@ -184,9 +183,6 @@ fn run() -> Result<()> {
         styling.set_theme(theme);
     }
 
-    // The classic-menu switch (opt-in), via config.json (docs/desktop-extras.md). The desktop
-    // right-click menu is the native shell's.
-    let mut extras = DesktopExtras::new(&config);
     let mut system = system::SystemSettings::new(&config);
     let index_exe = exe.with_file_name("glaze-index.exe");
     let mut file_index = config
@@ -204,10 +200,9 @@ fn run() -> Result<()> {
         .flatten();
 
     // Installed releases only. Keep HTTP and all update UI out of the desktop loop.
-    let mut rotation = rotation::Schedule::new(&config);
+    let rotation = rotation::Schedule::new(&config);
     let mut update_due = updater().map(|_| Instant::now() + Duration::from_secs(90));
     let panicked = loop {
-        rotation.run();
         if update_due.is_some_and(|at| Instant::now() >= at) {
             check_for_updates(true);
             update_due = Some(Instant::now() + Duration::from_secs(12 * 3600));
@@ -234,7 +229,6 @@ fn run() -> Result<()> {
             .flatten()
             .filter_map(|c| c.restart_at())
             .chain(update_due)
-            .chain(rotation.due())
             .min();
         let timeout = next_restart.map_or(INFINITE, |t| {
             t.saturating_duration_since(Instant::now())
@@ -256,14 +250,7 @@ fn run() -> Result<()> {
                     }
                 }
                 name if shell.as_ref().is_some_and(|s| s.name == name) => {
-                    // The exited shell released its lease. Its replacement may paint while
-                    // core owns the journal, then waits before changing Explorer or the journal.
-                    let journal = glaze_bars::taskbar::JournalLease::acquire()?;
-                    if let Err(e) = glaze_bars::taskbar::Taskbar::native()
-                        .and_then(|mut t| t.restore_visibility())
-                    {
-                        log::warn!("revealing the native taskbar after shell exit: {e:#}");
-                    }
+                    bars::recover_after_exit();
                     if let Some(child) = &mut shell {
                         if child.on_exit()? == Outcome::Stopped {
                             shell = None;
@@ -272,10 +259,6 @@ fn run() -> Result<()> {
                             shell = None;
                         }
                     }
-                    // The new shell presents first, then waits on this lease before any
-                    // journal access. Explorer's synchronous restore overlaps its renderer startup.
-                    bars::replay_journal();
-                    drop(journal);
                 }
                 "index" => {
                     if let Some(child) = &mut file_index
@@ -317,6 +300,7 @@ fn run() -> Result<()> {
             log::warn!("{error:#}; continuing without the app styler");
             app_styler = None;
         }
+        for _ in 0..pumped.next_wallpaper { rotation.next(); }
         match pumped.signal {
             Some(Signal::Panic) => {
                 log::warn!("panic hotkey: stopping everything");
@@ -342,9 +326,10 @@ fn run() -> Result<()> {
             }
         }
         if pumped.config_changed {
-            extras.follow_config();
-            system.follow_config();
-            if let Ok(config) = Config::load() {
+            if let Ok(config) = Config::load()
+                .inspect_err(|error| log::warn!("system preferences unchanged: {error:#}"))
+            {
+                system.apply(&config);
                 rotation.follow(&config);
                 if wallpaper_enabled != config.wallpaper_enabled {
                     wallpaper_enabled = config.wallpaper_enabled;
@@ -382,17 +367,21 @@ fn run() -> Result<()> {
 
     // On-demand apps are not supervised/restarted, but belong to this desktop's lifetime.
     // Close them while the shell and wallpaper still serve their final saves/cleanup.
-    companions::close(&exe);
-    // Stop and reap first; only then may core replay the shell's taskbar journal.
-    if let Some(child) = &mut shell {
-        child.stop_gracefully(bars::ask_to_close, bars::GRACE);
-    }
-    bars::replay_journal();
-    // Shell is gone and any taskbar journal has been replayed: disarm the detached guard before
-    // exiting so no guard process lingers past quit, deploy, or uninstall.
-    if let Some(guard) = taskbar_guard.take() {
-        guard.disarm();
-    }
+    drop(_tray);
+    let core = exe.clone();
+    finish_worker(std::thread::spawn(move || companions::close(&core)), Duration::from_millis(4250));
+    drop(rotation);
+    // The detached guard remains armed if a stuck Explorer prevents cleanup.
+    finish_worker(std::thread::spawn(move || {
+        if let Some(child) = &mut shell {
+            child.stop_gracefully(bars::ask_to_close, bars::GRACE);
+        }
+        if let Ok(_lease) = glaze_bars::taskbar::JournalLease::acquire() {
+            if bars::replay_journal() && let Some(guard) = taskbar_guard.take() {
+                guard.disarm();
+            }
+        }
+    }), bars::GRACE + Duration::from_secs(2));
     wallpaper.stop();
     if let Some(child) = &mut file_index {
         child.stop();
@@ -451,6 +440,26 @@ fn start_optional(name: &'static str, exe: PathBuf) -> Option<Supervised> {
     }
 }
 
+/// Keep servicing Windows during shutdown. A timed-out worker is left to process exit.
+fn finish_worker(worker: std::thread::JoinHandle<()>, grace: Duration) {
+    use std::os::windows::io::AsRawHandle;
+    let handles = [HANDLE(worker.as_raw_handle())];
+    let end = Instant::now() + grace;
+    loop {
+        let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+        // SAFETY: worker owns the thread handle until this function returns.
+        let woke = glaze_desktop::health::wait(|| unsafe {
+            MsgWaitForMultipleObjects(Some(&handles), false, left, QS_ALLINPUT)
+        });
+        if woke == WAIT_OBJECT_0 { return; }
+        if woke.0 != WAIT_OBJECT_0.0 + 1 || Instant::now() >= end {
+            log::warn!("shutdown worker exceeded {grace:?}");
+            return;
+        }
+        pump();
+    }
+}
+
 /// What the message queue asked of the supervisor, least urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Signal {
@@ -464,6 +473,7 @@ enum Signal {
 struct Pumped {
     /// The most urgent request in the queue.
     signal: Option<Signal>,
+    next_wallpaper: usize,
     /// `config.json` changed: the theme (and its styling) may have too.
     config_changed: bool,
     /// The wallpaper wrote a new `palette.json`.
@@ -482,6 +492,10 @@ fn pump() -> Pumped {
                 WM_HOTKEY if msg.wParam.0 == PANIC_HOTKEY as usize => Signal::Panic,
                 WM_QUIT => Signal::Quit,
                 WM_RESTART_WALLPAPER => Signal::Restart,
+                tray::WM_NEXT_WALLPAPER => {
+                    pumped.next_wallpaper += 1;
+                    continue;
+                }
                 WM_STYLE_CONFIG => {
                     pumped.config_changed = true;
                     continue;

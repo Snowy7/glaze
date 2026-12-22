@@ -16,7 +16,8 @@ use windows::Win32::{
             TH32CS_SNAPPROCESS,
         },
         Threading::{
-            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+            GetCurrentProcess, OpenEventW, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+            SYNCHRONIZATION_SYNCHRONIZE,
             PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
             QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
         },
@@ -171,6 +172,10 @@ fn close_with_grace(core: &Path, grace: Duration) -> Result<()> {
                     )
                     && identity(process.0).is_ok_and(|other| other == ours)
                 {
+                    if name.eq_ignore_ascii_case("glaze-studio.exe") && stopping_core(pid) {
+                        log::info!("leaving Studio ({pid}) open to finish Stop or Restart");
+                        continue;
+                    }
                     apps.push((pid, process, name));
                 }
             }
@@ -199,6 +204,13 @@ fn close_with_grace(core: &Path, grace: Duration) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Studio keeps this marker open while its worker waits for core to exit.
+fn stopping_core(pid: u32) -> bool {
+    let name = windows::core::HSTRING::from(format!(r"Local\glaze.studio.stopping.{pid}"));
+    // SAFETY: the name outlives the call, and Handle closes any successfully opened event.
+    unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) }.map(Handle).is_ok()
 }
 
 /// Parents of another running `glaze-core` (`(pid, parent, exe name)` rows; `ours` is this

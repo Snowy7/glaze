@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use glaze_bars::actions::Topic;
 use glaze_bars::apps::{Item, ItemWindow};
-use glaze_bars::audio::{Audio, Side, Volume};
+use glaze_bars::audio::{Side, Volume};
 use glaze_bars::config::{BarsConfig, Graph, Module, ModuleOptions, ModuleRef, Units};
 use glaze_bars::flyouts::quick::{QuickLane, RadioKind};
 use glaze_bars::privacy::{InUse, Privacy};
@@ -20,7 +20,7 @@ use glaze_widgets::stats::GpuCounters;
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForSingleObject;
 
-use super::services::{aligned, take_due};
+use super::services::{Endpoint, Latest, aligned, take_due};
 use glaze_bars::flyouts::toggles::{Toggle, dnd};
 
 /// Past readings a graph shows: a minute, at one every two seconds.
@@ -252,8 +252,8 @@ pub struct Sources {
     answers: Receiver<Answer>,
     tell: Sender<Answer>,
     worker: Option<Sender<Ask>>,
-    pub microphone: Option<Audio>,
-    privacy: Option<Privacy>,
+    pub(super) microphone: Option<Endpoint>,
+    privacy: Option<(Privacy, Latest<Vec<InUse>>)>,
     capture: Option<Capture>,
     topics: BTreeSet<Topic>,
     letters: Vec<char>,
@@ -321,14 +321,19 @@ impl Sources {
             return;
         }
         if on(Topic::Microphone) != self.microphone.is_some() {
-            self.microphone = on(Topic::Microphone)
-                .then(|| Audio::of(Side::Microphone, self.waker.clone()))
-                .flatten();
-            model.microphone = self.microphone.as_ref().and_then(Audio::read);
+            self.microphone = on(Topic::Microphone).then(|| Endpoint::new(Side::Microphone, self.waker.clone()));
+            model.microphone = None;
         }
         if on(Topic::Privacy) != self.privacy.is_some() {
-            self.privacy = on(Topic::Privacy).then(Privacy::watch).flatten();
-            model.in_use = self.privacy.as_ref().map(Privacy::read).unwrap_or_default();
+            self.privacy = on(Topic::Privacy).then(Privacy::watch).flatten().map(|watch| {
+                let source = Latest::new(self.waker.clone(), || {
+                    let reader = Privacy::watch();
+                    move || reader.as_ref().map(Privacy::read).unwrap_or_default()
+                });
+                source.refresh();
+                (watch, source)
+            });
+            model.in_use.clear();
         }
         if on(Topic::Spectrum) != self.capture.is_some() {
             self.capture = on(Topic::Spectrum).then(|| self.listen()).flatten();
@@ -360,7 +365,7 @@ impl Sources {
     }
 
     pub fn handle(&self) -> Option<HANDLE> {
-        self.privacy.as_ref().map(Privacy::event)
+        self.privacy.as_ref().map(|(watch, _)| watch.event())
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -415,14 +420,15 @@ impl Sources {
                 }
             }
         }
-        if let Some(privacy) = &self.privacy {
-            // SAFETY: an event the watch owns, asked without waiting.
+        if let Some((privacy, source)) = &self.privacy {
+            // SAFETY: the subscription keeps the event alive.
             if unsafe { WaitForSingleObject(privacy.event(), 0) } == WAIT_OBJECT_0 {
-                let in_use = privacy.changed();
-                if in_use != model.in_use {
-                    model.in_use = in_use;
-                    changed.insert(Topic::Privacy);
-                }
+                privacy.rearm();
+                source.refresh();
+            }
+            if let Some(in_use) = source.take() && in_use != model.in_use {
+                model.in_use = in_use;
+                changed.insert(Topic::Privacy);
             }
         }
         if self.topics.contains(&Topic::Awake) && model.awake != crate::awake::on() {
@@ -497,21 +503,16 @@ impl Sources {
         self.ask(Ask::Dnd);
     }
 
-    pub fn change_microphone(&self, delta: Option<f32>, toggle_mute: bool, model: &mut Readings) {
-        let made;
-        let audio = match &self.microphone {
-            Some(audio) => audio,
-            // Asked for by a click on something else.
-            None => match Audio::of(Side::Microphone, self.waker.clone()) {
-                Some(audio) => {
-                    made = audio;
-                    &made
-                }
-                None => return,
-            },
+    pub fn change_microphone(&self, delta: Option<f32>, toggle_mute: bool) {
+        let temporary;
+        let mic = match &self.microphone {
+            Some(mic) => mic,
+            None => {
+                temporary = Endpoint::new(Side::Microphone, self.waker.clone());
+                &temporary
+            }
         };
-        let mute = toggle_mute.then(|| audio.read().is_some_and(|v| !v.muted));
-        model.microphone = audio.change(None, mute, delta);
+        mic.change(delta, toggle_mute);
     }
 
     fn ask(&mut self, ask: Ask) {

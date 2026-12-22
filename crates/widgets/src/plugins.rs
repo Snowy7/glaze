@@ -43,6 +43,25 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// doubling per crash up to a minute.
 const RESTART_DELAY: Duration = Duration::from_secs(2);
 
+// EOF does not mean the process exited. The caller drops its writer first.
+fn reap(mut child: Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    std::thread::spawn(move || finish(&mut child, Instant::now() + SHUTDOWN_GRACE));
+}
+
+fn finish(child: &mut Child, deadline: Instant) {
+    let ms = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+    // SAFETY: child owns this process handle for the duration of the bounded wait.
+    unsafe {
+        windows::Win32::System::Threading::WaitForSingleObject(HANDLE(child.as_raw_handle()), ms);
+    }
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
+    }
+}
+
 fn unavailable(message: impl Into<String>) -> WidgetError {
     WidgetError::new(ErrorCode::PluginUnavailable, message)
 }
@@ -347,7 +366,7 @@ impl Plugins {
                     prefs.save()?;
                     self.preferences = prefs;
                     self.restarts.remove(&id);
-                    if let Some(mut process) = self.procs.remove(&id) { let _ = process.child.kill(); let _ = process.child.wait(); }
+                    if let Some(mut process) = self.procs.remove(&id) { let _ = process.child.kill(); finish(&mut process.child, now + Duration::from_millis(100)); }
                     self.styles.retain(|(plugin, _), _| plugin != &id);
                     self.component_status.insert(id.clone(), wire::Status::Stopped("Disabled".into()));
                     self.studio.plugins.entry(id.clone()).or_default().status = if uninstall { "Uninstalling…" } else { "Stopped: Disabled" }.into();
@@ -598,8 +617,9 @@ impl Plugins {
             return Vec::new();
         };
         if line.is_none() {
-            let mut helper = self.helper.take().expect("just found");
-            let _ = helper.child.wait();
+            let helper = self.helper.take().expect("just found");
+            drop(helper.frames);
+            reap(helper.child);
             if self.faces.values().any(|s| s.component.is_some()) {
                 let delay = self.helper_retry.map_or(RESTART_DELAY, |(_, d)| d);
                 log::warn!("the plugin runtime exited; restarting it in {delay:?}");
@@ -1046,7 +1066,7 @@ impl Plugins {
         };
         let Some(line) = line else {
             let mut process = self.procs.remove(id).expect("just found");
-            let _ = process.child.wait();
+            process.stdin = None;
             let stopping = matches!(process.state, State::Stopping { .. });
             if !stopping {
                 log::warn!("plugin {id} exited unexpectedly");
@@ -1061,7 +1081,9 @@ impl Plugins {
                 log::info!("plugin {id} stopped");
             }
             self.mark(id);
-            return process.fail_all("the plugin exited");
+            let replies = process.fail_all("the plugin exited");
+            reap(process.child);
+            return replies;
         };
         if process.manifest.sdk.is_some() {
             match sdk::parse_from_plugin(&line) {
@@ -1179,7 +1201,6 @@ impl Plugins {
                 State::Stopping { deadline } if now >= deadline => {
                     log::warn!("plugin {id} ignored shutdown; killing it");
                     let _ = process.child.kill();
-                    let _ = process.child.wait();
                     self.procs.remove(&id);
                     continue;
                 }
@@ -1199,7 +1220,6 @@ impl Plugins {
             }
             if now >= *deadline {
                 let _ = child.kill();
-                let _ = child.wait();
                 return false;
             }
             true
@@ -1333,17 +1353,8 @@ impl Plugins {
             }))
             .collect();
         let deadline = now + SHUTDOWN_GRACE;
-        while Instant::now() < deadline
-            && children
-                .iter_mut()
-                .any(|c| matches!(c.try_wait(), Ok(None)))
-        {
-            std::thread::sleep(Duration::from_millis(20));
-        }
         for child in &mut children {
-            if matches!(child.try_wait(), Ok(None)) {
-                let _ = child.kill();
-            }
+            finish(child, deadline);
         }
     }
 }
@@ -1527,6 +1538,36 @@ mod tests {
         assert!(guard.allow("t3-2", "deny", None, ms(850)), "another action");
         assert!(guard.allow("t3-1", "deny", None, ms(860)), "another instance");
         assert!(guard.allow("t3-1", "deny", Some("x"), ms(870)), "another value");
+    }
+
+    #[test]
+    fn helper_eof_closes_input_without_waiting_for_the_writer() {
+        let (tx, _rx) = mpsc::channel();
+        let mut plugins = Plugins::with_roots(Waker::new(tx, 0), Vec::new());
+        let (frames, requests) = mpsc::channel();
+        // Hold the pipe open until the UI has processed EOF. Even a writer that is still
+        // blocked in WriteFile cannot prevent the manager from retiring the helper.
+        let mut child = Command::new("cmd").args(["/d", "/q", "/c", "set /p answer="])
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let (release, gate) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let released = gate.recv_timeout(Duration::from_secs(3));
+            drop(stdin);
+            released
+        });
+        plugins.helper = Some(Helper {
+            child, generation: 17, frames, inbox: Default::default(), idle_since: None,
+            notification_plugins: Vec::new(), demand: Vec::new(),
+        });
+        plugins.on_line(HELPER, 16, None, Instant::now());
+        assert!(plugins.helper.is_some(), "an old reader cannot retire its replacement");
+        plugins.on_line(HELPER, 17, None, Instant::now());
+        release.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+        assert!(matches!(requests.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        assert!(plugins.helper.is_none());
     }
 
     #[test]

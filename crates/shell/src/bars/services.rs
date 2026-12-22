@@ -5,7 +5,7 @@ use glaze_bars::{
     self as services, BarsConfig, ModuleRef,
     actions::*,
     apps::{self, Apps, Item, Pin, Running},
-    audio::{Audio, Volume},
+    audio::{Audio, Side, Volume},
     custom::{Custom, Spec},
     desktops::{Desktops, Workspaces},
     flyouts::{
@@ -37,6 +37,96 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
 };
 
+/// One subscription owns its result queue. Dropping it discards late readings.
+/// Keep at most one refresh queued behind an in-flight Windows call.
+pub(super) struct Latest<T> {
+    request: mpsc::SyncSender<()>,
+    answers: Receiver<T>,
+}
+
+impl<T: Send + 'static> Latest<T> {
+    pub fn new<F: FnMut() -> T>(wake: Waker, start: impl FnOnce() -> F + Send + 'static) -> Self {
+        let (request, requests) = mpsc::sync_channel(1);
+        let (send, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut read = start();
+            for () in requests {
+                if send.send(read()).is_err() { break; }
+                wake.wake();
+            }
+        });
+        Self { request, answers }
+    }
+
+    pub fn refresh(&self) {
+        let _ = self.request.try_send(());
+    }
+
+    pub fn finish(&self, grace: Duration) -> Option<T> {
+        self.answers.recv_timeout(grace).ok()
+    }
+
+    pub fn take(&self) -> Option<T> {
+        self.answers.try_iter().last()
+    }
+}
+
+enum AudioRequest {
+    Refresh,
+    Change(Option<f32>, bool),
+}
+
+pub(super) struct Endpoint {
+    send: mpsc::Sender<AudioRequest>,
+    answers: Receiver<Option<Volume>>,
+}
+
+impl Endpoint {
+    pub fn new(side: Side, wake: Waker) -> Self {
+        let (send, requests) = mpsc::channel();
+        let (publish, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+            // SAFETY: fresh MTA thread, releases its Core Audio callbacks before leaving.
+            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() { return; }
+            if let Some(mut audio) = Audio::of(side, wake.clone()) {
+                let _ = publish.send(audio.read());
+                wake.wake();
+                for request in requests {
+                    let value = match request {
+                        AudioRequest::Refresh => {
+                            audio.follow_default();
+                            audio.read()
+                        }
+                        AudioRequest::Change(delta, toggle) => {
+                            let mute = toggle.then(|| audio.read().is_some_and(|v| !v.muted));
+                            audio.change(None, mute, delta)
+                        }
+                    };
+                    let _ = publish.send(value);
+                    wake.wake();
+                }
+            }
+            // SAFETY: balances CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        });
+        Self { send, answers }
+    }
+
+    pub fn change(&self, delta: Option<f32>, toggle: bool) {
+        let _ = self.send.send(AudioRequest::Change(delta, toggle));
+    }
+
+    fn update(&self, refresh: bool, model: &mut Option<Volume>) -> bool {
+        if refresh { let _ = self.send.send(AudioRequest::Refresh); }
+        if let Some(value) = self.answers.try_iter().last() && *model != value {
+            *model = value;
+            return true;
+        }
+        false
+    }
+}
+
 pub struct Model {
     pub foreground: Option<isize>,
     pub app_name: String,
@@ -65,7 +155,7 @@ pub struct Services {
     pub model: Model,
     pub apps: Apps,
     pub icons: Icons,
-    pub audio: Option<Audio>,
+    pub(super) audio: Option<Endpoint>,
     pub media: Media,
     pub tray: Tray,
     pub tray_host: TrayHost,
@@ -74,11 +164,11 @@ pub struct Services {
     pub attention: HashSet<isize>,
     rx: Receiver<Msg>,
     hooks: Option<Hooks>,
-    network: Option<NetworkWatch>,
+    network: Option<Latest<NetworkInfo>>,
     desktops: Option<Desktops>,
     language: Option<LanguageWatch>,
     sampler: Option<Sampler>,
-    net_sampler: Option<SpeedSampler>,
+    net_sampler: Option<Latest<NetworkSpeed>>,
     topics: BTreeSet<Topic>,
     notification_lane: Option<flyouts::Lane<NotificationsLane>>,
     notification_pending: bool,
@@ -187,13 +277,20 @@ impl Services {
             self.model.battery = on(Topic::Battery).then(system::battery).flatten();
             self.media.set_active(on(Topic::Media));
             if on(Topic::Volume) != self.audio.is_some() {
-                self.audio = on(Topic::Volume)
-                    .then(|| Audio::new(self.waker.clone()))
-                    .flatten();
+                self.audio = on(Topic::Volume).then(|| Endpoint::new(Side::Output, self.waker.clone()));
+                self.model.volume = None;
             }
             if on(Topic::Network) != self.network.is_some() {
-                self.network = on(Topic::Network).then(|| NetworkWatch::start(self.waker.clone()));
-                self.model.network = self.network.as_ref().map(|n| network::read(n.wlan()));
+                self.network = on(Topic::Network).then(|| {
+                    let wake = self.waker.clone();
+                    let source = Latest::new(wake.clone(), move || {
+                        let watch = NetworkWatch::start(wake);
+                        move || network::read(watch.wlan())
+                    });
+                    source.refresh();
+                    source
+                });
+                self.model.network = None;
             }
             if on(Topic::Workspaces) != self.desktops.is_some() {
                 self.desktops = on(Topic::Workspaces).then(Desktops::watch).flatten();
@@ -211,7 +308,10 @@ impl Services {
                 self.stats_due = on(Topic::Stats).then_some(now + aligned(STATS_MS));
             }
             if on(Topic::NetworkSpeed) != self.net_sampler.is_some() {
-                self.net_sampler = on(Topic::NetworkSpeed).then(SpeedSampler::new);
+                self.net_sampler = on(Topic::NetworkSpeed).then(|| Latest::new(self.waker.clone(), || {
+                    let mut sampler = SpeedSampler::new();
+                    move || sampler.sample()
+                }));
                 self.net_speed_due = on(Topic::NetworkSpeed).then_some(now + aligned(STATS_MS));
                 if !on(Topic::NetworkSpeed) {
                     self.model.network_speed = None;
@@ -250,7 +350,6 @@ impl Services {
         }
         self.model.custom.sync(custom);
         self.custom_due = self.model.custom.tick(now);
-        self.model.volume = self.audio.as_ref().and_then(Audio::read);
     }
 
     pub fn handles(&self) -> impl Iterator<Item = HANDLE> + '_ {
@@ -275,6 +374,7 @@ impl Services {
     pub fn tick(&mut self, now: Instant) -> Changes {
         let (mut apps, mut config, mut theme) = (false, false, false);
         let mut topics = self.sources.tick(now, &mut self.model.more);
+        let (mut volume, mut mic) = (false, false);
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Config => config = true,
@@ -289,23 +389,10 @@ impl Services {
                         topics.insert(Topic::Media);
                     }
                 }
-                Msg::Volume => {
-                    if let Some(a) = &mut self.audio {
-                        a.follow_default();
-                        self.model.volume = a.read();
-                    }
-                    topics.insert(Topic::Volume);
-                }
-                Msg::Microphone => {
-                    if let Some(microphone) = &mut self.sources.microphone {
-                        microphone.follow_default();
-                        self.model.more.microphone = microphone.read();
-                    }
-                    topics.insert(Topic::Microphone);
-                }
+                Msg::Volume => volume = true,
+                Msg::Microphone => mic = true,
                 Msg::Network => {
-                    self.model.network = self.network.as_ref().map(|n| network::read(n.wlan()));
-                    topics.insert(Topic::Network);
+                    if let Some(network) = &self.network { network.refresh(); }
                 }
                 Msg::Tray(items) => {
                     self.model.tray = items;
@@ -331,6 +418,17 @@ impl Services {
                 Msg::WatchError(path, error) => log::warn!("{}: {error}", path.display()),
                 _ => {}
             }
+        }
+        if self.audio.as_ref().is_some_and(|a| a.update(volume, &mut self.model.volume)) {
+            topics.insert(Topic::Volume);
+        }
+        if self.sources.microphone.as_ref().is_some_and(|a| a.update(mic, &mut self.model.more.microphone)) {
+            topics.insert(Topic::Microphone);
+        }
+        if let Some(info) = self.network.as_ref().and_then(Latest::take)
+            && self.model.network.as_ref() != Some(&info) {
+            self.model.network = Some(info);
+            topics.insert(Topic::Network);
         }
         let bits = self.hooks.as_mut().map_or(0, Hooks::take);
         if bits & (hooks::WINDOWS | hooks::FOREGROUND | hooks::TITLE) != 0 {
@@ -383,7 +481,10 @@ impl Services {
         if take_due(&mut self.net_speed_due, now)
             && let Some(ns) = &mut self.net_sampler
         {
-            let speed = ns.sample();
+            ns.refresh();
+            self.net_speed_due = Some(now + aligned(STATS_MS));
+        }
+        if let Some(speed) = self.net_sampler.as_ref().and_then(Latest::take) {
             let changed = self.model.network_speed.as_ref().is_none_or(|old| {
                 (
                     network::format_rate(old.down_bps),
@@ -397,7 +498,6 @@ impl Services {
             if changed {
                 topics.insert(Topic::NetworkSpeed);
             }
-            self.net_speed_due = Some(now + aligned(STATS_MS));
         }
         if take_due(&mut self.custom_due, now) {
             self.custom_due = self.model.custom.tick(now);
@@ -708,6 +808,33 @@ pub fn default_pins() -> Vec<services::config::Pinned> {
 #[cfg(test)]
 mod stats_tests {
     use super::*;
+
+    #[test]
+    fn a_burst_during_a_blocked_read_keeps_exactly_one_follow_up() {
+        let (tx, _rx) = mpsc::channel();
+        let (start, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let source = Latest::new(Waker::new(tx, 0), move || {
+            let mut n = 0;
+            move || {
+                n += 1;
+                if n == 1 {
+                    start.send(()).unwrap();
+                    gate.recv().unwrap();
+                }
+                n
+            }
+        });
+        let timeout = Duration::from_secs(2);
+        source.refresh();
+        started.recv_timeout(timeout).unwrap();
+        for _ in 0..100 { source.refresh(); }
+        release.send(()).unwrap();
+        drop(source.request);
+        assert_eq!(source.answers.recv_timeout(timeout), Ok(1));
+        assert_eq!(source.answers.recv_timeout(timeout), Ok(2));
+        assert_eq!(source.answers.recv_timeout(timeout), Err(mpsc::RecvTimeoutError::Disconnected));
+    }
 
     #[test]
     fn stats_invalidation_follows_the_rendered_integer_percentages() {

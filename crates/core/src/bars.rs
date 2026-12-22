@@ -79,11 +79,34 @@ pub fn stop_leftover() -> anyhow::Result<bool> {
     }
 }
 
+/// Give recovery first chance at the lease, without waiting for any Explorer calls.
+/// If the replacement wins the race, its owner replays the same journal before applying.
+pub fn recover_after_exit() {
+    let (ready, started) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(Some(_lease)) = glaze_bars::taskbar::JournalLease::try_acquire(Duration::ZERO) else {
+            return;
+        };
+        let _ = ready.send(());
+        if let Err(e) = glaze_bars::taskbar::Taskbar::native()
+            .and_then(|mut t| t.restore_visibility())
+        {
+            log::warn!("revealing the native taskbar after shell exit: {e:#}");
+        }
+        replay_journal();
+    });
+    let _ = started.recv_timeout(Duration::from_millis(50));
+}
+
 /// Puts the native taskbar back from the journal, if the bars left one.
-pub fn replay_journal() {
+pub fn replay_journal() -> bool {
     match glaze_bars::replay() {
         Ok(true) => log::warn!("restored the native taskbar from the bars' journal"),
         Ok(false) => {}
-        Err(e) => log::error!("restoring the native taskbar: {e:#}"),
+        Err(e) => {
+            log::error!("restoring the native taskbar: {e:#}");
+            return false;
+        }
     }
+    true
 }

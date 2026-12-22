@@ -28,6 +28,7 @@ pub enum Work {
         instance: String,
         generation: u64,
         path: PathBuf,
+        max: (u32, u32),
     },
     Launch(String),
 }
@@ -46,7 +47,7 @@ pub enum Answer {
     Photo {
         instance: String,
         generation: u64,
-        result: Result<Vec<u8>, String>,
+        result: Result<glaze_ui::Image, String>,
     },
 }
 pub struct Worker {
@@ -128,6 +129,7 @@ impl Worker {
                                 instance,
                                 generation,
                                 path,
+                                max,
                             } => {
                                 let result = std::fs::metadata(&path)
                                     .map_err(|e| e.to_string())
@@ -135,7 +137,8 @@ impl Worker {
                                         if m.len() > glaze_widgets::pick::MAX_BYTES {
                                             Err("Photo exceeds 64 MB".into())
                                         } else {
-                                            std::fs::read(path).map_err(|e| e.to_string())
+                                            crate::bitmap::decode(&path, max, 32768)
+                                                .map(|(image, _)| image).map_err(|e| e.to_string())
                                         }
                                     });
                                 Answer::Photo {

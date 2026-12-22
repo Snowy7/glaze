@@ -126,7 +126,7 @@ impl Drop for Reservation {
 /// windows only forward their own `APPBAR` callbacks so multi-monitor setups do not duplicate
 /// broadcasts once per bar.
 fn window(broadcast: bool) -> Result<HWND> {
-    // SAFETY: static procedure/class; all windows are created/destroyed on the UI thread.
+    // SAFETY: static procedure/class; each window is destroyed by its creating thread.
     unsafe {
         let info = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,

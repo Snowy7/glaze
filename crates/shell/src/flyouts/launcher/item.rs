@@ -344,17 +344,12 @@ pub fn links(links: &[Link]) -> Vec<Item> {
         .collect()
 }
 
-/// Rows only this text brings up, first in the list: a path, a command line, a search by its
+/// Rows only this text brings up, first in the list: a command line, a search by its
 /// keyword ("yt cats").
 pub fn typed(query: &str, links: &[Link]) -> Option<Item> {
     let query = query.trim();
     if let Some(line) = query.strip_prefix('>').map(str::trim).filter(|l| !l.is_empty()) {
         return Some(Item::new("terminal:", format!("Run “{line}”"), Art::Icon(Icon::Terminal), Run::Terminal(line.into())).detail("In the terminal"));
-    }
-    if let Some(path) = path(query) {
-        let directory = Path::new(&path).is_dir();
-        let name = Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-        return Some(Item { id: "path:".into(), ..file(&path, &name, directory) }.detail(path));
     }
     let (word, rest) = query.split_once(char::is_whitespace)?;
     let link = links.iter().find(|l| l.address.contains("{}") && l.keyword.eq_ignore_ascii_case(word))?;
@@ -368,9 +363,8 @@ fn filled(link: &Link, query: &str) -> String {
     link.address.replace("{}", &glaze_plugin_weather::http::encode(query))
 }
 
-/// An existing local path as people type it: with variables, `~`, or quotes. Never a share: a
-/// server that is away would hold up the launcher.
-fn path(query: &str) -> Option<String> {
+/// A syntactic candidate only. Even a drive letter can point at an offline share.
+pub fn path(query: &str) -> Option<String> {
     let query = query.trim_matches('"');
     let path = if let Some(rest) = query.strip_prefix('~') {
         format!("{}{rest}", std::env::var("USERPROFILE").ok()?)
@@ -382,7 +376,12 @@ fn path(query: &str) -> Option<String> {
     let path = path.replace('/', "\\");
     let bytes = path.as_bytes();
     let local = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
-    (local && Path::new(&path).exists()).then_some(path)
+    local.then_some(path)
+}
+
+pub fn path_item(path: String, directory: bool) -> Item {
+    let name = Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+    Item { id: "path:".into(), ..file(&path, &name, directory) }.detail(path)
 }
 
 /// Where else what is typed can be looked for, after every other result.
@@ -555,10 +554,10 @@ mod tests {
 
     #[test]
     fn a_path_is_found_as_people_type_it() {
-        let windows = typed("%windir%", &[]).unwrap();
-        assert!(matches!(windows.run, Run::File { directory: true, .. }), "{windows:?}");
-        assert!(typed(r"c:/windows/explorer.exe", &[]).is_some());
-        assert!(typed(r"c:\no such folder here", &[]).is_none() && typed(r"\\server\share", &[]).is_none());
+        assert_eq!(path("%windir%"), std::env::var("windir").ok());
+        assert_eq!(path(r"c:/windows/explorer.exe").as_deref(), Some(r"c:\windows\explorer.exe"));
+        assert!(path(r"z:\offline share").is_some());
+        assert!(path(r"\\server\share").is_none());
     }
 
     #[test]

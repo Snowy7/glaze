@@ -37,6 +37,11 @@ impl Privacy {
         self.0.event()
     }
 
+    /// Re-arm before dispatching a background read so changes during it are retained.
+    pub fn rearm(&self) {
+        self.0.rearm();
+    }
+
     /// The event fired: watch again and read.
     pub fn changed(&self) -> Vec<InUse> {
         self.0.rearm();

@@ -2,14 +2,15 @@
 //! when idle; the short debounce exists only while a change is pending. WinEvent hooks live
 //! here too, so a slow settings receiver never blocks core's supervisor/panic-hotkey thread.
 
+use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
     TranslateMessage,
@@ -138,13 +139,15 @@ impl<T: Send + 'static> Worker<T> {
                 // `apply` owns the controller: dropping it restores before this thread exits.
             })
             .context("starting Windows styling worker")?;
-        receive
-            .recv()
-            .context("Windows styling worker initialization")??;
-        Ok(Self {
+        // Construct the owner before waiting, so a timeout also signals the worker to stop.
+        let owner = Self {
             shared,
             thread: Some(thread),
-        })
+        };
+        receive
+            .recv_timeout(Duration::from_secs(1))
+            .context("Windows styling worker initialization")??;
+        Ok(owner)
     }
 
     /// Replaces an unprocessed request. No IO or receiver waits run on the caller.
@@ -170,7 +173,12 @@ impl<T> Drop for Worker<T> {
         // SAFETY: Shared still owns the event while the worker finishes.
         let _ = unsafe { SetEvent(self.shared.event.0) };
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            // SAFETY: the JoinHandle keeps this worker handle valid. The journal survives
+            // process exit if a hung broadcast prevents timely restoration.
+            if unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 1200) } != WAIT_OBJECT_0
+            {
+                log::warn!("Windows styling restore still pending at shutdown");
+            }
         }
     }
 }

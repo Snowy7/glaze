@@ -182,6 +182,12 @@ pub enum Reply {
     NotificationAccess(Result<(), String>),
     Apps(Vec<glaze_bars::flyouts::index::App>),
     Files(Vec<glaze_bars::flyouts::index::RecentFile>),
+    TypedPath {
+        query: String,
+        generation: u64,
+        path: String,
+        directory: Option<bool>,
+    },
     IndexedFiles {
         query: String,
         hits: Option<Vec<glaze_index::Hit>>,

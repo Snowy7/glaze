@@ -41,6 +41,21 @@ use crate::desktop_extras;
 
 /// Tray icon callback (mouse and keyboard events on the icon).
 const WM_TRAY: u32 = WM_APP + 1;
+const WM_MENU_READY: u32 = WM_APP + 6;
+pub const WM_NEXT_WALLPAPER: u32 = WM_APP + 7;
+
+struct MenuData {
+    config: Config,
+    bars: BarsConfig,
+    themes: Vec<String>,
+    studio: Option<PathBuf>,
+    desktop: Option<(IconSize, bool)>,
+    at: (i32, i32),
+}
+
+thread_local! {
+    static MENU_DATA: RefCell<Option<std::sync::mpsc::Receiver<MenuData>>> = const { RefCell::new(None) };
+}
 /// Posted by the config watcher: refresh the tooltip.
 const WM_CONFIG_CHANGED: u32 = WM_APP + 2;
 /// Posted to the supervisor thread by "Restart wallpaper".
@@ -149,6 +164,7 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        MENU_DATA.with_borrow_mut(|data| *data = None);
         self.watcher.take(); // stop posting to the window before it dies
         let nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -171,7 +187,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // With NOTIFYICON_VERSION_4, wParam is the anchor point (signed 16-bit halves).
             let x = i32::from(wparam.0 as u16 as i16);
             let y = i32::from((wparam.0 >> 16) as u16 as i16);
-            show_menu(hwnd, x, y);
+            PENDING_MENU.with_borrow_mut(|pending| *pending = None);
+            let (send, receive) = std::sync::mpsc::channel();
+            MENU_DATA.with_borrow_mut(|data| *data = Some(receive));
+            let target = hwnd.0 as isize;
+            std::thread::spawn(move || {
+                if send.send(menu_data((x, y))).is_ok() {
+                    // SAFETY: only a wake is posted, the channel owns all data.
+                    let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_MENU_READY, WPARAM(0), LPARAM(0)) };
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MENU_READY => {
+            let ready = MENU_DATA.with_borrow_mut(|pending| {
+                let data = pending.as_ref()?.try_recv().ok()?;
+                *pending = None;
+                Some(data)
+            });
+            if let Some(data) = ready {
+                show_menu(hwnd, data);
+            }
             LRESULT(0)
         }
         wire::CHOSEN => {
@@ -357,8 +393,7 @@ fn decode(id: usize, themes: &[String]) -> Option<Command> {
     }
 }
 
-fn show_menu(hwnd: HWND, x: i32, y: i32) {
-    PENDING_MENU.with_borrow_mut(|pending| *pending = None);
+fn menu_data(at: (i32, i32)) -> MenuData {
     let config = Config::load().unwrap_or_else(|e| {
         log::warn!("{e:#}");
         Config::default()
@@ -374,6 +409,11 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
             BarsConfig::default()
         });
 
+    MenuData { at, config, bars, themes, studio, desktop: desktop_extras::desktop_state() }
+}
+
+fn show_menu(hwnd: HWND, data: MenuData) {
+    let MenuData { at: (x, y), config, bars, themes, studio, desktop } = data;
     // SAFETY: menus are created, shown and destroyed within this call, on our thread.
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -439,7 +479,6 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         append(menu, MF_POPUP, bars_menu.0 as usize, "Bars");
         // Desktop: what Explorer's own View menu offers, and Glaze's menu switches. The state
         // comes from Explorer over COM (with a timeout); without it the marks are left off.
-        let desktop = desktop_extras::desktop_state();
         let size_mark = |size| check(desktop.is_some_and(|(current, _)| current == size));
         append(
             desktop_menu,
@@ -522,10 +561,8 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
             c.theme = name;
         }),
         Some(Command::NextWallpaper) => {
-            if let Err(error) = glaze_theme::rotation::change() {
-                log::error!("changing the wallpaper: {error:#}");
-            }
-            update_tooltip(hwnd);
+            // SAFETY: core owns the tray and receives this thread message in its pump.
+            let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NEXT_WALLPAPER, WPARAM(0), LPARAM(0)) };
         }
         Some(Command::OpenStudio) => {
             if let Some(path) = studio
@@ -551,11 +588,7 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
         Some(Command::ToggleTopBar) => edit_bars("top", "enabled", !bars.top.enabled),
         Some(Command::ToggleDock) => edit_bars("dock", "enabled", !bars.dock.enabled),
         Some(Command::SetTaskbar(mode)) => edit_bars("taskbar", "mode", mode),
-        Some(Command::ToggleDesktopIcons) => {
-            // The icons are shown unless Explorer says otherwise.
-            let visible = desktop_extras::desktop_state().is_none_or(|(_, visible)| visible);
-            desktop_extras::set_icons_visible(!visible);
-        }
+        Some(Command::ToggleDesktopIcons) => desktop_extras::toggle_icons(),
         Some(Command::SetIconSize(size)) => desktop_extras::set_icon_size(size),
         Some(Command::ToggleDesktopMenu) => {
             update_config(hwnd, |c| c.desktop_menu.enabled = !c.desktop_menu.enabled);

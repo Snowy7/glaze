@@ -13,6 +13,7 @@ pub mod plugin_style;
 mod preview;
 pub(crate) mod readings;
 pub(crate) mod services;
+mod explorer;
 mod sprites;
 mod styling;
 mod studio_labels;
@@ -32,7 +33,7 @@ use glaze_bars::{
     events::{self, Broadcast},
     style::Family,
     system,
-    taskbar::{JournalLease, NativeShell, Taskbar, Wanted},
+    taskbar::{JournalLease, Wanted},
     trash::{self, TrashWatch},
     tray_data::Click,
 };
@@ -200,6 +201,11 @@ struct Press {
     dragging: bool,
 }
 
+type PinEdit = Box<dyn FnOnce(&mut Vec<Pinned>)>;
+
+/// Explorer can take the bars' space back without telling: look now and then.
+const RECOVERY: Duration = Duration::from_secs(30);
+
 pub struct Bars {
     studio_active: bool,
     studio_config: Option<BarsConfig>,
@@ -214,13 +220,17 @@ pub struct Bars {
     monitors: Vec<Monitor>,
     services: Services,
     config: BarsConfig,
-    taskbar: Taskbar<NativeShell>,
-    applied_taskbar: Option<Wanted>,
+    owner: Option<explorer::Owner>,
+    repair: bool,
     reload_theme: bool,
-    journal: Option<JournalLease>,
     broadcast: Option<Broadcast>,
     _control: Option<glaze_desktop::ControlWindow>,
     trash: Option<TrashWatch>,
+    trash_read: Option<services::Latest<bool>>,
+    system_pins: Vec<Pinned>,
+    pins_ready: bool,
+    pending_pins: Vec<PinEdit>,
+    pin_read: services::Latest<Vec<Pinned>>,
     ticker: Ticker,
     images: view::Images,
     menu: Option<Menu<Command>>,
@@ -276,15 +286,20 @@ pub struct Startup {
 }
 impl Drop for Startup {
     fn drop(&mut self) {
-        if self.config.is_some()
-            && let Ok(_lease) = JournalLease::acquire()
-        {
-            let _ = providers::replay();
+        if self.config.is_some() {
+            let (done, stopped) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if let Ok(_lease) = JournalLease::acquire() {
+                    let _ = providers::replay();
+                }
+                let _ = done.send(());
+            });
+            let _ = stopped.recv_timeout(Duration::from_millis(500));
         }
     }
 }
 pub fn prepare() -> Result<Startup> {
-    let config = load_config()?;
+    let config = load_config(&[])?;
     startup::ready("shell", "config_ms");
     let startup = Startup {
         config: Some(config),
@@ -412,11 +427,23 @@ impl BarAppearance<'_> {
 impl Bars {
     /// Present the bars before starting Explorer services, hooks or provider workers.
     pub fn new(ui: &mut Ui, mut startup: Startup) -> Result<Self> {
-        let config = startup.config.as_ref().unwrap().clone();
-        let taskbar = Taskbar::native()?;
+        let mut config = startup.config.as_ref().unwrap().clone();
         let services = Services::new()?;
         startup::ready("shell", "services_ms");
+        let pin_read = services::Latest::new(services.waker.clone(), || services::default_pins);
+        pin_read.refresh();
+        // Normally a few milliseconds: the dock then starts whole.
+        let system_pins = pin_read.finish(Duration::from_millis(150));
+        if let Some(pins) = &system_pins {
+            config = load_config(pins)?;
+        }
         let mut bars = Self {
+            images: view::Images::live(services.waker.clone()),
+            pin_read,
+            pins_ready: system_pins.is_some(),
+            system_pins: system_pins.unwrap_or_default(),
+            pending_pins: Vec::new(),
+            trash_read: None,
             studio_active: false,
             studio_config: None,
             studio_look: None,
@@ -430,15 +457,13 @@ impl Bars {
             monitors: vec![],
             services,
             config,
-            taskbar,
-            applied_taskbar: None,
+            owner: None,
+            repair: false,
             reload_theme: false,
-            journal: None,
             broadcast: None,
             _control: None,
             trash: None,
             ticker: Ticker::new()?,
-            images: Default::default(),
             menu: None,
             menu_anchor: None,
             jump_pending: None,
@@ -453,7 +478,7 @@ impl Bars {
             config_due: None,
             display_due: None,
             reservation_due: None,
-            recovery_due: Some(Instant::now() + Duration::from_secs(30)),
+            recovery_due: Some(Instant::now() + RECOVERY),
             maximized_due: None,
             explorer_due: None,
             explorer: providers::taskbar::explorer_identity(),
@@ -494,25 +519,22 @@ impl Bars {
         if let Some(tip) = &bars.tooltip {
             tip.set_click_through(true);
         }
-        bars.journal = Some(JournalLease::acquire()?);
-        providers::replay()?;
-        startup::ready("shell", "replayed_ms");
+        bars.owner = Some(explorer::Owner::start(bars.services.waker.clone())?);
+        startup.config = None;
         bars.broadcast = Some(Broadcast::new()?);
         bars.services.start();
         bars._control =
             glaze_desktop::ControlWindow::new(windows::core::w!("glaze.bars.control"))
                 .inspect_err(|e| log::warn!("bar power/session notifications: {e:#}"))
                 .ok();
-        bars.apply_taskbar();
         for bar in &mut bars.bars {
             bar.reserve();
         }
-        bars.schedule_reservations();
+        bars.sync_explorer();
         bars.services.refresh_apps();
         bars.subscribe();
         bars.update_items();
         bars.watch();
-        startup.config = None;
         Ok(bars)
     }
 
@@ -644,8 +666,7 @@ impl Bars {
                 self.dirty();
             }
             events::TRASH => {
-                self.services.model.trash_full = trash::full();
-                self.dirty();
+                if let Some(source) = &self.trash_read { source.refresh(); }
             }
             events::SHELL => {
                 if msg.wParam.0 == 0x8006 {
@@ -727,9 +748,24 @@ impl Bars {
         self.hover_tick(ui, now);
         at = tick_spent("hover", at);
         let changes = self.services.tick(now);
+        if self.images.collect() { self.dirty(); }
+        if let Some(full) = self.trash_read.as_ref().and_then(services::Latest::take)
+            && full != self.services.model.trash_full {
+            self.services.model.trash_full = full;
+            self.dirty();
+        }
+        let pins_changed = if let Some(pins) = self.pin_read.take() {
+            self.pins_ready = true;
+            let changed = pins != self.system_pins;
+            self.system_pins = pins;
+            self.save_pins();
+            changed
+        } else {
+            false
+        };
         let recovery = services::take_due(&mut self.recovery_due, now);
         if recovery {
-            self.recovery_due = (!self.asleep).then_some(now + Duration::from_secs(30));
+            self.recovery_due = (!self.asleep).then_some(now + RECOVERY);
             if !self.asleep {
                 let monitors = monitor_infos();
                 if monitors_changed(&self.monitors, &monitors) {
@@ -740,10 +776,9 @@ impl Bars {
                     for b in &mut self.bars {
                         if let Some(m) = monitors.iter().find(|m| m.device == b.monitor.device) {
                             b.monitor.work = m.work;
-                            b.recover(m.work, now);
+                            self.repair |= b.recover(m.work, now);
                         }
                     }
-                    self.schedule_reservations();
                 }
             }
         }
@@ -765,10 +800,12 @@ impl Bars {
         if plugin_modules::take_changed() {
             self.dirty();
         }
-        if services::take_due(&mut self.config_due, now) {
-            match load_config() {
+        let config_due = services::take_due(&mut self.config_due, now);
+        if config_due { self.pin_read.refresh(); }
+        if config_due || pins_changed {
+            match load_config(&self.system_pins) {
                 Ok(config) => {
-                    let bars_changed = config.raw() != self.config.raw();
+                    let bars_changed = config.raw() != self.config.raw() || config.dock.pinned != self.config.dock.pinned;
                     let reload = std::mem::take(&mut self.reload_theme) || self.config.icons != config.icons;
                     self.config = config;
                     if reload { self.read_theme(); }
@@ -792,14 +829,8 @@ impl Bars {
                 log::info!(
                     "Explorer restarted: re-registering app bars, the tray and the taskbar mode"
                 );
-                for b in &mut self.bars {
-                    if let Some(r) = &mut b.reservation {
-                        r.reregister();
-                        b.reserved = false;
-                    }
-                }
+                if let Some(owner) = &mut self.owner { owner.explorer += 1; }
                 self.services.tray_host.explorer_restarted();
-                self.apply_taskbar();
                 self.display_due = Some(now);
             } else {
                 log::debug!("ignoring TaskbarCreated while Explorer's taskbar is unchanged");
@@ -814,50 +845,14 @@ impl Bars {
                 self.subscribe();
             } else {
                 for b in &mut self.bars {
-                    let work_changed = if let Some(m) =
-                        monitors.iter().find(|m| m.device == b.monitor.device)
-                    {
-                        let changed = b.monitor.work != m.work;
+                    if let Some(m) = monitors.iter().find(|m| m.device == b.monitor.device) {
                         b.monitor = m.clone();
-                        changed
-                    } else {
-                        false
-                    };
-                    if let Some(r) = &mut b.reservation {
-                        r.observe_work(b.monitor.work);
-                    }
-                    if work_changed
-                        || !b.reserved
-                        || b.reservation
-                            .as_ref()
-                            .is_some_and(|r| r.repair_due(b.monitor.work, now))
-                    {
-                        b.reserve();
                     }
                 }
             }
-            self.schedule_reservations();
+            self.repair = true;
         }
-        if services::take_due(&mut self.reservation_due, now) {
-            let monitors = monitor_infos();
-            for bar in &mut self.bars {
-                if let Some(m) = monitors.iter().find(|m| m.device == bar.monitor.device) {
-                    bar.monitor.work = m.work;
-                }
-                if let Some(r) = &mut bar.reservation {
-                    r.observe_work(bar.monitor.work);
-                }
-                if !bar.reserved
-                    || bar
-                        .reservation
-                        .as_ref()
-                        .is_some_and(|r| r.repair_due(bar.monitor.work, now))
-                {
-                    bar.reserve();
-                }
-            }
-            self.schedule_reservations();
-        }
+        self.repair |= services::take_due(&mut self.reservation_due, now);
         at = tick_spent("due", at);
         if changes.apps {
             self.update_items();
@@ -924,31 +919,13 @@ impl Bars {
             }
         }
         let want_hide = self.wanted_taskbar().mode == TaskbarMode::Hide;
-        if (changes.taskbar || max_display || recovery) && self.applied_taskbar.is_none() {
-            self.apply_taskbar();
-        }
         if changes.taskbar && want_hide {
-            // Veil and hide immediately so Explorer's taskbar never flashes visible while waiting
-            // on a debounce timer; keep a follow-up sweep for secondary trays created slightly later.
-            if !providers::taskbar::hide_visible().1 {
-                self.apply_taskbar();
-                self.display_due
-                    .get_or_insert(now + Duration::from_millis(100));
-            }
-            self.rehide_due
-                .get_or_insert(now + Duration::from_millis(150));
+            self.repair = true;
+            self.rehide_due.get_or_insert(now + Duration::from_millis(150));
         } else if (max_display || recovery) && want_hide {
-            self.rehide_due
-                .get_or_insert(now + Duration::from_millis(150));
+            self.rehide_due.get_or_insert(now + Duration::from_millis(150));
         }
-        if services::take_due(&mut self.rehide_due, now) && want_hide {
-            // Explorer can reset auto-hide independently of replacing its main HWND.
-            if !providers::taskbar::hide_visible().1 {
-                self.apply_taskbar();
-                self.display_due
-                    .get_or_insert(now + Duration::from_millis(100));
-            }
-        }
+        self.repair |= services::take_due(&mut self.rehide_due, now) && want_hide;
         let maximized_event = changes.windows
             || changes.moved
             || max_config
@@ -987,6 +964,7 @@ impl Bars {
                 b.recover_edge();
             }
         }
+        self.sync_explorer();
         at = tick_spent("windows", at);
         let mut visibility_changed = false;
         for b in &mut self.bars {
@@ -1204,7 +1182,7 @@ impl Bars {
             let transient = self.studio_config.is_some();
             for monitor in &self.monitors {
                 let mut config = effective.for_monitor(&monitor.device, monitor.primary)?;
-                config.resolve(services::default_pins);
+                config.resolve(|| self.system_pins.clone());
                 if let Some(h) = plugin_style::number("top-bar", "top", config.raw(), "height") {
                     config.top.height = f64::from(h.clamp(16.0, 96.0));
                 }
@@ -1427,7 +1405,7 @@ impl Bars {
         self.studio_config = module
             .map(|p| p.ops.as_slice())
             .or_else(|| value.map(|(_, ops)| ops))
-            .and_then(|ops| Self::studio_preview_config(&self.config, ops));
+            .and_then(|ops| Self::studio_preview_config(&self.config, ops, &self.system_pins));
         self.studio_theme = preview.snapshot_theme().map(|theme| theme.cloned());
         if let Some(theme) = &self.studio_theme {
             self.studio_image_root.get_or_insert_with(|| (self.images.pack_name.clone(), self.images.theme.clone()));
@@ -1442,23 +1420,15 @@ impl Bars {
 
     /// Exercise parsing, projection and painting before the first slider sample arrives.
     pub fn warm_studio_preview(&mut self) {
-        let _ = Self::studio_preview_config(&self.config, &[]);
+        let _ = Self::studio_preview_config(&self.config, &[], &self.system_pins);
         self.studio_dock_pending = true;
     }
 
     /// Resolve the same layers and per-display overrides as the eventual durable save.
-    fn studio_preview_config(config: &BarsConfig, ops: &[crate::studio_pick::wire::PreviewOp]) -> Option<BarsConfig> {
+    fn studio_preview_config(config: &BarsConfig, ops: &[crate::studio_pick::wire::PreviewOp], pins: &[Pinned]) -> Option<BarsConfig> {
         let raw = crate::studio_pick::wire::patched(&serde_json::Value::Object(config.raw().clone()), ops)?;
         let mut projected = BarsConfig::parse(&serde_json::to_string(&raw).ok()?).ok()?;
-        // The desktop already resolved the native pin list. Avoid enumerating shell links
-        // for each slider position, except when explicitly switching back to system pins.
-        projected.resolve(|| {
-            if config.raw().get("dock").and_then(|dock| dock.get("pinned")).is_none() {
-                config.dock.pinned.clone().unwrap_or_else(services::default_pins)
-            } else {
-                services::default_pins()
-            }
-        });
+        projected.resolve(|| pins.to_vec());
         Some(projected)
     }
 
@@ -2104,8 +2074,8 @@ impl Bars {
                 self.open_menu(ui, entries, point, &tokens);
             }
             (Module::Timer, Trigger::WheelUp) if model.timer.is_some() => self.time(TimerDo::Add(1)),
-            (Module::Microphone, Trigger::Left | Trigger::Middle) => sources.change_microphone(None, true, model),
-            (Module::Microphone, _) if step != 0 => sources.change_microphone(Some(0.04 * step as f32), false, model),
+            (Module::Microphone, Trigger::Left | Trigger::Middle) => sources.change_microphone(None, true),
+            (Module::Microphone, _) if step != 0 => sources.change_microphone(Some(0.04 * step as f32), false),
             (Module::Brightness, _) if step != 0 => sources.brighten(5 * step, model),
             (Module::Bluetooth, Trigger::Left) => sources.toggle_bluetooth(model),
             (Module::Bluetooth, Trigger::Middle) => system::open("ms-settings:bluetooth".into()),
@@ -2550,7 +2520,7 @@ impl Bars {
                     Lock => system::power(PowerAction::Lock),
                     Explorer => system::open("explorer.exe".into()),
                     MicrophoneMute => {
-                        self.services.sources.change_microphone(Option::None, true, &mut self.services.model.more);
+                        self.services.sources.change_microphone(Option::None, true);
                         self.dirty();
                     }
                     BrightnessUp | BrightnessDown => {
@@ -2567,9 +2537,7 @@ impl Bars {
 
     fn volume(&mut self, delta: Option<f32>, toggle_mute: bool) {
         if let Some(audio) = &self.services.audio {
-            let mute = toggle_mute.then(|| audio.read().is_some_and(|v| !v.muted));
-            self.services.model.volume = audio.change(None, mute, delta);
-            self.dirty();
+            audio.change(delta, toggle_mute);
         }
     }
     /// Opens the dock's menu at `point`, drawn with the bar's theme (`tokens`).
@@ -2659,13 +2627,13 @@ impl Bars {
             Command::Timer(what) => self.time(what),
             Command::ShowDesktop => system::show_desktop(),
             Command::Setting(id) => crate::apps::open_studio_setting(id),
-            Command::Pin(pin) => self.edit_pins(|pins| {
+            Command::Pin(pin) => self.edit_pins(move |pins| {
                 if !pins.iter().any(|p| p.path.eq_ignore_ascii_case(&pin.path)) {
                     pins.push(pin);
                 }
             }),
             Command::Unpin(path) => {
-                self.edit_pins(|pins| pins.retain(|p| !p.path.eq_ignore_ascii_case(&path)))
+                self.edit_pins(move |pins| pins.retain(|p| !p.path.eq_ignore_ascii_case(&path)))
             }
             Command::UnpinTray(item) => {
                 if providers::tray_data::is_pinned(&item, &self.config.tray.pinned) {
@@ -2674,16 +2642,24 @@ impl Bars {
             }
         }
     }
-    fn edit_pins(&mut self, change: impl FnOnce(&mut Vec<Pinned>)) {
-        let mut pins = self.config.dock.pinned.clone().unwrap_or_default();
-        change(&mut pins);
-        let edited = config::path().and_then(|p| {
-            config::edit(&p, |root| {
-                root.entry("dock")
-                    .or_insert_with(|| serde_json::json!({}))
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("pinned".into(), serde_json::to_value(pins).unwrap());
+    fn edit_pins(&mut self, change: impl FnOnce(&mut Vec<Pinned>) + 'static) {
+        self.pending_pins.push(Box::new(change));
+        if self.pins_ready || self.config.raw().get("dock").and_then(|d| d.get("pinned")).is_some() {
+            self.save_pins();
+        }
+    }
+
+    // An edit before the first scan must not replace Windows' pins with just the new pin.
+    fn save_pins(&mut self) {
+        if self.pending_pins.is_empty() { return; }
+        let edits = std::mem::take(&mut self.pending_pins);
+        let edited = config::path().and_then(|path| {
+            config::edit(&path, |root| {
+                let mut pins = root.get("dock").and_then(|d| d.get("pinned"))
+                    .and_then(|p| serde_json::from_value(p.clone()).ok())
+                    .unwrap_or_else(|| self.system_pins.clone());
+                for edit in edits { edit(&mut pins); }
+                config::set(root, "dock", "pinned", serde_json::to_value(pins).unwrap());
             })
         });
         if let Err(e) = edited {
@@ -2700,7 +2676,7 @@ impl Bars {
         }
         let b = &self.bars[index];
         let (before, far) = pin_drop_slot(&b.frame, b.horizontal(), &item.path, at);
-        self.edit_pins(|pins| {
+        self.edit_pins(move |pins| {
             pins.retain(|p| !p.path.eq_ignore_ascii_case(&item.path));
             if !far {
                 pins.insert(
@@ -2749,7 +2725,7 @@ impl Bars {
         };
         for monitor in monitors {
             let mut config = self.config.for_monitor(&monitor.device, monitor.primary)?;
-            config.resolve(services::default_pins);
+            config.resolve(|| self.system_pins.clone());
             // Plugin height also participates in the work-area reservation.
             if let Some(h) = plugin_style::number("top-bar", "top", config.raw(), "height") {
                 config.top.height = f64::from(h.clamp(16.0, 96.0));
@@ -2778,31 +2754,13 @@ impl Bars {
             .collect();
         let rebuilt = !old.is_empty() || kept.iter().any(Option::is_none);
         drop(old);
-        // Startup defers taskbar/app-bar writes until core hands over its taskbar journal.
-        // Apply/enforce Explorer taskbar hiding *before* reserving rebuilt bars so a newly added
-        // monitor's `Shell_SecondaryTrayWnd` does not push our dock off the monitor edge.
-        if self.journal.is_some() {
-            let wanted_taskbar = wanted_taskbar_for(
-                &self.config,
-                !wanted.is_empty(),
-                wanted.iter().any(|(kind, ..)| *kind == BarKind::Dock),
-            );
-            if self.applied_taskbar != Some(wanted_taskbar) {
-                self.apply_taskbar_wanted(wanted_taskbar);
-            } else if rebuilt
-                && wanted_taskbar.mode == TaskbarMode::Hide
-                && !providers::taskbar::hide_visible().1
-            {
-                self.apply_taskbar_wanted(wanted_taskbar);
-            }
-        }
         for ((kind, config, monitor, tokens, animate, filled), kept) in wanted.into_iter().zip(kept) {
             let mut bar = match kept {
                 Some(mut bar) => {
                     let resize = bar.band_changed(&config);
                     bar.monitor = monitor;
                     bar.restyle(config, tokens, animate);
-                    if self.journal.is_some() && (rebuilt || resize) {
+                    if self.owner.is_some() && (rebuilt || resize) {
                         bar.reserve();
                     }
                     bar
@@ -2812,9 +2770,7 @@ impl Bars {
                     bar.hidden = hidden_for_fullscreen(kind, self.asleep,
                         self.fullscreen.as_deref() == Some(&bar.monitor.device), self.game_active);
                     bar.items = self.services.bar_items(&bar);
-                    // A rebuild can spend time presenting several monitors. Re-establish each
-                    // band before its new surface appears, so maximized apps cannot enter it.
-                    if self.journal.is_some() {
+                    if self.owner.is_some() {
                         bar.reserve();
                     }
                     bar
@@ -2832,28 +2788,30 @@ impl Bars {
             )?;
             self.bars.push(bar);
         }
-        if self.journal.is_some() {
+        if self.owner.is_some() {
             if rebuilt {
                 self.services.refresh_apps();
             }
-            self.schedule_reservations();
+            self.repair |= rebuilt;
         }
         self.update_items();
         // Reconciliation always reserves durable geometry, then previews only owned pixels.
         self.studio_dock_pending |= self.studio_config.is_some();
         Ok(())
     }
-    fn schedule_reservations(&mut self) {
-        let unreserved = self.bars.iter().any(|bar| !bar.studio_only && !bar.reserved);
-        let retry = unreserved.then(|| {
-            self.reservation_due
-                .unwrap_or_else(|| Instant::now() + Duration::from_secs(1))
-        });
-        let repair = self.bars.iter().filter_map(Bar::next_repair).min();
-        self.reservation_due = match (retry, repair) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+    fn sync_explorer(&mut self) {
+        let wanted = self.wanted_taskbar();
+        let Some(owner) = &mut self.owner else { return };
+        if owner.wanted != Some(wanted) {
+            providers::hooks::watch_taskbar(wanted.mode == TaskbarMode::Hide);
+        }
+        owner.sync(wanted, self.bars.iter().filter_map(|b| b.reservation), std::mem::take(&mut self.repair));
+        if let Some(result) = owner.take() {
+            self.reservation_due = result.retry;
+            for (bar, grant) in self.bars.iter_mut().filter(|b| b.reservation.is_some()).zip(result.grants) {
+                if let Some(band) = grant { bar.grant(band); }
+            }
+        }
     }
     fn update_items(&mut self) {
         for b in &mut self.bars {
@@ -2934,9 +2892,11 @@ impl Bars {
                         .and_then(|b| TrashWatch::new(b.hwnd()))
                 })
                 .flatten();
-            if trash {
-                self.services.model.trash_full = providers::trash::full();
-            }
+            self.trash_read = trash.then(|| {
+                let source = services::Latest::new(self.services.waker.clone(), || trash::full);
+                source.refresh();
+                source
+            });
         }
     }
     fn wanted_taskbar(&self) -> Wanted {
@@ -2946,20 +2906,6 @@ impl Bars {
             .iter()
             .any(|b| !b.studio_only && b.kind == BarKind::Dock);
         wanted_taskbar_for(&self.config, any_durable, has_dock)
-    }
-    fn apply_taskbar(&mut self) {
-        let wanted = self.wanted_taskbar();
-        self.apply_taskbar_wanted(wanted);
-    }
-    fn apply_taskbar_wanted(&mut self, wanted: Wanted) {
-        providers::hooks::watch_taskbar(wanted.mode == TaskbarMode::Hide);
-        match self.taskbar.apply(wanted) {
-            Ok(()) => self.applied_taskbar = Some(wanted),
-            Err(e) => {
-                self.applied_taskbar = None;
-                log::warn!("native taskbar: {e:#}");
-            }
-        }
     }
     fn read_theme(&mut self) {
         let config = Config::load().unwrap_or_default();
@@ -3013,18 +2959,20 @@ impl Bars {
 
 impl Drop for Bars {
     fn drop(&mut self) {
-        // Construction can fail before the post-paint handoff from core.
-        if self.journal.is_none() {
-            self.journal = JournalLease::acquire().ok();
-        }
         providers::hooks::watch_taskbar(false);
         self.services.tray_host.set_active(false);
         for monitor in monitor_infos() {
             glass::publish(glass::Source::Bars, &monitor, &[]);
         }
         self.bars.clear();
-        if let Err(e) = self.taskbar.restore() {
-            log::error!("restoring native taskbar: {e:#}");
+        self.owner = None;
+        if !self.pending_pins.is_empty() {
+            if let Some(pins) = self.pin_read.finish(Duration::from_millis(250)) {
+                self.system_pins = pins;
+                self.save_pins();
+            } else {
+                log::error!("could not save the dock edit: Windows pins still unavailable");
+            }
         }
     }
 }
@@ -3043,12 +2991,12 @@ fn trigger(button: Button) -> Trigger {
         Button::Right => Trigger::Right,
     }
 }
-fn load_config() -> Result<BarsConfig> {
+fn load_config(pins: &[Pinned]) -> Result<BarsConfig> {
     let mut config = config::path().and_then(|p| BarsConfig::load(&p))?;
     if let Ok(value) = serde_json::to_value(&config) {
         look::warn_dropped(&value);
     }
-    config.resolve(services::default_pins);
+    config.resolve(|| pins.to_vec());
     Ok(config)
 }
 
