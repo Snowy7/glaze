@@ -330,6 +330,13 @@ pub struct Decoration {
 }
 
 pub fn decorate(path: &str, size: i32, thumbnail: bool) -> Result<Decoration> {
+    if path == crate::app::picker::PICTURE {
+        return Ok(Decoration {
+            name: "Copied picture".into(),
+            kind: "PNG".into(),
+            image: Some(crate::app::picker::thumbnail(size as u32)?),
+        });
+    }
     let shell = item(path)?;
     let name = display(&shell, SIGDN_NORMALDISPLAY)?;
     let mut info = SHFILEINFOW::default();

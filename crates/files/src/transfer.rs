@@ -310,6 +310,13 @@ impl Target_Impl {
             dragged.last = None;
             return DROPEFFECT_NONE;
         };
+        if destination == crate::app::picker::RECENT {
+            return if self.allowed.get().contains(DROPEFFECT_COPY) {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
+        }
         if let Some((was, to, effect)) = &dragged.last
             && (*was, to) == (keys.0, &destination)
         {

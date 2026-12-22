@@ -275,6 +275,9 @@ impl Drop for Service {
 }
 
 fn load(path: &str) -> anyhow::Result<Content> {
+    if path == crate::app::picker::PICTURE {
+        return Ok(Content::Image(crate::app::picker::thumbnail(768)?));
+    }
     let extension = std::path::Path::new(path)
         .extension()
         .and_then(|s| s.to_str())

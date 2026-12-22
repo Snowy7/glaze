@@ -160,13 +160,16 @@ fn field(
         field: value.clone(),
         revision: value.revision(),
     });
-    if active && let Some(caret) = value.caret() {
+    if let Some(caret) = value.caret() && inner.contains(caret.center()) {
         f.fill(caret, 0.0, f.theme.color.label);
     }
     inner
 }
 
 pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
+    if app.picker.is_some() {
+        app.picker_selection()?;
+    }
     app.update_preview()?;
     let ((width, height), ready) = app.prepare_backdrop();
     if width == 0 || height == 0 {
@@ -174,6 +177,16 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
     }
     let radius = glaze_ui::app_window::corner_radius(app.surface.hwnd());
     let list = compose(app, ui, width, height, radius, ready);
+    if let Some(p) = &app.picker {
+        let mut fields = vec![
+            (ADDRESS, Semantics::Text(app.tabs[0].path.clone().into())),
+            (SEARCH, Semantics::Text(app.query_text.clone().into())),
+        ];
+        if p.save() {
+            fields.push((picker::NAME, Semantics::Text(p.name.text()?.into())));
+        }
+        app.surface.set_accessibility_semantics(fields);
+    }
     if app.glass_active {
         app.layered.present(&mut app.surface, ui, list)?;
     } else {
@@ -222,7 +235,16 @@ pub(crate) fn compose_scaled(
     }
     let (title, rest) = bounds.take_top(px(50.0), 0.0);
     let (navigation, rest) = rest.take_top(px(56.0), 0.0);
-    let (status, body) = rest.take_bottom(px(32.0), 0.0);
+    let picking = app.picker.is_some();
+    let (status, body) = rest.take_bottom(
+        px(match &app.picker {
+            Some(p) if p.save() => 104.,
+            Some(_) => 60.,
+            None => 32.,
+        }),
+        0.,
+    );
+    let show_preview = app.preferences.preview && (!picking || width as f32 >= px(890.));
     let (sidebar, main) = body.take_left(
         px(if bounds.width() < px(950.) {
             164.
@@ -233,7 +255,7 @@ pub(crate) fn compose_scaled(
     );
     let storage_area = main;
     let (commands, main) = main.take_top(px(54.0), 0.0);
-    let (preview, main) = if app.preferences.preview {
+    let (preview, main) = if show_preview {
         main.take_right(
             px(360.0).min((main.width() * 0.34).max(px(258.0))).round(),
             0.0,
@@ -251,14 +273,27 @@ pub(crate) fn compose_scaled(
         color.accent,
     );
     f.text_in(
-        Rect::new(px(52.0), title.top, px(48.0), title.height()),
-        "Files",
+        Rect::new(
+            px(52.0),
+            title.top,
+            if picking {
+                title.width() - px(204.)
+            } else {
+                px(48.0)
+            },
+            title.height(),
+        ),
+        app.picker.as_ref().map_or("Files", |p| &p.title),
         TextRole::Headline,
         color.label,
         Align::Start,
     );
     let (buttons, title_space) = title.take_right(px(138.0), px(64.0));
-    let tabs = title_space.take_left(px(104.0), 0.0).1;
+    let tabs = if picking {
+        Rect::default()
+    } else {
+        title_space.take_left(px(104.0), 0.0).1
+    };
     let mut chrome = vec![(title, Chrome::Caption)];
     for (index, id, icon, label, kind) in [
         (0, MINIMIZE, Icon::Remove, "Minimize", Chrome::Minimize),
@@ -271,6 +306,9 @@ pub(crate) fn compose_scaled(
         ),
         (2, CLOSE, Icon::Close, "Close", Chrome::Close),
     ] {
+        if picking && id == MINIMIZE {
+            continue;
+        }
         let rect = Rect::new(
             buttons.left + px(46.0) * index as f32,
             buttons.top,
@@ -282,163 +320,182 @@ pub(crate) fn compose_scaled(
     }
     app.surface.set_chrome(&chrome);
 
-    let tab_area = tabs.inset(Insets::xy(0.0, px(7.0)));
-    // A tab on its way leaves the row, and the others keep a place free where it would go.
-    let carried = app.tab_drag.carried().map(|c| c.index);
-    let gap = app
-        .tab_drag
-        .gap()
-        .or(carried.filter(|_| app.tabs.len() == 1).map(|_| 0));
-    let places = app.tabs.len() - usize::from(carried.is_some()) + usize::from(gap.is_some());
-    let overflow = places as f32 * px(142.0) + px(38.0) > tab_area.width();
-    let available = tab_area.width() - px(if overflow { 76.0 } else { 38.0 });
-    let visible_tabs = places.min((available / px(142.0)).floor().max(1.0) as usize);
-    let place_of = |index: usize| {
-        let place = index - usize::from(carried.is_some_and(|c| index > c));
-        place + usize::from(gap.is_some_and(|g| place >= g))
-    };
-    let shown_place = match gap {
-        Some(gap) if carried.is_some() => gap,
-        _ => place_of(app.active_tab),
-    };
-    let first_tab = if app.tab_drag.moving() {
-        app.tab_drag.strip.first.min(places - visible_tabs)
-    } else {
-        shown_place
-            .saturating_sub(visible_tabs - 1)
-            .min(places - visible_tabs)
-    };
-    let tab_width = (available / visible_tabs as f32).min(px(212.0)).floor();
-    let left_of = |place: usize| tab_area.left + tab_width * (place as f32 - first_tab as f32);
-    let goal = (0..app.tabs.len()).map(|i| left_of(place_of(i))).collect();
-    let moving = app.tab_drag.moving();
-    let strip = &mut app.tab_drag.strip;
-    strip.area = Rect::new(tab_area.left, tab_area.top, available, tab_area.height());
-    strip.step = tab_width;
-    strip.first = first_tab;
-    let lefts = strip.slide(goal, moving, now);
-    let tab_rect = |left: f32| Rect::new(left, tab_area.top, tab_width - px(4.0), tab_area.height());
-    if let (Some(gap), Some(guest)) = (gap, app.tab_drag.guest.as_ref()) {
-        // Another window's tab is held here: this is where it lands.
-        let rect = tab_rect(left_of(gap));
-        f.fill(rect, px(8.0), color.accent_wash);
-        f.push(Op::Stroke {
-            rect: rect.inflate(-px(1.0) / 2.0),
-            radius: px(8.0),
-            width: px(1.5),
-            color: color.accent,
-        });
-        let (symbol, label) = rect.inset(Insets::xy(px(5.0), 0.0)).take_left(px(30.0), px(3.0));
-        location_icon(&mut f, symbol, guest.tab.presentation(&app.sidebar).0, 18.0);
-        f.text_in(label, &guest.name, TextRole::Headline, color.label, Align::Start);
-    } else if carried.is_some() && let Some(gap) = gap {
-        f.fill(tab_rect(left_of(gap)), px(8.0), color.fill.with_alpha(color.fill.a * 0.5));
-    }
-    let held = app.tab_drag.carried().filter(|c| c.state != crate::tab_drag::Place::Away);
-    // The carried tab last, over the others.
-    let order = (0..app.tabs.len())
-        .filter(|&i| Some(i) != carried)
-        .filter(|&i| (first_tab..first_tab + visible_tabs).contains(&place_of(i)))
-        .chain(held.map(|c| c.index));
-    for index in order {
-        let tab = &app.tabs[index];
-        let float = held.filter(|c| c.index == index);
-        let rect = tab_rect(match float {
-            Some(carry) => carry
-                .left()
-                .clamp(tab_area.left, left_of(first_tab + visible_tabs - 1)),
-            None => lefts[index],
-        });
-        let id = TAB + index as u32;
-        let selected = index == app.active_tab;
-        if float.is_some() {
-            f.push(Op::Shadow {
-                rect,
+    if !picking {
+        let tab_area = tabs.inset(Insets::xy(0.0, px(7.0)));
+        // A tab on its way leaves the row, and the others keep a place free where it would go.
+        let carried = app.tab_drag.carried().map(|c| c.index);
+        let gap = app
+            .tab_drag
+            .gap()
+            .or(carried.filter(|_| app.tabs.len() == 1).map(|_| 0));
+        let places = app.tabs.len() - usize::from(carried.is_some()) + usize::from(gap.is_some());
+        let overflow = places as f32 * px(142.0) + px(38.0) > tab_area.width();
+        let available = tab_area.width() - px(if overflow { 76.0 } else { 38.0 });
+        let visible_tabs = places.min((available / px(142.0)).floor().max(1.0) as usize);
+        let place_of = |index: usize| {
+            let place = index - usize::from(carried.is_some_and(|c| index > c));
+            place + usize::from(gap.is_some_and(|g| place >= g))
+        };
+        let shown_place = match gap {
+            Some(gap) if carried.is_some() => gap,
+            _ => place_of(app.active_tab),
+        };
+        let first_tab = if app.tab_drag.moving() {
+            app.tab_drag.strip.first.min(places - visible_tabs)
+        } else {
+            shown_place
+                .saturating_sub(visible_tabs - 1)
+                .min(places - visible_tabs)
+        };
+        let tab_width = (available / visible_tabs as f32).min(px(212.0)).floor();
+        let left_of = |place: usize| tab_area.left + tab_width * (place as f32 - first_tab as f32);
+        let goal = (0..app.tabs.len()).map(|i| left_of(place_of(i))).collect();
+        let moving = app.tab_drag.moving();
+        let strip = &mut app.tab_drag.strip;
+        strip.area = Rect::new(tab_area.left, tab_area.top, available, tab_area.height());
+        strip.step = tab_width;
+        strip.first = first_tab;
+        let lefts = strip.slide(goal, moving, now);
+        let tab_rect =
+            |left: f32| Rect::new(left, tab_area.top, tab_width - px(4.0), tab_area.height());
+        if let (Some(gap), Some(guest)) = (gap, app.tab_drag.guest.as_ref()) {
+            // Another window's tab is held here: this is where it lands.
+            let rect = tab_rect(left_of(gap));
+            f.fill(rect, px(8.0), color.accent_wash);
+            f.push(Op::Stroke {
+                rect: rect.inflate(-px(1.0) / 2.0),
                 radius: px(8.0),
-                spread: px(8.0),
-                drop: px(2.0),
-                color: color.shadow.with_alpha(color.shadow.a * 0.5),
+                width: px(1.5),
+                color: color.accent,
             });
-            f.fill(rect, px(8.0), color.elevated.with_alpha(1.0));
-        }
-        if selected {
-            f.fill(rect, px(8.0), color.fill);
-            let mark = rect
-                .take_bottom(px(3.0), 0.0)
-                .0
-                .inset(Insets::xy(px(14.0), 0.0));
-            f.fill(mark, px(2.0), color.accent);
-        } else if index > 0 && index != app.active_tab + 1 && !moving {
-            f.separator_v(
-                rect.top + px(9.0),
-                rect.bottom - px(9.0),
-                rect.left - px(2.0),
+            let (symbol, label) = rect
+                .inset(Insets::xy(px(5.0), 0.0))
+                .take_left(px(30.0), px(3.0));
+            location_icon(&mut f, symbol, guest.tab.presentation(&app.sidebar).0, 18.0);
+            f.text_in(
+                label,
+                &guest.name,
+                TextRole::Headline,
+                color.label,
+                Align::Start,
+            );
+        } else if carried.is_some()
+            && let Some(gap) = gap
+        {
+            f.fill(
+                tab_rect(left_of(gap)),
+                px(8.0),
+                color.fill.with_alpha(color.fill.a * 0.5),
             );
         }
-        f.wash(id, rect, px(8.0), true);
-        let (icon, name) = tab.presentation(&app.sidebar);
-        let (close, label) = rect
-            .inset(Insets::xy(px(5.0), 0.0))
-            .take_right(px(26.0), px(4.0));
-        let (symbol, label) = label.take_left(px(30.0), px(3.0));
-        location_icon(&mut f, symbol, icon, 18.0);
-        f.text_in(
-            label,
-            name,
+        let held = app
+            .tab_drag
+            .carried()
+            .filter(|c| c.state != crate::tab_drag::Place::Away);
+        // The carried tab last, over the others.
+        let order = (0..app.tabs.len())
+            .filter(|&i| Some(i) != carried)
+            .filter(|&i| (first_tab..first_tab + visible_tabs).contains(&place_of(i)))
+            .chain(held.map(|c| c.index));
+        for index in order {
+            let tab = &app.tabs[index];
+            let float = held.filter(|c| c.index == index);
+            let rect = tab_rect(match float {
+                Some(carry) => carry
+                    .left()
+                    .clamp(tab_area.left, left_of(first_tab + visible_tabs - 1)),
+                None => lefts[index],
+            });
+            let id = TAB + index as u32;
+            let selected = index == app.active_tab;
+            if float.is_some() {
+                f.push(Op::Shadow {
+                    rect,
+                    radius: px(8.0),
+                    spread: px(8.0),
+                    drop: px(2.0),
+                    color: color.shadow.with_alpha(color.shadow.a * 0.5),
+                });
+                f.fill(rect, px(8.0), color.elevated.with_alpha(1.0));
+            }
             if selected {
-                TextRole::Headline
-            } else {
-                TextRole::Body
-            },
-            if selected {
-                color.label
-            } else {
-                color.secondary
-            },
-            Align::Start,
-        );
-        f.hit(
-            id,
-            rect,
-            Role::Tab,
-            name,
-            true,
-            Some(index == app.active_tab),
+                f.fill(rect, px(8.0), color.fill);
+                let mark = rect
+                    .take_bottom(px(3.0), 0.0)
+                    .0
+                    .inset(Insets::xy(px(14.0), 0.0));
+                f.fill(mark, px(2.0), color.accent);
+            } else if index > 0 && index != app.active_tab + 1 && !moving {
+                f.separator_v(
+                    rect.top + px(9.0),
+                    rect.bottom - px(9.0),
+                    rect.left - px(2.0),
+                );
+            }
+            f.wash(id, rect, px(8.0), true);
+            let (icon, name) = tab.presentation(&app.sidebar);
+            let (close, label) = rect
+                .inset(Insets::xy(px(5.0), 0.0))
+                .take_right(px(26.0), px(4.0));
+            let (symbol, label) = label.take_left(px(30.0), px(3.0));
+            location_icon(&mut f, symbol, icon, 18.0);
+            f.text_in(
+                label,
+                name,
+                if selected {
+                    TextRole::Headline
+                } else {
+                    TextRole::Body
+                },
+                if selected {
+                    color.label
+                } else {
+                    color.secondary
+                },
+                Align::Start,
+            );
+            f.hit(
+                id,
+                rect,
+                Role::Tab,
+                name,
+                true,
+                Some(index == app.active_tab),
+            );
+            f.quiet_icon_button(
+                TAB_CLOSE + index as u32,
+                close.inset(Insets::xy(0.0, px(5.0))),
+                Icon::Close,
+                "Close tab (Ctrl+W)",
+                true,
+                false,
+            );
+        }
+        let new = Rect::new(
+            tab_area.left + tab_width * visible_tabs as f32,
+            tab_area.top,
+            px(34.0),
+            tab_area.height(),
         );
         f.quiet_icon_button(
-            TAB_CLOSE + index as u32,
-            close.inset(Insets::xy(0.0, px(5.0))),
-            Icon::Close,
-            "Close tab (Ctrl+W)",
-            true,
+            NEW_TAB,
+            new,
+            Icon::Add,
+            "New tab (Ctrl+T)",
+            app.tabs.len() < 32,
             false,
         );
+        if overflow {
+            f.quiet_icon_button(
+                TAB_LIST,
+                new.offset(px(38.0), 0.0),
+                Icon::ChevronDown,
+                "Show all tabs",
+                true,
+                false,
+            );
+        }
     }
-    let new = Rect::new(
-        tab_area.left + tab_width * visible_tabs as f32,
-        tab_area.top,
-        px(34.0),
-        tab_area.height(),
-    );
-    f.quiet_icon_button(
-        NEW_TAB,
-        new,
-        Icon::Add,
-        "New tab (Ctrl+T)",
-        app.tabs.len() < 32,
-        false,
-    );
-    if overflow {
-        f.quiet_icon_button(
-            TAB_LIST,
-            new.offset(px(38.0), 0.0),
-            Icon::ChevronDown,
-            "Show all tabs",
-            true,
-            false,
-        );
-    }
-
     let nav = navigation.inset(Insets::xy(px(16.0), px(9.0)));
     let (moves, nav) = nav.take_left(px(156.0), px(12.0));
     for (index, id, icon, label, enabled) in [
@@ -587,7 +644,10 @@ pub(crate) fn compose_scaled(
         color.secondary,
         Align::Start,
     );
-    let side_h = px(36.0);
+    let side_h = if picking {
+        let rows = (side_list.height() / px(34.)).round().max(1.);
+        (side_list.height() / rows).floor()
+    } else { px(36.) };
     let side_offset = app.sidebar_scroll.offset(now);
     f.scroll(side_list, &app.sidebar_scroll, now, |f, origin| {
         for index in
@@ -677,8 +737,12 @@ pub(crate) fn compose_scaled(
     let compact_preview = bounds.width() < px(860.0);
     let (preview_button, rest) =
         rest.take_right(px(if compact_preview { 34.0 } else { 100.0 }), px(8.0));
-    let (split_button, rest) = rest.take_right(px(34.0), px(12.0));
-    let (modes, mut actions) = rest.take_right(px(214.0), px(10.0));
+    let (split_button, rest) = if picking {
+        (Rect::default(), rest)
+    } else {
+        rest.take_right(px(34.0), px(12.0))
+    };
+    let (modes, mut actions) = rest.take_right(px(if picking { 144. } else { 214. }), px(10.0));
     if this_pc {
         f.text_in(
             actions,
@@ -686,6 +750,23 @@ pub(crate) fn compose_scaled(
             TextRole::Title3,
             color.label,
             Align::Start,
+        );
+    } else if picking {
+        let writable = !app.busy && app.location.as_ref().is_some_and(|l| l.filesystem);
+        let new_width = f.button_size("New folder", true).0;
+        f.button(
+            NEW,
+            actions.take_left(new_width, 0.).0,
+            "New folder",
+            Some(Icon::Add),
+            ButtonKind::Plain,
+            writable,
+        );
+        f.segmented(
+            DETAILS,
+            modes,
+            &["Details", "Icons"],
+            usize::from(app.preferences.view == View::Icons),
         );
     } else if app.in_bin() {
         let ready = !app.busy && !app.shown.is_empty();
@@ -797,15 +878,17 @@ pub(crate) fn compose_scaled(
             modes.right + px(8.0),
         );
     }
-    let on = app.preferences.preview;
-    f.quiet_icon_button(
-        crate::pane::SPLIT_BUTTON,
-        split_button,
-        crate::pane::SPLIT_ICON,
-        "Second pane (F6)",
-        true,
-        app.split.is_some(),
-    );
+    let on = show_preview;
+    if !picking {
+        f.quiet_icon_button(
+            crate::pane::SPLIT_BUTTON,
+            split_button,
+            crate::pane::SPLIT_ICON,
+            "Second pane (F6)",
+            true,
+            app.split.is_some(),
+        );
+    }
     if compact_preview {
         f.quiet_icon_button(
             PREVIEW,
@@ -960,6 +1043,7 @@ pub(crate) fn compose_scaled(
                     carrying: app.carrying,
                     indexed,
                     bin,
+                    picking,
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
@@ -998,6 +1082,7 @@ pub(crate) fn compose_scaled(
                         carrying: false,
                         indexed: other_indexed,
                         bin: trash::is(&other.path),
+                        picking,
                         query_text: &other.query_text,
                         loading: other.loading,
                         error: other.error.as_deref(),
@@ -1041,6 +1126,7 @@ pub(crate) fn compose_scaled(
                     carrying: app.carrying,
                     indexed,
                     bin,
+                    picking,
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
@@ -1067,78 +1153,81 @@ pub(crate) fn compose_scaled(
     let list = active_out.list;
     let _ = &mut size_tooltip;
 
-    let status_inner = status.inset(Insets::xy(px(18.0), 0.0));
-    let n = app.shown.len();
-    let suffix = if n == 1 { "" } else { "s" };
-    let count = if !app.query_text.is_empty() {
-        format!(
-            "{n} result{suffix} · {}",
-            if app.indexed {
-                "Indexed files"
-            } else if app.in_bin() {
-                "Recycle Bin"
-            } else {
-                "This folder"
-            }
-        )
-    } else if app.loading {
-        format!("{n} item{suffix} · Loading…")
+    if let Some(p) = &app.picker {
+        picker_footer(&mut f, app, p, status);
     } else {
-        format!("{n} item{suffix}")
-    };
-    let selected = if app.selection.items.is_empty() {
-        String::new()
-    } else {
-        let total = model::Size::total(
-            app.selection
-                .items
-                .iter()
-                .filter_map(|i| app.shown.get(*i))
-                .map(|e| {
-                    model::Size::resolve(
-                        e.size,
-                        app.sizes.get(&e.path).copied(),
-                        app.indexed && !app.query_text.is_empty(),
-                    )
-                }),
-        );
-        format!(
-            "  ·  {} selected · {}",
-            app.selection.items.len(),
-            total.label()
-        )
-    };
-    let message = app.error.as_ref().filter(|_| !app.shown.is_empty());
-    let text = message.map_or(app.status.as_str(), String::as_str);
-    let (notice, counts) = if text.is_empty() {
-        (Rect::default(), status_inner)
-    } else {
-        let width = f.text.measure(text, &f.font(TextRole::Footnote)).0.ceil();
-        status_inner.take_right(width.min(status_inner.width() * 0.55), px(16.0))
-    };
-    f.text_in(
-        counts,
-        &format!("{count}{selected}"),
-        TextRole::Footnote,
-        color.secondary,
-        Align::Start,
-    );
-    if !text.is_empty() {
+        let status_inner = status.inset(Insets::xy(px(18.0), 0.0));
+        let n = app.shown.len();
+        let suffix = if n == 1 { "" } else { "s" };
+        let count = if !app.query_text.is_empty() {
+            format!(
+                "{n} result{suffix} · {}",
+                if app.indexed {
+                    "Indexed files"
+                } else if app.in_bin() {
+                    "Recycle Bin"
+                } else {
+                    "This folder"
+                }
+            )
+        } else if app.loading {
+            format!("{n} item{suffix} · Loading…")
+        } else {
+            format!("{n} item{suffix}")
+        };
+        let selected = if app.selection.items.is_empty() {
+            String::new()
+        } else {
+            let total = model::Size::total(
+                app.selection
+                    .items
+                    .iter()
+                    .filter_map(|i| app.shown.get(*i))
+                    .map(|e| {
+                        model::Size::resolve(
+                            e.size,
+                            app.sizes.get(&e.path).copied(),
+                            app.indexed && !app.query_text.is_empty(),
+                        )
+                    }),
+            );
+            format!(
+                "  ·  {} selected · {}",
+                app.selection.items.len(),
+                total.label()
+            )
+        };
+        let message = app.error.as_ref().filter(|_| !app.shown.is_empty());
+        let text = message.map_or(app.status.as_str(), String::as_str);
+        let (notice, counts) = if text.is_empty() {
+            (Rect::default(), status_inner)
+        } else {
+            let width = f.text.measure(text, &f.font(TextRole::Footnote)).0.ceil();
+            status_inner.take_right(width.min(status_inner.width() * 0.55), px(16.0))
+        };
         f.text_in(
-            notice,
-            text,
+            counts,
+            &format!("{count}{selected}"),
             TextRole::Footnote,
-            if message.is_some() {
-                color.destructive
-            } else {
-                color.secondary
-            },
-            Align::End,
+            color.secondary,
+            Align::Start,
         );
+        if !text.is_empty() {
+            f.text_in(
+                notice,
+                text,
+                TextRole::Footnote,
+                if message.is_some() {
+                    color.destructive
+                } else {
+                    color.secondary
+                },
+                Align::End,
+            );
+        }
     }
-
     let mut preview_body = Rect::default();
-    if app.preferences.preview && !app.quick_look {
+    if show_preview && !app.quick_look {
         preview_body = preview_panel(&mut f, app, preview, now, false);
     }
     if !app.transfers.is_empty()
@@ -1257,7 +1346,7 @@ pub(crate) fn compose_scaled(
             Align::Start,
         );
         let (well, mut buttons) = inner.take_top(px(38.0), px(16.0));
-        edit = field(&mut f, well, &app.editor, "Name", true, None);
+        edit = field(&mut f, well, &app.editor, "Name", !picking, None);
         f.hit(EDIT_FIELD, well, Role::TextInput, "Name", true, None);
         if let Some(error) = &app.error {
             let (notice, rest) = buttons.take_top(px(24.0), px(8.0));
@@ -1290,6 +1379,40 @@ pub(crate) fn compose_scaled(
             .hits
             .retain(|h| h.id == SUBMIT || h.id == CANCEL || h.id == EDIT_FIELD);
     }
+    if let Some(path) = app.picker.as_ref().and_then(|p| p.replace.as_ref()) {
+        f.list.hits.clear();
+        f.fill(bounds, 0., color.shadow.with_alpha(0.36));
+        let panel = bounds.place(px(450.), px(176.), Align::Center, Align::Center);
+        f.fill(panel, px(14.), color.elevated.with_alpha(1.));
+        let inner = panel.inset(Insets::all(px(24.)));
+        let (heading, rest) = inner.take_top(px(32.), px(6.));
+        f.text_in(
+            heading,
+            "Replace the existing file?",
+            TextRole::Title3,
+            color.label,
+            Align::Start,
+        );
+        let (buttons, name) = rest.take_bottom(px(34.), px(14.));
+        f.text_in(name, path, TextRole::Body, color.secondary, Align::Start);
+        let (yes, rest) = buttons.take_right(px(104.), px(8.));
+        f.button(
+            picker::KEEP,
+            rest.take_right(px(90.), 0.).0,
+            "Cancel",
+            None,
+            ButtonKind::Plain,
+            true,
+        );
+        f.button(
+            picker::REPLACE,
+            yes,
+            "Replace",
+            None,
+            ButtonKind::Filled,
+            true,
+        );
+    }
     app.geometry = Geometry {
         tabs,
         preview: preview_body,
@@ -1307,9 +1430,11 @@ pub(crate) fn compose_scaled(
         None
     } else {
         match app.field {
+            Field::Name => Some(picker::NAME),
             Field::Address => Some(ADDRESS),
             Field::Search => Some(SEARCH),
             Field::Rename(_) | Field::New { .. } => Some(EDIT_FIELD),
+            Field::None if picking && app.interaction.focus_visible => app.interaction.focus,
             Field::None => app.selection.focus.map(|index| ITEM + index as u32),
         }
     }
@@ -1322,6 +1447,82 @@ pub(crate) fn compose_scaled(
         ops: list.ops.into(),
     }];
     list
+}
+
+fn picker_footer(f: &mut Frame<'_>, app: &App, p: &picker::Picker, status: Rect) {
+    use picker::*;
+    let s = f.px(100.) / 100.;
+    let px = |v: f32| (v * s).round();
+    let c = f.theme.color;
+    let inner = status.inset(Insets::xy(px(16.), px(12.)));
+    let (buttons, top) = inner.take_bottom(px(36.), px(8.));
+    if p.save() {
+        let (label, well) = top.take_left(px(62.), px(4.));
+        f.text_in(label, "Save as", TextRole::Body, c.secondary, Align::Start);
+        if app.field == Field::Name {
+            field(f, well, &p.name, "File name", false, None);
+        } else {
+            let value = p.name.text().unwrap_or_default();
+            let inner = f.field_frame(well, "File name", value.is_empty(), false, None);
+            f.text_in(inner, &value, TextRole::Body, c.label, Align::Start);
+        }
+        f.hit(NAME, well, Role::TextInput, "File name", true, None);
+    }
+    let width = f.button_size(&p.button, false).0.clamp(px(96.), px(210.));
+    let (ok, rest) = buttons.take_right(width, px(8.));
+    let (cancel, rest) = rest.take_right(px(86.), px(14.));
+    let enabled = !p.pending
+        && !app.busy
+        && match p.mode {
+            Mode::Open => !app.selection.items.is_empty(),
+            Mode::Folder => {
+                !app.selection.items.is_empty()
+                    || app.location.as_ref().is_some_and(|l| l.filesystem)
+            }
+            Mode::Save => p.name.text().is_ok_and(|s| !s.trim().is_empty()),
+        };
+    f.button(ACCEPT, ok, &p.button, None, ButtonKind::Filled, enabled);
+    f.button(
+        DISMISS,
+        cancel,
+        "Cancel",
+        None,
+        ButtonKind::Plain,
+        true,
+    );
+    let mut notice = rest;
+    if p.mode != Mode::Folder
+        && let Some(filter) = p.filters.get(p.current)
+    {
+        let (types, right) =
+            rest.take_left(rest.width().min(px(280.)).min(rest.width() * 0.68), px(12.));
+        notice = right;
+        f.fill(types, px(7.), c.fill);
+        f.wash(FILTER, types, px(7.), true);
+        let (arrow, label) = types
+            .inset(Insets::xy(px(10.), 0.))
+            .take_right(px(16.), px(8.));
+        f.icon(arrow, Icon::ChevronDown, 14., c.secondary);
+        f.text_in(label, &filter.label, TextRole::Body, c.label, Align::Start);
+        f.hit(FILTER, types, Role::Button, &filter.label, true, None);
+    }
+    if let Some(error) = app.error.as_ref().filter(|_| !app.shown.is_empty()) {
+        f.text_in(
+            notice,
+            error,
+            TextRole::Footnote,
+            c.destructive,
+            Align::Start,
+        );
+    } else if app.selection.items.len() > 1 {
+        f.text_in(
+            notice,
+            &format!("{} selected", app.selection.items.len()),
+            TextRole::Footnote,
+            c.secondary,
+            Align::Start,
+        );
+    }
 }
 
 fn column_widths_for(pref_widths: &[f32], s: f32, width: f32) -> [f32; 4] {
@@ -1406,6 +1607,7 @@ struct PaneInput<'a> {
     indexed: bool,
     /// The Recycle Bin, where every item has an old folder and was deleted at some time.
     bin: bool,
+    picking: bool,
     query_text: &'a str,
     loading: bool,
     error: Option<&'a str>,
@@ -1607,6 +1809,13 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 "No matching files",
                 Some("Try another name, or clear the search."),
             );
+        } else if p.picking {
+            f.empty(
+                center,
+                Some(Icon::Folder),
+                "Nothing to choose here",
+                Some("Try another folder or search for a name."),
+            );
         } else if p.bin {
             f.empty(
                 center,
@@ -1688,7 +1897,9 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 };
                 let image = decoration.and_then(|d| d.image.as_ref());
                 let placeholder = |f: &mut Frame<'_>, slot, size| {
-                    if entry.directory {
+                    if entry.path == picker::PICTURE {
+                        f.icon(slot, Icon::Photo, size, color.accent);
+                    } else if entry.directory {
                         location_icon(f, slot, tabs::identity(&entry.path, p.sidebar).0, size);
                     } else {
                         f.icon(slot, Icon::File, size, color.secondary);

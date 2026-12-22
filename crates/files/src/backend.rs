@@ -27,6 +27,7 @@ pub struct ImageReply {
 }
 
 pub enum Reply {
+    Picker(crate::app::picker::Update),
     Storage(Arc<std::sync::atomic::AtomicBool>, crate::storage::Update),
     Bin(
         crate::storage::Action,
@@ -275,6 +276,31 @@ impl Backend {
                                 path, base, sort, ..
                             } => {
                                 let started = Instant::now();
+                                if path == crate::app::picker::RECENT {
+                                    let page = |entries, complete| send(
+                                        &out,
+                                        hwnd,
+                                        Reply::Folder {
+                                            epoch,
+                                            sort,
+                                            location: Location {
+                                                path: path.clone(),
+                                                name: "Recent".into(),
+                                                parent: None,
+                                                filesystem: false,
+                                            },
+                                            entries: Arc::new(entries),
+                                            complete,
+                                            elapsed_ms: started.elapsed().as_millis(),
+                                        },
+                                    );
+                                    let entries = crate::app::picker::recent(
+                                        || current.load(Ordering::Relaxed) != epoch,
+                                        |files| page(files, false),
+                                    );
+                                    page(entries, true);
+                                    return Ok(());
+                                }
                                 let location = shell::resolve(&path, base.as_deref())?;
                                 if current.load(Ordering::Relaxed) != epoch {
                                     return Ok(());

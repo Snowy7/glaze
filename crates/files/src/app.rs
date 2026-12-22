@@ -21,6 +21,9 @@ use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 #[path = "images.rs"]
 pub(crate) mod images;
+#[path = "picker.rs"]
+pub(crate) mod picker;
+use picker::*;
 
 pub const BACK: u32 = 1;
 pub const FORWARD: u32 = 2;
@@ -65,6 +68,8 @@ pub const ITEM: u32 = 10_000;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
+    Filter(usize),
+    Windows,
     Storage,
     StorageAction(storage::Action),
     Open,
@@ -126,6 +131,7 @@ fn action(label: &str, command: Command, glyph: char, enabled: bool) -> Entry<Co
 
 #[derive(Clone, PartialEq)]
 pub enum Field {
+    Name,
     None,
     Address,
     Search,
@@ -169,6 +175,7 @@ pub struct Geometry {
 }
 
 pub struct App {
+    pub picker: Option<Picker>,
     pub storage: storage::Storage,
     pub batch_rename: Option<crate::batch_rename::BatchRename>,
     pub palette: Option<crate::palette::Palette>,
@@ -284,7 +291,15 @@ pub fn clipboard_has_files() -> bool {
 
 impl App {
     pub fn new(path: String, scheme_override: Option<Scheme>) -> Result<Self> {
-        let surface = Surface::new(Kind::App { min: (760, 540) }, "Glaze Files", Role::Window)?;
+        Self::create(scheme_override, (760, 540), || Ok((path, None)))
+    }
+
+    pub fn create(
+        scheme_override: Option<Scheme>,
+        min: (u32, u32),
+        initial: impl FnOnce() -> Result<(String, Option<Request>)>,
+    ) -> Result<Self> {
+        let surface = Surface::new(Kind::App { min }, "Glaze Files", Role::Window)?;
         native::install(surface.hwnd())?;
         let layered = glaze_ui::layered_app::LayeredApp::new(&surface)?;
         let backdrop = glaze_app::backdrop::Client::new();
@@ -304,7 +319,19 @@ impl App {
         let (address, search, editor) = (field()?, field()?, field()?);
         let backend = Backend::new(surface.hwnd())?;
         let drop_target = DropTarget::new(surface.hwnd())?;
-        let preferences = Preferences::load();
+        let mut preferences = Preferences::load();
+        let (path, request) = initial()?;
+        let picker = if let Some(r) = request {
+            if preferences.view == View::Columns {
+                preferences.view = View::Details
+            }
+            preferences.preview = false;
+            let name = field()?;
+            name.set_text(&r.name)?;
+            Some(Picker::new(r, name))
+        } else {
+            None
+        };
         let (paths, active_tab) = if path.is_empty() {
             preferences.session()
         } else {
@@ -313,6 +340,7 @@ impl App {
         let saved_session = (preferences.tabs.clone(), preferences.active_tab);
         let path = paths[active_tab].clone();
         let mut app = Self {
+            picker,
             storage: Default::default(),
             batch_rename: None,
             palette: None,
@@ -402,6 +430,9 @@ impl App {
         };
         app.rebuild_sidebar();
         app.navigate(path, true)?;
+        if app.picker.as_ref().is_some_and(Picker::save) {
+            app.focus(Field::Name)?
+        }
         Ok(app)
     }
 
@@ -457,6 +488,10 @@ impl App {
                 path,
                 crate::tabs::DRIVE,
             ));
+        }
+        if self.picker.is_some() {
+            sidebar.retain(|(_, path, _)| !trash::is(path) && !path.starts_with(storage::PREFIX));
+            sidebar.insert(0, ("Recent".into(), RECENT.into(), Icon::Clock));
         }
         self.sidebar = sidebar;
     }
@@ -570,6 +605,7 @@ impl App {
     }
 
     pub(crate) fn set_window_title(&self, name: &str) {
+        let name = self.picker.as_ref().map_or(name, |p| &p.title);
         // SAFETY: our live HWND and a terminated HSTRING remain valid through this synchronous call.
         let _ = unsafe {
             SetWindowTextW(
@@ -580,6 +616,10 @@ impl App {
     }
 
     pub(crate) fn request_close(&mut self) {
+        if let Some(p) = &mut self.picker {
+            p.finish(Answer::Cancel);
+            return;
+        }
         if self.busy || !self.transfers.is_empty() {
             self.status =
                 "Finish or cancel the current file operation before closing Files.".into();
@@ -629,7 +669,15 @@ impl App {
         self.palette = None;
         self.remember_folder();
         let started = Instant::now();
-        self.sort = crate::order::of(&path).unwrap_or_default();
+        self.sort = if path == RECENT {
+            Sort {
+                column: Column::Modified,
+                descending: true,
+                group: None,
+            }
+        } else {
+            crate::order::of(&path).unwrap_or_default()
+        };
         self.pending_order = true;
         let cached = self.cache.get(&path, self.sort);
         self.pending_paint = Some((started, cached.is_some(), path.clone()));
@@ -711,6 +759,9 @@ impl App {
 
     /// The folder comes back in the order just chosen for it.
     fn remember_order(&mut self) {
+        if self.picker.is_some() {
+            return;
+        }
         self.pending_order = false;
         let path = match &self.location {
             Some(location) => &location.path,
@@ -759,8 +810,16 @@ impl App {
         };
     }
 
+    // Picker navigation must not overwrite the browser's saved tabs or preferences.
+    fn save_preferences(&self) -> Result<()> {
+        if self.picker.is_none() {
+            self.preferences.save()?;
+        }
+        Ok(())
+    }
+
     pub fn save_session(&mut self) -> Result<()> {
-        if self.carried_from.is_some() {
+        if self.picker.is_some() || self.carried_from.is_some() {
             return Ok(());
         }
         let tabs: Vec<String> = self.tabs.iter().map(|t| t.path.clone()).collect();
@@ -769,7 +828,7 @@ impl App {
         }
         self.preferences.tabs = tabs.clone();
         self.preferences.active_tab = self.active_tab;
-        self.preferences.save()?;
+        self.save_preferences()?;
         self.saved_session = (tabs, self.active_tab);
         Ok(())
     }
@@ -944,6 +1003,9 @@ impl App {
 
     /// Timestamp after the first nonempty frame is actually presented, not worker completion.
     pub fn painted(&mut self) {
+        if self.picker.is_some() {
+            return;
+        }
         if (!self.shown.is_empty() || !self.loading)
             && let Some((started, cached, path)) = self.pending_paint.take()
         {
@@ -1134,9 +1196,24 @@ impl App {
         self.address.blur();
         self.search.blur();
         self.editor.blur();
+        if let Some(p) = &self.picker {
+            p.name.blur();
+        }
         self.surface.set_text_field(None);
         native::field(field != Field::None);
         match &field {
+            Field::Name => {
+                if let Some(p) = &self.picker {
+                    self.surface.set_text_field(Some(p.name.clone()));
+                    p.name.focus();
+                    let text = p.name.text()?;
+                    let stem = Path::new(&text)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&text);
+                    p.name.select_range(0..stem.encode_utf16().count() as u32);
+                }
+            }
             Field::Address => {
                 let path = &self.tabs[self.active_tab].path;
                 self.address.set_text(path.strip_prefix(storage::PREFIX).unwrap_or(path))?;
@@ -1249,6 +1326,14 @@ impl App {
     /// Every row replacement reconciles all selection indexes and cancels gestures/menu hits
     /// made against the previous layout. Rename and image work already carry paths, not indexes.
     fn replace_shown(&mut self, entries: Arc<Vec<FileEntry>>) -> Result<()> {
+        let entries = if let Some(p) = &mut self.picker {
+            if entries.first().is_some_and(|e| e.path == PICTURE) {
+                p.picture = sequence();
+            }
+            p.visible(entries)
+        } else {
+            entries
+        };
         self.selection.remap(&self.shown, &entries);
         self.shown = entries;
         if matches!(self.drag, Some(Drag::Item { .. } | Drag::Rubber { .. })) {
@@ -1269,6 +1354,9 @@ impl App {
     }
 
     fn open_selection(&mut self) -> Result<()> {
+        if self.picker.is_some() {
+            return self.pick_accept(true);
+        }
         let selected = self
             .selection
             .focus
@@ -1340,6 +1428,12 @@ impl App {
 
     pub fn command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Filter(i) => self.pick_filter(i)?,
+            Command::Windows => {
+                if let Some(p) = &mut self.picker {
+                    p.finish(Answer::Windows)
+                }
+            }
             Command::StorageAction(a) => self.storage_action(a)?,
             Command::Storage => {
                 glaze_telemetry::used(glaze_telemetry::Feature::StorageMap);
@@ -1369,7 +1463,7 @@ impl App {
             Command::DetachTab(i) => self.detach_tab(i)?,
             Command::ResetColumns => {
                 self.preferences.widths.clear();
-                self.preferences.save()?;
+                self.save_preferences()?;
             }
             Command::Compress | Command::Extract => {
                 if self.can_modify_selection() && !self.busy {
@@ -1494,7 +1588,7 @@ impl App {
                     } else {
                         self.preferences.pins.push(path);
                     }
-                    self.preferences.save()?;
+                    self.save_preferences()?;
                     self.rebuild_sidebar();
                 }
             }
@@ -1523,8 +1617,14 @@ impl App {
                 }
             }
             Command::Preview => {
+                if self.picker.is_some()
+                    && (self.surface.client_size().0 as f32) < 890. * self.surface.scale()
+                {
+                    self.quick_look = self.single_item().is_some_and(|e| !e.directory);
+                    return Ok(());
+                }
                 self.preferences.preview = !self.preferences.preview;
-                self.preferences.save()?;
+                self.save_preferences()?;
             }
             Command::Split => self.toggle_split()?,
             Command::CopyOther => self.transfer_to_other_pane(false)?,
@@ -1540,7 +1640,7 @@ impl App {
                 };
                 if self.preferences.view != view {
                     self.preferences.view = view;
-                    self.preferences.save()?;
+                    self.save_preferences()?;
                     self.sync_columns();
                 }
             }
@@ -1553,7 +1653,7 @@ impl App {
                     };
                     if next != self.preferences.icon_size {
                         self.preferences.icon_size = next;
-                        self.preferences.save()?;
+                        self.save_preferences()?;
                         self.status = format!("Icon size {next} px");
                     }
                 } else if self.preferences.view == View::Details && !self.drive_tiles() {
@@ -1564,14 +1664,14 @@ impl App {
                     };
                     if next != self.preferences.density {
                         self.preferences.density = next;
-                        self.preferences.save()?;
+                        self.save_preferences()?;
                     }
                 }
             }
             Command::Density(density) => {
                 if self.preferences.density != density {
                     self.preferences.density = density;
-                    self.preferences.save()?;
+                    self.save_preferences()?;
                 }
             }
             Command::Shell => {
@@ -1814,9 +1914,16 @@ impl App {
 
     pub fn submit(&mut self) -> Result<()> {
         match self.field.clone() {
+            Field::Name => self.pick_accept(true)?,
             Field::Address => {
                 let text = self.address.text()?;
                 let path = Path::new(text.trim());
+                if self.picker.is_some() && path.is_absolute() {
+                    self.focus(Field::None)?;
+                    self.backend
+                        .ask_shell(move |_| Ok(Some(Reply::Picker(destination(text)))));
+                    return Ok(());
+                }
                 // In Storage a drive or folder is one to measure.
                 let drive = text.trim().len() == 2 && text.trim().ends_with(':');
                 if self.storage.active() && (path.is_absolute() || drive) {
@@ -2067,6 +2174,9 @@ impl App {
     }
 
     fn menu_items(&self) -> Vec<Entry<Command>> {
+        if self.picker.is_some() {
+            return vec![Entry::action("Use the Windows window", Command::Windows)];
+        }
         let bin = self.in_bin();
         let mut items = if bin {
             self.bin_actions()
@@ -2225,6 +2335,30 @@ impl App {
     }
 
     fn activate(&mut self, ui: &mut Ui, id: u32) -> Result<()> {
+        if self.picker.is_some() {
+            match id {
+                NAME => return self.focus(Field::Name),
+                ACCEPT => return self.pick_accept(false),
+                DISMISS => {
+                    self.request_close();
+                    return Ok(());
+                }
+                REPLACE | KEEP => {
+                    if let Some(p) = &mut self.picker
+                        && let Some(path) = p.replace.take()
+                        && id == REPLACE
+                    {
+                        p.finish(Answer::Choose {
+                            paths: vec![path],
+                            filter: p.current,
+                            replace: true,
+                        });
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         if let Some(action) = self.palette.as_ref().and_then(|p| p.action(id)) {
             return self.palette_action(action);
         }
@@ -2310,7 +2444,7 @@ impl App {
             ICONS => self.command(Command::Icons)?,
             COLUMNS => self.command(Command::Columns)?,
             REFRESH => self.refresh()?,
-            MORE | TAB_LIST => {
+            MORE | TAB_LIST | FILTER => {
                 let rect = self
                     .surface
                     .shown()
@@ -2321,7 +2455,20 @@ impl App {
                     .unwrap_or_default();
                 let origin = native::origin(self.surface.hwnd());
                 let at = (origin.0 + rect.left as i32, origin.1 + rect.bottom as i32);
-                if id == TAB_LIST {
+                if id == FILTER
+                    && let Some(p) = &self.picker
+                {
+                    let items = p
+                        .filters
+                        .iter()
+                        .enumerate()
+                        .map(|(i, filter)| {
+                            Entry::radio(&filter.label, Command::Filter(i), i == p.current)
+                        })
+                        .collect();
+                    self.menu
+                        .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
+                } else if id == TAB_LIST {
                     self.focus(Field::None)?;
                     let items = self
                         .tabs
@@ -2360,7 +2507,7 @@ impl App {
             }
             id if (SIDEBAR..CRUMB).contains(&id) => {
                 if let Some((_, path, _)) = self.sidebar.get((id - SIDEBAR) as usize) {
-                    if control() {
+                    if control() && self.picker.is_none() {
                         self.new_tab(path.clone())?;
                     } else {
                         self.navigate(path.clone(), true)?;
@@ -2406,11 +2553,14 @@ impl App {
     }
 
     pub fn key(&mut self, ui: &mut Ui, key: u16, modifiers: native::Modifiers) -> Result<()> {
+        if self.picker.is_some() && self.pick_key(ui, key, modifiers)? {
+            return Ok(());
+        }
         if key == 0x1b && self.cancel_tab_drag() {
             self.interaction.pressed = None;
             return Ok(());
         }
-        if modifiers.control
+        if self.picker.is_none() && modifiers.control
             && ((key == 0x50 && modifiers.shift) || (key == 0x4b && !modifiers.shift))
         {
             if self.palette.is_some() {
@@ -2616,8 +2766,11 @@ impl App {
                 if modifiers.control && !modifiers.shift {
                     self.selection.focus = Some(next);
                 } else {
-                    self.selection
-                        .choose(next, modifiers.control, modifiers.shift);
+                    self.selection.choose(
+                        next,
+                        modifiers.control && self.multiple(),
+                        modifiers.shift && self.multiple(),
+                    );
                 }
                 self.interaction.focus = Some(ITEM + next as u32);
                 self.interaction.focus_visible = true;
@@ -2629,6 +2782,21 @@ impl App {
     }
 
     pub fn type_select(&mut self, character: char) {
+        if self.picker.is_some()
+            && matches!(self.field, Field::None | Field::Search)
+            && character != ' '
+            && !self.quick_look
+        {
+            let mut text = self.search.text().unwrap_or_default();
+            text.push(character);
+            let _ = self.search.set_text(&text);
+            let _ = self.focus(Field::Search);
+            self.search.select_range(
+                text.encode_utf16().count() as u32..text.encode_utf16().count() as u32,
+            );
+            self.run_search();
+            return;
+        }
         if self.field != Field::None || self.shown.is_empty() || character == ' ' || self.quick_look
         {
             return;
@@ -2681,6 +2849,9 @@ impl App {
                 .map(|h| h.id)
         };
         match event {
+            Event::Release(_, Button::Middle | Button::Right) if self.picker.is_some() => {
+                return Ok(false);
+            }
             Event::Close => self.request_close(),
             Event::Activated => {
                 // Other programs delete too, and nothing watches the Recycle Bin.
@@ -2719,6 +2890,38 @@ impl App {
                     }
                 }
             }
+            Event::Invoke(id) if self.picker.is_some() => {
+                if let Some(AccessibilityAction::SetText(text)) =
+                    self.surface.take_accessibility_action(id)
+                {
+                    match id {
+                        NAME => {
+                            if let Some(p) = &self.picker {
+                                p.name.set_text(&text)?
+                            }
+                        }
+                        ADDRESS => self
+                            .backend
+                            .ask_shell(move |_| Ok(Some(Reply::Picker(destination(text))))),
+                        SEARCH => {
+                            self.search.set_text(&text)?;
+                            self.run_search();
+                        }
+                        _ => {}
+                    }
+                } else if let Some(index) = id.checked_sub(ITEM).map(|i| i as usize)
+                    && let Some(entry) = self.shown.get(index)
+                    && self
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.mode == Mode::Folder || (p.several && !entry.directory))
+                {
+                    self.selection.choose(index, self.multiple(), false);
+                    self.reveal(index);
+                } else {
+                    self.activate(ui, id)?;
+                }
+            }
             Event::Invoke(id) => self.activate(ui, id)?,
             Event::Focus(id) => {
                 if id >= ITEM && ((id - ITEM) as usize) < self.shown.len() {
@@ -2727,6 +2930,9 @@ impl App {
                     self.interaction.focus = Some(id);
                     self.interaction.focus_visible = true;
                     self.reveal(index);
+                } else if self.picker.is_some() && !matches!(id, NAME | ADDRESS | SEARCH) {
+                    self.interaction.focus = Some(id);
+                    self.interaction.focus_visible = true;
                 } else {
                     self.activate(ui, id)?;
                 }
@@ -2781,7 +2987,8 @@ impl App {
                 let target = hit(self, pointer.at);
                 self.interaction.pressed = target;
                 self.interaction.focus_visible = false;
-                if self.palette.is_some()
+                if self.picker.as_ref().is_some_and(|p| p.replace.is_some())
+                    || self.palette.is_some()
                     || self.batch_rename.is_some()
                     || self.quick_look
                     || matches!(self.field, Field::Rename(_) | Field::New { .. })
@@ -2818,7 +3025,11 @@ impl App {
                     let index = (id - crate::pane::OTHER_ITEM) as usize;
                     self.swap_active_pane()?;
                     if !self.selection.items.contains(&index) || control() || shift() {
-                        self.selection.choose(index, control(), shift());
+                        self.selection.choose(
+                            index,
+                            control() && self.multiple(),
+                            shift() && self.multiple(),
+                        );
                     } else {
                         self.selection.focus = Some(index);
                     }
@@ -2835,7 +3046,11 @@ impl App {
                     self.focus(Field::None)?;
                     let index = (id - ITEM) as usize;
                     if !self.selection.items.contains(&index) || control() || shift() {
-                        self.selection.choose(index, control(), shift());
+                        self.selection.choose(
+                            index,
+                            control() && self.multiple(),
+                            shift() && self.multiple(),
+                        );
                     } else {
                         self.selection.focus = Some(index);
                     }
@@ -2852,6 +3067,9 @@ impl App {
                         BTreeSet::new()
                     };
                     let start = self.to_list(pointer.at);
+                    if !self.multiple() {
+                        return Ok(true);
+                    }
                     if let Some(group) = self.geometry.list.heading_at(start.y) {
                         self.selection.focus = Some(group.start);
                         self.selection.anchor = Some(group.start);
@@ -2866,6 +3084,7 @@ impl App {
                     }
                 } else if target != Some(SEARCH)
                     && target != Some(ADDRESS)
+                    && target != Some(NAME)
                     && !matches!(self.field, Field::Rename(_) | Field::New { .. })
                 {
                     self.focus(Field::None)?;
@@ -2901,7 +3120,7 @@ impl App {
                         // SAFETY: the current UI thread releases the mouse capture taken by its own surface.
                         let _ = unsafe { ReleaseCapture() };
                         let items = self.picked();
-                        if !items.is_empty() {
+                        if self.picker.is_none() && !items.is_empty() {
                             self.pending_drag = Some(items);
                         }
                     }
@@ -2922,7 +3141,7 @@ impl App {
                 if matches!(drag, Some(Drag::Column { .. })) {
                     // SAFETY: release the header drag capture before persisting.
                     let _ = unsafe { ReleaseCapture() };
-                    self.preferences.save()?;
+                    self.save_preferences()?;
                 } else if matches!(drag, Some(Drag::Item { .. })) && !control() && !shift() {
                     if let Some(id) = target.filter(|id| *id >= crate::pane::OTHER_ITEM) {
                         let index = (id - crate::pane::OTHER_ITEM) as usize;
@@ -3125,6 +3344,11 @@ impl App {
         self.address = create()?;
         self.search = create()?;
         self.editor = create()?;
+        if let Some(p) = &mut self.picker {
+            let name = p.name.text()?;
+            p.name = create()?;
+            p.name.set_text(&name)?;
+        }
         self.search.set_text(&search_text)?;
         self.focus(field)?;
         if let Some(text) = address_text {
@@ -3324,6 +3548,7 @@ impl App {
                     if complete {
                         if let Some(location) = &self.location
                             && location.filesystem
+                            && self.picker.is_none()
                             && self.preferences.record_recent(&location.path)
                         {
                             let _ = self.preferences.save();
@@ -3350,13 +3575,15 @@ impl App {
                         if self.query_text.is_empty() {
                             self.query = self.backend.cancel_query();
                             self.replace_shown(entries)?;
-                            if let Some(want) = self.columns.pending_select.take()
+                            if (complete || self.picker.is_none())
+                                && let Some(want) = self.columns.pending_select.take()
                                 && let Some(idx) = self
                                     .shown
                                     .iter()
                                     .position(|e| e.path.eq_ignore_ascii_case(&want))
                             {
                                 self.selection.choose(idx, false, false);
+                                self.reveal(idx);
                             }
                             self.sync_columns();
                         } else {
@@ -3379,10 +3606,10 @@ impl App {
                     indexed,
                 } if epoch == self.epoch && query == self.query => {
                     changed = true;
-                    self.replace_shown(entries)?;
+                    self.replace_shown(entries.clone())?;
                     self.indexed = indexed;
                     if self.query_text.is_empty() {
-                        self.entries = self.shown.clone();
+                        self.entries = entries;
                         self.remember_folder();
                     }
                 }
@@ -3470,6 +3697,10 @@ impl App {
                     }
                     self.refresh()?;
                 }
+                Reply::Picker(update) => {
+                    changed = true;
+                    self.pick_update(update)?;
+                }
                 Reply::Failed(message) => {
                     changed = true;
                     self.fail(message);
@@ -3510,7 +3741,16 @@ impl App {
             self.decorations.receive(reply.key, reply.decoration);
         }
         while let Ok(operation) = self.drop_target.requests.try_recv() {
-            self.operation(operation)?;
+            if self.picker.is_some() {
+                if let Operation::Copy { paths, .. } = operation
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    self.backend
+                        .ask_shell(move |_| Ok(Some(Reply::Picker(destination(path)))));
+                }
+            } else {
+                self.operation(operation)?;
+            }
             changed = true;
         }
         if self.directory_dirty && !self.loading && !self.busy {
@@ -3613,7 +3853,16 @@ impl App {
     }
 
     pub fn request_images(&mut self) {
-        let regions = self.drop_regions(&self.surface.shown().hits);
+        if self.picker.is_some() {
+            if let Ok(mut d) = self.drop_target.destination.lock() {
+                *d = Some(RECENT.into())
+            }
+        }
+        let regions = if self.picker.is_some() {
+            Vec::new()
+        } else {
+            self.drop_regions(&self.surface.shown().hits)
+        };
         if let Ok(mut targets) = self.drop_target.regions.lock() {
             *targets = regions;
         }
@@ -3713,12 +3962,12 @@ impl Drop for App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    struct OleGuard;
+    pub(super) struct OleGuard;
     impl OleGuard {
-        fn init() -> Self {
+        pub(super) fn init() -> Self {
             // SAFETY: this test thread initializes OLE once and balances it in Drop after app drop.
             unsafe {
                 windows::Win32::System::Ole::OleInitialize(None).unwrap();
