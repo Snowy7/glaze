@@ -20,7 +20,7 @@ use glaze_config::AssistantProvider;
 const MAX_IMAGES: usize = 20 << 20;
 
 fn main() {
-    let reply = answer().unwrap_or_else(|e| Reply::Error(format!("{e:#}")));
+    let reply = answer().unwrap_or_else(|e| Reply::Error(e.to_string()));
     println!("{}", serde_json::to_string(&reply).unwrap_or_default());
 }
 

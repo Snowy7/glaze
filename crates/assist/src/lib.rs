@@ -106,7 +106,7 @@ pub fn ask_json<T: DeserializeOwned>(question: &Ask, schema: Value) -> Result<T>
 fn parse<T: DeserializeOwned>(text: &str) -> Result<T> {
     let text = text.trim();
     let text = text.strip_prefix("```json").or_else(|| text.strip_prefix("```")).unwrap_or(text);
-    serde_json::from_str(text.trim_end_matches("```").trim()).context("The assistant's answer could not be read. Try again.")
+    serde_json::from_str(text.trim_end_matches("```").trim()).ok().context("The assistant's answer could not be read. Try again.")
 }
 
 /// Asks the provider for a short sign of life, so Settings can say what is missing.
@@ -151,7 +151,7 @@ fn run(request: &Request, images: &[Vec<u8>]) -> Result<Reply> {
         }
     }
     let output = child.wait_with_output()?;
-    serde_json::from_slice(&output.stdout).context("The assistant stopped before it answered.")
+    serde_json::from_slice(&output.stdout).ok().context("The assistant stopped before it answered.")
 }
 
 #[cfg(test)]
@@ -167,7 +167,9 @@ mod tests {
         let want = Name { name: "a".into() };
         assert_eq!(parse::<Name>(r#"{"name":"a"}"#).unwrap(), want);
         assert_eq!(parse::<Name>("```json\n{\"name\":\"a\"}\n```").unwrap(), want);
-        assert!(parse::<Name>("Sure! Here it is").is_err());
+        // Apps show this as it is, so no parser's words may follow it.
+        let error = parse::<Name>("Sure! Here it is").unwrap_err();
+        assert_eq!(format!("{error:#}"), "The assistant's answer could not be read. Try again.");
     }
 
     #[test]
