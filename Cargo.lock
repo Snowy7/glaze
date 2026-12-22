@@ -1862,6 +1862,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bytemuck",
+ "glaze-assist",
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",

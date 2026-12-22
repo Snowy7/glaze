@@ -20,6 +20,7 @@ use windows::Win32::Foundation::SYSTEMTIME;
 use super::calendar::Calendar;
 use super::controls;
 use super::language::Language;
+use super::ask::Asked;
 use super::launcher::{self, Launcher};
 use super::look::Look;
 use super::mixer::Mixer;
@@ -29,6 +30,8 @@ use super::quick::{MediaCard, Quick};
 use super::tray::Overflow;
 use super::wifi::{self, Join, Wifi};
 use super::{Kind, Panel, build, place};
+
+const QUESTION: &str = "Why is the sky blue?";
 
 /// Wednesday 4 November 2026, 09:41.
 fn now() -> SYSTEMTIME {
@@ -305,6 +308,27 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
         (
             "launcher-calc",
             Box::new(Launcher::with_query(apps.clone(), "100 km to mi")),
+        ),
+        (
+            "launcher-ask",
+            Box::new(Launcher::with_question(
+                apps.clone(),
+                Asked::with(QUESTION, None),
+                true,
+            )),
+        ),
+        (
+            "launcher-answer",
+            Box::new(Launcher::with_question(
+                apps.clone(),
+                Asked::with(
+                    QUESTION,
+                    Some(Ok(
+                        "Air scatters blue light far more than red, because blue has a shorter wavelength. Blue reaches your eyes from every part of the sky, so the whole sky looks blue.\n\nAt sunset the light crosses much more air. Most of the blue is scattered away before it reaches you, and the reds and oranges are left.",
+                    )),
+                ),
+                false,
+            )),
         ),
         (
             "launcher-clipboard",
@@ -1052,6 +1076,37 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
         (
             "launcher-no-match",
             Box::new(Launcher::with_query(vec![], "zzzzzz")),
+        ),
+        (
+            "launcher-asking",
+            Box::new(Launcher::with_question(
+                vec![],
+                Asked::with(QUESTION, None),
+                false,
+            )),
+        ),
+        (
+            "launcher-no-answer",
+            Box::new(Launcher::with_question(
+                vec![],
+                Asked::with(
+                    QUESTION,
+                    Some(Err("Claude did not accept the key. Paste it again in Settings.")),
+                ),
+                false,
+            )),
+        ),
+        (
+            "launcher-long-answer",
+            Box::new(Launcher::with_question(
+                vec![],
+                Asked::with(
+                    QUESTION,
+                    Some(Ok(&"السماء زرقاء لأن الهواء يشتت الضوء الأزرق أكثر من الأحمر.\n\n"
+                        .repeat(20))),
+                ),
+                false,
+            )),
         ),
     ];
     for (name, panel) in cases {

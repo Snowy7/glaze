@@ -13,7 +13,7 @@ Settings also offers Sonnet 5.6 and Haiku 5.5, which cost less.
 
 ## Rules every app follows
 
-- **Only a click asks.** Nothing runs in the background, on a timer or while you type.
+- **Only a click or Enter asks.** Nothing runs in the background, on a timer or while you type.
 - **Answers are suggestions.** File names and moves open as a preview. A wallpaper, a look or a
   change to settings lands as one step that Undo takes back. No answer can delete a file or end a process.
 - **Answers are checked.** Moves stay inside the open folder, numbers stay in range, and a
@@ -24,6 +24,7 @@ Settings also offers Sonnet 5.6 and Haiku 5.5, which cost less.
 
 | Action | Sent |
 |---|---|
+| Launcher: a question that ends in **?** | The question and today's date |
 | Studio: say what to change, in the search box | Your words; the settings Studio has with their values; your wallpapers' names. Not the screenshot folder |
 | Studio: describe a wallpaper | Your words |
 | Studio: describe a change to a wallpaper | Your words; the wallpaper's name, colors, layers, their settings and its shader code. No pictures and no file names |

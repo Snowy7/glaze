@@ -14,6 +14,7 @@
 //! - **Providers** run on lanes (`glaze_bars::flyouts::Lane`) started on first use and
 //!   dropped a few seconds after the flyout closes; nothing polls while closed.
 
+mod ask;
 mod calc;
 pub(crate) mod calendar;
 mod controls;
@@ -172,6 +173,11 @@ pub enum Reply {
         hits: Option<Vec<glaze_index::Hit>>,
     },
     Clipboard(glaze_bars::flyouts::clipboard::History),
+    /// The assistant's words, or why there are none.
+    Answer {
+        question: String,
+        answer: Result<String, String>,
+    },
     /// An action failed; the panel shows why.
     Failed(String),
     /// An action finished; the panel reads its state again.

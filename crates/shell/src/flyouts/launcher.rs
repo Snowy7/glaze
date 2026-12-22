@@ -28,6 +28,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
 };
 
+use super::ask::{self, Asked};
 use super::calc::{self, Answer};
 use super::kit::{CARD_INSET, Kit, header_button, row_separator};
 use super::{Cx, Effect, LIST, Panel, PanelCommand, Reply};
@@ -405,6 +406,12 @@ pub struct Launcher {
     clip_thumbs: Vec<Option<Arc<Image>>>,
     menu_entries: Vec<Entry<PanelCommand>>,
     scope: Scope,
+    /// Who answers questions, while the assistant is on.
+    provider: Option<&'static str>,
+    /// The row that offers to ask what is typed.
+    ask: Option<App>,
+    /// The question on screen, in place of the results.
+    asked: Option<Asked>,
 }
 
 /// The search field's well and the text's rectangle inside it at scale `s` (device px): the
@@ -512,6 +519,9 @@ impl Launcher {
             clip_thumbs: Vec::new(),
             menu_entries: vec![],
             scope: Scope::All,
+            provider: glaze_assist::ready(),
+            ask: None,
+            asked: None,
         };
         launcher.resolve_pins();
         launcher.update_recommended();
@@ -563,6 +573,9 @@ impl Launcher {
             clip_thumbs: Vec::new(),
             menu_entries: vec![],
             scope: Scope::All,
+            provider: None,
+            ask: None,
+            asked: None,
         }
     }
 
@@ -607,8 +620,21 @@ impl Launcher {
             clip_thumbs: Vec::new(),
             menu_entries: vec![],
             scope: Scope::All,
+            provider: None,
+            ask: None,
+            asked: None,
         };
         l.restart();
+        l
+    }
+
+    /// A question as it is offered, or asked and answered so.
+    #[cfg(test)]
+    pub fn with_question(apps: Vec<App>, asked: Asked, offered: bool) -> Self {
+        let mut l = Self::with_query(apps, &asked.question);
+        l.provider = Some("Claude");
+        l.ask = ask::row(l.provider, &asked.question);
+        l.asked = (!offered).then_some(asked);
         l
     }
 
@@ -717,7 +743,7 @@ impl Launcher {
     }
 
     fn shown(&self) -> Vec<&App> {
-        if self.clipboard_open {
+        if self.clipboard_open || self.asked.is_some() {
             return Vec::new();
         }
         if self.grid() {
@@ -754,7 +780,8 @@ impl Launcher {
                 ranked(&self.apps, &self.history, &self.query)
             }
         });
-        let mut found: Vec<_> = order.iter().map(|&i| &self.apps[i]).collect();
+        let found = order.iter().map(|&i| &self.apps[i]);
+        let mut found: Vec<_> = self.ask.iter().chain(found).collect();
         if self.scope == Scope::Apps {
             return found;
         }
@@ -1032,10 +1059,26 @@ impl Launcher {
         } else {
             None
         };
+        self.asked = None;
+        self.ask = if self.answer.is_none() && !self.clipboard_open && self.scope == Scope::All {
+            ask::row(self.provider, &self.query)
+        } else {
+            None
+        };
         self.search_files(cx);
         self.restart();
         self.load_icons(cx);
         Effect::Redraw
+    }
+
+    /// Asks what is typed, when the chosen row `index` is the offer to.
+    fn ask(&mut self, index: usize, cx: &Cx) -> Option<Effect> {
+        let provider = self.provider?;
+        let shown = self.shown();
+        (shown.get(index)?.id == ask::ID).then_some(())?;
+        self.asked = Some(Asked::send(provider, &self.query, cx));
+        self.scroll.reset();
+        Some(Effect::Redraw)
     }
 
     /// A pinned app in the grid: its icon over its name, centred.
@@ -1288,6 +1331,7 @@ fn initial(app: &App) -> char {
 
 fn has_actions(app: &App) -> bool {
     !app.id.starts_with("settings:")
+        && app.id != ask::ID
         && (tool_icon(app).is_none() || std::path::Path::new(&app.path).is_absolute())
 }
 
@@ -1296,6 +1340,8 @@ fn kind(app: &App) -> &'static str {
         "Settings"
     } else if app.id.starts_with("file:") {
         "Files"
+    } else if app.id == ask::ID {
+        "Assistant"
     } else {
         "Apps"
     }
@@ -1555,6 +1601,9 @@ impl Panel for Launcher {
                         });
                     }
                 }
+            } else if let Some(asked) = &self.asked {
+                let room = (column.rest().height() - foot - f.px(30.0)).max(f.px(row_design));
+                asked.view(f, &mut column, room, &self.scroll);
             } else if self.grid() {
                 f.section_header(column.next(f.px(24.0)), "Pinned", None);
                 {
@@ -1636,8 +1685,12 @@ impl Panel for Launcher {
                     } else {
                         "No results"
                     };
-                    let detail = (!self.loading && !self.query.is_empty())
-                        .then_some("Try another term, a calculation, or a unit conversion.");
+                    let detail = match self.provider {
+                        Some(name) => format!("Try another term, or end with ? to ask {name}."),
+                        None => "Try another term, a calculation, or a unit conversion.".into(),
+                    };
+                    let detail =
+                        (!self.loading && !self.query.is_empty()).then_some(detail.as_str());
                     let h = f.empty(column.rest(), Some(Icon::Search), title, detail);
                     column.next(h);
                 } else if !shown.is_empty() {
@@ -1685,6 +1738,7 @@ impl Panel for Launcher {
                             }
                             let lead = match kind(app) {
                                 "Settings" => Lead::Icon(Icon::Settings),
+                                "Assistant" => Lead::Icon(Icon::Sparkles),
                                 "Files" => self.icon(&app.id).map_or(
                                     Lead::Icon(
                                         if self.file_details.get(&app.id).is_some_and(|d| d.1) {
@@ -1711,6 +1765,8 @@ impl Panel for Launcher {
                                 "Glaze"
                             } else if app.id.starts_with("settings:") {
                                 "Windows settings"
+                            } else if app.id == ask::ID {
+                                "Sends this question"
                             } else if app.id.starts_with("file:") {
                                 self.file_details
                                     .get(&app.id)
@@ -1806,6 +1862,8 @@ impl Panel for Launcher {
                 }
                 let primary = if self.clipboard_open {
                     (!self.filtered_clips().is_empty()).then_some("Copy")
+                } else if let Some(asked) = &self.asked {
+                    asked.text().map(|_| "Copy answer")
                 } else if self.answer.is_some() && self.chosen == 0 {
                     Some("Copy answer")
                 } else {
@@ -1814,6 +1872,8 @@ impl Panel for Launcher {
                             "Open file"
                         } else if app.id.starts_with("settings:") {
                             "Open settings"
+                        } else if app.id == ask::ID {
+                            "Ask"
                         } else if tool_icon(app).is_some() {
                             "Run"
                         } else {
@@ -1855,6 +1915,12 @@ impl Panel for Launcher {
                 }
             }
             PRIMARY => self.submit(cx),
+            ask::BACK => {
+                self.asked = None;
+                self.restart();
+                self.load_icons(cx);
+                Effect::Redraw
+            }
             ACTIONS => self
                 .action_target()
                 .map_or(Effect::None, |id| self.context(id, cx)),
@@ -1906,7 +1972,10 @@ impl Panel for Launcher {
                     Effect::None
                 }
             }
-            id if id >= LIST => self.launch((id - LIST) as usize),
+            id if id >= LIST => {
+                let index = (id - LIST) as usize;
+                self.ask(index, cx).unwrap_or_else(|| self.launch(index))
+            }
             _ => Effect::None,
         }
     }
@@ -2017,6 +2086,19 @@ impl Panel for Launcher {
     }
 
     fn key(&mut self, key: u16, cx: &mut Cx) -> Option<Effect> {
+        if self.asked.is_some() {
+            let now = Instant::now();
+            let line = self.row_h * cx.scale;
+            match key {
+                k if k == VK_ESCAPE.0 => return Some(self.activate(ask::BACK, cx)),
+                k if k == VK_DOWN.0 => self.scroll.scroll_by(line, true, now),
+                k if k == VK_UP.0 => self.scroll.scroll_by(-line, true, now),
+                k if k == VK_NEXT.0 => self.scroll.page(true, now),
+                k if k == VK_PRIOR.0 => self.scroll.page(false, now),
+                _ => return None,
+            };
+            return Some(Effect::Redraw);
+        }
         match key {
             k if k == VK_ESCAPE.0 => {
                 if !self.query.is_empty() {
@@ -2043,6 +2125,12 @@ impl Panel for Launcher {
     }
 
     fn reply(&mut self, reply: &Reply, cx: &mut Cx) -> bool {
+        if let Reply::Answer { question, answer } = reply {
+            return self
+                .asked
+                .as_mut()
+                .is_some_and(|asked| asked.receive(question, answer));
+        }
         if let Reply::IndexedFiles { query, hits } = reply {
             if query != &self.query
                 || self.clipboard_open
@@ -2203,6 +2291,12 @@ impl Panel for Launcher {
             }
             return Effect::None;
         }
+        if let Some(asked) = &self.asked {
+            return match asked.text() {
+                Some(text) if copy_text_to_clipboard(text) => Effect::Close,
+                _ => Effect::None,
+            };
+        }
         if let Some(answer) = &self.answer {
             if self.chosen == 0 {
                 let _ = copy_text_to_clipboard(&answer.copy);
@@ -2210,7 +2304,8 @@ impl Panel for Launcher {
             }
             return self.launch(self.chosen - 1);
         }
-        self.launch(self.chosen)
+        self.ask(self.chosen, cx)
+            .unwrap_or_else(|| self.launch(self.chosen))
     }
 }
 

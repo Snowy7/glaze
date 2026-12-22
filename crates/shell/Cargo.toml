@@ -9,6 +9,7 @@ license.workspace = true
 glaze-telemetry = { path = "../telemetry" }
 glaze-plugin-api = { path = "../plugin-api" }
 glaze-plugin-sdk = { path = "../plugin-sdk" }
+glaze-assist.workspace = true
 glaze-config.workspace = true
 glaze-fswatch.workspace = true
 glaze-index.workspace = true
