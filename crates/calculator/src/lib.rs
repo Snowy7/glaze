@@ -3,6 +3,7 @@ mod agent;
 mod app;
 mod engine;
 mod programmer;
+mod sheet;
 mod view;
 
 pub fn main() -> std::process::ExitCode {

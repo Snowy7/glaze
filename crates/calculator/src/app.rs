@@ -19,6 +19,7 @@ pub enum Mode {
     Units,
     Currency,
     Dates,
+    Sheet,
 }
 use Mode::*;
 
@@ -29,9 +30,15 @@ pub struct Record {
     pub base: u32,
     pub width: u32,
 }
+pub enum Message {
+    Rates(Result<Rates>),
+    Sheet(Result<crate::sheet::Book>),
+    Saved(Result<()>),
+}
 pub struct App {
+    pub book: crate::sheet::Book,
     pub window: Window,
-    handle: Handle<Result<Rates>>,
+    pub handle: Handle<Message>,
     pub format: Format,
     pub mode: Mode,
     pub input: String,
@@ -49,10 +56,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(args: &[String], handle: Handle<Result<Rates>>) -> Result<Self> {
+    pub fn new(args: &[String], handle: Handle<Message>) -> Result<Self> {
         let mut app = Self {
             window: Window::default(),
             handle,
+            book: Default::default(),
             format: Format::default(),
             mode: Standard,
             input: String::new(),
@@ -68,7 +76,29 @@ impl App {
             committed: false,
             warning: false,
         };
-        app.set(args.join(" "));
+        if args.first().is_some_and(|a| a == "sheet") {
+            if args.iter().any(|a| a == "--fixture") {
+                app.book.id = 1;
+                app.book.last = 1;
+                app.book.lines = [
+                    "# Home",
+                    "rent = 1200",
+                    "rent * 12",
+                    "20% off 80",
+                    "5 ft 11 in in cm",
+                    "3 h 20 min + 45 min",
+                    "2 weeks from today",
+                    "",
+                    "",
+                ]
+                .map(str::to_owned)
+                .to_vec();
+                app.recalculate();
+            }
+            app.switch(Sheet);
+        } else {
+            app.set(args.join(" "));
+        }
         Ok(app)
     }
     pub fn switch(&mut self, mode: Mode) {
@@ -78,6 +108,13 @@ impl App {
             return;
         }
         self.mode = mode;
+        if mode == Sheet {
+            if self.book.lines.is_empty() {
+                self.open_sheet(0)
+            }
+            self.window.focus("line/0");
+            return;
+        }
         let now = glaze_app::when::local(std::time::SystemTime::now());
         let input = match mode {
             Dates => format!("{:04}-{:02}-{:02} + 30", now.wYear, now.wMonth, now.wDay),
@@ -95,8 +132,9 @@ impl App {
         }
         self.loading = true;
         self.offline = false;
-        self.handle
-            .spawn("exchange-rates", move |h| h.send(Rates::load(refresh)));
+        self.handle.spawn("exchange-rates", move |h| {
+            h.send(Message::Rates(Rates::load(refresh)))
+        });
     }
     fn input(&mut self, s: String) {
         self.input = s;
@@ -356,7 +394,7 @@ impl App {
 }
 
 impl Model for App {
-    type Message = Result<Rates>;
+    type Message = Message;
     fn attached(&mut self, hwnd: windows::Win32::Foundation::HWND) {
         // SAFETY: a static procedure on the app window, with no borrowed callback state.
         unsafe {
@@ -368,14 +406,53 @@ impl Model for App {
         &mut self.window
     }
     fn message(&mut self, message: Self::Message) {
-        self.loading = false;
-        self.offline = message.is_err();
-        if let Ok(rates) = message {
-            self.rates = Some(rates)
+        match message {
+            Message::Rates(result) => {
+                self.loading = false;
+                self.offline = result.is_err();
+                if let Ok(rates) = result {
+                    self.rates = Some(rates)
+                }
+                self.recalculate()
+            }
+            Message::Sheet(result) => {
+                self.book.loading = false;
+                match result {
+                    Ok(book) => {
+                        self.book = book;
+                        self.recalculate();
+                        self.save_sheet();
+                        if self.mode == Sheet {
+                            self.window.focus("line/0")
+                        }
+                    }
+                    Err(_) => self.book.error = "Couldn’t open this sheet. Try again.".into(),
+                }
+            }
+            Message::Saved(result) => {
+                self.book.saving = false;
+                if result.is_err() {
+                    self.book.error = "Couldn’t save. Check free space.".into();
+                    self.book.closing = false;
+                    self.book.dirty = true
+                } else {
+                    self.book.error.clear();
+                    if self.book.dirty {
+                        self.save_sheet()
+                    } else if self.book.closing {
+                        self.window.close()
+                    }
+                }
+            }
         }
     }
+    fn may_close(&mut self) -> bool {
+        self.book.closing = self.book.saving;
+        !self.book.saving
+    }
     fn shortcut(&mut self, event: &Event, mods: el::Modifiers) -> bool {
-        if let Event::Key(67) = event
+        if self.mode != Sheet
+            && let Event::Key(67) = event
             && mods.ctrl
         {
             self.copy();
@@ -385,7 +462,13 @@ impl Model for App {
     }
     fn view(&self) -> El<Self> {
         if !self.window.is_headless() {
-            ANSWER.with_borrow_mut(|s| *s = self.result().ok())
+            ANSWER.with_borrow_mut(|s| {
+                *s = if self.mode == Sheet {
+                    None
+                } else {
+                    self.result().ok()
+                }
+            })
         }
         view::page(self)
     }
@@ -409,6 +492,7 @@ unsafe extern "system" fn copy_answer(
         },
     };
     if ((msg == WM_KEYDOWN && w.0 == 67) || (msg == WM_CHAR && w.0 == 3))
+        && ANSWER.with_borrow(Option::is_some)
         && glaze_app::glaze_ui::platform::windows::host::modifiers().ctrl
     {
         if msg == WM_KEYDOWN

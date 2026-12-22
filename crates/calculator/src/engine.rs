@@ -15,8 +15,8 @@ fn region(field: u32) -> String {
 #[derive(Clone)]
 pub struct Format {
     pub decimal: String,
-    group: String,
-    sizes: Vec<usize>,
+    pub(crate) group: String,
+    pub(crate) sizes: Vec<usize>,
 }
 impl Default for Format {
     fn default() -> Self {

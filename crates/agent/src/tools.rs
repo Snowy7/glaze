@@ -97,7 +97,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "calculate",
         title: "Calculate",
-        about: "Returns the answer to a sum, percentage, unit or currency conversion. Exchange rates may be cached.",
+        about: "Solve a sum, percentage, unit or currency conversion, or a multiline sheet with names, sum, average and above. Rates may be cached.",
         program: Program::Calculator,
         effect: Reads,
         first: "expression",

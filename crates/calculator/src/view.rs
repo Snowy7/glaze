@@ -15,7 +15,9 @@ use glaze_app::{
     parts::{self, TitleBar},
 };
 type View = El<App>;
-const MODES: [Mode; 6] = [Standard, Scientific, Programmer, Units, Currency, Dates];
+const MODES: [Mode; 7] = [
+    Standard, Scientific, Programmer, Units, Currency, Dates, Sheet,
+];
 
 fn control(label: &str, key: &str, press: impl Fn(&mut App) + 'static) -> View {
     row()
@@ -27,7 +29,7 @@ fn control(label: &str, key: &str, press: impl Fn(&mut App) + 'static) -> View {
         .key(key.to_owned())
         .on_press(press)
 }
-fn small(label: &str, press: impl Fn(&mut App) + 'static) -> View {
+pub(crate) fn small(label: &str, press: impl Fn(&mut App) + 'static) -> View {
     control(label, label, press)
         .child(text(label.to_owned()).font(TextRole::Callout))
         .h(30.)
@@ -236,6 +238,7 @@ fn extras(m: &App) -> View {
                         .fill(token::WELL),
                 )
         }
+        Sheet => col(),
         Dates => col()
             .gap(8.)
             .child(
@@ -302,7 +305,7 @@ fn menu(m: &App, which: &str) -> el::Overlay<App> {
 
 pub fn page(m: &App) -> View {
     let (w, h) = m.window.size();
-    let wide = w >= 620.;
+    let wide = w >= 620. && m.mode != Sheet;
     let panel = m.panel && !wide;
     let title =
         TitleBar::new(if w < 355. { "Calc" } else { "Calculator" }).trailing(parts::chosen(
@@ -323,7 +326,24 @@ pub fn page(m: &App) -> View {
                 .child(el::icon(Icon::ChevronDown).size(14.)),
         )
         .child(el::el().grow(1.));
-    if !wide {
+    if m.mode == Sheet {
+        head = head
+            .child(
+                small("‹", |m| m.open_sheet(m.book.id.saturating_sub(1)))
+                    .label("Previous sheet")
+                    .disabled(m.book.id <= 1),
+            )
+            .child(text(format!("{}", m.book.id.max(1))))
+            .child(
+                small("›", |m| m.open_sheet(m.book.id + 1))
+                    .label("Next sheet")
+                    .disabled(m.book.id >= m.book.last),
+            )
+            .child(
+                small("New", |m| m.open_sheet(m.book.last.saturating_add(1)))
+                    .disabled(m.book.loading),
+            );
+    } else if !wide {
         head = head.child(parts::chosen(
             parts::tool(Icon::Clock, "History", |m: &mut App| m.panel = !m.panel).key("history"),
             panel,
@@ -337,7 +357,9 @@ pub fn page(m: &App) -> View {
         .pad_x(12.)
         .pad_y(8.)
         .child(head);
-    if panel {
+    if m.mode == Sheet {
+        body = body.child(crate::sheet::view(m))
+    } else if panel {
         body = body.child(history(m).h(0.).grow(1.))
     } else {
         let q = el::text_input("expression")
@@ -461,13 +483,28 @@ pub fn page(m: &App) -> View {
             if m.menu.is_some() {
                 return Handled::No;
             }
+            if m.mode == Sheet && !tx.modifiers().alt {
+                if key == KeyCode(0x74) {
+                    if m.book.id == 0 {
+                        m.open_sheet(0)
+                    } else {
+                        m.save_sheet();
+                        m.recalculate();
+                        if m.book.results.money {
+                            m.rates(true)
+                        }
+                    }
+                    return Handled::Yes;
+                }
+                return Handled::No;
+            }
             if key == KeyCode::ESCAPE {
                 if m.panel {
                     m.panel = false
                 } else {
                     m.set(String::new())
                 }
-            } else if tx.modifiers().alt && (49..=54).contains(&key.0) {
+            } else if tx.modifiers().alt && (49..=55).contains(&key.0) {
                 m.switch(MODES[key.0 as usize - 49])
             } else if key == KeyCode(0x74) {
                 if m.mode == Currency {
