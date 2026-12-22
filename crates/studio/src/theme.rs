@@ -30,24 +30,113 @@ pub struct Theme {
     pub contrast: bool,
 }
 
+/// Coalesce requests while a wallpaper is loading. Only the worker touches its files.
+#[derive(Default)]
+pub struct Resolver {
+    send: Option<std::sync::mpsc::Sender<Inputs>>,
+    previous: Option<(Value, Value, Option<String>)>,
+    pub revision: u64,
+    files: u64,
+    /// A first answer is here.
+    pub answered: bool,
+}
+
+struct Inputs {
+    revision: u64,
+    files: u64,
+    config: Value,
+    bars: Value,
+    appearance: Option<String>,
+}
+
+impl Resolver {
+    pub fn request(&mut self, docs: &Docs, theme: &Theme, inbox: std::sync::mpsc::Sender<crate::app::Msg>, thread: u32, reload: bool, force: bool) {
+        let raw = &docs.doc(DocId::Config).raw;
+        let mut config = serde_json::json!({});
+        for key in ["look", "theme"] {
+            if let Some(value) = raw.get(key) { config[key] = value.clone(); }
+        }
+        let bars = &docs.doc(DocId::Bars).raw;
+        let appearance = docs.get(DocId::Studio, "/appearance").and_then(Value::as_str).map(str::to_owned);
+        if !force && self.previous.as_ref().is_some_and(|(c, b, a)| c == &config && b == bars && a == &appearance) {
+            return;
+        }
+        self.previous = Some((config.clone(), bars.clone(), appearance.clone()));
+        self.revision += 1;
+        self.files += u64::from(reload);
+        let send = self.send.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Inputs>();
+            let fonts = theme.fonts.clone();
+            std::thread::spawn(move || {
+                let mut cached = None;
+                let mut wallpaper = None;
+                let mut _external = None;
+                while let Ok(mut input) = rx.recv() {
+                    for newer in rx.try_iter() { input = newer; }
+                    let config = Config::parse(&input.config.to_string()).unwrap_or_default();
+                    let key = (input.files, config.theme.clone());
+                    if cached.as_ref() != Some(&key) {
+                        let dir = glaze_theme::locate(Some(&config.theme)).ok();
+                        _external = dir.as_ref().and_then(|dir| {
+                            // The regular watcher already covers user themes.
+                            if dir.parent() == glaze_config::user_themes_dir().ok().as_deref() { return None; }
+                            let tx = inbox.clone();
+                            let name = config.theme.clone();
+                            let folder = dir.clone();
+                            glaze_ui::FileWatch::new(&dir.join(glaze_theme::MANIFEST), move || {
+                                let (name, folder) = (name.clone(), folder.clone());
+                                let _ = tx.send(crate::app::Msg::Finished(Box::new(move |app| {
+                                    if crate::app::theme_name(&app.docs).as_deref().unwrap_or(glaze_theme::DEFAULT_THEME) == name {
+                                        app.refresh_themes(&[folder]);
+                                    }
+                                })));
+                                crate::wake(thread);
+                            }).ok()
+                        });
+                        wallpaper = dir.and_then(|dir| glaze_theme::LoadedTheme::load(dir).ok());
+                        cached = Some(key);
+                    }
+                    let bars = BarsConfig::parse(&input.bars.to_string()).unwrap_or_default();
+                    let theme = Theme::resolve(fonts.clone(), &config, &bars, input.appearance.as_deref(), wallpaper.as_ref());
+                    if inbox.send(crate::app::Msg::Resolved(input.revision, Box::new(theme))).is_err() { break; }
+                    crate::wake(thread);
+                }
+            });
+            tx
+        });
+        let _ = send.send(Inputs {
+            revision: self.revision,
+            files: self.files,
+            config, bars: bars.clone(), appearance,
+        });
+    }
+}
+
 impl Theme {
-    /// The person's theme from their open settings, like every other Glaze app, in Studio's own
-    /// light or dark if they chose one. A Windows contrast theme wins over all of it.
-    pub fn resolve(docs: &Docs, fonts: Type) -> Self {
+    pub fn initial(docs: &Docs, fonts: Type) -> Self {
+        let dark = match docs.get(DocId::Studio, "/appearance").and_then(Value::as_str) {
+            Some("light") => false,
+            Some("dark") => true,
+            _ => !windows_light(),
+        };
+        let contrast = contrast();
+        let mut ty = fonts.clone();
+        ty.text_scale = text_scale();
+        Self { contrast: contrast.is_some(), palette: contrast.unwrap_or_else(|| tokens::palette(dark)), ty, fonts, glass: None }
+    }
+
+    fn resolve(fonts: Type, config: &Config, bars: &BarsConfig, appearance: Option<&str>, wallpaper: Option<&glaze_theme::LoadedTheme>) -> Self {
         let mut ty = fonts.clone();
         ty.text_scale = text_scale();
         if let Some(palette) = contrast() {
             return Self { palette, ty, fonts, glass: None, contrast: true };
         }
-        let scheme = match docs.get(DocId::Studio, "/appearance").and_then(Value::as_str) {
+        let scheme = match appearance {
             Some("light") => Some(Scheme::Light),
             Some("dark") => Some(Scheme::Dark),
             _ => None,
         };
-        // An unreadable file keeps the default look here; its page says what is wrong with it.
-        let config = Config::parse(&docs.doc(DocId::Config).raw.to_string()).unwrap_or_default();
-        let bars = BarsConfig::parse(&docs.doc(DocId::Bars).raw.to_string()).unwrap_or_default();
-        let look = glaze_app::look::resolve(&config, &bars, scheme);
+        let look = glaze_app::look::resolve_with(config, bars, scheme, wallpaper);
         // Studio measured the kit's own family with the right optical sizes; take only another one.
         if !look.font.family.starts_with("Segoe UI Variable") {
             ty.text = look.font.family.clone();
@@ -55,11 +144,6 @@ impl Theme {
         }
         ty.text_scale = (ty.text_scale * config.look.text.size.unwrap_or(1.0)).clamp(1.0, 2.25);
         Self { palette: tokens::themed(&look), ty, fonts, glass: look.glass, contrast: false }
-    }
-
-    /// This theme read again, after a setting or Windows changed.
-    pub fn again(&self, docs: &Docs) -> Self {
-        Self::resolve(docs, self.fonts.clone())
     }
 
     /// A fixed look for golden images: no machine settings.

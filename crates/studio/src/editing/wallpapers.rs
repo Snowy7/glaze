@@ -1,5 +1,6 @@
 //! Wallpaper creation, selection, copying and removal.
 
+use std::path::PathBuf;
 use glaze_theme::Fit;
 use serde_json::{Value, json};
 
@@ -185,6 +186,7 @@ pub fn placing_on(app: &App, name: &str, display: Option<usize>) -> Vec<Op> {
 
 /// Uses wallpaper `i` where the page says: one undoable step, and a toast with Undo.
 pub fn use_wallpaper(app: &mut App, i: usize) {
+    if app.library_busy { return app.toast("Another wallpaper is still being prepared", None); }
     let Some(w) = app.library.items.get(i).cloned() else {
         return;
     };
@@ -193,7 +195,7 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
         return;
     }
     if w.origin == Origin::Workshop {
-        return match glaze_workshop::at(&w.dir) {
+        return match app.workshop.items.iter().find(|item| item.dir == w.dir).cloned() {
             Some(item) => super::workshop::bring_in(app, item, app.nav.wallpaper_display),
             None => app.alert(format!("{} isn\u{2019}t in the Wallpaper Engine library any more", w.name)),
         };
@@ -233,7 +235,7 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
             value: Some(Value::Array(recent)),
         }],
     );
-    let missing = if w.workshop { glaze_workshop::origin(&w.dir).unwrap_or_default().missing } else { Vec::new() };
+    let missing = w.about.as_ref().map_or(&[][..], |a| a.missing.as_slice());
     let text = if !missing.is_empty() {
         format!("Using {}, without {}", w.name, missing.join(", "))
     } else if w.brings_look {
@@ -281,73 +283,124 @@ fn add(app: &mut App, use_it: bool) {
         fit,
         args: app.text(&FieldId::AddArgs).to_owned(),
     };
-    let root = match glaze_config::user_themes_dir() {
-        Ok(root) => root,
-        Err(e) => return app.alert(format!("{e:#}")),
-    };
-    match crate::library::create_in(&root, &new) {
-        Ok(dir) => {
-            app.rescan();
-            app.overlay = None;
-            app.blur_field();
-            for id in [FieldId::AddUrl, FieldId::AddName, FieldId::AddArgs] {
-                app.texts.remove(&id);
-            }
-            if let Some(i) = app.library.by_dir(&dir) {
-                app.nav.wallpaper = Some(i);
-                app.nav.filter = Default::default();
-                if use_it {
-                    use_wallpaper(app, i);
-                } else {
-                    app.toast(format!("Added {}", new.name.trim()), None);
-                }
-            }
-        }
-        Err(e) => app.alert(format!("{e:#}")),
-    }
+    let display = app.nav.wallpaper_display;
+    run_job(app, "Adding wallpaper…", move || {
+        let dir = crate::library::create_in(&glaze_config::user_themes_dir()?, &new)?;
+        Ok(Added::New(dir, new.name, use_it, display))
+    });
 }
 
-/// Files dropped on Studio or picked with Add: each becomes a wallpaper and the first one goes
-/// on the desktop at once.
-pub fn add_files(app: &mut App, files: Vec<std::path::PathBuf>) {
-    let root = match glaze_config::user_themes_dir() {
-        Ok(root) => root,
-        Err(e) => return app.alert(format!("{e:#}")),
-    };
-    let mut added = Vec::new();
-    let mut failed = None;
-    for file in files {
-        if let Some(item) = glaze_workshop::at(&file) {
-            super::workshop::bring_in(app, item, app.nav.wallpaper_display);
-            continue;
+pub(crate) enum Added {
+    New(PathBuf, String, bool, Option<usize>),
+    Files(Vec<PathBuf>, Option<String>, Option<usize>),
+    Copy(PathBuf, String),
+    Removed(String),
+    Workshop(PathBuf, Option<usize>),
+}
+
+fn run_job(app: &mut App, label: &str, job: impl FnOnce() -> anyhow::Result<Added> + Send + 'static) {
+    if app.library_busy { return app.toast("Another wallpaper is still being prepared", None); }
+    app.library_busy = true;
+    app.toast(label, None);
+    app.work(job, |app, result| match result {
+        Ok(added) => {
+            app.after_scan = Some(added);
+            app.rescan();
         }
-        let source = file.display().to_string();
-        let name = crate::library::suggested_name(&source);
-        match crate::library::create_in(&root, &NewWallpaper { source, name, fit: Fit::Cover, args: String::new() }) {
-            Ok(dir) => added.push(dir),
-            Err(e) => failed = Some(format!("{e:#}")),
+        Err(error) => {
+            app.library_busy = false;
+            app.alert(format!("{error:#}"));
         }
-    }
-    if !added.is_empty() {
-        glaze_telemetry::used(glaze_telemetry::Feature::WallpaperAdded);
-        app.rescan();
-        app.nav.filter = Default::default();
-        app.overlay = None;
-        if let Some(i) = app.library.by_dir(&added[0]) {
+    });
+}
+
+pub(crate) fn added(app: &mut App, added: Added) {
+    app.library_busy = false;
+    let apply = |app: &mut App, dir: &PathBuf, display| {
+        if let Some(i) = app.library.by_dir(dir) {
+            let now = std::mem::replace(&mut app.nav.wallpaper_display, display);
             use_wallpaper(app, i);
+            app.nav.wallpaper_display = now;
+        } else {
+            app.alert("The new wallpaper is no longer in the library");
         }
-        if added.len() > 1 {
-            app.toast(format!("Added {} wallpapers", added.len()), None);
+    };
+    match added {
+        Added::Workshop(dir, display) => {
+            app.workshop.making = None;
+            apply(app, &dir, display);
+        }
+        Added::New(dir, name, use_it, display) => {
+            if matches!(app.overlay, Some(Overlay::AddWallpaper { .. })) {
+                app.overlay = None;
+                app.blur_field();
+                for id in [FieldId::AddUrl, FieldId::AddName, FieldId::AddArgs] {
+                    app.texts.remove(&id);
+                }
+            }
+            app.nav.wallpaper = app.library.by_dir(&dir);
+            app.nav.filter = Default::default();
+            if use_it { apply(app, &dir, display); }
+            else { app.toast(format!("Added {}", name.trim()), None); }
+        }
+        Added::Files(dirs, failed, display) => {
+            if let Some(dir) = dirs.first() {
+                glaze_telemetry::used(glaze_telemetry::Feature::WallpaperAdded);
+                app.nav.filter = Default::default();
+                if matches!(app.overlay, Some(Overlay::AddWallpaper { .. })) { app.overlay = None; }
+                apply(app, dir, display);
+                if dirs.len() > 1 { app.toast(format!("Added {} wallpapers", dirs.len()), None); }
+            }
+            if let Some(why) = failed { app.alert(why); }
+        }
+        Added::Copy(dir, name) => {
+            app.nav.wallpaper = app.library.by_dir(&dir);
+            app.toast(format!("Made {name} (copy): yours to change"), None);
+        }
+        Added::Removed(name) => {
+            app.toast(format!("Moved {name} to the Recycle Bin"),
+                Some(("Show".into(), Action::Open("shell:RecycleBinFolder".into()))));
         }
     }
-    if let Some(why) = failed {
-        app.alert(why);
-    }
+    crate::panel::after_action(app);
+}
+
+/// A drop can contain multiple large files. Keep their original order.
+pub fn add_files(app: &mut App, files: Vec<PathBuf>) {
+    let roots = app.workshop.roots.clone();
+    let display = app.nav.wallpaper_display;
+    run_job(app, "Adding wallpapers…", move || {
+        let root = glaze_config::user_themes_dir()?;
+        let mut added = Vec::new();
+        let mut failed = None;
+        for file in files {
+            let result = if let Some(item) = glaze_workshop::at(&file) {
+                super::workshop::made(&item, &roots)
+            } else {
+                let source = file.display().to_string();
+                let name = crate::library::readable_name(if file.is_dir() { file.file_name() } else { file.file_stem() });
+                crate::library::create_in(&root, &NewWallpaper { source, name, fit: Fit::Cover, args: String::new() })
+            };
+            match result {
+                Ok(dir) => added.push(dir),
+                Err(e) => failed = Some(format!("{e:#}")),
+            }
+        }
+        Ok(Added::Files(added, failed, display))
+    });
 }
 
 /// The same choice core makes on its schedule, as a step that can be undone.
 fn next(app: &mut App) {
-    let picked = glaze_config::Config::load().ok().and_then(|config| glaze_theme::rotation::pick(&config));
+    let raw = app.docs.doc(DocId::Config).raw.clone();
+    let name = crate::app::theme_name(&app.docs);
+    app.work(move || glaze_config::Config::parse(&raw.to_string()).ok()
+        .and_then(|config| glaze_theme::rotation::pick(&config)), move |app, picked| {
+        if crate::app::theme_name(&app.docs) == name { picked_next(app, picked); }
+    });
+}
+
+fn picked_next(app: &mut App, picked: Option<String>) {
     match picked.and_then(|name| app.library.items.iter().position(|w| w.apply_as == name)) {
         Some(i) => {
             // Displays with a wallpaper of their own keep it, as they do on the schedule.
@@ -389,36 +442,22 @@ fn copy(app: &mut App, i: usize) {
     let Some(w) = app.library.items.get(i).cloned() else {
         return;
     };
-    let root = match glaze_config::user_themes_dir() {
-        Ok(root) => root,
-        Err(e) => return app.alert(format!("{e:#}")),
-    };
-    match crate::library::duplicate_into(&root, &w.dir) {
-        Ok(dir) => {
-            app.rescan();
-            app.nav.wallpaper = app.library.by_dir(&dir);
-            app.toast(format!("Made {} (copy): yours to change", w.name), None);
-        }
-        Err(e) => app.alert(format!("{e:#}")),
-    }
+    run_job(app, "Copying wallpaper…", move || {
+        let dir = crate::library::duplicate_into(&glaze_config::user_themes_dir()?, &w.dir)?;
+        Ok(Added::Copy(dir, w.name))
+    });
 }
 
 fn remove(app: &mut App, i: usize) {
-    let Some(w) = app.library.items.get(i).cloned() else {
-        return;
-    };
-    if !w.editable() || w.active {
-        return;
-    }
-    match crate::library::recycle(&w.dir) {
-        Ok(()) => {
-            app.rescan();
-            app.nav.wallpaper = None;
-            app.toast(
-                format!("Moved {} to the Recycle Bin", w.name),
-                Some(("Show".into(), Action::Open("shell:RecycleBinFolder".into()))),
-            );
-        }
-        Err(e) => app.alert(format!("{e:#}")),
-    }
+    let Some(w) = app.library.items.get(i).cloned() else { return };
+    if !w.editable() || w.active { return; }
+    run_job(app, "Moving wallpaper to the Recycle Bin…", move || {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        // SAFETY: a fresh thread owns this apartment and the single shell operation.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?; }
+        let result = crate::library::recycle(&w.dir);
+        unsafe { CoUninitialize(); }
+        result?;
+        Ok(Added::Removed(w.name))
+    });
 }

@@ -1,10 +1,8 @@
 //! The person's Wallpaper Engine library: looking for it, making its wallpapers themes, and their
 //! settings. It reads other programs' folders and can take a moment, so a worker does it.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -20,22 +18,20 @@ use crate::library::{Origin, Wallpaper};
 #[derive(Default)]
 pub struct State {
     /// Steam's libraries.
-    roots: Arc<[PathBuf]>,
-    items: Vec<Item>,
+    pub(super) roots: Arc<[PathBuf]>,
+    pub(crate) items: Arc<[Item]>,
+    looking: bool,
     /// The folder of the one being made a theme.
-    making: Option<PathBuf>,
+    pub(super) making: Option<PathBuf>,
     /// Settings changed and not written yet, by theme folder: scenes take a moment to make.
     waiting: BTreeMap<PathBuf, Changes>,
     /// Those being written now.
     writing: Option<(PathBuf, Changes)>,
-    /// The one being looked at.
-    read: RefCell<Option<Rc<About>>>,
 }
 
-/// What the details page shows of a wallpaper, as long as its theme is of this age.
+/// The details that travel with the library snapshot.
+#[derive(Debug, Default)]
 pub struct About {
-    dir: PathBuf,
-    age: Option<std::time::SystemTime>,
     settings: Vec<Setting>,
     /// What of it isn't shown.
     pub missing: Vec<String>,
@@ -68,7 +64,9 @@ fn work(app: &App, job: impl FnOnce() -> Done + Send + 'static) {
 }
 
 /// Looks for the library again: when Studio opens, and when its wallpapers are looked at.
-pub fn look(app: &App) {
+pub fn look(app: &mut App) {
+    if app.workshop.looking || app.fixture { return; }
+    app.workshop.looking = true;
     work(app, || {
         let (roots, items) = find();
         Done::Found(roots, items)
@@ -84,9 +82,10 @@ pub fn look_now(app: &mut App) {
 }
 
 fn found(app: &mut App, roots: Vec<PathBuf>, items: Vec<Item>) {
+    app.workshop.looking = false;
     app.workshop.roots = roots.into();
-    if app.workshop.items != items {
-        app.workshop.items = items;
+    if app.workshop.items.as_ref() != items {
+        app.workshop.items = items.into();
         app.rescan();
     }
 }
@@ -95,23 +94,22 @@ pub fn done(app: &mut App, done: Done) {
     match done {
         Done::Found(roots, items) => found(app, roots, items),
         Done::Made(display, made) => {
-            app.workshop.making = None;
             match made {
                 Ok(dir) => {
+                    app.after_scan = Some(super::wallpapers::Added::Workshop(dir, display));
                     app.rescan();
-                    if let Some(i) = app.library.by_dir(&dir) {
-                        // Where it was asked for; the page may be about another display by now.
-                        let now = std::mem::replace(&mut app.nav.wallpaper_display, display);
-                        super::wallpapers::use_wallpaper(app, i);
-                        app.nav.wallpaper_display = now;
-                    }
                 }
-                Err(why) => app.alert(why),
+                Err(why) => {
+                    app.workshop.making = None;
+                    app.library_busy = false;
+                    app.alert(why);
+                }
             }
         }
         Done::Written(result) => {
-            app.workshop.writing = None;
-            app.workshop.read.take();
+            if let Some((dir, _)) = app.workshop.writing.take() && app.inbox.is_some() {
+                app.refresh_themes(&[dir]);
+            }
             if let Err(why) = result {
                 app.alert(why);
             }
@@ -121,7 +119,7 @@ pub fn done(app: &mut App, done: Done) {
     app.dirty = true;
 }
 
-fn made(item: &Item, roots: &[PathBuf]) -> Result<PathBuf> {
+pub(super) fn made(item: &Item, roots: &[PathBuf]) -> Result<PathBuf> {
     let themes = glaze_config::user_themes_dir()?;
     std::fs::create_dir_all(&themes)?;
     glaze_workshop::bring_in(item, roots, &themes).with_context(|| format!("{} can\u{2019}t be shown", item.title))
@@ -129,10 +127,11 @@ fn made(item: &Item, roots: &[PathBuf]) -> Result<PathBuf> {
 
 /// Makes `item` a theme and uses it on `display`, or on all of them.
 pub fn bring_in(app: &mut App, item: Item, display: Option<usize>) {
-    if app.workshop.making.is_some() {
+    if app.library_busy {
         return app.toast("One moment: another wallpaper is still being made ready", None);
     }
     glaze_telemetry::used(glaze_telemetry::Feature::Workshop);
+    app.library_busy = true;
     app.workshop.making = Some(item.dir.clone());
     let roots = app.workshop.roots.clone();
     work(app, move || Done::Made(display, made(&item, &roots).map_err(|e| format!("{e:#}"))));
@@ -171,26 +170,25 @@ fn place(path: &str) -> Option<(PathBuf, String)> {
     Some((plain(dir).into(), plain(id)))
 }
 
-/// Reads up on the wallpaper in `dir`: a theme made of one, or one in the library.
-pub fn about(app: &App, dir: &Path) -> Rc<About> {
-    let age = std::fs::metadata(dir.join(glaze_theme::MANIFEST)).and_then(|file| file.modified()).ok();
-    let mut read = app.workshop.read.borrow_mut();
-    if let Some(about) = &*read
-        && about.dir == dir
-        && about.age == age
-    {
-        return about.clone();
+impl About {
+    pub fn offered(item: &Item) -> Self {
+        Self { page: item.page(), ..Self::default() }
     }
-    let from = glaze_workshop::origin(dir);
-    let about = Rc::new(About {
-        dir: dir.to_owned(),
-        age,
-        settings: glaze_workshop::settings(dir),
-        page: from.as_ref().map_or_else(|| glaze_workshop::at(dir)?.page(), |from| from.page.clone()),
-        missing: from.unwrap_or_default().missing,
-    });
-    *read = Some(about.clone());
-    about
+
+    pub fn read(dir: &Path) -> Self {
+        let from = glaze_workshop::origin(dir).unwrap_or_default();
+        Self { settings: glaze_workshop::settings(dir), page: from.page, missing: from.missing }
+    }
+}
+
+pub fn about(app: &App, dir: &Path) -> Arc<About> {
+    if app.inbox.is_none() && let Some(item) = app.workshop.items.iter().find(|i| i.dir == dir) {
+        return Arc::new(About::offered(item));
+    }
+    if app.inbox.is_none() {
+        return Arc::new(About::read(dir));
+    }
+    app.library.by_dir(dir).and_then(|i| app.library.items[i].about.clone()).unwrap_or_default()
 }
 
 /// The settings of the wallpaper in `dir`, with those that are still being written.
@@ -225,6 +223,10 @@ pub fn reset(app: &mut App, dir: &Path) {
     let all = settings(app, dir).into_iter().map(|setting| (setting.id, None)).collect();
     app.workshop.waiting.insert(dir.to_owned(), all);
     write(app);
+}
+
+pub fn saving(app: &App) -> bool {
+    app.workshop.writing.is_some() || !app.workshop.waiting.is_empty()
 }
 
 /// Writes what waits, one wallpaper at a time.
@@ -311,7 +313,7 @@ mod tests {
     fn app(root: &Path, themes: &Path) -> App {
         let ui = glaze_ui::Ui::new().unwrap();
         let mut app = crate::goldens::window_app(true, &ui, (1440, 960));
-        app.workshop.items = glaze_workshop::find(&[root.to_owned()]);
+        app.workshop.items = glaze_workshop::find(&[root.to_owned()]).into();
         let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
         app.library = Library::scan_in(&[themes.to_owned(), bundled], std::fs::canonicalize(themes).ok().as_deref(), None);
         offer(&mut app);

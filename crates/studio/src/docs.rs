@@ -11,6 +11,9 @@
 //! - a file changed on disk since Studio read it is read again first, and the edit is applied to
 //!   the newer text, so an editor never overwrites a newer file.
 
+mod writer;
+pub use writer::Done;
+
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -313,6 +316,7 @@ struct LiveDoc {
 }
 
 pub struct Docs {
+    writer: Option<writer::Writer>,
     docs: Vec<Doc>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -364,6 +368,7 @@ impl Docs {
     fn with(docs: Vec<Doc>) -> Self {
         Self {
             docs,
+            writer: None,
             undo: Vec::new(),
             redo: Vec::new(),
             live: None,
@@ -386,7 +391,7 @@ impl Docs {
     }
 
     pub fn save_outcome(&self) -> &'static str {
-        if self.failed_live.is_some() {
+        if self.failed_live.is_some() || self.save_failed() {
             "Change is active but not saved"
         } else if self.partial_save {
             "Some changes took effect; save is incomplete"
@@ -401,8 +406,20 @@ impl Docs {
             .chain((0..self.docs.len() - DocId::ALL.len()).map(DocId::Theme))
     }
 
-    /// Registers an existing, immediate user-theme child. Built-ins and missing or
-    /// unreadable manifests remain read-only; each folder keeps its own undo identity.
+    pub fn theme_doc(&self, dir: &Path) -> Option<&Doc> {
+        self.docs.iter().skip(DocId::ALL.len()).find(|doc| doc.path.as_deref().and_then(Path::parent) == Some(dir))
+    }
+
+    /// A scanned user theme can be registered without opening it a second time.
+    /// The writer rechecks the canonical parent before publishing any changes.
+    pub fn register(&mut self, library: &crate::library::Library, dir: &Path) -> Result<DocId> {
+        if self.writer.is_none() { return self.theme(dir); }
+        let wallpaper = library.by_dir(dir).map(|i| &library.items[i])
+            .filter(|w| w.editable()).context("Only your own wallpapers can be edited")?;
+        let text = wallpaper.source.as_ref().context("reading theme.json")?;
+        self.register_source(wallpaper.canonical.join(glaze_theme::MANIFEST), text.to_string())
+    }
+
     pub fn theme(&mut self, dir: &Path) -> Result<DocId> {
         self.theme_in(dir, &glaze_config::user_themes_dir()?)
     }
@@ -417,6 +434,10 @@ impl Docs {
         }
         let path = dir.join(glaze_theme::MANIFEST);
         let source = std::fs::read_to_string(&path).context("reading theme.json")?;
+        self.register_source(path, source)
+    }
+
+    pub fn register_source(&mut self, path: PathBuf, source: String) -> Result<DocId> {
         let index = self
             .docs
             .iter()
@@ -433,11 +454,12 @@ impl Docs {
     /// Expands the editor's shared-family and clarity aliases into ordinary pointer ops.
     pub fn theme_ops(
         &mut self,
+        library: &crate::library::Library,
         dir: &Path,
         pointer: &str,
         value: Option<Value>,
     ) -> Result<Vec<Op>> {
-        let doc = self.theme(dir)?;
+        let doc = self.register(library, dir)?;
         let (pointer, value) = match pointer.strip_suffix("/glass/clarity") {
             Some(base) => (
                 format!("{base}/glass/tint"),
@@ -626,8 +648,9 @@ impl Docs {
         for entry in &before {
             let new = self.doc(entry.id).raw.clone();
             // A return to the original position still has to overwrite the last preview.
-            if entry.preview.as_ref().unwrap_or(&entry.before) != &new
-                && let Err(error) = self.write(entry.id, &new)
+            if (entry.preview.as_ref().unwrap_or(&entry.before) != &new
+                || (self.writer.is_some() && entry.preview.is_some()))
+                && let Err(error) = self.write(entry.id, &new, false)
             {
                 self.live = Some(before);
                 self.failed_live = Some(label.into());
@@ -662,7 +685,7 @@ impl Docs {
     /// Publish a draft's live values while retaining the drag's original undo baseline.
     pub fn preview_live(&mut self, id: DocId) -> Result<()> {
         let raw = self.doc(id).raw.clone();
-        self.write(id, &raw)?;
+        self.write(id, &raw, true)?;
         if let Some(entry) = self.live.iter_mut().flatten().find(|entry| entry.id == id) {
             entry.preview = Some(raw);
         }
@@ -673,7 +696,7 @@ impl Docs {
     pub fn undo(&mut self) -> Result<Option<String>> {
         self.commit_live("Change")?;
         self.partial_save = false;
-        self.reload_themes();
+        if self.writer.is_none() { self.reload_themes(); }
         let Some(step) = self.undo.last().cloned() else {
             return Ok(None);
         };
@@ -693,7 +716,7 @@ impl Docs {
 
     pub fn redo(&mut self) -> Result<Option<String>> {
         self.partial_save = false;
-        self.reload_themes();
+        if self.writer.is_none() { self.reload_themes(); }
         let Some(step) = self.redo.last().cloned() else {
             return Ok(None);
         };
@@ -732,12 +755,16 @@ impl Docs {
     /// Reads `id` again after an outside change. Returns whether anything changed. A file that
     /// stopped parsing keeps its last good values on screen, with the error shown.
     pub fn reload(&mut self, id: DocId) -> bool {
+        if self.unsaved(id) { return false; }
         let doc = &self.docs[id.index()];
         let Some(path) = doc.path.clone() else {
             return false;
         };
-        let text = std::fs::read_to_string(&path).ok();
-        if text == doc.seen {
+        self.accept(id, Doc::load(id, Some(path)))
+    }
+
+    fn accept(&mut self, id: DocId, fresh: Doc) -> bool {
+        if fresh.seen == self.doc(id).seen && fresh.issue == self.doc(id).issue {
             return false;
         }
         // Our own undo history no longer describes this file.
@@ -745,7 +772,6 @@ impl Docs {
             .retain(|s| s.changes.iter().all(|(d, ..)| *d != id));
         self.redo
             .retain(|s| s.changes.iter().all(|(d, ..)| *d != id));
-        let fresh = Doc::load(id, Some(path));
         let doc = &mut self.docs[id.index()];
         if fresh.error.is_some() {
             doc.error = fresh.error;
@@ -769,6 +795,7 @@ impl Docs {
         defaults: &str,
         confirm: impl FnOnce(Option<&Path>) -> bool,
     ) -> Result<StartedOver> {
+        if self.unsaved(id) { bail!("Finish saving this file before starting over"); }
         let path = self.doc(id).path.clone();
         let on_disk = path
             .as_deref()
@@ -835,9 +862,8 @@ impl Docs {
                     id.label()
                 );
             }
-            // Someone else wrote it since: start from their text.
-            self.reload(*id);
-            if let Some(e) = self.error(*id) {
+            // The window writer checks for outside changes when it publishes.
+            if self.writer.is_none() && self.reload(*id) && let Some(e) = self.error(*id) {
                 bail!(
                     "{} can't be read, so Studio won't change it: {e}",
                     id.label()
@@ -867,7 +893,7 @@ impl Docs {
         // Retain the original in-memory snapshots until all writes succeed. A retry of a
         // multi-file edit must still undo files that were written before a later failure.
         for (index, (id, _, raw, _, _)) in staged.iter().enumerate() {
-            self.write(*id, raw).inspect_err(|_| {
+            self.write(*id, raw, false).inspect_err(|_| {
                 self.partial_save = index > 0;
             })?;
         }
@@ -880,7 +906,7 @@ impl Docs {
             changes.push((id, before, raw));
         }
         if !changes.is_empty() {
-            self.saved = Saved::Done(Instant::now());
+            if self.writer.is_none() { self.saved = Saved::Done(Instant::now()); }
             self.version += 1;
         }
         Ok(changes)
@@ -890,7 +916,7 @@ impl Docs {
     fn replace(&mut self, id: DocId, raw: Value) -> Result<()> {
         let text = render(&raw)?;
         let (raw, effective) = id.parse(&text)?;
-        self.write(id, &raw)?;
+        self.write(id, &raw, false)?;
         let doc = &mut self.docs[id.index()];
         doc.raw = raw;
         doc.effective = effective;
@@ -898,9 +924,17 @@ impl Docs {
         Ok(())
     }
 
-    fn write(&mut self, id: DocId, raw: &Value) -> Result<()> {
+    pub fn preview_value(&mut self, id: DocId, raw: &Value) -> Result<()> {
+        self.write(id, raw, true)
+    }
+
+    fn write(&mut self, id: DocId, raw: &Value, preview: bool) -> Result<()> {
         self.failed_doc = Some(id);
         let text = render(raw)?;
+        if self.enqueue(id, &text, preview)? {
+            self.failed_doc = None;
+            return Ok(());
+        }
         if let Some(path) = &self.docs[id.index()].path {
             match std::fs::read_to_string(path) {
                 Ok(current) if self.doc(id).seen.as_deref() != Some(&current) => {
@@ -1281,6 +1315,76 @@ mod tests {
         assert_eq!(docs.get(DocId::Config, "/paused"), Some(&json!(false)));
         docs.redo().unwrap();
         assert_eq!(docs.get(DocId::Config, "/paused"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn an_old_watcher_read_cannot_replace_an_edit_waiting_to_be_written() {
+        let root = folder("writer-watch");
+        let path = root.join("config.json");
+        std::fs::write(&path, "{}").unwrap();
+        let mut docs = Docs::fixture(["{}", "{}", "{}", "{}"]);
+        docs.docs[0] = Doc::load(DocId::Config, Some(path.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        docs.connect(tx, 0);
+        std::fs::write(&path, r#"{"theme":"outside"}"#).unwrap();
+        docs.follow(DocId::Config);
+        docs.edit("Pause", &[op(DocId::Config, "/paused", Some(json!(true)))]).unwrap();
+        docs.flush(Instant::now() + std::time::Duration::from_secs(2));
+        for msg in rx.try_iter() {
+            let crate::app::Msg::Document(done) = msg else { panic!() };
+            docs.completed(*done).unwrap();
+            assert_eq!(docs.get(DocId::Config, "/paused"), Some(&json!(true)));
+        }
+        assert_eq!(docs.get(DocId::Config, "/theme"), Some(&json!("outside")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn writer_keeps_external_keys_and_the_final_drag_position_across_undo() {
+        let root = folder("ordered-saves");
+        let path = root.join("config.json");
+        std::fs::write(&path, r#"{"paused":false}"#).unwrap();
+        let mut docs = Docs::fixture(["{}", "{}", "{}", "{}"]);
+        docs.docs[0] = Doc::load(DocId::Config, Some(path.clone()));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        docs.connect(tx, 0);
+        std::fs::write(&path, r#"{"paused":false,"theme":"outside"}"#).unwrap();
+        let edit = |v| op(DocId::Config, "/look/material/clarity", Some(json!(v)));
+        docs.edit("Start", &[edit(0.2)]).unwrap();
+        for v in [0.4, 0.6, 0.8] {
+            docs.live(&[edit(v)]).unwrap();
+            docs.preview_drag().unwrap();
+        }
+        docs.commit_live("Drag").unwrap();
+        docs.undo().unwrap();
+        docs.flush(Instant::now() + std::time::Duration::from_secs(2));
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["theme"], "outside");
+        assert_eq!(saved.pointer("/look/material/clarity"), Some(&json!(0.2)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_writer_preserves_a_newer_file_and_retries_the_whole_edit() {
+        let root = folder("writer-retry");
+        let path = root.join("config.json");
+        std::fs::write(&path, "{}").unwrap();
+        let mut docs = Docs::fixture(["{}", "{}", "{}", "{}"]);
+        docs.docs[0] = Doc::load(DocId::Config, Some(path.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        docs.connect(tx, 0);
+        std::fs::write(&path, r#"{"version":999}"#).unwrap();
+        docs.edit("Pause", &[op(DocId::Config, "/paused", Some(json!(true)))]).unwrap();
+        docs.flush(Instant::now() + std::time::Duration::from_secs(2));
+        let crate::app::Msg::Document(done) = rx.try_recv().unwrap() else { panic!() };
+        assert!(docs.completed(*done).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":999}"#);
+        std::fs::write(&path, "{}").unwrap();
+        docs.retry_doc(DocId::Config).unwrap();
+        docs.flush(Instant::now() + std::time::Duration::from_secs(2));
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["paused"], true);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

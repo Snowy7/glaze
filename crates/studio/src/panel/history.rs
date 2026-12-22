@@ -17,16 +17,10 @@ const SETTINGS_IN_BARS: [&str; 2] = ["/performance", "/animation/reduceMotion"];
 
 fn wallpaper<'a>(app: &'a App, id: Option<&str>) -> Option<&'a crate::library::Wallpaper> {
     let id = id?;
-    if let Some(item) = app.library.items.iter().find(|item| {
-        item.id == id || item.apply_as == id || item.dir.as_path() == std::path::Path::new(id)
-    }) {
-        return Some(item);
-    }
-    let folder = glaze_theme::locate(Some(id)).ok()?.canonicalize().ok()?;
-    app.library
-        .items
-        .iter()
-        .find(|item| item.dir.canonicalize().ok().as_ref() == Some(&folder))
+    app.library.items.iter().find(|item| {
+        item.id == id || item.apply_as == id || item.dir == std::path::Path::new(id)
+            || item.canonical == std::path::Path::new(id)
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,7 +147,7 @@ impl Desktop {
         // Resolve only an existing immediate user-theme child. A snapshot cannot turn a
         // bundled/external theme or an arbitrary file path into a writable document.
         for (dir, raw) in &self.themes {
-            let doc = app.docs.theme(dir)?;
+            let doc = app.docs.register(&app.library, dir)?;
             ops.push(Op {
                 doc,
                 path: String::new(),
@@ -166,7 +160,7 @@ impl Desktop {
             && !self.themes.iter().any(|(dir, _)| dir == &wallpaper.dir)
         {
             let dir = wallpaper.dir.clone();
-            let doc = app.docs.theme(&dir)?;
+            let doc = app.docs.register(&app.library, &dir)?;
             ops.push(Op {
                 doc,
                 path: String::new(),
@@ -267,7 +261,7 @@ struct Writer {
     revision: u64,
     pending: Arc<Mutex<Option<(u64, File)>>>,
     wake: Option<mpsc::SyncSender<()>>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    finished: mpsc::Receiver<()>,
 }
 
 impl Writer {
@@ -275,7 +269,8 @@ impl Writer {
         let (wake, receiver) = mpsc::sync_channel(1);
         let pending = Arc::new(Mutex::new(None::<(u64, File)>));
         let slot = Arc::clone(&pending);
-        let worker = std::thread::Builder::new().name("studio-history".into()).spawn(move || {
+        let (done, finished) = mpsc::channel();
+        std::thread::Builder::new().name("studio-history".into()).spawn(move || {
             while receiver.recv().is_ok() {
                 let next = slot.lock().unwrap().take();
                 let Some((revision, file)) = next else { continue };
@@ -286,8 +281,9 @@ impl Writer {
                     }
                 }
             }
+            let _ = done.send(());
         })?;
-        Ok(Self { revision: 0, pending, wake: Some(wake), worker: Some(worker) })
+        Ok(Self { revision: 0, pending, wake: Some(wake), finished })
     }
 
     fn submit(&mut self, file: File) -> anyhow::Result<()> {
@@ -304,8 +300,8 @@ impl Drop for Writer {
     fn drop(&mut self) {
         // Closing the channel drains its final wake before Studio releases its instance lock.
         self.wake.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if self.finished.recv_timeout(std::time::Duration::from_millis(400)).is_err() {
+            log::warn!("Studio history did not finish saving before shutdown");
         }
     }
 }
@@ -722,6 +718,7 @@ pub fn time_label(at: u64) -> String {
 }
 
 pub fn observe(app: &App) {
+    if !app.library_ready { return; }
     // Builds (including hover frames) may initialize once, but never compare or record.
     if app
         .panel

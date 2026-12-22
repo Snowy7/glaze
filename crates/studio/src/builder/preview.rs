@@ -10,6 +10,7 @@ use std::{
 #[derive(Default)]
 pub struct Preview {
     child: Option<Child>,
+    reaped: Option<std::sync::mpsc::Receiver<()>>,
     attempted: Option<(PathBuf, Option<SystemTime>)>,
     pub error: Option<String>,
     options: Option<((u32, u32), u32)>,
@@ -46,11 +47,21 @@ impl Preview {
     }
     pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.reaped = Some(rx);
+            std::thread::spawn(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = tx.send(());
+            });
             self.attempted = None;
         }
     }
+    pub fn reaping(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.stop();
+        self.reaped.take()
+    }
+
     /// Restart after an engine update; an older engine is tried only once per executable.
     pub fn tick(&mut self, dir: &Path) {
         if let Some(child) = &mut self.child {

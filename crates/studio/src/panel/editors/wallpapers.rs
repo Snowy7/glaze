@@ -1014,19 +1014,21 @@ fn source_image(
 ) -> Option<std::sync::Arc<glaze_ui::Image>> {
     let path = std::path::Path::new(value);
     let file = if source == Source::Folder {
-        let mut pictures: Vec<_> = std::fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    ["png", "jpg", "jpeg", "bmp", "webp"].contains(&e.to_lowercase().as_str())
-                })
-            })
-            .collect();
-        pictures.sort();
-        pictures.into_iter().next()
+        let mut folders = app.folders.borrow_mut();
+        if !folders.contains_key(path) {
+            let folder = path.to_owned();
+            folders.insert(folder.clone(), None);
+            app.work(move || {
+                let first = std::fs::read_dir(&folder).into_iter().flatten().flatten()
+                    .map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        ["png", "jpg", "jpeg", "bmp", "webp"].contains(&e.to_lowercase().as_str())
+                    })).min();
+                (folder, first)
+            }, |app, (folder, first)| {
+                app.folders.borrow_mut().insert(folder, first);
+            });
+        }
+        folders.get(path).cloned().flatten()
     } else {
         Some(path.to_path_buf())
     };

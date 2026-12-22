@@ -1,13 +1,41 @@
 //! Stage a composition separately, then publish a new theme or update its changed files.
 use super::*;
 
-pub fn publish(app: &App, root: &Path) -> Result<PathBuf> {
-    package(app, root, None)
+/// Everything needed to package a draft, captured at the click.
+pub(super) struct Snapshot {
+    dir: PathBuf,
+    effects: Vec<Effect>,
+    pub value: Value,
 }
 
-fn package(app: &App, root: &Path, existing: Option<&Path>) -> Result<PathBuf> {
-    let editor = active(app).context("no composition is open")?;
-    let mut value = raw(app);
+impl Snapshot {
+    pub fn take(app: &App) -> Result<Self> {
+        let editor = active(app).context("no composition is open")?;
+        Ok(Self {
+            dir: editor.dir.clone(),
+            effects: editor.effects.clone(),
+            value: raw(app),
+        })
+    }
+
+    pub fn save(&self, root: &Path, existing: Option<&Path>) -> Result<PathBuf> {
+        match existing {
+            Some(dir) => update(self, root, dir),
+            None => package(self, root, None),
+        }
+    }
+}
+
+pub fn publish(app: &App, root: &Path) -> Result<PathBuf> {
+    Snapshot::take(app)?.save(root, None)
+}
+
+pub fn save_in_place(app: &App, root: &Path, dir: &Path) -> Result<PathBuf> {
+    Snapshot::take(app)?.save(root, Some(dir))
+}
+
+fn package(editor: &Snapshot, root: &Path, existing: Option<&Path>) -> Result<PathBuf> {
+    let mut value = editor.value.clone();
     let name = value["name"].as_str().unwrap_or("").trim().to_owned();
     if name.is_empty() {
         bail!("give your wallpaper a name");
@@ -106,7 +134,13 @@ fn stage_assets(from: &Path, to: &Path, existing: Option<&Path>, root: bool) -> 
         if root
             && matches!(
                 name.to_str(),
-                Some("theme.json" | "credits.json" | ".editor" | "preview.jpg.tmp")
+                Some(
+                    "theme.json"
+                        | "theme.json.tmp"
+                        | "credits.json"
+                        | ".editor"
+                        | "preview.jpg.tmp"
+                )
             )
         {
             continue;
@@ -157,10 +191,10 @@ fn install(from: &Path, to: &Path, root: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn save_in_place(app: &App, root: &Path, dir: &Path) -> Result<PathBuf> {
+fn update(editor: &Snapshot, root: &Path, dir: &Path) -> Result<PathBuf> {
     let scratch = root.join(format!(".draft-save-{}", unique()));
     let result =
-        package(app, &scratch, Some(dir)).and_then(|packaged| install(&packaged, dir, true));
+        package(editor, &scratch, Some(dir)).and_then(|packaged| install(&packaged, dir, true));
     let _ = std::fs::remove_dir_all(&scratch);
     result?;
     glaze_theme::LoadedTheme::load(dir)?;

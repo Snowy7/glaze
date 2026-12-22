@@ -362,14 +362,14 @@ impl Studio {
             state.windowed = false;
             state.editing = true;
             let bounds = panel::placement(&self.app);
-            self.edit = Some(edit_mode::Session::enter(self.surface.hwnd(), bounds));
+            self.edit = Some(edit_mode::Session::enter(self.surface.hwnd(), bounds, self.app.thread));
             panel::fit_client(&self.surface, bounds);
         } else {
             let state = self.app.panel.as_mut().unwrap();
             state.windowed = true;
             state.editing = false;
             if let Some(session) = self.edit.take() {
-                session.exit();
+                session.exit(false);
             }
         }
         self.app.scale = self.surface.scale();
@@ -486,8 +486,11 @@ fn run() -> Result<()> {
     app.window = Some(surface.hwnd());
     app.inbox = Some(tx.clone());
     app.thread = thread;
+    app.docs.connect(tx.clone(), thread);
+    app.retheme();
+    app.rescan();
     app.images.borrow_mut().connect(tx.clone(), thread);
-    editing::workshop::look(&app);
+    editing::workshop::look(&mut app);
     glaze_app::native::set_icon(surface.hwnd(), scale);
     let (bounds, maximized) = if panel_mode { (panel::placement(&app), false) } else { placement(&app, scale) };
     // (First run moves the window over the whole main display once the curtains are down.)
@@ -518,6 +521,13 @@ fn run() -> Result<()> {
     }
     let hwnd = surface.hwnd();
     let glass = glaze_app::glass::Glass::new(&surface)?;
+    // Opening in the right look beats a flash of another one, but a slow disk can't hold it back.
+    let first_frame = Instant::now() + std::time::Duration::from_millis(250);
+    while app.opening()
+        && let Ok(msg) = rx.recv_timeout(first_frame.saturating_duration_since(Instant::now()))
+    {
+        app.message(msg);
+    }
     let studio = Rc::new(RefCell::new(Studio { app, ui, surface, menu: None, picking: None, edit: None, frame: None, glass, onboarding, frames: None }));
     {
         let mut s = studio.borrow_mut();
@@ -569,15 +579,31 @@ fn run() -> Result<()> {
     glaze_app::native::on_moved(hwnd, None);
     glaze_ui::set_modal_hook(None);
     let mut s = studio.borrow_mut();
+    if s.app.drag.is_some() { s.app.end_drag(); }
     // Closing mid-edit: windows come back and Studio's own place is the window's, not the panel's.
     if let Some(session) = s.edit.take() {
-        session.exit();
+        session.exit(true);
     }
     // A window closed mid-onboarding was full screen: that is no place to reopen at.
     if !panel_mode && s.onboarding.is_none() {
         remember_placement(&mut s);
     }
     peek::end(&mut s.app);
+    // Finish accepted imports before capturing an unsaved draft. Reserve time for
+    // ordinary settings even if a network drive never answers.
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let assets = deadline - std::time::Duration::from_millis(500);
+    let app = &mut s.app;
+    for keep in [false, true] {
+        if keep && !app.library_busy { builder::keep(app); }
+        while app.library_busy || editing::workshop::saving(app) {
+            if Instant::now() >= assets { break; }
+            let Ok(msg) = rx.recv_timeout(assets.saturating_duration_since(Instant::now())) else { break };
+            app.message(msg);
+        }
+    }
+    builder::finish(app);
+    app.docs.flush(deadline);
     result
 }
 
@@ -585,7 +611,11 @@ fn run() -> Result<()> {
 fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
     let mut msg = MSG::default();
     loop {
-        let timeout = studio.borrow().app.deadline().map_or(u32::MAX, |d| {
+        let deadline = {
+            let s = studio.borrow();
+            s.app.deadline().into_iter().chain(s.edit.as_ref().and_then(edit_mode::Session::deadline)).min()
+        };
+        let timeout = deadline.map_or(u32::MAX, |d| {
             d.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128 - 1) as u32
         });
         // SAFETY: waits on this thread's queue only.
@@ -651,9 +681,9 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
             s.app.message(m);
         }
         s.drain();
+        if let Some(edit) = &mut s.edit { edit.tick(); }
         s.app.tick();
         if s.app.quit {
-            builder::keep(&mut s.app);
             return Ok(());
         }
         s.render();

@@ -36,62 +36,12 @@ pub fn failed(app: &mut App, doc: Option<crate::docs::DocId>, reason: &str) {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct ThemeCache(std::collections::HashMap<PathBuf, ThemeData>);
-
-impl ThemeCache {
-    pub fn invalidate(&mut self, dir: &Path) {
-        self.0.remove(&dir.join(glaze_theme::MANIFEST));
+/// The scan owns disk reads. Pending edits take precedence until the next snapshot arrives.
+pub fn theme_value(app: &App, wallpaper: &crate::library::Wallpaper) -> std::sync::Arc<Value> {
+    if let Some(doc) = app.docs.theme_doc(&wallpaper.canonical) {
+        return std::sync::Arc::new(doc.raw.clone());
     }
-}
-
-#[derive(Debug)]
-struct ThemeData {
-    stamp: Option<(std::time::SystemTime, u64)>,
-    value: std::rc::Rc<Value>,
-    source: Option<std::rc::Rc<str>>,
-}
-
-/// Watch the cheap file stamp; parse a wallpaper manifest only when its file changes.
-pub fn theme_value(app: &App, wallpaper: &crate::library::Wallpaper) -> std::rc::Rc<Value> {
-    let path = wallpaper.dir.join(glaze_theme::MANIFEST);
-    let stamp = std::fs::metadata(&path)
-        .ok()
-        .and_then(|m| Some((m.modified().ok()?, m.len())));
-    let mut cache = app.panel.as_ref().unwrap().theme_data.borrow_mut();
-    if let Some(data) = cache.0.get(&path)
-        && data.stamp == stamp
-    {
-        return data.value.clone();
-    }
-    let source: Option<std::rc::Rc<str>> = std::fs::read_to_string(&path).ok().map(Into::into);
-    let value = std::rc::Rc::new(
-        source
-            .as_deref()
-            .and_then(|source| serde_json::from_str(source).ok())
-            .unwrap_or_else(|| serde_json::json!({})),
-    );
-    cache.0.insert(
-        path,
-        ThemeData {
-            stamp,
-            value: value.clone(),
-            source,
-        },
-    );
-    value
-}
-
-fn theme_source(app: &App, wallpaper: &crate::library::Wallpaper) -> Option<std::rc::Rc<str>> {
-    theme_value(app, wallpaper);
-    app.panel
-        .as_ref()
-        .unwrap()
-        .theme_data
-        .borrow()
-        .0
-        .get(&wallpaper.dir.join(glaze_theme::MANIFEST))
-        .and_then(|data| data.source.clone())
+    wallpaper.manifest.clone()
 }
 
 /// Alerts use the same readable treatment in the header and beside a failed file.
@@ -292,7 +242,7 @@ pub fn banner(app: &App, b: &mut B, c: &mut Col, page: Page) {
     if let Some(wallpaper) = selected
         && let Some(error) = &wallpaper.error
     {
-        let parsed = theme_source(app, wallpaper);
+        let parsed = &wallpaper.source;
         let parse_error = parsed.as_deref().and_then(|source| {
             glaze_theme::LoadedTheme::parse(wallpaper.dir.clone(), source).err()
         });

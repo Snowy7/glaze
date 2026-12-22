@@ -210,7 +210,6 @@ pub struct State {
     pub category: Option<String>,
     pub add_module: Option<String>,
     pub history: std::cell::RefCell<history::History>,
-    pub theme_data: std::cell::RefCell<saving::ThemeCache>,
     bar_values: std::cell::RefCell<Option<std::rc::Rc<editors::BarValues>>>,
     pub search_match: Option<(Page, String)>,
     pub specimens:
@@ -433,7 +432,7 @@ pub fn run(app: &mut App, command: Command) {
                 app.nav.page = Some(crate::actions::Page::Integrations);
                 app.nav.plugins = true;
                 if !app.fixture {
-                    app.plugins.refresh();
+                    crate::editing::plugins::refresh(app);
                 }
             }
             app.nav.look_windows = page == Page::Windows;
@@ -539,7 +538,7 @@ pub fn run(app: &mut App, command: Command) {
                 crate::system::open(&folder.to_string_lossy());
             }
         }
-        Command::RetryDoc(doc) => match app.docs.retry() {
+        Command::RetryDoc(doc) => match app.docs.retry_doc(doc) {
             Ok(()) => {
                 sync_connections(app);
                 app.panel
@@ -1258,11 +1257,9 @@ pub fn intercept_set(
     if app.panel.is_some()
         && edit.doc == crate::docs::DocId::Studio
         && edit.path.starts_with("/plugins/setting/")
+        && app.docs.error(crate::docs::DocId::Plugins).is_some()
     {
-        app.docs.reload(crate::docs::DocId::Plugins);
-        if app.docs.error(crate::docs::DocId::Plugins).is_some() {
-            return true;
-        }
+        return true;
     }
     if app.panel.is_some()
         && edit.doc == crate::docs::DocId::Bars
@@ -1549,7 +1546,8 @@ pub fn round_window(hwnd: windows::Win32::Foundation::HWND) {
 
 /// After a preference edit or Undo, route only the changed connection states to the host.
 pub fn sync_connections(app: &mut App) {
-    use glaze_widgets::plugin_manager::{Preferences, Request, send};
+    use glaze_widgets::plugin_manager::{Preferences, Request};
+    use crate::editing::plugins::{send, Feedback};
     let Ok(next) = serde_json::from_value::<Preferences>(
         app.docs.doc(crate::docs::DocId::Plugins).effective.clone(),
     ) else {
@@ -1558,16 +1556,14 @@ pub fn sync_connections(app: &mut App) {
     if !app.fixture {
         for id in next
             .disabled
-            .symmetric_difference(&app.plugins.preferences.disabled)
+            .symmetric_difference(&app.plugins.preferences.disabled).cloned().collect::<Vec<_>>()
         {
-            let request = if next.disabled.contains(id) {
+            let request = if next.disabled.contains(&id) {
                 Request::Disable(id.clone())
             } else {
                 Request::Enable(id.clone())
             };
-            if let Err(error) = send(&request) {
-                log::warn!("connection update: {error:#}");
-            }
+            send(app, request, Feedback::Quiet);
         }
     }
     app.plugins.preferences = next;

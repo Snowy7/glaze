@@ -122,6 +122,9 @@ pub struct Field {
 
 /// Messages from Studio's worker threads and the file watcher.
 pub enum Msg {
+    Document(Box<crate::docs::Done>),
+    Finished(Box<dyn FnOnce(&mut App) + Send>),
+    Resolved(u64, Box<Theme>),
     HistoryFailed(u64),
     DesktopRestored(Result<crate::system::RestoreResult, String>),
     PluginPrepared(Result<glaze_widgets::plugin_manager::Package, String>),
@@ -156,6 +159,13 @@ pub struct App {
     pub size: (u32, u32),
     pub nav: Nav,
     pub library: Library,
+    resolver: crate::theme::Resolver,
+    scanning: bool,
+    pub(crate) library_ready: bool,
+    scan_again: bool,
+    pub(crate) library_busy: bool,
+    pub(crate) after_scan: Option<crate::editing::wallpapers::Added>,
+    pub(crate) folders: RefCell<HashMap<std::path::PathBuf, Option<std::path::PathBuf>>>,
     pub system: System,
     pub registry: glaze_widgets::registry::Registry,
     pub monitors: Vec<glaze_desktop::Monitor>,
@@ -203,8 +213,8 @@ impl App {
     pub fn new(text: &glaze_ui::Text, scale: f32, size: (u32, u32)) -> Self {
         let docs = Docs::load();
         let docked = crate::panel::enabled();
-        let theme = Theme::resolve(&docs, glaze_ui::controls::Type::new(text));
-        let library = Library::scan(theme_name(&docs).as_deref());
+        let theme = Theme::initial(&docs, glaze_ui::controls::Type::new(text));
+        let library = Library::default();
         let mut app = Self::with(docs, theme, library, scale, size, false);
         app.read_monitors();
         app.system = System::probe();
@@ -277,6 +287,13 @@ impl App {
             size,
             nav: Nav::default(),
             library,
+            resolver: Default::default(),
+            scanning: false,
+            library_ready: fixture,
+            scan_again: false,
+            library_busy: false,
+            after_scan: None,
+            folders: Default::default(),
             system: System::default(),
             registry: glaze_widgets::registry::builtins(),
             monitors: Vec::new(),
@@ -696,7 +713,7 @@ impl App {
         }
     }
 
-    fn end_drag(&mut self) {
+    pub(crate) fn end_drag(&mut self) {
         self.slider_preview_due = None;
         let drag = self.drag.take();
         let history_label = match &drag {
@@ -1247,7 +1264,7 @@ impl App {
                 if self.fixture { return; }
                 let (folder, pointer) = rest.split_once('/').unwrap_or((rest, ""));
                 let folder = std::path::PathBuf::from(folder.replace("~1", "/").replace("~0", "~"));
-                match self.docs.theme_ops(&folder, &format!("/{pointer}"), op.value) {
+                match self.docs.theme_ops(&self.library, &folder, &format!("/{pointer}"), op.value) {
                     Ok(theme_ops) => resolved.extend(theme_ops),
                     Err(error) => {
                         crate::panel::theme_failed(self, &folder, &format!("{error:#}"));
@@ -1279,49 +1296,104 @@ impl App {
         self.dirty = true;
     }
 
-    /// Reads the wallpaper folders again. The one being looked at stays that.
-    pub fn rescan(&mut self) {
-        let selected = self.nav.wallpaper.and_then(|i| self.library.items.get(i)).map(|w| w.dir.clone());
-        self.library = Library::scan(theme_name(&self.docs).as_deref());
-        crate::editing::workshop::offer(self);
-        self.nav.wallpaper = selected.and_then(|dir| self.library.items.iter().position(|w| w.dir == dir));
+    /// Return the result to the window thread, which owns all UI state.
+    pub(crate) fn work<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut App, T) + Send + 'static) {
+        let Some(inbox) = self.inbox.clone() else { return };
+        let thread = self.thread;
+        std::thread::spawn(move || {
+            let result = job();
+            let _ = inbox.send(Msg::Finished(Box::new(move |app| done(app, result))));
+            crate::wake(thread);
+        });
     }
 
-    fn refresh_themes(&mut self, dirs: &[std::path::PathBuf]) {
+    /// Whether the look and the wallpapers are still being read for the first time.
+    pub fn opening(&self) -> bool {
+        !self.library_ready || !self.resolver.answered
+    }
+
+    pub fn rescan(&mut self) {
+        self.scan(&[]);
+    }
+
+    fn scan(&mut self, changed: &[std::path::PathBuf]) {
+        if self.scanning {
+            self.scan_again = true;
+            return;
+        }
+        let name = theme_name(&self.docs);
+        if self.inbox.is_none() {
+            // The command-line agent needs its answer before it returns.
+            self.library = Library::scan(name.as_deref());
+            crate::editing::workshop::offer(self);
+            self.library_ready = true;
+            return;
+        }
+        self.scanning = true;
+        let workshop = self.workshop.items.clone();
+        let previous = (!changed.is_empty()).then(|| self.library.clone());
+        let dirs = changed.to_vec();
+        self.work(move || {
+            let mut library = previous.unwrap_or_default();
+            if dirs.is_empty() || !dirs.iter().all(|dir| library.refresh_user(dir)) {
+                library = Library::scan(name.as_deref());
+                library.offer(&workshop);
+            }
+            (name, library)
+        }, Self::scanned);
+    }
+
+    fn scanned(&mut self, (name, mut library): (Option<String>, Library)) {
+        self.scanning = false;
+        let active = theme_name(&self.docs);
+        if std::mem::take(&mut self.scan_again)
+            || (name != active && !library.set_active(active.as_deref())) {
+            self.rescan();
+            return;
+        }
         let selected = self.nav.wallpaper.and_then(|i| self.library.items.get(i)).map(|w| w.dir.clone());
+        self.library = library;
+        self.library_ready = true;
+        self.nav.wallpaper = selected.and_then(|dir| self.library.by_dir(&dir));
+        self.dirty = true;
+        if let Some(added) = self.after_scan.take() {
+            crate::editing::wallpapers::added(self, added);
+        }
+    }
+
+    pub(crate) fn refresh_themes(&mut self, dirs: &[std::path::PathBuf]) {
         for dir in dirs {
-            let Some(key) = self.library.refresh_user(dir) else {
-                self.rescan();
-                if let Some(panel) = &self.panel {
-                    *panel.theme_data.borrow_mut() = Default::default();
+            if let Some(index) = self.library.by_dir(dir) {
+                let canonical = &self.library.items[index].canonical;
+                if let Some(id) = self.docs.ids().find(|id| matches!(id, DocId::Theme(_))
+                    && self.docs.doc(*id).path.as_deref().and_then(std::path::Path::parent) == Some(canonical)) {
+                    self.docs.follow(id);
                 }
-                break;
-            };
-            if let Some(panel) = &self.panel {
-                panel.theme_data.borrow_mut().invalidate(&key);
             }
         }
-        // A rename can move an entry past the one being edited.
-        self.nav.wallpaper = selected.and_then(|dir| self.library.items.iter().position(|w| w.dir == dir));
+        let name = theme_name(&self.docs).unwrap_or_else(|| glaze_theme::DEFAULT_THEME.into());
+        if dirs.iter().any(|dir| dir.file_name() == std::path::Path::new(&name).file_name()
+            || self.library.active().is_some_and(|i| self.library.items[i].dir == *dir)) {
+            self.resolve_theme(true, true);
+        }
+        self.scan(dirs);
     }
 
     /// What follows an edit: Studio's own look, the wallpapers' active state.
     fn after_edit(&mut self, docs: &[DocId]) {
-        let mut themes: Vec<_> = docs.iter().filter(|id| matches!(id, DocId::Theme(_)))
-            .filter_map(|id| self.docs.doc(*id).path.as_deref()?.parent().map(std::path::Path::to_path_buf))
-            .collect();
-        if !themes.is_empty() {
-            themes.sort();
-            themes.dedup();
-            self.refresh_themes(&themes);
-            for dir in themes { crate::panel::theme_saved(self, &dir); }
+        if self.inbox.is_none() && !self.fixture && docs.iter().any(|id| matches!(id, DocId::Theme(_))) {
+            self.rescan();
         }
         if docs.contains(&DocId::Plugins) { crate::panel::sync_connections(self); }
-        if docs.iter().any(|id| matches!(id, DocId::Studio | DocId::Config | DocId::Bars | DocId::Theme(_))) {
-            self.retheme();
+        if docs.iter().any(|id| matches!(id, DocId::Studio | DocId::Config | DocId::Bars)) {
+            self.resolve_theme(false, false);
         }
         if docs.contains(&DocId::Config) {
-            self.library.set_active(theme_name(&self.docs).as_deref());
+            let name = theme_name(&self.docs);
+            if !self.library.set_active(name.as_deref()) && !self.fixture && !self.scanning {
+                self.rescan();
+            }
         }
     }
 
@@ -1329,10 +1401,10 @@ impl App {
     /// parser and ownership check; the on-disk format remains exactly the same.
     pub fn edit_theme(&mut self, label: &str, dir: &std::path::Path, pointer: &str, value: Option<Value>) {
         if self.fixture { return; }
-        match self.docs.theme_ops(dir, pointer, value) {
+        match self.docs.theme_ops(&self.library, dir, pointer, value) {
             Ok(ops) => {
                 self.apply(label, ops);
-                if let crate::docs::Saved::Failed(error) = &self.docs.saved {
+                if let crate::docs::Saved::Failed(error) = &self.docs.saved && self.docs.failed_doc().is_some() {
                     crate::panel::theme_failed(self, dir, &error.clone());
                 } else {
                     crate::panel::theme_saved(self, dir);
@@ -1347,11 +1419,12 @@ impl App {
 
     /// Reads the theme again: its settings, the wallpaper's colours or Windows changed.
     pub fn retheme(&mut self) {
-        if self.fixture { return; }
-        let theme = self.theme.again(&self.docs);
-        if theme != self.theme {
-            self.theme = theme;
-            self.dirty = true;
+        self.resolve_theme(false, true);
+    }
+
+    fn resolve_theme(&mut self, reload: bool, force: bool) {
+        if let Some(inbox) = self.inbox.clone() {
+            self.resolver.request(&self.docs, &self.theme, inbox, self.thread, reload, force);
         }
     }
 
@@ -1521,7 +1594,7 @@ impl App {
         }
         if self.watching_status() && self.system.poll_due(now) {
             self.system.refresh();
-            if self.nav.page() == Page::Integrations && self.nav.plugins { self.plugins.refresh(); }
+            if self.nav.page() == Page::Integrations && self.nav.plugins { crate::editing::plugins::refresh(self); }
             self.dirty = true;
         }
     }
@@ -1529,6 +1602,35 @@ impl App {
     /// A message from a worker or the watcher.
     pub fn message(&mut self, msg: Msg) {
         match msg {
+            Msg::Document(done) => {
+                let saved = match &*done {
+                    crate::docs::Done::Saved(id, _, _) => Some(*id),
+                    _ => None,
+                };
+                match self.docs.completed(*done) {
+                    Ok(Some(id)) => self.after_edit(&[id]),
+                    Ok(None) => {}
+                    Err(error) => {
+                        crate::panel::save_failed(self, saved, &format!("{error:#}"));
+                        self.alert(format!("{error:#}"));
+                    }
+                }
+                if let Some(id) = saved && !self.docs.unsaved(id) && let Some(panel) = &self.panel {
+                    panel.save_errors.borrow_mut().remove(&id);
+                }
+                self.dirty = true;
+            }
+            Msg::Finished(done) => {
+                done(self);
+                self.dirty = true;
+            }
+            Msg::Resolved(revision, theme) => {
+                self.resolver.answered = true;
+                if revision == self.resolver.revision && self.theme != *theme {
+                    self.theme = *theme;
+                    self.dirty = true;
+                }
+            }
             Msg::HistoryFailed(revision) => {
                 if let Some(panel) = &self.panel {
                     panel.history.borrow_mut().save_failed(revision);
@@ -1559,7 +1661,9 @@ impl App {
             Msg::PluginInstalled(result) => {
                 self.plugins.busy = None;
                 match result {
-                    Ok(id) => { let _ = glaze_widgets::plugin_manager::send(&glaze_widgets::plugin_manager::Request::Enable(id.clone())); self.plugins.refresh(); self.plugins.selected = Some(id); self.toast("Plugin installed", None); }
+                    Ok(id) => crate::editing::plugins::send(self,
+                        glaze_widgets::plugin_manager::Request::Enable(id.clone()),
+                        crate::editing::plugins::Feedback::Installed(id)),
                     Err(error) => self.alert(error),
                 }
                 self.dirty = true;
@@ -1569,10 +1673,7 @@ impl App {
                 for change in changes {
                     match change {
                         crate::watch::Change::Doc(id) => {
-                            if self.docs.reload(id) {
-                                self.after_edit(&[id]);
-                                self.dirty = true;
-                            }
+                            self.docs.follow(id);
                         }
                         crate::watch::Change::Theme(dir) => themes.push(dir),
                     }
@@ -1652,18 +1753,9 @@ impl App {
                 let paused = self.get(DocId::Config, "/paused").and_then(Value::as_bool).unwrap_or(false);
                 self.set(&Edit::new(DocId::Config, "/paused", if paused { "Resume" } else { "Pause" }), json!(!paused));
             }
-            Action::StartGlaze => match crate::system::start() {
-                Ok(()) => self.toast("Starting Glaze", None),
-                Err(e) => self.alert(format!("{e:#}")),
-            },
-            Action::StopGlaze => match crate::system::stop() {
-                Ok(()) => self.toast("Glaze is stopped. Windows is back as it was.", None),
-                Err(e) => self.alert(format!("{e:#}")),
-            },
-            Action::Restart(part) => match crate::system::restart(part) {
-                Ok(()) => self.toast(format!("Restarting the {part}"), None),
-                Err(e) => self.alert(format!("{e:#}")),
-            },
+            Action::StartGlaze => crate::system::run(self, "Starting Glaze".into(), crate::system::start),
+            Action::StopGlaze => crate::system::run(self, "Glaze is stopped. Windows is back as it was.".into(), crate::system::stop),
+            Action::Restart(part) => crate::system::run(self, format!("Restarting the {part}"), move || crate::system::restart(part)),
             Action::RestoreDesktop => {
                 if matches!(self.system.restore, crate::system::Restore::Running) { return; }
                 let Some(inbox) = self.inbox.clone() else {
@@ -1814,6 +1906,29 @@ fn first_run_due(docs: &Docs) -> bool {
     docs.get(DocId::Studio, "/onboarding_revision")
         .and_then(Value::as_u64)
         .unwrap_or(0) < ONBOARDING_REVISION
+}
+
+#[test]
+fn scan_keeps_the_selection_made_while_it_was_loading() {
+    let ui = glaze_ui::Ui::new().unwrap();
+    let mut app = crate::goldens::app(true, &ui);
+    let mut incoming = app.library.clone();
+    incoming.items.reverse();
+    app.scanning = true;
+    app.nav.wallpaper = Some(1);
+    let selected = app.library.items[1].dir.clone();
+    app.scanned((theme_name(&app.docs), incoming));
+    assert_eq!(app.library.items[app.nav.wallpaper.unwrap()].dir, selected);
+}
+
+#[test]
+fn late_theme_does_not_replace_the_newer_look() {
+    let ui = glaze_ui::Ui::new().unwrap();
+    let mut app = crate::goldens::app(true, &ui);
+    let original = app.theme.clone();
+    app.resolver.revision = 2;
+    app.message(Msg::Resolved(1, Box::new(Theme::fixed(false, &ui.text))));
+    assert_eq!(app.theme, original);
 }
 
 #[test]

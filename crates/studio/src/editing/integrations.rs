@@ -285,7 +285,15 @@ pub(crate) fn clipboard_text() -> Option<String> {
 /// Asks Windows for notification access (only on this click, on the UI thread).
 fn grant_access(app: &mut App) {
     match glaze_integrations::notifications::request_access() {
-        Ok(operation) => match operation.join() {
+        Ok(operation) => app.work(move || {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+            // SAFETY: this fresh worker owns the apartment and releases the operation first.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()?; }
+            let result = operation.join();
+            drop(operation);
+            unsafe { CoUninitialize(); }
+            result
+        }, |app, result| match result {
             Ok(status) => {
                 use windows::UI::Notifications::Management::UserNotificationListenerAccessStatus as Status;
                 let text = match status {
@@ -298,7 +306,7 @@ fn grant_access(app: &mut App) {
                 app.toast(text, None);
             }
             Err(e) => app.alert(format!("{e}")),
-        },
+        }),
         Err(e) => app.alert(format!("Notification access isn't available here: {e}")),
     }
 }

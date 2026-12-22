@@ -27,6 +27,7 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
     glaze_desktop::enable_dpi_awareness();
     let mut ui = glaze_ui::Ui::new()?;
     let mut app = App::new(&ui.text, 1.0, (1280, 800));
+    app.rescan();
     let app = &mut app;
     match call.tool.as_str() {
         "desktop_picture" => desktop(app, &mut ui, &call.read()?),

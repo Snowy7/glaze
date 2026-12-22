@@ -67,10 +67,15 @@ pub fn run(app: &mut App, action: Action) {
             }
         }
         Action::ToggleAutostart(on) => {
-            match crate::system::autostart(if on { "on" } else { "off" }) {
-                Ok(state) => app.system.autostart = Some(state),
-                Err(e) => app.alert(format!("{e:#}")),
-            }
+            if app.system.setting_autostart { return; }
+            app.system.setting_autostart = true;
+            app.work(move || crate::system::autostart(if on { "on" } else { "off" }), |app, result| {
+                app.system.setting_autostart = false;
+                match result {
+                    Ok(state) => app.system.autostart = Some(state),
+                    Err(e) => app.alert(format!("{e:#}")),
+                }
+            });
         }
         Action::MenuReset => app.apply(
             "Reset the menu",

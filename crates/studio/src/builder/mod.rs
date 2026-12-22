@@ -214,28 +214,48 @@ pub fn parked(app: &App) -> Option<String> {
 }
 /// Puts unsaved changes in the library as a wallpaper of their own, before the draft goes.
 pub fn keep(app: &mut App) {
-    if !changed(app) {
-        return;
+    if !changed(app) { return; }
+    if let Err(error) = keep_before(app, None) {
+        app.alert(format!("Keeping an unsaved wallpaper: {error:#}"));
     }
+}
+
+fn keep_before(app: &mut App, next: Option<Draft>) -> Result<()> {
     if active(app).unwrap().origin.is_some() {
         let name = raw(app)["name"].as_str().unwrap_or("Wallpaper").to_owned();
         app.set(&edit(app, "/name", "Name"), json!(format!("{name} (edited)")));
         state(app).origin = None;
     }
-    if let Err(error) = save(app, false) {
-        log::error!("keeping an unsaved wallpaper: {error:#}");
+    save(app, false, next)
+}
+
+/// Never delete the only copy if publishing failed or the shutdown budget expired.
+pub fn finish(app: &mut App) {
+    if active(app).is_some() && (changed(app) || app.library_busy) {
+        state(app).owns_folder = false;
+        log::warn!("unfinished wallpaper kept in {}", state(app).dir.display());
+        if let Some(reaped) = state(app).preview.reaping() {
+            let _ = reaped.recv_timeout(Duration::from_millis(100));
+        }
+    } else {
+        close(app);
     }
 }
+
 /// Ends editing and deletes the draft's folder.
 fn close(app: &mut App) {
-    let Some(editor) = app.panel.as_mut().and_then(|panel| panel.builder.take()) else { return };
+    let Some(mut editor) = app.panel.as_mut().and_then(|panel| panel.builder.take()) else { return };
     if let Some(budget) = editor.images_budget {
         app.images.borrow_mut().set_budget(budget);
     }
     let doc = editor.doc;
-    drop(editor);
-    // Reloading the removed transient file also retires its undo/redo steps.
-    app.docs.reload(doc);
+    if app.inbox.is_some() && editor.owns_folder {
+        editor.owns_folder = false;
+        app.docs.retire_draft(doc, editor.dir.clone(), editor.preview.reaping());
+    } else {
+        drop(editor);
+        app.docs.reload(doc);
+    }
 }
 /// A new wallpaper with nothing chosen yet: the page is its choices, with no canvas.
 pub fn starting(app: &App) -> bool {
@@ -304,14 +324,47 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 }
 
 fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
-    // Keeping the last draft adds it to the library, which moves the others along.
-    let dir = from.and_then(|index| Some(app.library.items.get(index)?.dir.clone()));
-    keep(app);
-    close(app);
-    let from = match dir {
-        Some(dir) => app.library.items.iter().position(|w| w.dir == dir),
-        None => from,
-    };
+    let wallpaper = from.map(|i| app.library.items.get(i).cloned()
+        .context("wallpaper is no longer in the library")).transpose()?;
+    if app.inbox.is_none() {
+        keep(app);
+        close(app);
+        return open_draft(app, prepare(wallpaper.as_ref())?);
+    }
+    if app.library_busy { bail!("Another wallpaper is still being prepared"); }
+    let page = crate::panel::current_page(app);
+    app.library_busy = true;
+    app.toast("Opening wallpaper…", None);
+    app.work(move || prepare(wallpaper.as_ref()), move |app, result| {
+        app.library_busy = false;
+        match result {
+            Ok(draft) if page != crate::panel::current_page(app) => {
+                app.work(move || std::fs::remove_dir_all(draft.dir), |_, _| {});
+            }
+            Ok(draft) => {
+                if changed(app) {
+                    if let Err(error) = keep_before(app, Some(draft)) { app.alert(format!("{error:#}")); }
+                    return;
+                }
+                close(app);
+                app.toast = None;
+                if let Err(error) = open_draft(app, draft) { app.alert(format!("{error:#}")); }
+            }
+            Err(error) => app.alert(format!("{error:#}")),
+        }
+    });
+    Ok(())
+}
+
+struct Draft {
+    dir: PathBuf,
+    origin: Option<PathBuf>,
+    source: String,
+    effects: Vec<Effect>,
+    fresh: bool,
+}
+
+fn prepare(from: Option<&crate::library::Wallpaper>) -> Result<Draft> {
     let root = glaze_config::user_themes_dir()?;
     std::fs::create_dir_all(&root)?;
     let stamp = std::time::SystemTime::now()
@@ -319,14 +372,9 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
         .as_nanos();
     let dir = root.join(format!(".draft-{}-{stamp}", std::process::id()));
     let mut origin = None;
-    let result = (|| -> Result<Editor> {
+    let result = (|| -> Result<Draft> {
         let mut value = json!({"name":"Untitled wallpaper","hidden":true,"wallpaper":{"kind":"stack","fps":30,"scale":1.0,"base":{"kind":"color","color":"#202124"},"layers":[]}});
-        if let Some(index) = from {
-            let wallpaper = app
-                .library
-                .items
-                .get(index)
-                .context("wallpaper is no longer in the library")?;
+        if let Some(wallpaper) = from {
             let text = std::fs::read_to_string(wallpaper.dir.join("theme.json"))?;
             validate_theme(&text)?;
             let theme: Value = serde_json::from_str(&text)?;
@@ -358,60 +406,55 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
         if !dir.join("credits.json").exists() {
             std::fs::write(dir.join("credits.json"), "[]")?;
         }
-        crate::docs::write_atomic(
-            &dir.join("theme.json"),
-            serde_json::to_string_pretty(&value)?.as_bytes(),
-        )?;
-        let doc = app.docs.theme(&dir)?;
-        Ok(Editor {
-            effects: effects(&dir),
-            packaged: Default::default(),
-            dir: dir.clone(),
-            doc,
-            selected: None,
-            category: None,
-            shader: None,
-            shader_origin: None,
-            source: String::new(),
-            diagnostics: vec![],
-            pending_code: None,
-            next_poll: Instant::now(),
-            version: u64::MAX,
-            live: None,
-            canvas_frame: Default::default(),
-            validation_key: None,
-            drag: None,
-            rows: Default::default(),
-            canvas_drag: None,
-            canvas_hover: None,
-            nudge: None,
-            images_budget: app.images.borrow().budget(),
-            origin: origin.clone(),
-            initial: app.docs.doc(doc).raw.clone(),
-            saved: origin.is_some().then(|| app.docs.doc(doc).raw.clone()),
-            fresh: from.is_none(),
-            hover: None,
-            hover_since: None,
-            hover_shown: None,
-            owns_folder: true,
-            parked: false,
-            preview: preview::Preview::default(),
-        })
+        let source = serde_json::to_string_pretty(&value)?;
+        crate::docs::write_atomic(&dir.join("theme.json"), source.as_bytes())?;
+        Ok(Draft { dir: dir.clone(), origin, source, effects: effects(&dir), fresh: from.is_none() })
     })();
-    match result {
-        Ok(editor) => {
-            app.panel.as_mut().unwrap().builder = Some(editor);
-            // The canvas shows the engine's 1280x720 frame; the gallery a page of thumbnails.
-            // Both fit in this budget, so nothing a frame paints is evicted while it paints.
-            app.images.borrow_mut().set_budget(EDITOR_IMAGES);
-            app.run(Action::Panel(crate::panel::Command::Open(Page::Create)));
-            Ok(())
-        }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            Err(error)
-        }
-    }
+    if result.is_err() { let _ = std::fs::remove_dir_all(&dir); }
+    result
+}
+
+fn open_draft(app: &mut App, draft: Draft) -> Result<()> {
+    let Draft { dir, origin, source, effects, fresh } = draft;
+    let doc = app.docs.register_source(dir.join(glaze_theme::MANIFEST), source)?;
+    let editor = Editor {
+        effects,
+        packaged: Default::default(),
+        dir: dir.clone(),
+        doc,
+        selected: None,
+        category: None,
+        shader: None,
+        shader_origin: None,
+        source: String::new(),
+        diagnostics: vec![],
+        pending_code: None,
+        next_poll: Instant::now(),
+        version: u64::MAX,
+        live: None,
+        canvas_frame: Default::default(),
+        validation_key: None,
+        drag: None,
+        rows: Default::default(),
+        canvas_drag: None,
+        canvas_hover: None,
+        nudge: None,
+        images_budget: app.images.borrow().budget(),
+        origin: origin.clone(),
+        initial: app.docs.doc(doc).raw.clone(),
+        saved: origin.is_some().then(|| app.docs.doc(doc).raw.clone()),
+        fresh,
+        hover: None,
+        hover_since: None,
+        hover_shown: None,
+        owns_folder: true,
+        parked: false,
+        preview: preview::Preview::default(),
+    };
+    app.panel.as_mut().unwrap().builder = Some(editor);
+    app.images.borrow_mut().set_budget(EDITOR_IMAGES);
+    app.run(Action::Panel(crate::panel::Command::Open(Page::Create)));
+    Ok(())
 }
 
 pub fn run(app: &mut App, command: Command) {
@@ -428,15 +471,26 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
         Command::Edit(index) => return begin(app, Some(index)),
         _ => {}
     }
-    if active(app).is_none() {
-        return Ok(());
+    if active(app).is_none() { return Ok(()); }
+    if app.library_busy && matches!(command, Command::Discard | Command::Save(_) | Command::SaveCopy) {
+        bail!("Wait for the wallpaper to finish loading");
     }
     match command {
         Command::Select(index) => {
             state(app).selected = index;
         }
         Command::Gallery => {
-            state(app).effects = effects(&active(app).unwrap().dir);
+            let editor = active(app).unwrap();
+            let (dir, doc) = (editor.dir.clone(), editor.doc);
+            if app.inbox.is_none() {
+                state(app).effects = effects(&dir);
+            } else {
+                app.work(move || effects(&dir), move |app, effects| {
+                    if crate::panel::current_page(app) == Page::Effects && active(app).is_some_and(|e| e.doc == doc) {
+                        state(app).effects = effects;
+                    }
+                });
+            }
             app.run(Action::Panel(crate::panel::Command::Open(Page::Effects)));
         }
         Command::Category(category) => state(app).category = category,
@@ -558,17 +612,8 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
                     .iter()
                     .find(|e| e.id == id)
                     .context("effect is missing")?;
-                let custom = active(app).unwrap().dir.join("effects").join(id);
-                if effect.dir != custom {
-                    copy_tree(&effect.dir, &custom)?;
-                }
-                let manifest: Value =
-                    serde_json::from_slice(&std::fs::read(custom.join("effect.json"))?)?;
-                custom.join(
-                    manifest["passes"][0]["source"]
-                        .as_str()
-                        .context("effect has no pass")?,
-                )
+                // The editor writes a private, versioned package on the first change.
+                effect.dir.join(&effect.passes.first().context("effect has no pass")?.source)
             } else {
                 active(app).unwrap().dir.join(
                     value["wallpaper"]["base"]["source"]
@@ -576,18 +621,31 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
                         .context("choose a shader base first")?,
                 )
             };
-            let text = std::fs::read_to_string(&source)?;
-            let working = active(app)
-                .unwrap()
-                .dir
-                .join(".editor")
-                .join(source.file_name().context("shader has no file name")?);
-            crate::docs::write_atomic(&working, text.as_bytes())?;
-            state(app).source = text;
-            state(app).shader_origin = Some(source);
-            state(app).shader = Some(working);
-            app.texts.remove(&crate::actions::FieldId::ShaderCode);
-            app.run(Action::Panel(crate::panel::Command::Open(Page::Shader)));
+            let editor = active(app).unwrap();
+            let (doc, selected) = (editor.doc, editor.selected);
+            let working = editor.dir.join(".editor").join(source.file_name().context("shader has no file name")?);
+            let open = move || -> Result<_> {
+                let text = std::fs::read_to_string(&source)?;
+                crate::docs::write_atomic(&working, text.as_bytes())?;
+                Ok((text, source, working))
+            };
+            if app.inbox.is_none() {
+                show_shader(app, open()?);
+            } else {
+                if app.library_busy { bail!("Wait for the wallpaper to finish loading"); }
+                let page = crate::panel::current_page(app);
+                app.library_busy = true;
+                app.work(open, move |app, result| {
+                    app.library_busy = false;
+                    if crate::panel::current_page(app) != page || active(app).is_none_or(|e| e.doc != doc || e.selected != selected) {
+                        return;
+                    }
+                    match result {
+                        Ok(shader) => show_shader(app, shader),
+                        Err(error) => app.alert(format!("Opening shader: {error:#}")),
+                    }
+                });
+            }
         }
         Command::External => {
             if let Some(path) = active(app).unwrap().shader.as_ref() {
@@ -601,7 +659,7 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
                 .join("credits.json")
                 .to_string_lossy(),
         ),
-        Command::Save(apply) => save(app, apply)?,
+        Command::Save(apply) => save(app, apply, None)?,
         Command::CustomEffect => {
             let id = format!("custom-{}", unique());
             let folder = active(app).unwrap().dir.join("effects").join(&id);
@@ -627,7 +685,7 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
             let name = raw(app)["name"].as_str().unwrap_or("Wallpaper").to_owned();
             state(app).origin = None;
             app.set(&edit(app, "/name", "Name"), json!(format!("{name} copy")));
-            save(app, false)?;
+            save(app, false, None)?;
         }
         Command::Revert => {
             let initial = active(app).unwrap().initial.clone();
@@ -660,7 +718,6 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
             };
             if let Some(path) = crate::dialogs::pick(app.window, title, false, &[(title, filter)]) {
                 import(app, &path, false)?;
-                state(app).fresh = false;
             }
         }
         Command::Place(i, column, row) => canvas::put(app, i, column, row),
@@ -786,6 +843,7 @@ pub fn layers(app: &App) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Headless renders may use an engine installed outside Studio’s effect roots.
 fn package_effects(app: &mut App) -> Result<()> {
     let editor = app.panel.as_mut().and_then(|panel| panel.builder.as_mut())
         .context("no composition is open")?;
@@ -820,6 +878,38 @@ pub fn reorder(app: &mut App, from: usize, to: usize) {
 }
 
 pub fn import(app: &mut App, path: &Path, layer: bool) -> Result<()> {
+    if app.inbox.is_some() {
+        return import_files(app, vec![(path.to_owned(), layer)]);
+    }
+    let dir = &active(app).context("open Create first")?.dir;
+    let value = copy_asset(dir, path, layer)?;
+    use_asset(app, value, layer);
+    Ok(())
+}
+
+fn import_files(app: &mut App, files: Vec<(PathBuf, bool)>) -> Result<()> {
+    if app.library_busy { bail!("Another wallpaper is still being prepared"); }
+    let dir = active(app).context("open Create first")?.dir.clone();
+    let doc = active(app).unwrap().doc;
+    app.library_busy = true;
+    app.toast("Importing files…", None);
+    app.work(move || files.into_iter().map(|(path, layer)| {
+        (copy_asset(&dir, &path, layer), layer)
+    }).collect::<Vec<_>>(), move |app, files| {
+        app.library_busy = false;
+        if active(app).is_none_or(|draft| draft.doc != doc) { return; }
+        app.toast = None;
+        for (result, layer) in files {
+            match result {
+                Ok(value) => use_asset(app, value, layer),
+                Err(error) => app.alert(format!("Import: {error:#}")),
+            }
+        }
+    });
+    Ok(())
+}
+
+fn copy_asset(dir: &Path, path: &Path, layer: bool) -> Result<Value> {
     let extension = path
         .extension()
         .and_then(|s| s.to_str())
@@ -849,10 +939,7 @@ pub fn import(app: &mut App, path: &Path, layer: bool) -> Result<()> {
             .context("file has no name")?
             .to_string_lossy()
     );
-    let dest = active(app)
-        .context("open Create first")?
-        .dir
-        .join(&relative);
+    let dest = dir.join(&relative);
     std::fs::create_dir_all(dest.parent().context("asset folder is missing")?)?;
     std::fs::copy(path, &dest)?;
     if extension == "gltf" {
@@ -880,7 +967,7 @@ pub fn import(app: &mut App, path: &Path, layer: bool) -> Result<()> {
     }
     let value = if layer {
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Layer");
-        let mut layer = json!({"id":layer_label(&layers(app),name),"kind":kind,"source":relative,"rect":[0.25,0.25,0.5,0.5],"mix":1.0,"blend":"normal","enabled":true});
+        let mut layer = json!({"id":name,"kind":kind,"source":relative,"rect":[0.25,0.25,0.5,0.5],"mix":1.0,"blend":"normal","enabled":true});
         if kind == "model" {
             layer["rotation"] = json!([0.0, 0.0, 0.0]);
             layer["light"] = json!([0.4, 0.8, 0.5]);
@@ -897,8 +984,29 @@ pub fn import(app: &mut App, path: &Path, layer: bool) -> Result<()> {
             _ => json!({"kind":kind,"source":relative,"params":{}}),
         }
     };
+    let credits = dir.join("credits.json");
+    let mut items: Vec<Value> = std::fs::read(&credits)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    items.push(json!({"file":relative,"name":path.file_name().unwrap().to_string_lossy(),"author":"","license":"","url":""}));
+    crate::docs::write_atomic(&credits, &serde_json::to_vec_pretty(&items)?)?;
+    Ok(value)
+}
+
+fn show_shader(app: &mut App, (text, source, working): (String, PathBuf, PathBuf)) {
+    let editor = state(app);
+    editor.source = text;
+    editor.shader_origin = Some(source);
+    editor.shader = Some(working);
+    app.texts.remove(&crate::actions::FieldId::ShaderCode);
+    app.run(Action::Panel(crate::panel::Command::Open(Page::Shader)));
+}
+
+fn use_asset(app: &mut App, mut value: Value, layer: bool) {
     if layer {
         let mut layers = layers(app);
+        value["id"] = json!(layer_label(&layers, value["id"].as_str().unwrap_or("Layer")));
         layers.push(value);
         set_layers(app, layers, "Import layer");
         state(app).selected = Some(layers_len(app) - 1);
@@ -907,14 +1015,6 @@ pub fn import(app: &mut App, path: &Path, layer: bool) -> Result<()> {
         state(app).fresh = false;
         state(app).selected = None;
     }
-    let credits = active(app).unwrap().dir.join("credits.json");
-    let mut items: Vec<Value> = std::fs::read(&credits)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    items.push(json!({"file":relative,"name":path.file_name().unwrap().to_string_lossy(),"author":"","license":"","url":""}));
-    crate::docs::write_atomic(&credits, &serde_json::to_vec_pretty(&items)?)?;
-    Ok(())
 }
 
 /// Writes a shader into the draft and returns the name its background uses. Each has a file of
@@ -974,7 +1074,7 @@ fn flush_code(app: &mut App) -> Result<()> {
         let folder = dir.join("effects").join(&manifest.id);
         std::fs::create_dir_all(&folder)?;
         // Effect passes are self-contained WGSL; thumbnails are optional while editing.
-        for pass in &manifest.passes {
+        for pass in manifest.passes.iter().skip(1) {
             let to = folder.join(&pass.source);
             std::fs::create_dir_all(to.parent().unwrap())?;
             std::fs::copy(effect.dir.join(&pass.source), to)?;
@@ -1071,13 +1171,10 @@ pub fn drop_files(app: &mut App, files: &[PathBuf], at: glaze_ui::Point) -> bool
         return false;
     }
     let list = crate::view::regions(app).inspector.is_some_and(|r| r.contains(at));
-    for (n, path) in files.iter().enumerate() {
-        // Several pictures at once: the first is the background, the others lie on it.
-        let layer = list || (n > 0 && crate::library::is_image(path));
-        if let Err(error) = import(app, path, layer) {
-            app.alert(format!("Import: {error:#}"));
-        }
-    }
+    let files = files.iter().enumerate().map(|(n, path)| {
+        (path.clone(), list || (n > 0 && crate::library::is_image(path)))
+    }).collect();
+    if let Err(error) = import_files(app, files) { app.alert(format!("Import: {error:#}")); }
     app.dirty = true;
     true
 }
@@ -1090,7 +1187,7 @@ pub fn tick(app: &mut App) {
         if active(app).unwrap().parked {
             return;
         }
-        if !changed(app) {
+        if !changed(app) && !app.library_busy {
             close(app);
             return;
         }
@@ -1151,9 +1248,8 @@ pub fn tick(app: &mut App) {
         {
             let _ = sync_code(app);
         }
-        if let Err(error) = package_effects(app) {
-            app.alert(format!("Effect package: {error:#}"));
-        }
+        // Preview resolves shared effects directly. Saved themes get portable copies
+        // from storage::package on the save worker.
         app.dirty = true;
     }
     if let Some(path) = active(app).unwrap().shader.clone()
@@ -1225,9 +1321,7 @@ fn hover_preview(app: &mut App, now: Instant) {
             if let Some(layers) = value["wallpaper"]["layers"].as_array_mut() {
                 layers.push(json!({"id": "Preview", "kind": "effect", "effect": id}));
             }
-            serde_json::to_string_pretty(&value).map_err(anyhow::Error::from).and_then(|text| {
-                crate::docs::write_atomic(&active(app).unwrap().dir.join("theme.json"), text.as_bytes())
-            })
+            app.docs.preview_value(active(app).unwrap().doc, &value)
         }
         None => app.docs.preview_live(active(app).unwrap().doc),
     };
@@ -1237,19 +1331,50 @@ fn hover_preview(app: &mut App, now: Instant) {
     state(app).hover_shown = shown;
 }
 
-fn save(app: &mut App, apply: bool) -> Result<()> {
+fn save(app: &mut App, apply: bool, next: Option<Draft>) -> Result<()> {
     glaze_telemetry::used(glaze_telemetry::Feature::WallpaperMade);
     if active(app).unwrap().pending_code.is_some() {
         flush_code(app)?;
     }
-    let root = glaze_config::user_themes_dir()?;
-    let target = match active(app).unwrap().origin.clone() {
-        Some(dir) => storage::save_in_place(app, &root, &dir)?,
-        None => storage::publish(app, &root)?,
+    let editor = active(app).context("open Create first")?;
+    let (doc, origin) = (editor.doc, editor.origin.clone());
+    let snapshot = storage::Snapshot::take(app)?;
+    let job = move || -> Result<_> {
+        let target = snapshot.save(&glaze_config::user_themes_dir()?, origin.as_deref())?;
+        Ok((target, snapshot.value))
     };
-    // Later saves update this theme rather than making another.
+    if app.inbox.is_none() {
+        let (target, value) = job()?;
+        saved(app, target, value, apply);
+        return Ok(());
+    }
+    let page = crate::panel::current_page(app);
+    app.library_busy = true;
+    app.toast("Saving wallpaper…", None);
+    app.work(job, move |app, result| {
+        app.library_busy = false;
+        let mut next = next;
+        match result {
+            Ok((target, value)) if active(app).is_some_and(|e| e.doc == doc) => {
+                saved(app, target, value, apply);
+                if !changed(app) && crate::panel::current_page(app) == page && let Some(draft) = next.take() {
+                    close(app);
+                    if let Err(error) = open_draft(app, draft) { app.alert(format!("{error:#}")); }
+                }
+            }
+            Ok(_) => app.rescan(),
+            Err(error) => app.alert(format!("Saving wallpaper: {error:#}")),
+        }
+        if let Some(draft) = next {
+            app.work(move || std::fs::remove_dir_all(draft.dir), |_, _| {});
+        }
+    });
+    Ok(())
+}
+
+fn saved(app: &mut App, target: PathBuf, value: Value, apply: bool) {
     state(app).origin = Some(target.clone());
-    state(app).saved = Some(raw(app));
+    state(app).saved = Some(value);
     app.rescan();
     if apply {
         app.set(
@@ -1265,7 +1390,6 @@ fn save(app: &mut App, apply: bool) -> Result<()> {
         },
         None,
     );
-    Ok(())
 }
 
 pub use canvas::cursor;

@@ -3,6 +3,7 @@
 //! removing your own. Ported from the web Studio's `themes.rs` and `source.rs`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use glaze_theme::{Fit, LoadedTheme, MANIFEST, Wallpaper as Source};
@@ -111,6 +112,10 @@ pub struct Wallpaper {
     pub hidden: bool,
     /// It is in the Wallpaper Engine library, or was made from one there.
     pub workshop: bool,
+    pub about: Option<Arc<crate::editing::workshop::About>>,
+    pub manifest: Arc<serde_json::Value>,
+    pub source: Option<Arc<str>>,
+    pub canonical: PathBuf,
 }
 
 impl Wallpaper {
@@ -177,6 +182,8 @@ pub const CATEGORIES: [&str; 10] =
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     pub items: Vec<Wallpaper>,
+    /// A saved path can be relative or an alias. Keep the worker's resolved identity.
+    active_name: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -235,16 +242,19 @@ impl Library {
         {
             items.insert(0, entry(dir, Origin::External, &Catalog::default(), Some(dir)));
         }
-        let mut library = Self { items };
+        let mut library = Self { items, active_name: active.map(str::to_owned) };
         library.sort();
         library
     }
 
     /// Adds what is in the Wallpaper Engine library and isn't among your own yet.
     pub fn offer(&mut self, found: &[glaze_workshop::Item]) {
+        if found.is_empty() { return; }
+        let imported: std::collections::HashSet<_> = self.items.iter().filter(|w| w.origin == Origin::User)
+            .map(|w| w.id.clone()).collect();
         for item in found {
             let id = glaze_workshop::folder(item);
-            if self.items.iter().any(|w| w.origin == Origin::User && w.id == id) {
+            if imported.contains(&id) {
                 continue;
             }
             let program = item.kind == glaze_workshop::Kind::Program;
@@ -270,6 +280,10 @@ impl Library {
                 interactive: None,
                 hidden: false,
                 workshop: true,
+                canonical: item.dir.clone(),
+                source: None,
+                manifest: Arc::new(json!({})),
+                about: Some(Arc::new(crate::editing::workshop::About::offered(item))),
             });
         }
         self.sort();
@@ -286,21 +300,18 @@ impl Library {
         });
     }
 
-    /// A manifest or asset edit only affects its own entry. New and removed folders
-    /// can shadow bundled themes by name and need a fresh catalogue.
-    pub fn refresh_user(&mut self, dir: &Path) -> Option<PathBuf> {
-        let item = self.items.iter_mut().find(|w| {
-            w.editable() && (w.dir == dir || canonical(&w.dir) == dir)
-        })?;
-        if !item.dir.join(MANIFEST).is_file() {
-            return None;
-        }
-        let key = item.dir.clone();
-        let active = item.active;
-        *item = entry(&item.dir, Origin::User, &Catalog::default(), None);
-        item.active = active;
+    /// A changed manifest only needs its own entry. A new or removed folder can
+    /// shadow a bundled theme, in which case the caller rebuilds the library.
+    pub fn refresh_user(&mut self, dir: &Path) -> bool {
+        let Some(i) = self.by_dir(dir) else { return false };
+        let old = &self.items[i];
+        if !old.editable() || !old.dir.join(MANIFEST).is_file() { return false; }
+        let mut fresh = entry(&old.dir, Origin::User, &Catalog::default(), None);
+        fresh.active = old.active;
+        if fresh.hidden && !fresh.active { return false; }
+        self.items[i] = fresh;
         self.sort();
-        Some(key)
+        true
     }
 
     pub fn active(&self) -> Option<usize> {
@@ -308,23 +319,20 @@ impl Library {
     }
 
     /// Marks the wallpaper the config now names as on the desktop.
-    pub fn set_active(&mut self, theme: Option<&str>) {
-        if let Some(current) = self.active()
-            && theme == Some(self.items[current].apply_as.as_str())
-        {
-            return;
+    pub fn set_active(&mut self, theme: Option<&str>) -> bool {
+        if theme.is_some() && theme == self.active_name.as_deref() { return true; }
+        self.active_name = theme.map(str::to_owned);
+        let selected = theme.and_then(|name| self.items.iter().position(|w| {
+            w.origin != Origin::Workshop && (w.apply_as == name || w.dir == Path::new(name) || w.canonical == Path::new(name))
+        }));
+        for (i, w) in self.items.iter_mut().enumerate() {
+            w.active = Some(i) == selected;
         }
-        let dir = theme
-            .and_then(|t| glaze_theme::locate(Some(t)).ok())
-            .map(|d| canonical(&d));
-        for w in &mut self.items {
-            w.active = dir.as_deref() == Some(canonical(&w.dir).as_path());
-        }
+        selected.is_some() || theme.is_none()
     }
 
     pub fn by_dir(&self, dir: &Path) -> Option<usize> {
-        let dir = canonical(dir);
-        self.items.iter().position(|w| canonical(&w.dir) == dir)
+        self.items.iter().position(|w| w.dir == dir || w.canonical == dir)
     }
 }
 
@@ -354,7 +362,12 @@ fn entry(dir: &Path, origin: Origin, catalog: &Catalog, active: Option<&Path>) -
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let loaded = LoadedTheme::load(dir);
+    let path = dir.join(MANIFEST);
+    let source = std::fs::read_to_string(&path);
+    let manifest = source.as_deref().ok().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| json!({}));
+    let loaded = source.as_ref().map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))
+        .and_then(|s| LoadedTheme::parse(dir.to_owned(), s).with_context(|| format!("in {}", path.display())));
+    let workshop = origin == Origin::User && dir.join(glaze_workshop::ORIGIN).is_file();
     let record = (origin == Origin::Bundled)
         .then(|| catalog.themes.iter().find(|t| t.id == folder))
         .flatten();
@@ -399,7 +412,11 @@ fn entry(dir: &Path, origin: Origin, catalog: &Catalog, active: Option<&Path>) -
             _ => None,
         }),
         hidden: ok.is_some_and(|t| t.theme.hidden) || record.is_some_and(|r| r.hidden),
-        workshop: origin == Origin::User && dir.join(glaze_workshop::ORIGIN).is_file(),
+        workshop,
+        canonical: canonical(dir),
+        source: source.ok().map(Into::into),
+        manifest: Arc::new(manifest),
+        about: workshop.then(|| Arc::new(crate::editing::workshop::About::read(dir))),
     }
 }
 
@@ -488,8 +505,10 @@ pub fn suggested_name(input: &str) -> String {
         let host = host.strip_prefix("www.").unwrap_or(host);
         return if host.is_empty() { "Web page".into() } else { host.into() };
     }
-    let path = Path::new(input);
-    let stem = if path.is_dir() { path.file_name() } else { path.file_stem() };
+    readable_name(Path::new(input).file_stem())
+}
+
+pub fn readable_name(stem: Option<&std::ffi::OsStr>) -> String {
     let name = stem
         .map(|s| s.to_string_lossy().replace(['_', '-'], " "))
         .unwrap_or_default()

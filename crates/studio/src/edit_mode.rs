@@ -15,10 +15,10 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_RWIN, VK_TAB};
 use windows::Win32::UI::Shell::{DefSubclassProc, IShellDispatch, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetWindowPlacement, HC_ACTION, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST,
-    KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MINMAXINFO, MSG, PM_REMOVE, PeekMessageW, SW_HIDE, SW_SHOW,
+    CallNextHookEx, GetWindowPlacement, HC_ACTION, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST,
+    KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MINMAXINFO, SW_HIDE, SW_SHOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WINDOWPLACEMENT, WM_GETMINMAXINFO,
 };
 
@@ -35,12 +35,15 @@ pub struct Session {
     window: HWND,
     placement: WINDOWPLACEMENT,
     hook: Option<HHOOK>,
-    minimized: bool,
+    show_at: Option<Instant>,
+    minimized: std::sync::mpsc::Receiver<bool>,
+    restore: Option<std::sync::mpsc::Sender<()>>,
+    restored: std::sync::mpsc::Receiver<()>,
 }
 
 impl Session {
     /// Clears the desktop and turns Studio's window into the docked panel at `bounds`.
-    pub fn enter(window: HWND, bounds: (i32, i32, i32, i32)) -> Self {
+    pub fn enter(window: HWND, bounds: (i32, i32, i32, i32), thread: u32) -> Self {
         glaze_telemetry::used(glaze_telemetry::Feature::EditMode);
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         // SAFETY: our own window; `placement` is a correctly sized out-parameter.
@@ -52,34 +55,65 @@ impl Session {
             let _ = ShowWindow(window, SW_HIDE);
             let _ = SetWindowSubclass(window, Some(min_size), SUBCLASS, 0);
         }
-        let minimized = minimize_all(true);
-        if minimized {
-            settle(SETTLE);
-        }
-        // SAFETY: our own window: place it as the panel above everything and show it.
+        let (ready, minimized) = std::sync::mpsc::channel();
+        let (restore, leave) = std::sync::mpsc::channel();
+        let (finished, restored) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Keep rapid exit/re-entry in order, even when Explorer is still answering.
+            static SESSIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+            if leave.try_recv().is_ok() { return; }
+            let ok = minimize_all(true);
+            let _ = ready.send(ok);
+            crate::wake(thread);
+            if ok {
+                let _ = leave.recv();
+                minimize_all(false);
+            }
+            let _ = finished.send(());
+        });
+        // SAFETY: our own window, still hidden while Explorer starts minimizing.
         unsafe {
             let _ = SetWindowPos(window, Some(HWND_TOPMOST), bounds.0, bounds.1, bounds.2, bounds.3, SWP_NOACTIVATE);
-            let _ = ShowWindow(window, SW_SHOW);
-            let _ = SetForegroundWindow(window);
         }
-        crate::panel::round_window(window);
-        LOCKED.store(true, Ordering::Relaxed);
-        // SAFETY: a low-level hook on this thread, which pumps messages; removed in `Drop`.
-        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys), None, 0) }
-            .inspect_err(|e| log::warn!("edit mode: keyboard lock unavailable: {e}"))
-            .ok();
-        Self { window, placement, hook, minimized }
+        Self { window, placement, hook: None, show_at: Some(Instant::now() + Duration::from_millis(800)),
+            minimized, restore: Some(restore), restored }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> { self.show_at }
+
+    /// The normal pump keeps processing input. A hung Explorer cannot keep Studio hidden.
+    pub fn tick(&mut self) {
+        if let Ok(ok) = self.minimized.try_recv() {
+            self.show_at = Some(if ok { Instant::now() + SETTLE } else { Instant::now() });
+        }
+        if !self.show_at.is_some_and(|when| when <= Instant::now()) { return; }
+        self.show_at = None;
+        // SAFETY: the window belongs to this thread, which pumps the hook until Drop.
+        unsafe {
+            let _ = ShowWindow(self.window, SW_SHOW);
+            let _ = SetForegroundWindow(self.window);
+            if self.hook.is_none() {
+                LOCKED.store(true, Ordering::Relaxed);
+                self.hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys), None, 0)
+                    .inspect_err(|e| log::warn!("edit mode: keyboard lock unavailable: {e}")).ok();
+            }
+        }
+        crate::panel::round_window(self.window);
     }
 
     /// Puts Studio's window back where it was and brings the other windows back.
-    pub fn exit(self) {
+    pub fn exit(mut self, closing: bool) {
         // SAFETY: our own window; the placement was read from it when the session began.
         unsafe {
             let _ = SetWindowPos(self.window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             let _ = SetWindowPlacement(self.window, &self.placement);
         }
         crate::panel::round_window(self.window);
-        // `Drop` unhooks, removes the subclass and restores the other windows.
+        if let Some(restore) = self.restore.take() { let _ = restore.send(()); }
+        if closing {
+            let _ = self.restored.recv_timeout(Duration::from_millis(350));
+        }
     }
 }
 
@@ -93,40 +127,22 @@ impl Drop for Session {
             }
             let _ = RemoveWindowSubclass(self.window, Some(min_size), SUBCLASS);
         }
-        if self.minimized {
-            minimize_all(false);
-            // SAFETY: our own window back in front of the windows coming back.
-            let _ = unsafe { SetForegroundWindow(self.window) };
-        }
+        if let Some(restore) = self.restore.take() { let _ = restore.send(()); }
+        // SAFETY: our own window back in front.
+        let _ = unsafe { SetForegroundWindow(self.window) };
     }
 }
 
 /// Windows' Minimize All (`true`) or Undo Minimize All (`false`), through the Shell object.
 fn minimize_all(minimize: bool) -> bool {
-    // SAFETY: COM on the UI thread (apartment-threaded; a repeat call is harmless) and an
-    // in-process Shell object used and released here.
+    // SAFETY: a fresh STA per call. Drop the shell object before leaving COM.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return false; }
         let shell: windows::core::Result<IShellDispatch> =
             CoCreateInstance(&windows::Win32::UI::Shell::Shell, None, CLSCTX_INPROC_SERVER);
         let result = shell.and_then(|shell| if minimize { shell.MinimizeAll() } else { shell.UndoMinimizeALL() });
+        windows::Win32::System::Com::CoUninitialize();
         result.inspect_err(|e| log::warn!("edit mode: minimize all ({minimize}): {e}")).is_ok()
-    }
-}
-
-/// Keeps this thread's windows answering for `length` (Explorer animates the minimize).
-fn settle(length: Duration) {
-    let start = Instant::now();
-    while start.elapsed() < length {
-        let mut msg = MSG::default();
-        // SAFETY: the standard pump on the thread that owns these windows.
-        unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

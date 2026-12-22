@@ -1,5 +1,5 @@
 //! Follows edits made outside Studio (parity S32): the settings files and the user's wallpaper
-//! folders. The watcher's thread only posts; the UI thread re-reads after a short quiet spell.
+//! folders. The watcher's thread only posts; workers re-read after a short quiet spell.
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -77,8 +77,11 @@ pub fn start(inbox: Sender<crate::app::Msg>, thread: u32) -> Result<Watch> {
     })?;
     watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
     let themes_dir = dir.join("themes");
-    if themes_dir.is_dir() {
-        watcher.watch(&themes_dir, notify::RecursiveMode::Recursive)?;
+    // Watch the first import too, even when Studio opens before themes exists.
+    if let Err(error) = std::fs::create_dir_all(&themes_dir) {
+        log::warn!("Cannot watch wallpapers: {error}");
+    } else if let Err(error) = watcher.watch(&themes_dir, notify::RecursiveMode::Recursive) {
+        log::warn!("Cannot watch wallpapers: {error}");
     }
     Ok(Watch { _watcher: watcher })
 }

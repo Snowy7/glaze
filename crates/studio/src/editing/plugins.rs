@@ -25,13 +25,109 @@ pub struct State {
     pub pending: Option<Package>,
     pub busy: Option<String>,
     pub refreshed: Option<Instant>,
+    requests: Option<std::sync::mpsc::Sender<Job>>,
+    refreshing: bool,
+    revision: u64,
     pub channel_error: Option<String>,
     pub linked: Option<Vec<Machine>>,
     pub pairing: Option<String>,
     pub dialog: Option<pairing::Dialog>,
 }
+enum Job {
+    Refresh(u64),
+    Send(Request, Feedback),
+}
+
+pub enum Feedback {
+    Quiet,
+    Toast,
+    Pair(Value, &'static str),
+    Installed(String),
+}
+
+fn request(app: &mut App, job: Job) {
+    let Some(inbox) = app.inbox.clone() else { return };
+    let thread = app.thread;
+    let tx = app.plugins.requests.get_or_insert_with(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for job in rx {
+                let done = match job {
+                    Job::Refresh(revision) => {
+                        let mut state = State::default();
+                        state.scan();
+                        crate::app::Msg::Finished(Box::new(move |app| {
+                            app.plugins.refreshing = false;
+                            if revision != app.plugins.revision {
+                                refresh(app);
+                            } else {
+                                let offset = super::integrations::LIST.len();
+                                let selected = app.nav.integration.checked_sub(offset)
+                                    .and_then(|i| app.plugins.installed.get(i)).map(|p| p.id.clone());
+                                app.plugins.install_snapshot(state);
+                                if let Some(id) = selected {
+                                    app.nav.integration = app.plugins.installed.iter()
+                                        .position(|p| p.id == id).map_or(0, |i| offset + i);
+                                }
+                            }
+                        }))
+                    }
+                    Job::Send(request, feedback) => {
+                        let result = manager::send(&request).map_err(|e| format!("{e:#}"));
+                        crate::app::Msg::Finished(Box::new(move |app| sent(app, feedback, result)))
+                    }
+                };
+                if inbox.send(done).is_err() { break; }
+                crate::wake(thread);
+            }
+        });
+        tx
+    });
+    let _ = tx.send(job);
+}
+
+pub fn refresh(app: &mut App) {
+    if app.plugins.refreshing || app.inbox.is_none() { return; }
+    app.plugins.refreshing = true;
+    request(app, Job::Refresh(app.plugins.revision));
+}
+
+pub fn send(app: &mut App, message: Request, feedback: Feedback) {
+    app.plugins.revision += 1;
+    request(app, Job::Send(message, feedback));
+}
+
+fn sent(app: &mut App, feedback: Feedback, result: Result<(), String>) {
+    match feedback {
+        Feedback::Installed(id) => {
+            app.plugins.selected = Some(id);
+            refresh(app);
+            match result {
+                Ok(()) => app.toast("Plugin installed", None),
+                Err(error) => app.alert(format!("Plugin installed but could not be enabled: {error}")),
+            }
+        }
+        Feedback::Pair(settings, message) => {
+            app.plugins.pairing = None;
+            if let Err(error) = result {
+                pairing::failed(app, "Could not update the T3 plugin. Check that Glaze is running and try again.".into());
+                log::warn!("Updating T3 settings: {error}");
+                return;
+            }
+            app.plugins.preferences.settings.insert("t3".into(), settings);
+            if app.overlay == Some(Overlay::T3Pair) { app.run(Action::Dismiss); }
+            app.toast(message, None);
+        }
+        other => match result {
+            Err(error) => app.alert(error),
+            Ok(()) if matches!(other, Feedback::Toast) => app.toast("Plugin request sent", None),
+            _ => {}
+        }
+    }
+}
+
 impl State {
-    pub fn refresh(&mut self) {
+    fn scan(&mut self) {
         self.preferences = Preferences::load();
         let mut installed = BTreeMap::new();
         // User folders take precedence, just as they do in the shell registry.
@@ -52,6 +148,14 @@ impl State {
             .err()
             .map(|e| format!("{e:#}"));
         self.refreshed = Some(Instant::now());
+    }
+
+    fn install_snapshot(&mut self, state: State) {
+        self.installed = state.installed;
+        self.preferences = state.preferences;
+        self.snapshot = state.snapshot;
+        self.channel_error = state.channel_error;
+        self.refreshed = state.refreshed;
         if self
             .selected
             .as_ref()
@@ -137,14 +241,8 @@ pub fn machines_done(app: &mut App, result: Result<Machines, String>) {
     };
     let mut settings = app.plugins.preferences.settings.get("t3").cloned().unwrap_or_else(|| json!({}));
     settings["machines"] = Value::String(serde_json::to_string(&saved).expect("machine fields are strings"));
-    if let Err(e) = manager::send(&Request::Settings("t3".into(), settings.clone())) {
-        pairing::failed(app, "Could not update the T3 plugin. Check that Glaze is running and try again.".into());
-        log::warn!("Updating T3 settings: {e}");
-        return;
-    }
-    app.plugins.preferences.settings.insert("t3".into(), settings);
-    if app.overlay == Some(Overlay::T3Pair) { app.run(Action::Dismiss); }
-    app.toast(message, None);
+    app.plugins.pairing = Some("Saving connection…".into());
+    send(app, Request::Settings("t3".into(), settings.clone()), Feedback::Pair(settings, message));
 }
 
 pub fn permissions(m: &PluginManifest) -> Vec<String> {
@@ -300,7 +398,7 @@ pub fn intercept(app: &mut App, path: &str, value: Option<Value>) -> bool {
         "tab" => {
             app.nav.plugins = value.as_bool().unwrap_or(false);
             if app.nav.plugins && !app.fixture {
-                app.plugins.refresh();
+                refresh(app);
             }
         }
         "select" => app.plugins.selected = value.as_str().map(str::to_owned),
@@ -366,10 +464,7 @@ pub fn intercept(app: &mut App, path: &str, value: Option<Value>) -> bool {
                     _ => Request::Uninstall(id.into()),
                 };
                 if !app.fixture {
-                    match manager::send(&request) {
-                        Ok(()) => app.toast("Plugin request sent", None),
-                        Err(e) => app.alert(format!("{e:#}")),
-                    }
+                    send(app, request, Feedback::Toast);
                 } else if rest == "enable" {
                     app.plugins.preferences.disabled.remove(id);
                 } else {
@@ -407,11 +502,7 @@ pub fn intercept(app: &mut App, path: &str, value: Option<Value>) -> bool {
                     .or_insert_with(|| json!({}));
                 settings[&k] = value;
                 let request = Request::Settings(id.into(), settings.clone());
-                if !app.fixture
-                    && let Err(e) = manager::send(&request)
-                {
-                    app.alert(format!("{e:#}"));
-                }
+                if !app.fixture { send(app, request, Feedback::Quiet); }
             }
         }
         _ => {}

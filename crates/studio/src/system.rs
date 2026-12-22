@@ -103,6 +103,8 @@ pub struct System {
     pub display_gpu: Option<String>,
     pub core_path: Option<PathBuf>,
     pub restore: Restore,
+    pub changing: bool,
+    pub setting_autostart: bool,
     /// Authoritative playback status published by the running `glaze-wallpaper.exe`.
     pub wallpaper: Option<WallpaperStatus>,
 }
@@ -146,6 +148,8 @@ impl System {
             display_gpu: Some("Intel Iris Xe Graphics".into()),
             core_path: Some(PathBuf::from("C:\\Program Files\\glaze\\glaze-core.exe")),
             restore: Restore::Idle,
+            changing: false,
+            setting_autostart: false,
             wallpaper: None,
         }
     }
@@ -364,6 +368,19 @@ pub fn find_exe(name: &str) -> Option<PathBuf> {
         .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
 }
 
+/// Process enumeration and shutdown can take seconds even when the shell is healthy.
+pub fn run(app: &mut crate::app::App, message: String, job: impl FnOnce() -> Result<()> + Send + 'static) {
+    if app.system.changing { return; }
+    app.system.changing = true;
+    app.work(job, move |app, result| {
+        app.system.changing = false;
+        match result {
+            Ok(()) => app.toast(message, None),
+            Err(error) => app.alert(format!("{error:#}")),
+        }
+    });
+}
+
 /// Starts core (it reads `config.json` itself); nothing if it's running.
 pub fn start() -> Result<()> {
     if processes().iter().any(|(_, n)| n.eq_ignore_ascii_case("glaze-core.exe")) {
@@ -379,7 +396,9 @@ pub fn start() -> Result<()> {
         .spawn()
         .with_context(|| format!("starting {}", exe.display()))?;
     // Core exits at once on a bad config or a second instance: say so.
-    std::thread::sleep(Duration::from_millis(400));
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: child owns the process handle through this bounded wait.
+    unsafe { let _ = WaitForSingleObject(HANDLE(child.as_raw_handle()), 400); }
     if let Some(exit) = child.try_wait()? {
         bail!("Glaze stopped right away ({exit}); Open logs in Troubleshoot says why");
     }
@@ -388,23 +407,31 @@ pub fn start() -> Result<()> {
 
 /// Stops core (which restores the desktop and stops its children), then what's left.
 pub fn stop() -> Result<()> {
-    let ours = || {
-        processes()
-            .into_iter()
-            .filter(|(_, n)| PARTS.iter().any(|(_, exe)| n.eq_ignore_ascii_case(exe)))
-            .collect::<Vec<_>>()
-    };
-    for (pid, name) in ours() {
-        if name.eq_ignore_ascii_case("glaze-core.exe") {
-            post_quit(pid);
-        }
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::System::Threading::CreateEventW;
+    // Core's companion shutdown would otherwise close its own restart requester.
+    let name = windows::core::HSTRING::from(format!(r"Local\glaze.studio.stopping.{}", std::process::id()));
+    // SAFETY: CreateEvent returns a fresh handle, owned until this operation ends.
+    let _marker = unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, &name)?.0) };
+    let parts: Vec<_> = processes().into_iter()
+        .filter(|(_, n)| PARTS.iter().any(|(_, exe)| n.eq_ignore_ascii_case(exe)))
+        .collect();
+    for (pid, name) in &parts {
+        if name.eq_ignore_ascii_case("glaze-core.exe") { post_quit(*pid); }
     }
     let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline && !ours().is_empty() {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    for (pid, _) in ours() {
-        terminate(pid)?;
+    for (pid, _) in parts {
+        // SAFETY: the retained process handle refers to the same process for the
+        // entire wait and any forced shutdown.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) else { continue };
+            let _owned = OwnedHandle::from_raw_handle(process.0);
+            let wait = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+            if WaitForSingleObject(process, wait) == windows::Win32::Foundation::WAIT_TIMEOUT {
+                TerminateProcess(process, 1).with_context(|| format!("stopping process {pid}"))?;
+                let _ = WaitForSingleObject(process, 2000);
+            }
+        }
     }
     Ok(())
 }
@@ -486,12 +513,25 @@ fn restore_result(code: Option<i32>, stdout: &[u8]) -> Result<RestoreResult> {
 /// Start with Windows, from core's `--autostart` (the source of truth).
 pub fn autostart(command: &str) -> Result<Autostart> {
     let core = find_exe("glaze-core.exe").context("glaze-core.exe isn't installed beside Studio")?;
-    let output = Command::new(&core)
+    let child = Command::new(&core)
         .args(["--autostart", command])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("running {}", core.display()))?;
+    // Drain both pipes while waiting, including if a helper inherits a pipe.
+    let (tx, rx) = std::sync::mpsc::channel();
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    let process = child.as_handle().try_clone_to_owned()?;
+    std::thread::spawn(move || { let _ = tx.send(child.wait_with_output()); });
+    let answer = rx.recv_timeout(Duration::from_secs(10));
+    if answer.is_err() {
+        // SAFETY: our duplicate of the child handle remains valid even if the child exited.
+        unsafe { let _ = TerminateProcess(HANDLE(process.as_raw_handle()), 1); }
+    }
+    let output = answer.context("Start with Windows took too long")??;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }

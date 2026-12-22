@@ -158,6 +158,8 @@ fn fade(curtains: &[HWND], from: f32, to: f32, length: Duration) {
         if x >= 1.0 {
             break;
         }
-        std::thread::sleep(Duration::from_millis(12));
+        use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT};
+        // SAFETY: wait only on this thread’s input, up to the next fade frame.
+        unsafe { let _ = MsgWaitForMultipleObjectsEx(None, 12, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
     }
 }
