@@ -176,18 +176,20 @@ Settings for each live in Studio. See [docs/widgets.md](docs/widgets.md) and
 ### Studio
 
 <p align="center">
-  <img src="docs/media/readme/studio-home.jpg" alt="Glaze Studio: Your desktop, with the wallpaper, look, bars, widgets and desktop menu" width="85%">
+  <img src="docs/media/readme/studio-look.jpg" alt="Glaze Studio's Look page: a live preview of the desktop beside the five styles and their settings" width="85%">
 </p>
 
 Studio is the native settings app, on the same UI kit as the shell. It opens in about 250 ms, uses
 13–25 MB while open and nothing once closed. Every page edits the same settings files the shell
 watches, so changes show on the desktop at once, with undo and redo:
 
-- **Home** and **Wallpapers:** pick and tune the wallpaper.
-- **Look:** style, glass material, colours.
+- **Themes:** wallpaper, bars, widgets, windows and apps in one click.
+- **Wallpapers:** pick one per screen, tune it, or make your own on the picture.
+- **Look:** style, glass material, colors.
 - **Widgets:** arrange on a live preview.
-- **Bars** and **Integrations:** modules, dock, and each integration's settings.
- **Ctrl+K** finds any setting, wallpaper, widget or action. See
+- **Bars** and **Connections:** modules, dock, and each connected app's settings.
+
+**Ctrl+K** finds any setting, wallpaper, widget or action. See
 [docs/studio-ux.md](docs/studio-ux.md).
 
 ## Performance

@@ -45,6 +45,9 @@ function Start-Owned([string]$Name, [string[]]$Arguments) {
     $owned.Add($process)
     $process
 }
+# In a UTF-8 console .NET opens a child's stdin with a byte-order mark, and the guard takes any
+# byte for core's clean goodbye.
+if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
 function Test-GuardPipe([bool]$CleanExit) {
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $install 'glaze-guard.exe'), '--launch')
     $info.UseShellExecute = $false
@@ -85,8 +88,11 @@ try {
     $package = Join-Path $extracted $GlazeArchiveName
     & "$package\install.ps1" -InstallDirectory $install -ProfileRoot $profile -Isolated
     $config = Get-Content -LiteralPath (Join-Path $env:APPDATA 'glaze\config.json') -Raw | ConvertFrom-Json
-    if (@($config.PSObject.Properties).Count -ne 0) { throw 'First-run config must inherit all Config defaults.' }
-    Record 'isolated-install-defaults' @{ installed = $install; config = '{} (inherits Config::default)'; path = $env:PATH }
+    # A new install keeps the PC's own wallpaper; everything else is Config's default.
+    if (@($config.PSObject.Properties).Count -ne 1 -or $config.wallpaper_enabled -ne $false) {
+        throw 'First-run config must hold only wallpaper_enabled = false.'
+    }
+    Record 'isolated-install-defaults' @{ installed = $install; config = 'wallpaper_enabled = false, the rest inherits Config::default'; path = $env:PATH }
     Test-GuardPipe $true
     Test-GuardPipe $false
     Record 'guard-pipe' @{ clean = $true; unexpected = $true }

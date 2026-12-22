@@ -983,8 +983,9 @@ fn first_run_stays_in_the_panel_and_finishes_through_its_footer() {
         app.overlay,
         Some(crate::app::Overlay::FirstRun { step: super::first_run::LOOK, .. })
     ));
-    // Keeping Windows' taskbar skips the bar steps: look, wallpaper, extras, then done.
-    for _ in 0..4 {
+    // Keeping Windows' taskbar skips the bar steps: look, wallpaper, extras, the question about
+    // reports in a build that can send them, then done.
+    for _ in 0..4 + usize::from(glaze_telemetry::available()) {
         app.run(Action::FirstRunNext);
     }
     assert_eq!(app.panel.as_ref().unwrap().page, Page::Root);

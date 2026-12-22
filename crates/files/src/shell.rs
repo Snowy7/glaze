@@ -998,15 +998,20 @@ mod tests {
         .unwrap();
         assert!(!root.join("destination/renamed.txt").exists());
         assert!(root.join("destination/Nested/renamed.txt").exists());
+        let since = trash::now();
+        let paths = vec![path("destination/Nested/renamed.txt")];
         operate(
             Operation::Delete {
-                paths: vec![path("destination/Nested/renamed.txt")],
+                paths: paths.clone(),
                 permanent: false,
             },
             HWND::default(),
         )
         .unwrap();
         assert!(!root.join("destination/Nested/renamed.txt").exists());
+        // Back out again: this is the real Recycle Bin, and a test leaves nothing in it.
+        trash::restore(&trash::Which::Undo { paths, since }, HWND::default()).unwrap();
+        std::fs::remove_file(root.join("destination/Nested/renamed.txt")).unwrap();
         // No recursive cleanup of a computed user path: this test owns this exact fixture tree.
         std::fs::remove_file(root.join("destination/Empty.txt")).unwrap();
         std::fs::remove_dir(root.join("destination/Nested")).unwrap();
