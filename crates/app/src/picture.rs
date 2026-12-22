@@ -76,6 +76,16 @@ fn factory() -> Result<IWICImagingFactory> {
     }
 }
 
+/// Camera information for library search, without decoding any pixels.
+pub fn metadata(path: &Path) -> Result<Details> {
+    let wic = factory()?;
+    // SAFETY: the read-only decoder owns the frame through the query.
+    unsafe {
+        let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        Ok(details(&decoder.GetFrame(0)?.GetMetadataQueryReader()?))
+    }
+}
+
 /// Opens a file whole.
 pub fn open(path: &Path) -> Result<Picture> {
     let wic = factory()?;
@@ -449,6 +459,7 @@ fn header(width: u32, height: u32) -> BITMAPINFO {
 pub enum Format {
     Png,
     Jpeg,
+    Webp,
 }
 impl Format {
     /// The format a file name asks for: JPEG by its endings, PNG for everything else.
@@ -483,6 +494,18 @@ pub fn write(bytes: &[u8], path: &Path) -> Result<()> {
 
 /// The picture's file, in memory.
 pub fn encode(image: &Image, format: Format) -> Result<Vec<u8>> {
+    encode_copy(image,format,0.93,None)
+}
+
+/// Whether a WebP encoder is installed, independently of the decoder.
+pub fn webp_encoder() -> bool {
+    // SAFETY: only a factory query, on the calling worker.
+    factory().is_ok_and(|wic| unsafe { wic.CreateEncoder(&GUID_ContainerFormatWebp, std::ptr::null()).is_ok() })
+}
+
+/// Encode an upright copy. Only selected JPEG tags may survive, never a thumbnail
+/// of the original, which could undo a crop or disclose a covered detail.
+pub fn encode_copy(image: &Image, format: Format, quality:f32, metadata_from:Option<&Path>) -> Result<Vec<u8>> {
     use windows::Win32::System::Com::{
         STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal,
     };
@@ -500,23 +523,43 @@ pub fn encode(image: &Image, format: Format) -> Result<Vec<u8>> {
         let container = match format {
             Format::Png => &GUID_ContainerFormatPng,
             Format::Jpeg => &GUID_ContainerFormatJpeg,
+            Format::Webp => &GUID_ContainerFormatWebp,
         };
         let encoder = wic.CreateEncoder(container, std::ptr::null())?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
         let (mut frame, mut options) = (None, None);
         encoder.CreateNewFrame(&mut frame, &mut options)?;
         let frame = frame.context("a new frame")?;
-        if let (Format::Jpeg, Some(options)) = (format, &options) {
+        if let (Format::Jpeg | Format::Webp, Some(options)) = (format, &options) {
             use windows::Win32::System::{Com::StructuredStorage::PROPBAG2, Variant::VARIANT};
             let mut name: Vec<u16> = "ImageQuality\0".encode_utf16().collect();
             let bag = PROPBAG2 {
                 pstrName: windows::core::PWSTR(name.as_mut_ptr()),
                 ..Default::default()
             };
-            options.Write(1, &bag, &VARIANT::from(0.93f32))?;
+            options.Write(1, &bag, &VARIANT::from(quality.clamp(0.01,1.)))?;
         }
         frame.Initialize(options.as_ref())?;
         frame.SetSize(image.width, image.height)?;
+        if format == Format::Jpeg && let Some(path) = metadata_from {
+            let decoder = wic.CreateDecoderFromFilename(&HSTRING::from(path),None,GENERIC_READ,WICDecodeMetadataCacheOnDemand)?;
+            if let Ok(reader) = decoder.GetFrame(0)?.GetMetadataQueryReader() {
+                let writer = frame.GetMetadataQueryWriter()?;
+                for (section,tags) in [
+                    ("",&[271,272][..]),
+                    ("/exif",&[33434,33437,34855,36867,37386,42036][..]),
+                    ("/gps",&[0,1,2,3,4,5,6,7,29][..]),
+                ] {
+                    for tag in tags {
+                        let query = HSTRING::from(format!("/app1/ifd{section}/{{ushort={tag}}}"));
+                        let mut value = PROPVARIANT::default();
+                        if reader.GetMetadataByName(&query,&mut value).is_ok() {
+                            writer.SetMetadataByName(&query,&value)?;
+                        }
+                    }
+                }
+            }
+        }
         let bitmap = wic.CreateBitmapFromMemory(
             image.width,
             image.height,
@@ -571,6 +614,23 @@ pub fn copy_with(owner: HWND, image: &Image, png: &[u8]) -> Result<()> {
     for row in flat.pixels.chunks_exact(image.width as usize * 4).rev() {
         bitmap.extend_from_slice(row);
     }
+    clipboard(owner, || {
+        // SAFETY: the clipboard is open, each buffer outlives the transfer.
+        unsafe {
+            give(RegisterClipboardFormatW(w!("PNG")), png)?;
+            give(8, &bitmap)
+        }
+    })
+}
+
+/// Copies Unicode text using the same retries and owner as pictures.
+pub fn copy_text(owner: HWND, text:&str) -> Result<()> {
+    let bytes: Vec<_> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    // SAFETY: a terminated UTF-16 buffer, transferred while the clipboard is open.
+    clipboard(owner, || unsafe { give(13, &bytes) })
+}
+
+fn clipboard(owner: HWND, put:impl FnOnce()->Result<()>) -> Result<()> {
     // SAFETY: the clipboard is closed on every path; Windows owns the memory once it takes it.
     unsafe {
         let mut opened = OpenClipboard(Some(owner));
@@ -583,11 +643,7 @@ pub fn copy_with(owner: HWND, image: &Image, png: &[u8]) -> Result<()> {
             opened = OpenClipboard(Some(owner));
         }
         opened.context("Another app is using the clipboard")?;
-        let result = (|| -> Result<()> {
-            EmptyClipboard()?;
-            give(RegisterClipboardFormatW(w!("PNG")), png)?;
-            give(8, &bitmap) // CF_DIB
-        })();
+        let result = EmptyClipboard().map_err(Into::into).and_then(|_| put());
         let _ = CloseClipboard();
         result
     }

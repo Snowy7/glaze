@@ -18,7 +18,7 @@ pub struct Display {
     pub scale: f32,
     pub image: Arc<Image>,
     /// Windows on it, the front one first, cut to the display.
-    pub windows: Vec<Rect>,
+    pub windows: Vec<(Rect, isize)>,
 }
 impl Display {
     pub fn size(&self) -> (f32, f32) {
@@ -47,26 +47,33 @@ pub fn freeze(with_pointer: bool) -> Result<Vec<Display>> {
     let displays: Vec<Display> = glaze_desktop::monitor_infos()
         .into_iter()
         .filter_map(|monitor| {
-            let (x, y, w, h) =
-                (monitor.rect.x, monitor.rect.y, monitor.rect.width, monitor.rect.height);
+            let (x, y, w, h) = (monitor.rect.x, monitor.rect.y, monitor.rect.width, monitor.rect.height);
             let image = pixels((x, y, w, h), with_pointer)
                 .inspect_err(|error| log::warn!("capturing the display at {x},{y}: {error:#}"))
                 .ok()?;
             let whole = Rect::new(0.0, 0.0, w as f32, h as f32);
             let windows = windows
                 .iter()
-                .map(|r| {
-                    Rect::new(
-                        (r.left - x) as f32,
-                        (r.top - y) as f32,
-                        (r.right - r.left) as f32,
-                        (r.bottom - r.top) as f32,
+                .map(|(r, handle)| {
+                    (
+                        Rect::new(
+                            (r.left - x) as f32,
+                            (r.top - y) as f32,
+                            (r.right - r.left) as f32,
+                            (r.bottom - r.top) as f32,
+                        )
+                        .intersect(whole),
+                        *handle,
                     )
-                    .intersect(whole)
                 })
-                .filter(|r| r.width() >= 24.0 && r.height() >= 24.0)
+                .filter(|(r, _)| r.width() >= 24.0 && r.height() >= 24.0)
                 .collect();
-            Some(Display { at: (x, y), scale: monitor.dpi as f32 / 96.0, image: Arc::new(image), windows })
+            Some(Display {
+                at: (x, y),
+                scale: monitor.dpi as f32 / 96.0,
+                image: Arc::new(image),
+                windows,
+            })
         })
         .collect();
     ensure!(!displays.is_empty(), "Windows wouldn't give a picture of the screen");
@@ -77,8 +84,16 @@ pub fn freeze(with_pointer: bool) -> Result<Vec<Display>> {
 pub fn together<'a>(displays: impl Iterator<Item = &'a Display> + Clone) -> Image {
     let left = displays.clone().map(|d| d.at.0).min().unwrap_or(0);
     let top = displays.clone().map(|d| d.at.1).min().unwrap_or(0);
-    let right = displays.clone().map(|d| d.at.0 + d.image.width as i32).max().unwrap_or(1);
-    let bottom = displays.clone().map(|d| d.at.1 + d.image.height as i32).max().unwrap_or(1);
+    let right = displays
+        .clone()
+        .map(|d| d.at.0 + d.image.width as i32)
+        .max()
+        .unwrap_or(1);
+    let bottom = displays
+        .clone()
+        .map(|d| d.at.1 + d.image.height as i32)
+        .max()
+        .unwrap_or(1);
     let (width, height) = ((right - left) as usize, (bottom - top) as usize);
     let mut pixels = vec![0; width * height * 4];
     for display in displays {
@@ -89,7 +104,11 @@ pub fn together<'a>(displays: impl Iterator<Item = &'a Display> + Clone) -> Imag
             pixels[to..to + row].copy_from_slice(from);
         }
     }
-    Image { width: width as u32, height: height as u32, pixels }
+    Image {
+        width: width as u32,
+        height: height as u32,
+        pixels,
+    }
 }
 
 fn pixels((x, y, w, h): (i32, i32, i32, i32), with_pointer: bool) -> Result<Image> {
@@ -131,14 +150,21 @@ fn pixels((x, y, w, h): (i32, i32, i32, i32), with_pointer: bool) -> Result<Imag
         }
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
-        Ok(Image { width: w as u32, height: h as u32, pixels: taken? })
+        Ok(Image {
+            width: w as u32,
+            height: h as u32,
+            pixels: taken?,
+        })
     }
 }
 
 unsafe fn draw_pointer(dc: HDC, x: i32, y: i32) {
     // SAFETY: the icon's bitmaps are copies this function owns and frees.
     unsafe {
-        let mut cursor = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        let mut cursor = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
         if GetCursorInfo(&mut cursor).is_err() || cursor.flags != CURSOR_SHOWING {
             return;
         }
@@ -158,10 +184,10 @@ unsafe fn draw_pointer(dc: HDC, x: i32, y: i32) {
 
 /// Windows a person would point at, the front one first: shown, not cloaked by another virtual
 /// desktop, not click-through, and not a sheet of glass under somebody else's window.
-fn windows() -> Vec<RECT> {
+fn windows() -> Vec<(RECT, isize)> {
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         // SAFETY: `found` is the vector below, alive for the whole enumeration.
-        let found = unsafe { &mut *(found.0 as *mut Vec<RECT>) };
+        let found = unsafe { &mut *(found.0 as *mut Vec<(RECT, isize)>) };
         // SAFETY: queries of a window the system just named; the buffers fit their attributes.
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -191,12 +217,12 @@ fn windows() -> Vec<RECT> {
                 size_of::<RECT>() as u32,
             );
             if framed.is_ok() || GetWindowRect(hwnd, &mut rect).is_ok() {
-                found.push(rect);
+                found.push((rect, hwnd.0 as isize));
             }
         }
         TRUE
     }
-    let mut found: Vec<RECT> = Vec::new();
+    let mut found: Vec<(RECT, isize)> = Vec::new();
     // SAFETY: the callback only runs inside this call, with the vector it is given.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
     found
@@ -207,12 +233,19 @@ fn displays_side_by_side_make_one_picture_with_the_gaps_clear() {
     let display = |at, w: u32, h: u32, value: u8| Display {
         at,
         scale: 1.0,
-        image: Arc::new(Image { width: w, height: h, pixels: vec![value; (w * h * 4) as usize] }),
+        image: Arc::new(Image {
+            width: w,
+            height: h,
+            pixels: vec![value; (w * h * 4) as usize],
+        }),
         windows: Vec::new(),
     };
     // The second stands to the left and a little lower, as on many desks.
     let all = together([display((0, 0), 4, 2, 10), display((-3, 1), 3, 2, 20)].iter());
     assert_eq!((all.width, all.height), (7, 3));
-    assert_eq!((all.pixel(3, 0)[0], all.pixel(0, 1)[0], all.pixel(0, 0)[3]), (10, 20, 0));
+    assert_eq!(
+        (all.pixel(3, 0)[0], all.pixel(0, 1)[0], all.pixel(0, 0)[3]),
+        (10, 20, 0)
+    );
     assert_eq!(all.pixel(6, 2)[3], 0);
 }

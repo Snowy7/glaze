@@ -1,6 +1,8 @@
 //! The app's state, and everything it can do.
 use crate::{
+    actions::{Action, Outcome, Review},
     editor::{self, Editor, Mode},
+    export::Export,
     library::{self, Library, Photo, Thumbs},
     viewer::{self, Opened, Viewer},
 };
@@ -27,15 +29,40 @@ const MINUS: [KeyCode; 2] = [KeyCode(0xBD), KeyCode(0x6D)];
 
 /// What workers and dialogs send back.
 pub enum Message {
-    Scanned { scan: u64, photos: Vec<Photo> },
-    Small { path: PathBuf, side: u32, image: Option<Image> },
-    Opened { path: PathBuf, whole: bool, result: Result<Opened, String> },
+    Action(PathBuf, Result<Outcome>),
+    DescribeCapture,
+    Files(Vec<Photo>, bool),
+    Folder(PathBuf),
+    Developed(std::sync::Arc<Image>, crate::edit::Changes, Image),
+    Read(PathBuf, Result<Vec<glaze_app::ocr::Word>>),
+    Private(
+        std::sync::Arc<Image>,
+        crate::edit::Changes,
+        Result<Vec<glaze_app::ocr::Detail>>,
+    ),
+    Filtered(u64, Vec<Photo>),
+    Scanned {
+        scan: u64,
+        photos: Vec<Photo>,
+    },
+    Small {
+        path: PathBuf,
+        side: u32,
+        image: Option<Image>,
+    },
+    Opened {
+        path: PathBuf,
+        whole: bool,
+        result: Result<Opened, String>,
+    },
     /// The other pictures in the opened one's folder, by name.
     Around(Vec<Photo>),
     /// Files or a folder to show: dropped, or picked in a dialog.
     Show(PathBuf),
     Edit(Option<PathBuf>, Box<Image>),
-    Saved(PathBuf),
+    Prepared(Option<PathBuf>, Result<Image>),
+    Estimate(u64, bool, Result<String>),
+    Exported(Result<Vec<PathBuf>>),
     Gone(PathBuf),
     /// Something worth a line, with a file to show when there is one.
     Say(Icon, String, Option<PathBuf>),
@@ -52,7 +79,12 @@ struct Note {
 
 pub struct Photos {
     pub window: Window,
-    handle: Handle<Message>,
+    hidden: bool,
+    pub owner: isize,
+    favorites: Pool<std::collections::BTreeSet<PathBuf>>,
+    pub review: Option<Review>,
+    pub provider: Option<&'static str>,
+    pub handle: Handle<Message>,
     pub library: Library,
     /// The grid's small pictures, and the strip's smaller ones.
     pub thumbs: Thumbs,
@@ -64,12 +96,37 @@ pub struct Photos {
     pub menu: Option<(PathBuf, (f32, f32))>,
     notes: Vec<Note>,
     next_note: u64,
+    export_id: u64,
+    pub export: Option<Export>,
+    pub estimates: Pool<Export>,
 }
 
 impl Photos {
     pub fn new(args: &[String], handle: Handle<Message>) -> Result<Self> {
         let mut app = Self {
             window: Window::default(),
+            hidden: false,
+            owner: 0,
+            favorites: Pool::new(
+                &handle,
+                "favorites",
+                1,
+                |stars: std::collections::BTreeSet<PathBuf>, h| {
+                    let result = (|| -> Result<()> {
+                        let dir = glaze_config::dir()?;
+                        std::fs::create_dir_all(&dir)?;
+                        let temp = dir.join(format!("photos-favorites-{}.tmp", std::process::id()));
+                        std::fs::write(&temp, serde_json::to_vec(&stars)?)?;
+                        std::fs::rename(temp, dir.join("photos-favorites.json"))?;
+                        Ok(())
+                    })();
+                    if let Err(e) = result {
+                        h.send(problem(&e));
+                    }
+                },
+            ),
+            review: None,
+            provider: glaze_assist::ready(),
             library: Library::new(),
             thumbs: Thumbs::new(&handle, 3),
             small: Thumbs::new(&handle, 1),
@@ -79,18 +136,64 @@ impl Photos {
             menu: None,
             notes: Vec::new(),
             next_note: 0,
+            export_id: 0,
+            export: None,
+            estimates: Pool::new(&handle, "export-preview", 1, |e: Export, h| {
+                h.send(Message::Estimate(e.generation, picture::webp_encoder(), e.preview()));
+            }),
             handle,
         };
         match args {
             [] => app.reload(),
-            [flag] if flag == "--capture" => app.handle.spawn("glaze-read", |handle| {
-                match picture::read(std::io::stdin().lock()) {
-                    Ok(image) => handle.send(Message::Edit(None, Box::new(image))),
-                    Err(why) => handle.send(problem(&why)),
+            [flag] if flag == "--capture" || flag == "--describe-capture" => {
+                let describe = flag == "--describe-capture";
+                app.handle.spawn("glaze-read", move |handle| {
+                    match picture::read(std::io::stdin().lock()) {
+                        Ok(image) => {
+                            handle.send(Message::Edit(None, Box::new(image)));
+                            if describe {
+                                handle.send(Message::DescribeCapture);
+                            }
+                        }
+                        Err(why) => handle.send(problem(&why)),
+                    }
+                })
+            }
+            [flag, dir] if flag == "--history" => {
+                app.thumbs.contain = true;
+                app.library.show_history(PathBuf::from(dir));
+                app.reload();
+            }
+            [flag, file] if flag == "--fixture" && Path::new(file).is_dir() => {
+                app.library.places.clear();
+                app.show_path(Path::new(file));
+            }
+            [flag, file] if flag == "--fixture" => app.handle.spawn("fixture", {
+                let file = PathBuf::from(file);
+                move |h| match picture::open(&file) {
+                    Ok(p) => h.send(Message::Edit(None, Box::new(p.image))),
+                    Err(e) => h.send(problem(&e)),
                 }
             }),
             [flag, file] if flag == "--edit" => app.edit_file(std::path::absolute(file)?),
-            [path, ..] => app.show_path(&std::path::absolute(path)?),
+            [flag, a, b] if flag == "--compare" => {
+                let mut v = Viewer::new(vec![Photo::read(Path::new(a))?, Photo::read(Path::new(b))?], 0, true);
+                v.compare = true;
+                app.viewer = Some(v);
+            }
+            [flag, path] if matches!(flag.as_str(), "--describe" | "--suggest-name") => {
+                let path = std::path::absolute(path)?;
+                app.show_path(&path);
+                app.review(
+                    path,
+                    if flag == "--describe" {
+                        Action::Describe
+                    } else {
+                        Action::Suggest
+                    },
+                );
+            }
+            paths => app.open_paths(paths.iter().map(PathBuf::from).collect()),
         }
         Ok(app)
     }
@@ -98,6 +201,10 @@ impl Photos {
     // ---- Where the person is --------------------------------------------------------------
 
     pub fn visit(&mut self, place: usize) {
+        self.library.filter = library::Filter::Pictures;
+        self.library.source = Default::default();
+        self.library.generation += 1;
+        self.library.selected.clear();
         self.library.here = place;
         self.library.photos.clear();
         self.library.arrange(&self.window, &self.thumbs);
@@ -107,29 +214,112 @@ impl Photos {
         self.library.load(&self.handle);
     }
     fn show_path(&mut self, path: &Path) {
-        if path.is_dir() {
-            self.viewer = None;
-            self.library.go(path.to_owned());
-            return self.visit(self.library.here);
+        self.open_paths(vec![path.to_owned()]);
+    }
+    fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        if self.editor.as_ref().is_some_and(|e| e.is_changed() || e.saving)
+            || self.review.is_some()
+            || self.export.is_some()
+        {
+            self.note(Icon::Info, "Finish this edit before opening pictures.".into(), None);
+            return;
         }
-        match Photo::read(path) {
-            Ok(photo) => {
-                self.viewer = Some(Viewer::new(vec![photo], 0, false));
-                self.load_viewer();
-                // Its neighbours can wait until it is on screen.
-                let folder = path.parent().map(Path::to_owned).unwrap_or_default();
-                self.handle.spawn("glaze-around", move |handle| {
-                    let mut photos = library::scan(&folder, false);
-                    photos.sort_by_cached_key(|p| natural(&p.name()));
-                    handle.send(Message::Around(photos));
-                });
+        self.handle.spawn("open-pictures", move |h| {
+            let single = paths.len() == 1;
+            let mut images = vec![];
+            for path in paths {
+                let Ok(path) = std::path::absolute(path) else { continue };
+                if path.is_dir() {
+                    if single {
+                        h.send(Message::Folder(path));
+                        return;
+                    }
+                    images.extend(
+                        library::scan(&path, false)
+                            .into_iter()
+                            .filter(|p| picture::is_picture(&p.path)),
+                    );
+                } else if picture::is_picture(&path)
+                    && let Ok(p) = Photo::read(&path)
+                {
+                    images.push(p);
+                }
             }
-            Err(why) => self.note(Icon::Warning, format!("{}: {why}", path.display()), None),
-        }
+            if images.is_empty() {
+                h.send(Message::Say(
+                    Icon::Warning,
+                    "Choose an available picture or folder.".into(),
+                    None,
+                ));
+                return;
+            }
+            let folder = images[0].path.parent().map(Path::to_owned);
+            h.send(Message::Files(images, single));
+            if single && let Some(folder) = folder {
+                let mut photos = library::scan(&folder, false);
+                photos.retain(|p| !library::video(&p.path));
+                photos.sort_by_cached_key(|p| natural(&p.name()));
+                h.send(Message::Around(photos));
+            }
+        });
     }
     pub fn open_at(&mut self, index: usize) {
-        self.viewer = Some(Viewer::new(self.library.photos.clone(), index, true));
+        let Some(photo) = self.library.photos.get(index) else {
+            return;
+        };
+        if library::video(&photo.path) {
+            let path = photo.path.clone();
+            self.handle.spawn("video", move |h| {
+                use std::os::windows::process::CommandExt;
+                let result = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe.with_file_name("glaze-media.exe"))
+                        .creation_flags(0x08000000)
+                        .arg(path)
+                        .spawn()
+                });
+                if let Err(e) = result {
+                    h.send(problem(&e.into()));
+                }
+            });
+            return;
+        }
+        self.viewer = Some(if let Some(group) = self.library.burst(index) {
+            Viewer::new(group, 0, true)
+        } else if self.library.history {
+            let images: Vec<_> = self
+                .library
+                .photos
+                .iter()
+                .filter(|p| !library::video(&p.path))
+                .cloned()
+                .collect();
+            let at = images.iter().position(|p| p.path == photo.path).unwrap_or(0);
+            Viewer::new(images, at, true)
+        } else {
+            Viewer::new(self.library.photos.clone(), index, true)
+        });
         self.load_viewer();
+    }
+    pub fn compare(&mut self) {
+        let chosen = self.library.chosen();
+        if chosen.len() != 2 || chosen.iter().any(|p| library::video(&p.path)) {
+            return;
+        }
+        let mut v = Viewer::new(chosen, 0, true);
+        v.compare = true;
+        self.viewer = Some(v);
+        self.load_viewer();
+    }
+    pub fn star(&mut self, path: PathBuf) {
+        let stars = &mut self.library.favorites;
+        if !stars.remove(&path) {
+            stars.insert(path);
+        }
+        self.favorites.keep(0);
+        self.favorites.push(stars.clone());
+        if self.library.filter == library::Filter::Stars {
+            self.library.filter(&self.handle);
+        }
     }
     pub fn show(&mut self, index: usize) {
         if let Some(viewer) = &mut self.viewer {
@@ -144,16 +334,24 @@ impl Photos {
     }
     /// Loads what the viewer needs now, and names the window after it.
     pub fn load_viewer(&mut self) {
+        if self.hidden || self.editor.is_some() {
+            return;
+        }
         if let Some(viewer) = &mut self.viewer {
+            self.thumbs.size(0);
             viewer.load(&self.window, &self.opener);
             let name = viewer.photo().map(Photo::name);
-            self.window.set_title(name.map_or("Photos".into(), |name| format!("{name} - Photos")));
+            self.window
+                .set_title(name.map_or("Photos".into(), |name| format!("{name} - Photos")));
         }
     }
     /// One step out: of the editor, full screen, the viewer.
     pub fn leave(&mut self) {
         if let Some(editor) = &mut self.editor {
-            if editor.is_changed() && !editor.saving {
+            if editor.saving {
+                return;
+            }
+            if editor.is_changed() {
                 editor.leaving = true;
             } else {
                 self.close_editor();
@@ -161,9 +359,14 @@ impl Photos {
         } else if self.window.is_fullscreen() {
             self.window.toggle_fullscreen();
         } else if let Some(viewer) = self.viewer.take() {
+            self.library.arrange(&self.window, &self.thumbs);
             self.window.set_title("Photos");
             if viewer.from_library {
-                self.library.reveal(viewer.at);
+                let index = viewer
+                    .photo()
+                    .and_then(|p| self.library.photos.iter().position(|other| other.path == p.path))
+                    .unwrap_or(viewer.at);
+                self.library.reveal(index);
             } else if self.library.photos.is_empty() {
                 let folder = viewer.photo().and_then(|p| p.path.parent().map(Path::to_owned));
                 if let Some(folder) = folder {
@@ -175,6 +378,7 @@ impl Photos {
     }
     pub fn close_editor(&mut self) {
         self.editor = None;
+        self.load_viewer();
         if self.viewer.is_none() && self.library.photos.is_empty() {
             self.reload();
         }
@@ -191,6 +395,45 @@ impl Photos {
         }
         self.load_viewer();
     }
+    pub fn slideshow(&mut self) {
+        if let Some(v) = &mut self.viewer {
+            v.slideshow = !v.slideshow;
+            if v.slideshow {
+                v.compare = false;
+                v.clear_text();
+                v.info = false;
+            }
+            v.wake();
+        }
+    }
+    pub fn read_text(&mut self) {
+        let Some(v) = &mut self.viewer else { return };
+        if v.words.is_some() {
+            v.clear_text();
+            return;
+        }
+        v.compare = false;
+        v.slideshow = false;
+        let Some(path) = v.photo().map(|p| p.path.clone()) else {
+            return;
+        };
+        self.handle.spawn("read-photo", move |h| {
+            let words = picture::open(&path).and_then(|p| {
+                let mut words = glaze_app::ocr::read(&p.image)?;
+                let (sx, sy) = (
+                    p.size.0 as f32 / p.image.width as f32,
+                    p.size.1 as f32 / p.image.height as f32,
+                );
+                for word in &mut words {
+                    let b = word.bounds;
+                    word.bounds =
+                        glaze_app::glaze_ui::Rect::new(b.left * sx, b.top * sy, b.width() * sx, b.height() * sy);
+                }
+                Ok(words)
+            });
+            h.send(Message::Read(path, words));
+        });
+    }
     pub fn toggle_info(&mut self) {
         if let Some(viewer) = &mut self.viewer {
             viewer.info = !viewer.info;
@@ -203,7 +446,10 @@ impl Photos {
     pub fn pick_file(&mut self) {
         let (handle, start) = (self.handle.clone(), self.folder());
         self.window.modal(move |_| {
-            if let Some(path) = dialog::pick_files("Open a picture", start.as_deref(), false).into_iter().next() {
+            if let Some(path) = dialog::pick_files("Open a picture", start.as_deref(), false)
+                .into_iter()
+                .next()
+            {
                 handle.send(Message::Show(path));
             }
         });
@@ -226,11 +472,12 @@ impl Photos {
     }
     fn delete(&mut self, path: PathBuf) {
         let handle = self.handle.clone();
-        self.window.modal(move |owner| match files::recycle(owner, std::slice::from_ref(&path)) {
-            Ok(true) => handle.send(Message::Gone(path)),
-            Ok(false) => {}
-            Err(why) => handle.send(problem(&why)),
-        });
+        self.window
+            .modal(move |owner| match files::recycle(owner, std::slice::from_ref(&path)) {
+                Ok(true) => handle.send(Message::Gone(path)),
+                Ok(false) => {}
+                Err(why) => handle.send(problem(&why)),
+            });
     }
     pub fn reveal(&mut self, path: PathBuf) {
         let handle = self.handle.clone();
@@ -244,21 +491,27 @@ impl Photos {
     // ---- Editing --------------------------------------------------------------------------
 
     pub fn edit(&mut self) {
-        let photo = self.viewer.as_ref().filter(|v| v.current().is_some()).and_then(Viewer::photo);
+        let photo = self
+            .viewer
+            .as_ref()
+            .filter(|v| v.current().is_some())
+            .and_then(Viewer::photo);
         if let Some(path) = photo.map(|p| p.path.clone()) {
             self.edit_file(path);
         }
     }
     fn edit_file(&mut self, path: PathBuf) {
-        self.handle.spawn("glaze-edit", move |handle| match picture::open(&path) {
-            Ok(picture) => handle.send(Message::Edit(Some(path), Box::new(picture.image))),
-            Err(why) => handle.send(problem(&why)),
-        });
+        self.handle
+            .spawn("glaze-edit", move |handle| match picture::open(&path) {
+                Ok(picture) => handle.send(Message::Edit(Some(path), Box::new(picture.image))),
+                Err(why) => handle.send(problem(&why)),
+            });
     }
     /// Copies the edited picture, or the file on show.
     pub fn copy(&mut self) {
-        let copied = |image: Result<Image>, handle: &Handle<Message>| {
-            let copied = image.and_then(|image| picture::copy(Default::default(), &image));
+        let owner = self.owner;
+        let copied = move |image: Result<Image>, handle: &Handle<Message>| {
+            let copied = image.and_then(|image| picture::copy(windows::Win32::Foundation::HWND(owner as _), &image));
             handle.send(match copied {
                 Ok(()) => Message::Say(Icon::Copy, "Copied".into(), None),
                 Err(why) => problem(&why),
@@ -266,41 +519,75 @@ impl Photos {
             handle.send(Message::Finished);
         };
         if let Some(editor) = &mut self.editor {
+            if editor.reviewing() || editor.saving {
+                return;
+            }
             editor.finish(&self.handle, copied);
         } else if let Some(path) = self.viewer.as_ref().and_then(Viewer::photo).map(|p| p.path.clone()) {
             self.copy_file(path);
         }
     }
     fn copy_file(&mut self, path: PathBuf) {
+        let owner = self.owner;
         self.handle.spawn("glaze-copy", move |handle| {
-            let copied = picture::open(&path).and_then(|p| picture::copy(Default::default(), &p.image));
+            let copied = picture::open(&path)
+                .and_then(|p| picture::copy(windows::Win32::Foundation::HWND(owner as _), &p.image));
             handle.send(match copied {
                 Ok(()) => Message::Say(Icon::Copy, "Copied".into(), None),
                 Err(why) => problem(&why),
             });
         });
     }
-    /// Saves the edited picture beside the original, which stays as it is.
     pub fn save_copy(&mut self) {
-        let Some(editor) = self.editor.as_mut().filter(|e| !e.saving) else { return };
-        let from = editor.path.clone();
-        editor.finish(&self.handle, move |image, handle| {
-            let saved = image.and_then(|image| {
-                let path = copy_name(from.as_deref())?;
-                picture::save(&image, &path)?;
-                Ok(path)
-            });
-            handle.send(match saved {
-                Ok(path) => Message::Saved(path),
-                Err(why) => problem(&why),
-            });
-            handle.send(Message::Finished);
-        });
+        if self.export.is_some() {
+            return;
+        }
+        if let Some(editor) = &mut self.editor {
+            if editor.saving || editor.reviewing() {
+                return;
+            }
+            let path = editor.path.clone();
+            editor.finish(&self.handle, move |image, h| h.send(Message::Prepared(path, image)));
+            return;
+        }
+        let paths = if let Some(v) = &self.viewer {
+            v.photo().map(|p| p.path.clone()).into_iter().collect::<Vec<_>>()
+        } else {
+            self.library.chosen().into_iter().map(|p| p.path).collect()
+        };
+        if paths.is_empty() || paths.iter().any(|p| library::video(p)) {
+            return;
+        }
+        self.export_id += 1;
+        self.export = Some(Export::new(paths, None, self.export_id));
+    }
+
+    pub fn change_export(&mut self, change: impl FnOnce(&mut Export)) {
+        if let Some(e) = &mut self.export
+            && !e.saving
+        {
+            self.export_id += 1;
+            change(e);
+            e.generation = self.export_id;
+            e.pending = true;
+            e.estimate = "Calculating size…".into();
+        }
+    }
+    pub fn cancel_export(&mut self) {
+        if !self.export.as_ref().is_some_and(|e| e.saving) {
+            self.export = None;
+            self.estimates.keep(0);
+        }
     }
 
     fn note(&mut self, icon: Icon, text: String, file: Option<PathBuf>) {
         self.next_note += 1;
-        self.notes.push(Note { id: self.next_note, icon, text, file });
+        self.notes.push(Note {
+            id: self.next_note,
+            icon,
+            text,
+            file,
+        });
         if self.notes.len() > 3 {
             self.notes.remove(0);
         }
@@ -333,12 +620,108 @@ impl Photos {
             }
             item
         };
-        Menu::new()
+        if self.library.history || library::video(path) {
+            let mut menu = Menu::new();
+            if !library::video(path) {
+                menu = menu
+                    .item(item("Edit", Icon::Edit, "E", Self::edit_file))
+                    .item(item("Copy", Icon::Copy, "Ctrl+C", Self::copy_file))
+                    .item(item("Copy text", Icon::Notes, "", |m, p| {
+                        m.library.copy_reading(p, &m.handle, m.owner)
+                    }))
+                    .item(item("Pin on top", Icon::Pin, "", |m, p| {
+                        m.handle.spawn("pin", move |h| {
+                            use std::os::windows::process::CommandExt;
+                            let result = std::env::current_exe().and_then(|exe| {
+                                std::process::Command::new(exe.with_file_name("glaze-capture.exe"))
+                                    .creation_flags(0x08000000)
+                                    .arg("--pin")
+                                    .arg(p)
+                                    .spawn()
+                            });
+                            if let Err(e) = result {
+                                h.send(problem(&e.into()));
+                            }
+                        })
+                    }));
+                if self.provider.is_some() {
+                    menu = menu
+                        .item(item("Describe…", Icon::Sparkles, "", |m, p| {
+                            m.review(p, Action::Describe)
+                        }))
+                        .item(item("Suggest a name…", Icon::Edit, "", |m, p| {
+                            m.review(p, Action::Suggest)
+                        }));
+                }
+            }
+            return menu
+                .item(item("Rename…", Icon::Edit, "F2", |m, p| m.review(p, Action::Rename)))
+                .item(item("Show in folder", Icon::Folder, "", Self::reveal))
+                .item(item("Move to Recycle Bin", Icon::Delete, "Del", Self::delete))
+                .on_dismiss(|m| m.menu = None);
+        }
+        let menu = Menu::new()
+            .item(item(
+                if self.library.favorites.contains(path) {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                },
+                Icon::Heart,
+                "",
+                Self::star,
+            ))
             .item(item("Edit", Icon::Edit, "E", |m, path| m.edit_file(path)))
+            .item(item("Save a copy…", Icon::Download, "Ctrl+S", |m, path| {
+                if m.viewer.is_some() || !m.library.chosen().iter().any(|p| p.path == path) {
+                    m.export_id += 1;
+                    m.export = Some(Export::new(vec![path], None, m.export_id));
+                } else {
+                    m.save_copy();
+                }
+            }))
             .item(item("Copy", Icon::Copy, "Ctrl+C", |m, path| m.copy_file(path)))
-            .item(item("Show in folder", Icon::Folder, "", |m, path| m.reveal(path)))
+            .item(item(
+                "Rotate right to PNG",
+                glaze_app::icons::TURN_RIGHT,
+                "",
+                |m, path| {
+                    m.handle.spawn("rotate", move |h| {
+                        let result = (|| -> Result<Vec<PathBuf>> {
+                            let image = picture::open(&path)?.image;
+                            let mut changes = crate::edit::Changes::new((image.width, image.height));
+                            changes.turn(true);
+                            let mut job = Export::new(vec![path], Some(changes.develop(&image)), 0);
+                            job.format = Format::Png;
+                            job.save()
+                        })();
+                        h.send(match result {
+                            Ok(paths) => {
+                                Message::Say(Icon::Check, "Rotated copy saved".into(), paths.into_iter().next())
+                            }
+                            Err(e) => problem(&e),
+                        });
+                    });
+                },
+            ))
+            .item(item("Rename…", Icon::Edit, "F2", |m, p| m.review(p, Action::Rename)))
+            .item(item("Open with…", Icon::Apps, "", |m, p| m.shell(p, false)))
+            .item(item("Print…", Icon::File, "Ctrl+P", |m, p| m.shell(p, true)))
+            .item(item("Set as wallpaper…", Icon::Desktop, "", |m, p| {
+                m.review(p, Action::Wallpaper)
+            }));
+        let menu = if self.provider.is_some() {
+            menu.item(item("Describe…", Icon::Sparkles, "", |m, p| {
+                m.review(p, Action::Describe)
+            }))
+        } else {
+            menu
+        };
+        menu.item(item("Show in folder", Icon::Folder, "", |m, path| m.reveal(path)))
             .separator()
-            .item(item("Move to Recycle Bin", Icon::Delete, "Del", |m, path| m.delete(path)))
+            .item(item("Move to Recycle Bin", Icon::Delete, "Del", |m, path| {
+                m.delete(path)
+            }))
             .on_dismiss(|m| m.menu = None)
     }
 }
@@ -349,7 +732,7 @@ fn problem(why: &anyhow::Error) -> Message {
 }
 
 /// Where a copy goes: beside the original, or among the screenshots.
-fn copy_name(from: Option<&Path>) -> Result<PathBuf> {
+pub fn copy_name(from: Option<&Path>) -> Result<PathBuf> {
     let Some(from) = from else {
         let folder = files::known(&windows::Win32::UI::Shell::FOLDERID_Screenshots)
             .or_else(|| files::known(&windows::Win32::UI::Shell::FOLDERID_Pictures))
@@ -359,7 +742,11 @@ fn copy_name(from: Option<&Path>) -> Result<PathBuf> {
     let stem = from.file_stem().unwrap_or_default().to_string_lossy();
     // Only PNG and JPEG are written; the rest become PNG so nothing is lost.
     let ending = if Format::of(from) == Format::Jpeg { "jpg" } else { "png" };
-    files::free_name(from.parent().context("the picture has no folder")?, &format!("{stem} edited"), ending)
+    files::free_name(
+        from.parent().context("the picture has no folder")?,
+        &format!("{stem} edited"),
+        ending,
+    )
 }
 
 /// A name's order as people count: "img 9" before "img 10".
@@ -368,13 +755,18 @@ fn natural(name: &str) -> Vec<(u64, String)> {
     let mut rest = name;
     while !rest.is_empty() {
         let words = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
-        let digits = rest[words..].find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len() - words);
+        let digits = rest[words..]
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len() - words);
         let number = rest[words..words + digits].parse().unwrap_or(0);
         parts.push((number, rest[..words].to_lowercase()));
         rest = &rest[words + digits..];
     }
     // Compare the words before the number that follows them.
-    parts.into_iter().flat_map(|(number, words)| [(0, words), (number, String::new())]).collect()
+    parts
+        .into_iter()
+        .flat_map(|(number, words)| [(0, words), (number, String::new())])
+        .collect()
 }
 
 impl Model for Photos {
@@ -384,6 +776,9 @@ impl Model for Photos {
         &mut self.window
     }
     fn view(&self) -> El<Self> {
+        if self.hidden {
+            return el::el();
+        }
         let page = if let Some(editor) = &self.editor {
             editor::view(self, editor)
         } else if let Some(viewer) = &self.viewer {
@@ -392,24 +787,75 @@ impl Model for Photos {
             library::view(self)
         };
         page.on_key(keys)
-            .on_drop_files(|m, paths| {
-                if let Some(path) = paths.first() {
-                    m.editor = None;
-                    m.show_path(path);
-                }
-            })
+            .on_drop_files(|m, paths| m.open_paths(paths.to_vec()))
             .dropping(|page| page.border(2.0, el::token::ACCENT))
-            .overlay(self.menu.as_ref().map(|(path, (x, y))| self.picture_menu(path).overlay().at(*x, *y)))
+            .overlay(
+                self.menu
+                    .as_ref()
+                    .map(|(path, (x, y))| self.picture_menu(path).overlay().at(*x, *y)),
+            )
+            .overlay(self.review.as_ref().map(Review::view))
+            .overlay(self.export.as_ref().map(Export::view))
             .overlay(self.notes().build())
     }
+    fn attached(&mut self, hwnd: windows::Win32::Foundation::HWND) {
+        self.owner = hwnd.0 as isize;
+    }
+    fn shown(&mut self, visible: bool) {
+        self.hidden = !visible;
+        if visible {
+            self.resized();
+        } else {
+            self.thumbs.size(0);
+            self.small.size(0);
+            self.opener.keep(0);
+            if let Some(v) = &mut self.viewer {
+                v.suspend();
+            }
+        }
+    }
     fn resized(&mut self) {
+        if self.hidden {
+            return;
+        }
         self.library.arrange(&self.window, &self.thumbs);
         self.small.size((44.0 * self.window.scale()).ceil() as u32);
         self.load_viewer();
     }
+    fn watched_scroll(&self) -> Option<&'static str> {
+        (self.editor.is_none() && self.viewer.is_none()).then_some("grid")
+    }
+    fn scrolled(&mut self, offset: f32) -> bool {
+        self.library.scrolled(offset)
+    }
+    fn shortcut(&mut self, event: &glaze_app::glaze_ui::Event, mods: el::Modifiers) -> bool {
+        use glaze_app::glaze_ui::Event;
+        if matches!(event, Event::KeyUp(32) | Event::Deactivated)
+            && let Some(e) = &mut self.editor
+            && e.before
+        {
+            e.before = false;
+            return true;
+        }
+        if self.viewer.is_none()
+            && self.editor.is_none()
+            && self.menu.is_none()
+            && self.export.is_none()
+            && self.review.is_none()
+            && mods.ctrl
+            && let glaze_app::glaze_ui::Event::Wheel(_, delta) = event
+        {
+            self.library.resize(*delta, &self.window, &self.thumbs);
+            return true;
+        }
+        false
+    }
     fn may_close(&mut self) -> bool {
+        if self.export.as_ref().is_some_and(|e| e.saving) || self.review.as_ref().is_some_and(|r| r.busy) {
+            return false;
+        }
         match &mut self.editor {
-            Some(editor) if editor.is_changed() && !editor.leaving => {
+            Some(editor) if editor.is_changed() => {
                 editor.leaving = true;
                 false
             }
@@ -418,22 +864,118 @@ impl Model for Photos {
     }
     fn message(&mut self, message: Message) {
         match message {
+            Message::Read(path, result) => {
+                if let Some(v) = &mut self.viewer
+                    && v.photo().is_some_and(|p| p.path == path)
+                {
+                    match result {
+                        Ok(words) => {
+                            v.words = Some(words);
+                            self.note(Icon::Notes, "Drag over text, then press Ctrl+C.".into(), None);
+                        }
+                        Err(e) => self.note(Icon::Warning, e.to_string(), None),
+                    }
+                }
+            }
+            Message::Developed(draft, changes, image) => {
+                if let Some(e) = &mut self.editor {
+                    e.developed(&draft, &changes, image);
+                }
+            }
+            Message::Private(image, changes, result) => {
+                if let Some(e) = self.editor.as_mut().filter(|e| e.accepts(&image)) {
+                    e.checking = false;
+                    if e.changes != changes {
+                        self.note(Icon::Info, "Picture changed. Check again.".into(), None);
+                    } else {
+                        match result {
+                            Ok(details) if details.is_empty() => self.note(
+                                Icon::Info,
+                                "Nothing detected. Check the picture before sharing.".into(),
+                                None,
+                            ),
+                            Ok(details) => e.proposals = details,
+                            Err(e) => self.note(Icon::Warning, e.to_string(), None),
+                        }
+                    }
+                }
+            }
             Message::Scanned { scan, photos } if scan == self.library.scan => {
                 self.library.loading = false;
-                self.library.photos = photos;
-                self.library.arrange(&self.window, &self.thumbs);
+                self.library.source = std::sync::Arc::new(photos);
+                self.library.filter(&self.handle);
             }
             Message::Scanned { .. } => {}
+            Message::Filtered(generation, photos) => {
+                if generation == self.library.generation {
+                    self.library.set_results(photos);
+                    self.library.arrange(&self.window, &self.thumbs);
+                }
+            }
             Message::Small { path, side, image } => {
                 // Each keeps only its own size.
                 self.small.put(path.clone(), side, image.clone());
                 self.thumbs.put(path, side, image);
             }
             Message::Opened { path, whole, result } => {
+                if self.hidden || self.editor.is_some() {
+                    return;
+                }
                 if let Some(viewer) = &mut self.viewer {
                     viewer.take(path, whole, result);
                 }
                 self.load_viewer();
+            }
+            Message::Folder(path) => {
+                self.library.history = false;
+                self.thumbs.contain = false;
+                self.editor = None;
+                self.viewer = None;
+                self.library.go(path);
+                self.visit(self.library.here);
+            }
+            Message::Files(photos, single) => {
+                if !self.editor.as_ref().is_some_and(Editor::is_changed) {
+                    self.editor = None;
+                    self.viewer = Some(Viewer::new(photos, 0, !single && !self.library.photos.is_empty()));
+                    self.load_viewer();
+                }
+            }
+            Message::Action(path, result) => {
+                let Some(review) = &mut self.review else {
+                    return;
+                };
+                review.busy = false;
+                match result {
+                    Err(error) => review.error = error.to_string(),
+                    Ok(Outcome::Suggestion(value)) => {
+                        review.provider = None;
+                        review.value = value;
+                        self.window.focus("answer");
+                    }
+                    Ok(Outcome::Renamed(new)) => {
+                        self.review = None;
+                        if self.library.favorites.remove(&path) {
+                            self.star(new.clone());
+                        }
+                        if let Some(v) = &mut self.viewer {
+                            for photo in &mut v.photos {
+                                if photo.path == path {
+                                    photo.path = new.clone();
+                                }
+                            }
+                        }
+                        self.load_viewer();
+                        if !self.library.photos.is_empty() {
+                            self.reload();
+                        }
+                        self.note(Icon::Check, "Picture renamed".into(), Some(new));
+                    }
+                    Ok(Outcome::Done(message)) => {
+                        self.review = None;
+                        self.note(Icon::Check, message.into(), None);
+                    }
+                }
             }
             Message::Around(photos) => {
                 if let Some(viewer) = self.viewer.as_mut().filter(|v| !v.from_library)
@@ -444,24 +986,82 @@ impl Model for Photos {
                 }
             }
             Message::Show(path) => self.show_path(&path),
+            Message::DescribeCapture => {
+                if let Some(e) = &self.editor
+                    && e.path.is_none()
+                {
+                    let original = e.original.clone();
+                    self.review(PathBuf::new(), Action::Describe);
+                    if let Some(r) = &mut self.review {
+                        r.capture = Some(original);
+                    }
+                }
+            }
             Message::Edit(path, image) => {
                 // A screenshot is opened to be marked up, a photo to be cropped.
                 let mode = if path.is_none() { Mode::Draw } else { Mode::Crop };
                 self.menu = None;
-                self.editor = Some(Editor::new(path, *image, mode));
-            }
-            Message::Saved(path) => {
-                self.note(Icon::Check, "Saved a copy".into(), Some(path.clone()));
-                if let (Some(viewer), Ok(photo)) = (&mut self.viewer, Photo::read(&path)) {
-                    viewer.photos.insert(viewer.at, photo);
-                    self.load_viewer();
+                let mut editor = Editor::new(path, *image, mode);
+                editor.attach(&self.handle, &self.window);
+                if let Some(v) = &mut self.viewer {
+                    v.suspend();
                 }
-                self.editor = None;
-                self.reload();
+                self.editor = Some(editor);
             }
+            Message::Prepared(path, image) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.saving = false;
+                    match image {
+                        Ok(image) => {
+                            self.export_id += 1;
+                            self.export = Some(Export::new(path.into_iter().collect(), Some(image), self.export_id));
+                        }
+                        Err(e) => self.note(Icon::Warning, e.to_string(), None),
+                    }
+                }
+            }
+            Message::Estimate(id, webp, estimate) => {
+                if let Some(e) = &mut self.export
+                    && e.generation == id
+                {
+                    e.webp = webp;
+                    e.estimate = estimate.unwrap_or_else(|e| e.to_string());
+                }
+            }
+            Message::Exported(result) => match result {
+                Ok(paths) => {
+                    self.export = None;
+                    self.note(
+                        Icon::Check,
+                        if paths.len() == 1 {
+                            "Saved a copy".into()
+                        } else {
+                            format!("Saved {} copies", paths.len())
+                        },
+                        paths.first().cloned(),
+                    );
+                    if self.editor.take().is_some() && self.viewer.is_none() {
+                        if let Some(path) = paths.first() {
+                            self.show_path(path);
+                        }
+                    } else if self.viewer.is_none() {
+                        self.reload();
+                    } else {
+                        self.load_viewer();
+                    }
+                }
+                Err(error) => {
+                    if let Some(e) = &mut self.export {
+                        e.saving = false;
+                        e.estimate = format!("{error:#}");
+                    }
+                }
+            },
             Message::Gone(path) => {
                 self.thumbs.forget(&path);
                 self.small.forget(&path);
+                std::sync::Arc::make_mut(&mut self.library.source).retain(|p| p.path != path);
+                self.library.selected.clear();
                 self.library.photos.retain(|p| p.path != path);
                 self.library.arrange(&self.window, &self.thumbs);
                 if self.viewer.as_mut().is_some_and(|v| !v.remove(&path)) {
@@ -482,8 +1082,58 @@ impl Model for Photos {
 
 /// The keys that work wherever the focus is.
 fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
+    if m.export.is_some() || m.review.is_some() {
+        return Handled::No;
+    }
+    if m.editor.is_none() && (key == KeyCode(0x71) || tx.modifiers().ctrl && key == KeyCode::of('P')) {
+        if let Some(photo) = m
+            .viewer
+            .as_ref()
+            .and_then(Viewer::photo)
+            .or_else(|| m.library.focused())
+        {
+            let p = photo.path.clone();
+            if key == KeyCode(0x71) {
+                m.review(p, Action::Rename);
+            } else if !library::video(&p) {
+                m.shell(p, true);
+            }
+        }
+        return Handled::Yes;
+    }
+    if tx.modifiers().ctrl && key == KeyCode::of('S') {
+        m.save_copy();
+        return Handled::Yes;
+    }
     if m.editor.is_some() {
         return editor::keys(m, key, tx);
+    }
+    if let Some(v) = &mut m.viewer {
+        if key == KeyCode::TAB {
+            v.keyboard = true;
+            v.wake();
+        }
+        if key == KeyCode::ESCAPE && (v.words.is_some() || v.slideshow || v.compare) {
+            v.clear_text();
+            v.slideshow = false;
+            v.compare = false;
+            v.wake();
+            return Handled::Yes;
+        }
+        if tx.modifiers().ctrl && key == KeyCode::of('C') && v.words.is_some() {
+            if let Some(text) = v.selected_text() {
+                let owner = m.owner;
+                m.handle.spawn("copy-text", move |h| {
+                    h.send(
+                        match picture::copy_text(windows::Win32::Foundation::HWND(owner as _), &text) {
+                            Ok(()) => Message::Say(Icon::Copy, "Copied text".into(), None),
+                            Err(e) => problem(&e),
+                        },
+                    );
+                });
+            }
+            return Handled::Yes;
+        }
     }
     let ctrl = tx.modifiers().ctrl;
     let letter = |c| key == KeyCode::of(c);
@@ -492,8 +1142,44 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
     } else if key == F5 {
         m.reload();
     } else if m.viewer.is_none() {
+        if let Some(path) = m.library.focused().map(|p| p.path.clone()) {
+            if key == KeyCode::DELETE && m.library.selected.len() == 1 {
+                m.delete(path);
+                return Handled::Yes;
+            }
+            if !library::video(&path) {
+                if ctrl && letter('C') {
+                    m.copy_file(path);
+                    return Handled::Yes;
+                }
+                if !ctrl && letter('E') {
+                    m.edit_file(path);
+                    return Handled::Yes;
+                }
+            }
+        }
+        if ctrl && letter('F') {
+            tx.focus("search");
+            return Handled::Yes;
+        }
+        if ctrl && letter('A') {
+            m.library.selected = (0..m.library.photos.len()).collect();
+            return Handled::Yes;
+        }
+        if key == KeyCode::ESCAPE {
+            m.library.selected.clear();
+            return Handled::Yes;
+        }
+        if key == KeyCode::ENTER && m.library.selected.len() == 2 {
+            m.compare();
+            return Handled::Yes;
+        }
         // Arrows start on the first picture when nothing has the focus yet.
-        return if matches!(key, KeyCode::DOWN | KeyCode::RIGHT) { library::first(m, tx) } else { Handled::No };
+        return if matches!(key, KeyCode::DOWN | KeyCode::RIGHT) {
+            library::first(m, tx)
+        } else {
+            Handled::No
+        };
     } else {
         match key {
             KeyCode::ESCAPE => m.leave(),
@@ -502,6 +1188,8 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
             KeyCode::HOME => m.show(0),
             KeyCode::END => m.show(m.viewer.as_ref().map_or(0, |v| v.photos.len().saturating_sub(1))),
             KeyCode::DELETE => m.delete_current(),
+            KeyCode::SPACE => m.slideshow(),
+            _ if letter('T') && !ctrl => m.read_text(),
             F11 => m.window.toggle_fullscreen(),
             _ if PLUS.contains(&key) => m.zoom(1.4),
             _ if MINUS.contains(&key) => m.zoom(1.0 / 1.4),
@@ -530,7 +1218,10 @@ mod tests {
     fn names_count_the_way_people_do() {
         let mut names = ["IMG 10.jpg", "img 9.jpg", "a.png", "IMG 9 b.jpg", "10.jpg", "9.jpg"];
         names.sort_by_cached_key(|n| natural(n));
-        assert_eq!(names, ["9.jpg", "10.jpg", "a.png", "IMG 9 b.jpg", "img 9.jpg", "IMG 10.jpg"]);
+        assert_eq!(
+            names,
+            ["9.jpg", "10.jpg", "a.png", "IMG 9 b.jpg", "img 9.jpg", "IMG 10.jpg"]
+        );
     }
 
     #[test]

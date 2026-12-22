@@ -28,7 +28,7 @@ const RATIOS: [(&str, Option<f32>); 6] = [
     ("Free", None),
     ("Square", Some(1.0)),
     ("4 : 3", Some(4.0 / 3.0)),
-    ("3 : 2", Some(1.5)),
+    ("Display", None),
     ("16 : 9", Some(16.0 / 9.0)),
     ("9 : 16", Some(9.0 / 16.0)),
 ];
@@ -53,11 +53,13 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Move,
+    Step,
     Pen,
     Marker,
     Arrow,
     Box,
     Text,
+    Cover,
     Blur,
 }
 
@@ -68,10 +70,15 @@ enum Held {
     Moving(usize),
 }
 
+type Preview = (Arc<Image>, Changes);
 pub struct Editor {
+    worker: Option<glaze_app::Pool<Preview>>,
+    pub before: bool,
+    display: f32,
+    history: bool,
     /// Where it came from; `None` for a picture that was never a file.
     pub path: Option<PathBuf>,
-    original: Arc<Image>,
+    pub original: Arc<Image>,
     /// Small enough to change light while a slider moves.
     draft: Arc<Image>,
     /// The draft with its light and turn, as shown.
@@ -92,6 +99,8 @@ pub struct Editor {
     typing: Option<(Point, String)>,
     pub saving: bool,
     pub leaving: bool,
+    pub checking: bool,
+    pub proposals: Vec<glaze_app::ocr::Detail>,
 }
 
 impl Editor {
@@ -104,6 +113,10 @@ impl Editor {
             original.clone()
         };
         Self {
+            worker: None,
+            before: false,
+            display: 16. / 9.,
+            history: false,
             path,
             shown: draft.clone(),
             draft,
@@ -121,19 +134,113 @@ impl Editor {
             chosen: None,
             typing: None,
             saving: false,
+            checking: false,
+            proposals: vec![],
             leaving: false,
         }
+    }
+    pub fn attach(&mut self, h: &Handle<Message>, window: &Window) {
+        self.worker = Some(glaze_app::Pool::new(
+            h,
+            "photo-preview",
+            1,
+            |(draft, changes): Preview, h| {
+                let image = changes.develop(&draft);
+                h.send(Message::Developed(draft, changes, image));
+            },
+        ));
+        if let Some((x, y, w, h)) = window.placed() {
+            use windows::Win32::{Foundation::POINT, Graphics::Gdi::*};
+            // SAFETY: only queries the geometry of the monitor containing Photos.
+            unsafe {
+                let monitor = MonitorFromPoint(
+                    POINT {
+                        x: x + w / 2,
+                        y: y + h / 2,
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                );
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    let r = info.rcMonitor;
+                    self.display = (r.right - r.left) as f32 / (r.bottom - r.top).max(1) as f32;
+                }
+            }
+        }
+    }
+    pub fn developed(&mut self, draft: &Arc<Image>, changes: &Changes, image: Image) {
+        if Arc::ptr_eq(&self.draft, draft) && self.changes.same_pixels(changes) {
+            self.shown = Arc::new(image);
+        }
+    }
+    fn ratio_value(&self) -> Option<f32> {
+        if self.ratio == 3 {
+            Some(self.display)
+        } else {
+            RATIOS[self.ratio].1
+        }
+    }
+    pub fn reviewing(&self) -> bool {
+        self.checking || !self.proposals.is_empty()
     }
     pub fn is_changed(&self) -> bool {
         self.changes != Changes::new((self.original.width, self.original.height)) || self.typing.is_some()
     }
     /// Remembers how things are before a change.
     fn step(&mut self) {
+        if self.undo.len() >= 80 {
+            self.undo.remove(0);
+        }
         self.undo.push(self.changes.clone());
         self.redo.clear();
         self.sliding = None;
     }
+    pub fn check(&mut self, handle: &Handle<Message>) {
+        self.finish_text();
+        self.checking = true;
+        self.proposals.clear();
+        let (original, changes) = (self.original.clone(), self.changes.clone());
+        handle.spawn("private-details", move |h| {
+            let image = changes.develop(&original);
+            let result = glaze_app::ocr::read(&image).map(|words| glaze_app::ocr::private(&words));
+            h.send(Message::Private(original, changes, result));
+        });
+    }
+    pub fn accepts(&self, image: &Arc<Image>) -> bool {
+        Arc::ptr_eq(&self.original, image)
+    }
+    fn covers(&self) -> impl Iterator<Item = Mark> + '_ {
+        self.proposals.iter().filter(|d| d.selected).map(|d| {
+            let b = d.bounds;
+            Mark {
+                shape: Shape::Cover(Point::new(b.left, b.top), Point::new(b.right, b.bottom)),
+                colour: COLOURS[5].1,
+                width: 1.,
+            }
+        })
+    }
+    fn apply_covers(&mut self) {
+        let covers: Vec<_> = self.covers().collect();
+        if !covers.is_empty() {
+            self.step();
+            self.changes.marks.extend(covers);
+        }
+        self.proposals.clear();
+    }
     fn develop(&mut self) {
+        self.proposals.clear();
+        if let Some(pool) = &self.worker {
+            pool.keep(0);
+            if !self.changes.leaves_pixels() {
+                let mut changes = self.changes.clone();
+                changes.marks.clear();
+                pool.push((self.draft.clone(), changes));
+                return;
+            }
+        }
         self.shown = if self.changes.leaves_pixels() {
             self.draft.clone()
         } else {
@@ -142,7 +249,11 @@ impl Editor {
     }
     pub fn undo(&mut self, back: bool) {
         self.typing = None;
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
         if let Some(changes) = from.pop() {
             to.push(std::mem::replace(&mut self.changes, changes));
             self.chosen = None;
@@ -161,18 +272,24 @@ impl Editor {
             self.step();
             self.sliding = Some(index);
         }
-        *self.changes.light.values()[index].1 = value;
+        match index {
+            4 => self.changes.light.auto = value,
+            5 => self.changes.angle = value,
+            _ => *self.changes.light.values()[index].1 = value,
+        }
         self.develop();
     }
     fn set_ratio(&mut self, index: usize) {
         self.ratio = index;
-        if let Some(ratio) = RATIOS[index].1 {
+        if let Some(ratio) = self.ratio_value() {
             self.step();
             self.changes.crop = edit::shaped(self.changes.crop, ratio, self.changes.size);
         }
     }
     pub fn delete_mark(&mut self) -> bool {
-        let Some(index) = self.chosen.take().filter(|i| *i < self.changes.marks.len()) else { return false };
+        let Some(index) = self.chosen.take().filter(|i| *i < self.changes.marks.len()) else {
+            return false;
+        };
         self.step();
         self.changes.marks.remove(index);
         true
@@ -189,10 +306,18 @@ impl Editor {
     fn mark(&self, shape: Shape) -> Mark {
         // Lines look the same on a phone photo and on a small screenshot.
         let base = (self.changes.size.0.max(self.changes.size.1) / 320.0).max(2.5);
-        Mark { shape, colour: COLOURS[self.colour].1, width: base * WIDTHS[self.width].1 }
+        Mark {
+            shape,
+            colour: COLOURS[self.colour].1,
+            width: base * WIDTHS[self.width].1,
+        }
     }
     /// Makes the finished picture on a worker.
-    pub fn finish(&mut self, handle: &Handle<Message>, then: impl FnOnce(anyhow::Result<Image>, &Handle<Message>) + Send + 'static) {
+    pub fn finish(
+        &mut self,
+        handle: &Handle<Message>,
+        then: impl FnOnce(anyhow::Result<Image>, &Handle<Message>) + Send + 'static,
+    ) {
         self.finish_text();
         self.saving = true;
         let (changes, original) = (self.changes.clone(), self.original.clone());
@@ -200,7 +325,11 @@ impl Editor {
     }
     /// The part of the picture on show: all of it while cropping.
     fn area(&self) -> Rect {
-        if self.mode == Mode::Crop { self.changes.whole() } else { self.changes.crop }
+        if self.mode == Mode::Crop {
+            self.changes.whole()
+        } else {
+            self.changes.crop
+        }
     }
     /// Where that part goes on the stage, and its scale.
     fn place(&self, window: &Window) -> (Rect, f32) {
@@ -208,7 +337,9 @@ impl Editor {
         let area = self.area();
         let room = ((w - MARGIN * 2.0).max(1.0), (h - MARGIN * 2.0).max(1.0));
         // A small screenshot is enlarged a little, so there is something to draw on.
-        let k = (room.0 / area.width()).min(room.1 / area.height()).min(2.0 / window.scale().max(1.0));
+        let k = (room.0 / area.width())
+            .min(room.1 / area.height())
+            .min(2.0 / window.scale().max(1.0));
         let (width, height) = (area.width() * k, area.height() * k);
         (Rect::new((w - width) / 2.0, (h - height) / 2.0, width, height), k)
     }
@@ -222,6 +353,7 @@ fn stage_size(window: &Window) -> (f32, f32) {
 pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
     let modes = Segmented::new("Edit", ["Crop", "Light", "Draw"], editor.mode as usize)
         .key("mode")
+        .disabled(editor.reviewing())
         .on_change(|m: &mut Photos, index| {
             if let Some(editor) = &mut m.editor {
                 editor.finish_text();
@@ -245,24 +377,72 @@ pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
             there,
         )
     };
-    let title = TitleBar::new(name)
+    let compact = m.window.size().0 < 930.;
+    let title = TitleBar::new(if compact { String::new() } else { name })
         .leading(parts::tool(Icon::ChevronLeft, "Leave the editor (Esc)", Photos::leave))
-        .centre(row().w(252.0).child(modes.w_full()))
+        .centre(row().w(if compact { 185. } else { 252. }).child(modes.w_full()))
         .trailing(undo(Icon::Undo, "Undo (Ctrl+Z)", true, !editor.undo.is_empty()))
         .trailing(undo(Icon::Redo, "Redo (Ctrl+Y)", false, !editor.redo.is_empty()))
-        .trailing(parts::tool(Icon::Copy, "Copy (Ctrl+C)", Photos::copy))
+        .trailing(parts::enabled(
+            parts::tool(Icon::Copy, "Copy (Ctrl+C)", Photos::copy),
+            !editor.reviewing(),
+        ))
         .trailing(
             Button::new(if editor.saving { "Saving…" } else { "Save a copy" })
                 .key("save")
-                .disabled(editor.saving)
+                .disabled(editor.saving || editor.reviewing())
                 .on_press(Photos::save_copy)
                 .build(),
         );
-    let panel = match editor.mode {
+    let mut panel = match editor.mode {
         Mode::Crop => crop_panel(editor),
         Mode::Light => light_panel(editor),
         Mode::Draw => draw_panel(editor),
     };
+    if !editor.reviewing() {
+        panel.push(
+            Button::new(if editor.history {
+                "Hide history".into()
+            } else {
+                format!("History   {}", editor.undo.len())
+            })
+            .kind(ButtonKind::Gray)
+            .key("history")
+            .disabled(editor.undo.is_empty() && !editor.history)
+            .on_press(|m: &mut Photos| {
+                if let Some(e) = &mut m.editor {
+                    e.history = !e.history;
+                }
+            })
+            .build(),
+        );
+        if editor.history {
+            for (i, state) in editor.undo.iter().enumerate().rev() {
+                let name = if i == 0 {
+                    "Original"
+                } else {
+                    state.description(&editor.undo[i - 1])
+                };
+                panel.push(
+                    Button::new(format!("{i}   {name}"))
+                        .kind(ButtonKind::Gray)
+                        .on_press(move |m: &mut Photos| {
+                            if let Some(e) = &mut m.editor {
+                                while e.undo.len() > i {
+                                    e.undo(true);
+                                }
+                            }
+                        })
+                        .build(),
+                );
+            }
+        }
+        panel.push(
+            text("Hold Space to see the original")
+                .font(TextRole::Callout)
+                .color(token::SECONDARY),
+        );
+    }
     let body = row()
         .h_full()
         .child(stage(m, editor).grow(1.0).min_w(0.0).h_full())
@@ -273,16 +453,20 @@ pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
                 .h_full()
                 .fill(parts::SIDE)
                 .pad(20.0)
-                .gap(12.0)
+                .gap(if m.window.size().1 < 540. { 9. } else { 12. })
                 .scroll(el::Axis::Vertical)
                 .children(panel),
         );
     parts::page(&m.window, title, body).overlay(
-        Dialog::new("Discard your changes?", "The picture itself hasn't been touched.", |m: &mut Photos| {
-            if let Some(editor) = &mut m.editor {
-                editor.leaving = false;
-            }
-        })
+        Dialog::new(
+            "Discard your changes?",
+            "The picture itself hasn't been touched.",
+            |m: &mut Photos| {
+                if let Some(editor) = &mut m.editor {
+                    editor.leaving = false;
+                }
+            },
+        )
         .key("discard")
         .confirm("Discard", |m: &mut Photos| m.close_editor())
         .destructive(true)
@@ -292,11 +476,21 @@ pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
 }
 
 fn label(name: &'static str) -> El<Photos> {
-    text(name).font(TextRole::Subheadline).color(token::SECONDARY).role(Role::Heading).label(name)
+    text(name)
+        .font(TextRole::Subheadline)
+        .color(token::SECONDARY)
+        .role(Role::Heading)
+        .label(name)
 }
 
 /// A labelled choice in a grid of them.
-fn choice(key: String, name: &'static str, on: bool, inside: El<Photos>, press: impl Fn(&mut Editor) + 'static) -> El<Photos> {
+fn choice(
+    key: String,
+    name: &'static str,
+    on: bool,
+    inside: El<Photos>,
+    press: impl Fn(&mut Editor) + 'static,
+) -> El<Photos> {
     let cell = col()
         .key(key)
         .h(40.0)
@@ -313,17 +507,34 @@ fn choice(key: String, name: &'static str, on: bool, inside: El<Photos>, press: 
             }
         })
         .child(inside);
-    cell.fill(if on { parts::CHOSEN } else { token::FILL }).color(token::LABEL)
+    cell.fill(if on { parts::CHOSEN } else { token::FILL })
+        .color(token::LABEL)
 }
 
 fn crop_panel(editor: &Editor) -> Vec<El<Photos>> {
     let ratios = RATIOS.iter().enumerate().map(|(i, (name, _))| {
-        choice(format!("ratio/{i}"), name, i == editor.ratio, text(*name).font(TextRole::Callout), move |e| e.set_ratio(i))
+        choice(
+            format!("ratio/{i}"),
+            name,
+            i == editor.ratio,
+            text(*name).font(TextRole::Callout),
+            move |e| e.set_ratio(i),
+        )
     });
     let turn = |glyph, name, how: fn(&mut Changes)| {
-        choice(format!("turn/{name}"), name, false, el::icon(glyph).size(18.0), move |e| e.turn(how)).tooltip(name)
+        choice(
+            format!("turn/{name}"),
+            name,
+            false,
+            el::icon(glyph).size(18.0),
+            move |e| e.turn(how),
+        )
+        .tooltip(name)
     };
-    let (w, h) = (editor.changes.crop.width().round(), editor.changes.crop.height().round());
+    let (w, h) = (
+        editor.changes.crop.width().round(),
+        editor.changes.crop.height().round(),
+    );
     vec![
         label("Shape"),
         grid(3).gap(8.0).children(ratios),
@@ -336,12 +547,163 @@ fn crop_panel(editor: &Editor) -> Vec<El<Photos>> {
             .child(turn(icons::FLIP, "Mirror", Changes::flip)),
         el().h(4.0),
         text(format!("{w} × {h}")).color(token::SECONDARY),
+        row()
+            .align(Align::Center)
+            .gap(12.)
+            .child(straighten_dial(editor))
+            .child(
+                col()
+                    .gap(4.)
+                    .grow(1.)
+                    .child(text("Straighten"))
+                    .child(text(format!("{:.1}°", editor.changes.angle)).color(token::SECONDARY)),
+            )
+            .child(parts::enabled(
+                parts::tool(Icon::Refresh, "Reset angle", |m: &mut Photos| {
+                    if let Some(e) = &mut m.editor {
+                        e.light(5, 0.);
+                    }
+                }),
+                editor.changes.angle != 0. && editor.changes.marks.is_empty(),
+            )),
     ]
+}
+
+fn straighten_dial(editor: &Editor) -> El<Photos> {
+    use std::f32::consts::PI;
+    let limit = 0.75 * PI;
+    let angle = editor.changes.angle;
+    let theta = angle * limit / 15.;
+    let locked = !editor.changes.marks.is_empty();
+    let adjust = |m: &mut Photos, v: f32| {
+        if let Some(e) = &mut m.editor
+            && e.changes.marks.is_empty()
+        {
+            let value = (v.clamp(-15., 15.) * 10.).round() / 10.;
+            if value != e.changes.angle {
+                e.light(5, value);
+            }
+        }
+    };
+    el().size(60.)
+        .key("straighten")
+        .role(Role::Slider)
+        .label("Straighten")
+        .range(-15., 15., 0.1, angle as f64)
+        .value(format!("{angle:.1}°"))
+        .focusable()
+        .tooltip(if locked {
+            "Undo marks to adjust the angle"
+        } else {
+            "Drag to straighten or use the arrow keys"
+        })
+        .disabled(locked)
+        .on_drag(move |m, x, y| {
+            let r = (x - 0.5).atan2(0.5 - y);
+            if (x - 0.5).hypot(y - 0.5) > 0.12 {
+                adjust(m, r * 15. / limit);
+            }
+        })
+        .on_key(move |m, key, tx| {
+            let step = if tx.modifiers().shift { 1. } else { 0.1 };
+            let value = match key {
+                KeyCode::LEFT | KeyCode::DOWN => angle - step,
+                KeyCode::RIGHT | KeyCode::UP => angle + step,
+                KeyCode::HOME => 0.,
+                _ => return Handled::No,
+            };
+            adjust(m, value);
+            Handled::Yes
+        })
+        .child(
+            el::arc(0.)
+                .size(52.)
+                .absolute(4., 4.)
+                .arc_angle(-limit)
+                .arc_span(0.75)
+                .stroke(4.)
+                .track(token::FILL),
+        )
+        .child(el().absolute(29., 11.).w(2.).h(7.).radius(1.).fill(token::TERTIARY))
+        .child(
+            el().absolute(25. + 24. * theta.sin(), 25. - 24. * theta.cos())
+                .size(10.)
+                .radius(5.)
+                .fill(if locked { token::TERTIARY } else { token::ACCENT }),
+        )
 }
 
 fn light_panel(editor: &Editor) -> Vec<El<Photos>> {
     let mut light = editor.changes.light;
     let mut rows = Vec::new();
+    rows.push(
+        row()
+            .align(Align::Center)
+            .child(
+                Button::new("Auto")
+                    .kind(ButtonKind::Gray)
+                    .key("auto")
+                    .on_press(|m: &mut Photos| {
+                        if let Some(e) = &mut m.editor {
+                            e.light(4, 1.);
+                        }
+                    })
+                    .build(),
+            )
+            .child(text(format!("Strength   {:.0}%", light.auto * 100.)).color(token::SECONDARY))
+            .justify(Justify::Between),
+    );
+    rows.push(
+        Slider::new("Auto strength", light.auto)
+            .key("strength")
+            .on_change(|m: &mut Photos, v| {
+                if let Some(e) = &mut m.editor {
+                    e.light(4, v);
+                }
+            })
+            .build(),
+    );
+    rows.push(
+        grid(3).gap(5.).children(
+            [
+                (
+                    "Soft",
+                    Light {
+                        contrast: -0.15,
+                        saturation: -0.10,
+                        exposure: 0.08,
+                        ..Light::default()
+                    },
+                ),
+                (
+                    "Warm",
+                    Light {
+                        warmth: 0.42,
+                        exposure: 0.04,
+                        ..Light::default()
+                    },
+                ),
+                (
+                    "Mono",
+                    Light {
+                        saturation: -1.,
+                        contrast: 0.19,
+                        ..Light::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .map(|(name, preset)| {
+                choice(
+                    format!("look/{name}"),
+                    name,
+                    light == preset,
+                    text(name).font(TextRole::Callout),
+                    move |e| e.turn(|c| c.light = preset),
+                )
+            }),
+        ),
+    );
     for (i, (name, value)) in light.values().into_iter().enumerate() {
         let value = *value;
         let shown = (value * 100.0).round();
@@ -349,10 +711,15 @@ fn light_panel(editor: &Editor) -> Vec<El<Photos>> {
             col()
                 .gap(2.0)
                 .child(
-                    row()
-                        .align(Align::Center)
-                        .child(text(name).grow(1.0))
-                        .child(text(if shown == 0.0 { "0".into() } else { format!("{shown:+.0}") }).font(TextRole::Callout).color(token::SECONDARY)),
+                    row().align(Align::Center).child(text(name).grow(1.0)).child(
+                        text(if shown == 0.0 {
+                            "0".into()
+                        } else {
+                            format!("{shown:+.0}")
+                        })
+                        .font(TextRole::Callout)
+                        .color(token::SECONDARY),
+                    ),
                 )
                 .child(
                     Slider::new(name, (value + 1.0) / 2.0)
@@ -394,15 +761,27 @@ fn draw_panel(editor: &Editor) -> Vec<El<Photos>> {
         (Tool::Marker, icons::HIGHLIGHTER, "Highlight"),
         (Tool::Text, icons::TEXT, "Text"),
         (Tool::Blur, icons::BLUR, "Blur"),
+        (Tool::Cover, Icon::Lock, "Solid cover"),
+        (Tool::Step, Icon::Info, "Numbered step"),
         (Tool::Move, Icon::Pointer, "Move"),
     ]
     .map(|(tool, glyph, name)| {
-        choice(format!("tool/{name}"), name, tool == editor.tool, el::icon(glyph).size(18.0), move |e| {
+        let symbol = if tool == Tool::Step {
+            text("①")
+        } else {
+            el::icon(glyph).size(18.)
+        };
+        choice(format!("tool/{name}"), name, tool == editor.tool, symbol, move |e| {
             e.finish_text();
             e.chosen = None;
             e.tool = tool;
         })
-        .tooltip(name)
+        .tooltip(match tool {
+            Tool::Blur | Tool::Cover => {
+                "Blur and pixels can sometimes be reversed. A solid cover removes the detail in the saved copy."
+            }
+            _ => name,
+        })
     });
     let colours = COLOURS.iter().enumerate().map(|(i, (name, colour))| {
         let on = i == editor.colour;
@@ -424,10 +803,71 @@ fn draw_panel(editor: &Editor) -> Vec<El<Photos>> {
             .child(el().size(18.0).radius(9.0).fill(*colour).border(1.0, token::SEPARATOR))
     });
     let mut rows = vec![label("Tool"), grid(3).gap(8.0).children(tools)];
+    if editor.proposals.is_empty() {
+        rows.push(
+            Button::new(if editor.checking {
+                "Reading text…"
+            } else {
+                "Cover private details"
+            })
+            .key("privacy")
+            .icon(Icon::Lock)
+            .disabled(editor.checking)
+            .on_press(|m: &mut Photos| {
+                if let Some(e) = &mut m.editor {
+                    e.check(&m.handle);
+                }
+            })
+            .build(),
+        );
+    }
+    if !editor.proposals.is_empty() {
+        rows.clear();
+        rows.push(label("Cover private details"));
+        rows.push(
+            text("Check each box on the picture. Some details may be missed.")
+                .wrap(3)
+                .color(token::SECONDARY),
+        );
+        for (i, d) in editor.proposals.iter().enumerate() {
+            rows.push(
+                glaze_app::kit::Checkbox::new(format!("{}  {}", i + 1, d.kind), d.selected)
+                    .key(format!("cover/{i}"))
+                    .on_toggle(move |m: &mut Photos| {
+                        if let Some(d) = m.editor.as_mut().and_then(|e| e.proposals.get_mut(i)) {
+                            d.selected = !d.selected;
+                        }
+                    })
+                    .build(),
+            );
+        }
+        rows.push(
+            Button::new("Apply covers")
+                .key("apply-covers")
+                .disabled(!editor.proposals.iter().any(|d| d.selected))
+                .on_press(|m: &mut Photos| {
+                    if let Some(e) = &mut m.editor {
+                        e.apply_covers();
+                    }
+                })
+                .build(),
+        );
+        rows.push(
+            Button::new("Cancel")
+                .kind(ButtonKind::Gray)
+                .on_press(|m: &mut Photos| {
+                    if let Some(e) = &mut m.editor {
+                        e.proposals.clear();
+                    }
+                })
+                .build(),
+        );
+        return rows;
+    }
     if editor.tool != Tool::Blur {
         rows.extend([
             el().h(4.0),
-            label("Colour"),
+            label("Color"),
             row().gap(3.0).children(colours),
             el().h(4.0),
             label("Width"),
@@ -442,7 +882,11 @@ fn draw_panel(editor: &Editor) -> Vec<El<Photos>> {
                 .build(),
         ]);
     } else {
-        rows.push(text("Drag over what nobody should read.").wrap(3).color(token::SECONDARY));
+        rows.push(
+            text("Blur can be reversed. Use Solid cover for private details.")
+                .wrap(3)
+                .color(token::SECONDARY),
+        );
     }
     if editor.chosen.is_some() {
         rows.push(
@@ -473,6 +917,12 @@ impl Editor {
 }
 
 fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
+    if editor.before {
+        return el()
+            .fill(parts::STAGE)
+            .pad(MARGIN)
+            .child(el::image(editor.draft.clone()).w_full().h_full());
+    }
     let (frame, k) = editor.place(&m.window);
     let area = editor.area();
     let s = m.window.scale();
@@ -483,17 +933,30 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         k: k * s,
     };
     let mut ops = Vec::new();
-    for mark in &editor.changes.marks {
+    for mark in editor.changes.ordered_marks() {
         mark.draw(&mut ops, &paper);
+    }
+    if editor.mode == Mode::Draw {
+        for mark in editor.covers() {
+            mark.draw(&mut ops, &paper);
+        }
     }
     // Marks end where the picture does.
     let cut = Rect::new(frame.left * s, frame.top * s, frame.width() * s, frame.height() * s);
-    let mut over = vec![Op::Clipped { rect: cut, ops: ops.into() }];
+    let mut over = vec![Op::Clipped {
+        rect: cut,
+        ops: ops.into(),
+    }];
     if let Some(mark) = editor.chosen.and_then(|i| editor.changes.marks.get(i)) {
         let b = mark.bounds();
         over.push(Op::Stroke {
-            rect: Rect::new(paper.origin.x + b.left * paper.k, paper.origin.y + b.top * paper.k, b.width() * paper.k, b.height() * paper.k)
-                .inflate(4.0 * s),
+            rect: Rect::new(
+                paper.origin.x + b.left * paper.k,
+                paper.origin.y + b.top * paper.k,
+                b.width() * paper.k,
+                b.height() * paper.k,
+            )
+            .inflate(4.0 * s),
             radius: 6.0 * s,
             width: 1.5 * s,
             color: Rgba::new(0.35, 0.62, 1.0, 1.0),
@@ -501,8 +964,19 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
     }
     if editor.mode == Mode::Crop {
         let c = editor.changes.crop;
-        let crop = Rect::new(paper.origin.x + c.left * paper.k, paper.origin.y + c.top * paper.k, c.width() * paper.k, c.height() * paper.k);
-        crop_frame(&mut over, cut, crop, s, editor.held.is_some());
+        let crop = Rect::new(
+            paper.origin.x + c.left * paper.k,
+            paper.origin.y + c.top * paper.k,
+            c.width() * paper.k,
+            c.height() * paper.k,
+        );
+        crop_frame(
+            &mut over,
+            cut,
+            crop,
+            s,
+            editor.held.is_some() || editor.changes.angle.abs() > 0.01,
+        );
     }
     let over: Arc<[Op]> = over.into();
     let size = (editor.changes.size.0 * k, editor.changes.size.1 * k);
@@ -518,14 +992,18 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         })
         .on_pointer(pointer)
         .child(
-            el().absolute(frame.left, frame.top).w(frame.width()).h(frame.height()).clip().child(
-                el::image(editor.shown.clone())
-                    .role(Role::Image)
-                    .label("The picture as edited")
-                    .absolute(-area.left * k, -area.top * k)
-                    .w(size.0)
-                    .h(size.1),
-            ),
+            el().absolute(frame.left, frame.top)
+                .w(frame.width())
+                .h(frame.height())
+                .clip()
+                .child(
+                    el::image(editor.shown.clone())
+                        .role(Role::Image)
+                        .label("The picture as edited")
+                        .absolute(-area.left * k, -area.top * k)
+                        .w(size.0)
+                        .h(size.1),
+                ),
         )
         .child(
             el::paint(move |f, rect, _| {
@@ -574,27 +1052,64 @@ fn crop_frame(ops: &mut Vec<Op>, all: Rect, crop: Rect, s: f32, held: bool) {
     let shade = Rgba::new(0.0, 0.0, 0.0, 0.55);
     let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
     for rect in [
-        Rect { bottom: crop.top, ..all },
-        Rect { top: crop.bottom, ..all },
-        Rect { top: crop.top, bottom: crop.bottom, right: crop.left, ..all },
-        Rect { top: crop.top, bottom: crop.bottom, left: crop.right, ..all },
+        Rect {
+            bottom: crop.top,
+            ..all
+        },
+        Rect {
+            top: crop.bottom,
+            ..all
+        },
+        Rect {
+            top: crop.top,
+            bottom: crop.bottom,
+            right: crop.left,
+            ..all
+        },
+        Rect {
+            top: crop.top,
+            bottom: crop.bottom,
+            left: crop.right,
+            ..all
+        },
     ] {
         if !rect.is_empty() {
-            ops.push(Op::Fill { rect, radius: 0.0, color: shade });
+            ops.push(Op::Fill {
+                rect,
+                radius: 0.0,
+                color: shade,
+            });
         }
     }
-    ops.push(Op::Stroke { rect: crop, radius: 0.0, width: s.max(1.0), color: white.with_alpha(0.9) });
+    ops.push(Op::Stroke {
+        rect: crop,
+        radius: 0.0,
+        width: s.max(1.0),
+        color: white.with_alpha(0.9),
+    });
     if held {
         for third in [1.0, 2.0] {
-            let (x, y) = (crop.left + crop.width() * third / 3.0, crop.top + crop.height() * third / 3.0);
-            let line = |from, to| Op::Line { from, to, width: s.max(1.0), color: white.with_alpha(0.45) };
+            let (x, y) = (
+                crop.left + crop.width() * third / 3.0,
+                crop.top + crop.height() * third / 3.0,
+            );
+            let line = |from, to| Op::Line {
+                from,
+                to,
+                width: s.max(1.0),
+                color: white.with_alpha(0.45),
+            };
             ops.push(line(Point::new(x, crop.top), Point::new(x, crop.bottom)));
             ops.push(line(Point::new(crop.left, y), Point::new(crop.right, y)));
         }
     }
     let (thick, long) = (3.0 * s, (20.0 * s).min(crop.width() / 3.0).min(crop.height() / 3.0));
     let mut bar = |x: f32, y: f32, w: f32, h: f32| {
-        ops.push(Op::Fill { rect: Rect::new(x, y, w, h), radius: thick / 2.0, color: white });
+        ops.push(Op::Fill {
+            rect: Rect::new(x, y, w, h),
+            radius: thick / 2.0,
+            color: white,
+        });
     };
     for (x, inward) in [(crop.left, 1.0f32), (crop.right, -1.0)] {
         for (y, down) in [(crop.top, 1.0f32), (crop.bottom, -1.0)] {
@@ -608,13 +1123,24 @@ fn crop_frame(ops: &mut Vec<Op>, all: Rect, crop: Rect, s: f32, held: bool) {
 
 fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
     let Some(editor) = &mut m.editor else { return false };
+    if editor.reviewing() {
+        return false;
+    }
+    if editor.before {
+        return false;
+    }
     let (frame, k) = editor.place(&m.window);
     let area = editor.area();
-    let at = Point::new((e.local.x - frame.left) / k + area.left, (e.local.y - frame.top) / k + area.top);
+    let at = Point::new(
+        (e.local.x - frame.left) / k + area.left,
+        (e.local.y - frame.top) / k + area.top,
+    );
     match (e.phase, editor.mode) {
         (PointerPhase::Hover, _) | (_, Mode::Light) => false,
         (PointerPhase::Down, Mode::Crop) => {
-            let Some(grip) = edit::grip(editor.changes.crop, at, REACH / k) else { return false };
+            let Some(grip) = edit::grip(editor.changes.crop, at, REACH / k) else {
+                return false;
+            };
             editor.step();
             editor.held = Some(Held::Crop(grip, editor.changes.crop));
             true
@@ -630,8 +1156,9 @@ fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
             match editor.held {
                 Some(Held::Crop(grip, start)) => {
                     let travel = e.travel();
-                    let ratio = RATIOS[editor.ratio].1;
-                    editor.changes.crop = edit::drag(start, grip, (travel.x / k, travel.y / k), ratio, editor.changes.size);
+                    let ratio = editor.ratio_value();
+                    editor.changes.crop =
+                        edit::drag(start, grip, (travel.x / k, travel.y / k), ratio, editor.changes.size);
                 }
                 Some(Held::Drawing) => {
                     if let Some(mark) = editor.changes.marks.last_mut() {
@@ -678,10 +1205,24 @@ impl Editor {
                 }
                 return;
             }
+            Tool::Step => Shape::Step(
+                at,
+                self.changes
+                    .marks
+                    .iter()
+                    .filter_map(|m| match m.shape {
+                        Shape::Step(_, n) => Some(n),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    + 1,
+            ),
             Tool::Pen => Shape::Pen(vec![at]),
             Tool::Marker => Shape::Marker(at, at),
             Tool::Arrow => Shape::Arrow(at, at),
             Tool::Box => Shape::Box(at, at),
+            Tool::Cover => Shape::Cover(at, at),
             Tool::Blur => Shape::Blur(at, at),
         };
         self.step();
@@ -693,10 +1234,10 @@ impl Editor {
         let Some(held) = self.held.take() else { return false };
         // A press that changed nothing isn't a step to undo.
         let speck = matches!(held, Held::Drawing) && self.changes.marks.last().is_some_and(Mark::is_speck);
-        if speck || self.undo.last() == Some(&self.changes) {
-            if let Some(before) = self.undo.pop() {
-                self.changes = before;
-            }
+        if (speck || self.undo.last() == Some(&self.changes))
+            && let Some(before) = self.undo.pop()
+        {
+            self.changes = before;
         }
         true
     }
@@ -704,9 +1245,20 @@ impl Editor {
 
 pub fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
     let mods = tx.modifiers();
-    let Some(editor) = &mut m.editor else { return Handled::No };
+    let Some(editor) = &mut m.editor else {
+        return Handled::No;
+    };
+    if editor.reviewing() {
+        if key == KeyCode::ESCAPE {
+            editor.proposals.clear();
+            return Handled::Yes;
+        }
+        return Handled::No;
+    }
     let letter = |c| key == KeyCode::of(c);
-    if key == KeyCode::ESCAPE {
+    if key == KeyCode::SPACE && editor.typing.is_none() {
+        editor.before = true;
+    } else if key == KeyCode::ESCAPE {
         if editor.typing.take().is_none() {
             m.leave();
         }
@@ -733,8 +1285,45 @@ mod tests {
     use super::*;
 
     fn editor() -> Editor {
-        let image = Image { width: 200, height: 100, pixels: [90, 90, 90, 255].repeat(200 * 100) };
+        let image = Image {
+            width: 200,
+            height: 100,
+            pixels: [90, 90, 90, 255].repeat(200 * 100),
+        };
         Editor::new(None, image, Mode::Draw)
+    }
+
+    #[test]
+    fn private_covers_are_opt_in_and_undo_together() {
+        use glaze_app::ocr::{Word, private};
+        let mut e = editor();
+        let words: Vec<_> = [
+            "a@example.com",
+            "4111 1111 1111 1111",
+            "4111 1111 1111 1112",
+            "+1-202-555-0188",
+            "token:",
+            "ghp_example",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(line, s)| Word {
+            line,
+            text: s.into(),
+            bounds: Rect::new(20., line as f32 * 16., 80., 12.),
+        })
+        .collect();
+        e.proposals = private(&words);
+        assert_eq!(e.proposals.len(), 5);
+        assert!(!e.is_changed());
+        e.proposals[0].selected = false;
+        e.apply_covers();
+        assert_eq!(e.changes.marks.len(), 4);
+        let result = e.changes.finish(&e.original).unwrap();
+        assert_eq!(result.pixel(40, 6), e.original.pixel(40, 6));
+        assert!(result.pixel(40, 22)[0] < 32);
+        e.undo(true);
+        assert!(!e.is_changed());
     }
 
     #[test]

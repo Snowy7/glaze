@@ -1596,6 +1596,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "glaze-app",
+ "glaze-assist",
  "glaze-config",
  "glaze-desktop",
  "glaze-telemetry",
@@ -1776,7 +1777,10 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "glaze-app",
+ "glaze-assist",
+ "glaze-config",
  "log",
+ "serde_json",
  "windows",
 ]
 

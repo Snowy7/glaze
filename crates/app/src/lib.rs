@@ -22,12 +22,14 @@
 
 pub mod backdrop;
 pub mod files;
+pub mod drag;
 pub mod glass;
 mod host;
 pub mod icons;
 pub mod look;
 pub mod media;
 pub mod native;
+pub mod ocr;
 mod overlay;
 pub mod parts;
 pub mod picture;

@@ -4,9 +4,7 @@ use glaze_app::{
     Model, Window,
     glaze_ui::{
         Cursor, Image, Op, Point, Rect, Rgba, ShadowLevel, TextRole,
-        el::{
-            self, Align, El, Handled, KeyCode, PointerEvent, PointerPhase, Tx, el, row, text, token,
-        },
+        el::{self, Align, El, Handled, KeyCode, PointerEvent, PointerPhase, Tx, el, row, text, token},
         icons::Icon,
     },
     parts,
@@ -26,6 +24,8 @@ pub enum Choice {
     /// Part of a display, in its device pixels.
     Area(usize, Rect),
     Everything,
+    Colour([u8; 4], bool),
+    Repeat,
     /// Freeze the screen again after this many seconds.
     Later(u8),
     /// Freeze it again now, with or without the pointer.
@@ -40,7 +40,13 @@ pub struct Session {
     /// The display the pointer is on: it has the bar.
     pub here: usize,
     pub with_pointer: bool,
+    pub text: bool,
+    pub record: bool,
+    pub audio: crate::record::Options,
+    pub window: Option<isize>,
     pub displays: usize,
+    pub repeat: bool,
+    pub preset: usize,
 }
 
 pub struct Picker {
@@ -51,18 +57,26 @@ pub struct Picker {
     /// The pointer, and where a press began, in device pixels.
     at: Option<Point>,
     pressed: Option<Point>,
+    adjusted: Option<Rect>,
+    pub space: bool,
+    sizes: bool,
 }
 
 impl Picker {
     /// `pointer` is where it is on the desktop, for the display it is on.
-    pub fn new(
-        session: Rc<RefCell<Session>>,
-        index: usize,
-        display: Rc<Display>,
-        pointer: Option<(i32, i32)>,
-    ) -> Self {
+    pub fn new(session: Rc<RefCell<Session>>, index: usize, display: Rc<Display>, pointer: Option<(i32, i32)>) -> Self {
         let at = pointer.map(|(x, y)| Point::new((x - display.at.0) as f32, (y - display.at.1) as f32));
-        Self { window: Window::default(), session, index, display, at, pressed: None }
+        Self {
+            window: Window::default(),
+            session,
+            index,
+            display,
+            at,
+            pressed: None,
+            adjusted: None,
+            space: false,
+            sizes: false,
+        }
     }
     /// The pointer is on another display now.
     pub fn left(&mut self) {
@@ -70,21 +84,106 @@ impl Picker {
     }
     /// The area being dragged out, once it is more than a slip.
     fn dragged(&self) -> Option<Rect> {
+        if let Some(rect) = self.adjusted {
+            return Some(rect);
+        }
         let (from, to) = (self.pressed?, self.at?);
-        ((to.x - from.x).hypot(to.y - from.y) >= SLIP * self.display.scale)
-            .then(|| area(from, to, self.display.size()))
+        let preset = self.session.borrow().preset;
+        let (width, height) = self.display.size();
+        if preset < 4 && (to.x - from.x).hypot(to.y - from.y) < SLIP * self.display.scale {
+            return None;
+        }
+        let raw = area(from, to, self.display.size());
+        let (w, h) = match preset {
+            1..=3 => {
+                let ratio = [1., 1., 4. / 3., 16. / 9.][preset];
+                let w = raw.width().min(raw.height() * ratio);
+                (w.round().max(1.), (w / ratio).round().max(1.))
+            }
+            4 => (640., 480.),
+            5 => (1280., 720.),
+            6 => (1920., 1080.),
+            _ => return Some(raw),
+        };
+        if w > width || h > height {
+            return Some(raw);
+        }
+        let x = if preset >= 4 {
+            to.x - w / 2.
+        } else if to.x < from.x {
+            raw.right - w
+        } else {
+            raw.left
+        };
+        let y = if preset >= 4 {
+            to.y - h / 2.
+        } else if to.y < from.y {
+            raw.bottom - h
+        } else {
+            raw.top
+        };
+        Some(placed(
+            Rect::new(x.round(), y.round(), w, h),
+            0.,
+            0.,
+            false,
+            self.display.size(),
+        ))
     }
     /// The window under the pointer, or the display when there is none.
     fn under(&self) -> Option<Rect> {
         let at = self.at?;
-        let window = self.display.windows.iter().find(|w| w.contains(at)).copied();
+        let window = self
+            .display
+            .windows
+            .iter()
+            .find(|(w, _)| w.contains(at))
+            .map(|(w, _)| *w);
         Some(window.unwrap_or(self.display.whole()))
+    }
+    fn colour(&self) -> Option<[u8; 4]> {
+        let at = self.at?;
+        let image = &self.display.image;
+        Some(image.pixel((at.x as u32).min(image.width - 1), (at.y as u32).min(image.height - 1)))
     }
     fn choose(&self, choice: Choice) {
         self.session.borrow_mut().choice = Some(choice);
     }
+    fn toggle_text(&self) {
+        let mut session = self.session.borrow_mut();
+        session.text = !session.text;
+        session.record = false;
+    }
+    fn toggle_record(&self) {
+        let mut s = self.session.borrow_mut();
+        s.record = !s.record;
+        s.text = false;
+    }
     fn whole(&self) -> Choice {
         Choice::Area(self.index, self.display.whole())
+    }
+}
+
+fn placed(rect: Rect, dx: f32, dy: f32, resize: bool, (w, h): (f32, f32)) -> Rect {
+    let axis = |start: f32, len: f32, by: f32, limit: f32| {
+        if resize {
+            (start, (len + by).clamp(1., (limit - start).max(1.)))
+        } else {
+            ((start + by).clamp(0., (limit - len).max(0.)).round(), len.min(limit))
+        }
+    };
+    let ((x, w), (y, h)) = (
+        axis(rect.left, rect.width(), dx, w),
+        axis(rect.top, rect.height(), dy, h),
+    );
+    Rect::new(x, y, w, h)
+}
+
+pub fn colour_text([b, g, r, _]: [u8; 4], rgb: bool) -> String {
+    if rgb {
+        format!("rgb({r}, {g}, {b})")
+    } else {
+        format!("#{r:02X}{g:02X}{b:02X}")
     }
 }
 
@@ -120,14 +219,33 @@ impl Model for Picker {
             .on_key(keys)
             .child(
                 el::paint(move |f, rect, _| {
-                    f.push(Op::Image { rect, image: picture.clone(), opacity: 1.0, source: None });
-                    f.push(Op::Fill { rect, radius: 0.0, color: Rgba::new(0.0, 0.0, 0.0, 0.42) });
+                    f.push(Op::Image {
+                        rect,
+                        image: picture.clone(),
+                        opacity: 1.0,
+                        source: None,
+                    });
+                    f.push(Op::Fill {
+                        rect,
+                        radius: 0.0,
+                        color: Rgba::new(0.0, 0.0, 0.0, 0.42),
+                    });
                     let Some(area) = bright else { return };
                     // The chosen part on top as it is, so only its own pixels change as it grows.
-                    f.push(Op::Image { rect: area, image: picture.clone(), opacity: 1.0, source: Some(area) });
+                    f.push(Op::Image {
+                        rect: area,
+                        image: picture.clone(),
+                        opacity: 1.0,
+                        source: Some(area),
+                    });
                     let line = (1.5 * scale).round().max(1.0);
                     let edge = area.inflate(line / 2.0).intersect(rect.inflate(-line / 2.0));
-                    f.push(Op::Stroke { rect: edge, radius: 0.0, width: line, color: Rgba::new(1.0, 1.0, 1.0, 0.95) });
+                    f.push(Op::Stroke {
+                        rect: edge,
+                        radius: 0.0,
+                        width: line,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.95),
+                    });
                 })
                 .absolute(0.0, 0.0)
                 .w_full()
@@ -137,11 +255,17 @@ impl Model for Picker {
             root = root.child(badge(area, scale, self.display.size()));
         }
         if let (Some(at), Some(image)) = (at, zoomed) {
-            root = root.child(loupe(at, image, scale, self.display.size()));
+            root = root.child(loupe(
+                at,
+                image,
+                scale,
+                self.display.size(),
+                colour_text(self.colour().unwrap(), false),
+            ));
         }
         let session = self.session.borrow();
         if session.here == self.index && self.pressed.is_none() {
-            root = root.child(bar(&session, self.display.size().0 / scale));
+            root = root.child(bar(&session, self.window.size().0, self.sizes, self.display.size()));
         }
         root
     }
@@ -153,7 +277,11 @@ fn badge(area: Rect, scale: f32, (w, h): (f32, f32)) -> El<Picker> {
     let (width, height) = (label.chars().count() as f32 * 7.6 + 20.0, 26.0);
     let x = (area.left / scale).min(w / scale - width - 8.0).max(8.0);
     let below = area.bottom / scale + 8.0;
-    let y = if below + height + 8.0 <= h / scale { below } else { (area.bottom / scale - height - 8.0).max(8.0) };
+    let y = if below + height + 8.0 <= h / scale {
+        below
+    } else {
+        (area.bottom / scale - height - 8.0).max(8.0)
+    };
     row()
         .absolute(x, y)
         .w(width)
@@ -176,21 +304,37 @@ fn magnified(picture: &Image, at: Point, times: u32) -> Image {
     let mut pixels = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {
         for x in 0..side {
-            let from = (at.x as i64 + i64::from(x / times) - half, at.y as i64 + i64::from(y / times) - half);
-            let inside = (0..i64::from(picture.width)).contains(&from.0) && (0..i64::from(picture.height)).contains(&from.1);
-            pixels.extend(if inside { picture.pixel(from.0 as u32, from.1 as u32) } else { [20, 20, 20, 255] });
+            let from = (
+                at.x as i64 + i64::from(x / times) - half,
+                at.y as i64 + i64::from(y / times) - half,
+            );
+            let inside =
+                (0..i64::from(picture.width)).contains(&from.0) && (0..i64::from(picture.height)).contains(&from.1);
+            pixels.extend(if inside {
+                picture.pixel(from.0 as u32, from.1 as u32)
+            } else {
+                [20, 20, 20, 255]
+            });
         }
     }
-    Image { width: side, height: side, pixels }
+    Image {
+        width: side,
+        height: side,
+        pixels,
+    }
 }
 
 /// A close look at the corner being placed.
-fn loupe(at: Point, image: Arc<Image>, scale: f32, (w, h): (f32, f32)) -> El<Picker> {
+fn loupe(at: Point, image: Arc<Image>, scale: f32, (w, h): (f32, f32), colour: String) -> El<Picker> {
     let side = image.width as f32 / scale;
     let gap = 22.0;
     let place = |at: f32, limit: f32| {
         let after = at / scale + gap;
-        if after + side + 8.0 <= limit / scale { after } else { at / scale - gap - side }
+        if after + side + 40.0 <= limit / scale {
+            after
+        } else {
+            at / scale - gap - side
+        }
     };
     let one = side / SEEN as f32;
     let middle = side / 2.0 - one / 2.0;
@@ -199,12 +343,62 @@ fn loupe(at: Point, image: Arc<Image>, scale: f32, (w, h): (f32, f32)) -> El<Pic
         .radius(10.0)
         .shadow_level(ShadowLevel::Raised)
         .child(el::image(image).size(side).radius(10.0).absolute(0.0, 0.0))
-        .child(el().size(side).radius(10.0).absolute(0.0, 0.0).border(1.5, Rgba::new(1.0, 1.0, 1.0, 0.9)))
-        .child(el().absolute(middle, middle).size(one).border(1.0, Rgba::new(1.0, 0.25, 0.25, 1.0)))
+        .child(
+            el().size(side)
+                .radius(10.0)
+                .absolute(0.0, 0.0)
+                .border(1.5, Rgba::new(1.0, 1.0, 1.0, 0.9)),
+        )
+        .child(
+            text(colour)
+                .font(TextRole::Callout)
+                .color(token::LABEL)
+                .fill(token::SURFACE)
+                .absolute(23., side + 3.)
+                .pad(5.)
+                .radius(6.),
+        )
+        .child(
+            el().absolute(middle, middle)
+                .size(one)
+                .border(1.0, Rgba::new(1.0, 0.25, 0.25, 1.0)),
+        )
 }
 
-fn bar(session: &Session, width: f32) -> El<Picker> {
-    const WIDE: f32 = 592.0;
+fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Picker> {
+    let wide = (width - 20.).min(812.);
+    use glaze_app::kit::{Menu, MenuItem};
+    let mut menu = Menu::new().on_dismiss(|m: &mut Picker| m.sizes = false);
+    for (i, name) in [
+        "Free",
+        "Square",
+        "4 ∶ 3",
+        "16 ∶ 9",
+        "640 × 480",
+        "1280 × 720",
+        "1920 × 1080",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (w, h) = [(640., 480.), (1280., 720.), (1920., 1080.)][i.saturating_sub(4)];
+        menu = menu.item(
+            MenuItem::new(name)
+                .radio(session.preset == i)
+                .disabled(i >= 4 && (w > screen.0 || h > screen.1))
+                .on_press(move |m: &mut Picker| {
+                    m.session.borrow_mut().preset = i;
+                    m.adjusted = None;
+                }),
+        );
+    }
+    if session.repeat && !session.record {
+        menu = menu.item(
+            MenuItem::new("Repeat last area")
+                .shortcut("R")
+                .on_press(|m: &mut Picker| m.choose(Choice::Repeat)),
+        );
+    }
     let labelled = |key: &'static str, glyph: Icon, label: String, hint: &'static str| {
         row()
             .key(key)
@@ -224,13 +418,34 @@ fn bar(session: &Session, width: f32) -> El<Picker> {
         .align(Align::Center)
         .gap(2.0)
         .child(
-            text("Drag an area or click a window").color(token::SECONDARY).grow(1.0).min_w(0.0),
+            text(if width < 720. {
+                ""
+            } else if session.record {
+                "Record an area or window"
+            } else if session.text {
+                "Drag to copy text"
+            } else {
+                "Drag or click a window"
+            })
+            .color(token::SECONDARY)
+            .grow(1.0)
+            .min_w(0.0),
         )
+        .child(parts::chosen(
+            labelled("record", Icon::Video, "Record".into(), "Record a video (V)")
+                .on_press(|m: &mut Picker| m.toggle_record()),
+            session.record,
+        ))
+        .child(parts::chosen(
+            labelled("text", Icon::Notes, "Text".into(), "Copy text in an area (T)")
+                .on_press(|m: &mut Picker| m.toggle_text()),
+            session.text,
+        ))
         .child(
             labelled("display", Icon::Desktop, "Display".into(), "This whole display (Enter)")
                 .on_press(|m: &mut Picker| m.choose(m.whole())),
         );
-    if session.displays > 1 {
+    if session.displays > 1 && !session.record {
         tools = tools.child(
             labelled("everything", Icon::Layers, "All".into(), "Every display (Ctrl+A)")
                 .on_press(|m: &mut Picker| m.choose(Choice::Everything)),
@@ -252,22 +467,63 @@ fn bar(session: &Session, width: f32) -> El<Picker> {
             .child(text(format!("{seconds}s")).color(token::LABEL))
     });
     let with = session.with_pointer;
+    tools = tools.child(parts::rule()).child(parts::chosen(
+        parts::tool(Icon::Resize, "Size and ratio (S)", |m: &mut Picker| m.sizes = true)
+            .overlay(sizes.then(|| menu.overlay())),
+        session.preset != 0,
+    ));
+    if session.record {
+        tools = tools
+            .child(parts::chosen(
+                parts::tool(Icon::Speaker, "Include system sound", |m: &mut Picker| {
+                    let mut s = m.session.borrow_mut();
+                    s.audio.sound = !s.audio.sound;
+                })
+                .key("sound"),
+                session.audio.sound,
+            ))
+            .child(parts::chosen(
+                parts::tool(Icon::Mic, "Include microphone", |m: &mut Picker| {
+                    let mut s = m.session.borrow_mut();
+                    s.audio.mic = !s.audio.mic;
+                })
+                .key("mic"),
+                session.audio.mic,
+            ))
+            .child(parts::chosen(
+                labelled(
+                    "gif",
+                    Icon::Images,
+                    "GIF".into(),
+                    "Also save the first 15 seconds as a GIF",
+                )
+                .on_press(|m: &mut Picker| {
+                    let mut s = m.session.borrow_mut();
+                    s.audio.gif = !s.audio.gif;
+                }),
+                session.audio.gif,
+            ));
+    } else {
+        tools = tools.children(delays);
+    }
     tools = tools
-        .child(parts::rule())
-        .children(delays)
         .child(parts::rule())
         .child(
             parts::chosen(
-                parts::tool(Icon::Pointer, "Show the pointer", move |m: &mut Picker| m.choose(Choice::Pointer(!with))),
+                parts::tool(Icon::Pointer, "Show the pointer", move |m: &mut Picker| {
+                    m.choose(Choice::Pointer(!with))
+                }),
                 with,
             )
             .cursor(Cursor::Arrow),
         )
-        .child(parts::tool(Icon::Close, "Cancel (Esc)", |m: &mut Picker| m.choose(Choice::Cancel)).cursor(Cursor::Arrow));
+        .child(
+            parts::tool(Icon::Close, "Cancel (Esc)", |m: &mut Picker| m.choose(Choice::Cancel)).cursor(Cursor::Arrow),
+        );
     tools
         .key("bar")
-        .absolute((width - WIDE) / 2.0, 24.0)
-        .w(WIDE)
+        .absolute((width - wide) / 2.0, 24.0)
+        .w(wide)
         .h(52.0)
         .pad_x(16.0)
         .radius(14.0)
@@ -290,10 +546,35 @@ fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
             return m.under() != before;
         }
         PointerPhase::Down if e.button == glaze_app::glaze_ui::Button::Right => m.choose(Choice::Cancel),
-        PointerPhase::Down => (m.at, m.pressed) = (Some(at), Some(at)),
-        PointerPhase::Move => m.at = Some(at),
+        PointerPhase::Down => {
+            m.adjusted = None;
+            (m.at, m.pressed) = (Some(at), Some(at));
+        }
+        PointerPhase::Move => {
+            if m.space
+                && let (Some(rect), Some(last)) = (m.dragged(), m.at)
+            {
+                let moved = placed(rect, at.x - last.x, at.y - last.y, false, m.display.size());
+                if let Some(p) = &mut m.pressed {
+                    p.x += moved.left - rect.left;
+                    p.y += moved.top - rect.top;
+                }
+                m.adjusted = Some(moved);
+            } else {
+                m.adjusted = None;
+            }
+            m.at = Some(at);
+        }
         PointerPhase::Up => {
             m.at = Some(at);
+            if m.dragged().is_none() && m.pressed.is_some() && m.session.borrow().record {
+                m.session.borrow_mut().window = m
+                    .display
+                    .windows
+                    .iter()
+                    .find(|(r, _)| r.contains(at))
+                    .map(|(_, id)| *id);
+            }
             if let Some(area) = m.dragged().or_else(|| m.under().filter(|_| m.pressed.is_some())) {
                 m.choose(Choice::Area(m.index, area));
             }
@@ -307,10 +588,36 @@ fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
 fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
     match key {
         // Out of the drag first, then out of the capture.
-        KeyCode::ESCAPE if m.pressed.take().is_some() => {}
+        KeyCode::ESCAPE if m.sizes => m.sizes = false,
+        KeyCode::ESCAPE if m.pressed.take().is_some() || m.adjusted.is_some() => m.adjusted = None,
+        KeyCode::SPACE if m.pressed.is_some() => m.space = true,
+        KeyCode::LEFT | KeyCode::RIGHT | KeyCode::UP | KeyCode::DOWN => {
+            let step = if tx.modifiers().ctrl { 10. } else { 1. };
+            let (dx, dy) = match key {
+                KeyCode::LEFT => (-step, 0.),
+                KeyCode::RIGHT => (step, 0.),
+                KeyCode::UP => (0., -step),
+                _ => (0., step),
+            };
+            let rect = m.dragged().or_else(|| m.under()).unwrap_or_else(|| m.display.whole());
+            m.adjusted = Some(placed(rect, dx, dy, tx.modifiers().shift, m.display.size()));
+        }
+        _ if key == KeyCode::of('V') => m.toggle_record(),
+        _ if key == KeyCode::of('S') => m.sizes = !m.sizes,
+        _ if key == KeyCode::of('C') => {
+            if let Some(pixel) = m.colour() {
+                m.choose(Choice::Colour(pixel, tx.modifiers().shift));
+            }
+        }
+        _ if key == KeyCode::of('R') && m.session.borrow().repeat && !m.session.borrow().record => {
+            m.choose(Choice::Repeat)
+        }
         KeyCode::ESCAPE => m.choose(Choice::Cancel),
-        KeyCode::ENTER => m.choose(m.whole()),
-        _ if tx.modifiers().ctrl && key == KeyCode::of('A') => m.choose(Choice::Everything),
+        _ if key == KeyCode::of('T') => m.toggle_text(),
+        KeyCode::ENTER => m.choose(m.dragged().map_or_else(|| m.whole(), |r| Choice::Area(m.index, r))),
+        _ if tx.modifiers().ctrl && key == KeyCode::of('A') && !m.session.borrow().record => {
+            m.choose(Choice::Everything)
+        }
         _ => return Handled::No,
     }
     Handled::Yes
@@ -321,9 +628,26 @@ mod tests {
     use super::*;
 
     fn picker(windows: Vec<Rect>) -> Picker {
-        let image = Image { width: 400, height: 300, pixels: vec![128; 400 * 300 * 4] };
-        let display = Display { at: (0, 0), scale: 2.0, image: Arc::new(image), windows };
+        let image = Image {
+            width: 400,
+            height: 300,
+            pixels: vec![128; 400 * 300 * 4],
+        };
+        let display = Display {
+            at: (0, 0),
+            scale: 2.0,
+            image: Arc::new(image),
+            windows: windows.into_iter().map(|r| (r, 0)).collect(),
+        };
         Picker::new(Rc::default(), 0, Rc::new(display), None)
+    }
+
+    #[test]
+    fn keyboard_movement_preserves_size_and_stops_at_the_edge() {
+        let r = Rect::new(2., 3., 100., 50.);
+        assert_eq!(placed(r, -10., 10., false, (200., 100.)), Rect::new(0., 13., 100., 50.));
+        assert_eq!(placed(r, 1., -10., true, (200., 100.)), Rect::new(2., 3., 101., 40.));
+        assert_eq!(colour_text([1, 15, 255, 255], false), "#FF0F01");
     }
 
     #[test]
@@ -339,7 +663,11 @@ mod tests {
     fn a_click_takes_the_front_window_and_the_display_where_there_is_none() {
         let (front, back) = (Rect::new(50.0, 50.0, 100.0, 100.0), Rect::new(0.0, 0.0, 200.0, 200.0));
         let mut p = picker(vec![front, back]);
-        for (at, expected) in [((60.0, 60.0), front), ((10.0, 10.0), back), ((390.0, 290.0), p.display.whole())] {
+        for (at, expected) in [
+            ((60.0, 60.0), front),
+            ((10.0, 10.0), back),
+            ((390.0, 290.0), p.display.whole()),
+        ] {
             p.at = Some(Point::new(at.0, at.1));
             assert_eq!(p.under(), Some(expected));
         }

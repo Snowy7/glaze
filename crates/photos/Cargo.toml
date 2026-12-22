@@ -12,11 +12,14 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
+glaze-config.workspace = true
+serde_json.workspace = true
+glaze-assist.workspace = true
 glaze-app.workspace = true
 
 [dependencies.windows]
 workspace = true
-features = ["Win32_Foundation", "Win32_UI_Shell"]
+features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Shell","Win32_System_Com","Win32_Storage_FileSystem","Win32_UI_WindowsAndMessaging"]
 
 [lints]
 workspace = true

@@ -2,6 +2,8 @@
 use crate::{
     card::{self, Act, Card, Countdown},
     picker::{Choice, Picker, Session},
+    pin::{Action, Floating},
+    record::{self, Pill, Target},
     screen::{self, Display},
 };
 use anyhow::{Context, Result};
@@ -39,16 +41,37 @@ pub struct Kept {
 
 enum Stage {
     Waiting(Overlay<Countdown>, Instant),
+    Recording(Overlay<Pill>, Instant, Option<Target>),
     Picking(Vec<Overlay<Picker>>, Rc<RefCell<Session>>, Vec<Rc<Display>>),
-    /// The card, and the capture while something may still be done with it.
-    Showing(Overlay<Card>, Arc<Image>),
     Over,
 }
 
+struct Shot {
+    card: Overlay<Card>,
+    image: Arc<Image>,
+    taken: usize,
+    base: Place,
+    busy: usize,
+}
+
+enum Reply {
+    Recorded(Result<PathBuf>),
+    PinFile(Result<Image>),
+    Text(usize, Result<Vec<glaze_app::ocr::Word>>),
+    Pinned(usize, Result<String>),
+    Saved(Kept, bool),
+    Action(usize, Result<Option<String>>),
+}
+
 struct Capture {
-    handle: Handle<Kept>,
+    pins: Vec<Floating>,
+    cards: Vec<Shot>,
+    handle: Handle<Reply>,
     config: CaptureConfig,
     with_pointer: bool,
+    text: bool,
+    record: bool,
+    last: Option<[i32; 6]>,
     stage: Stage,
     /// Captures taken, and those a worker is still keeping: the process outlives its card by them.
     taken: usize,
@@ -59,30 +82,74 @@ pub fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     glaze_app::overlays(glaze_app::Process::Capture, |handle, inbox| {
         // A second Print Screen while one is under way goes to the first.
-        let Some(instance) = Instance::claim("glaze-capture", args.clone())? else { return Ok(()) };
+        if args.iter().any(|s| s == "--history") {
+            return history();
+        }
+        let Some(instance) = Instance::claim("glaze-capture", args.clone())? else {
+            return Ok(());
+        };
         run(handle, &inbox, instance, &args)
     })
 }
 
-fn run(handle: Handle<Kept>, inbox: &Receiver<Kept>, mut instance: Instance, args: &[OsString]) -> Result<()> {
+fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, args: &[OsString]) -> Result<()> {
     let config = Config::load().map(|c| c.capture).unwrap_or_default();
-    let mut capture = Capture { handle, with_pointer: config.cursor, config, stage: Stage::Over, taken: 0, keeping: 0 };
+    let last = glaze_config::dir()
+        .ok()
+        .and_then(|dir| std::fs::read_to_string(dir.join("capture-area")).ok())
+        .and_then(|s| {
+            s.split_whitespace()
+                .map(str::parse)
+                .collect::<Result<Vec<i32>, _>>()
+                .ok()?
+                .try_into()
+                .ok()
+        });
+    let mut capture = Capture {
+        last,
+        text: false,
+        record: false,
+        pins: vec![],
+        cards: vec![],
+        handle,
+        with_pointer: config.cursor,
+        config,
+        stage: Stage::Over,
+        taken: 0,
+        keeping: 0,
+    };
     capture.start(args)?;
-    glaze_telemetry::report(glaze_telemetry::Event::FeatureUsed { feature: glaze_telemetry::Feature::Capture });
+    glaze_telemetry::report(glaze_telemetry::Event::FeatureUsed {
+        feature: glaze_telemetry::Feature::Capture,
+    });
     while !capture.done() {
         while let Some((id, event)) = next_event() {
             capture.input(id, &event);
         }
         while let Ok(kept) = inbox.try_recv() {
-            capture.kept(kept);
+            capture.reply(kept);
         }
         while let Some(args) = instance.next_args() {
             // Pressed again over the frozen screen: it is frozen already.
-            if !matches!(capture.stage, Stage::Picking(..)) {
+            if args.first().is_some_and(|arg| arg == "--pin") && !matches!(capture.stage, Stage::Over) {
+                continue;
+            }
+            if let Stage::Recording(pill, ..) = &mut capture.stage {
+                pill.update(|p| p.stop.store(true, std::sync::atomic::Ordering::Relaxed));
+            } else if !matches!(capture.stage, Stage::Picking(..)) {
                 capture.start(&args)?;
             }
         }
+        let was_picking = !matches!(capture.stage, Stage::Over);
         let wake = capture.step()?;
+        if was_picking && matches!(capture.stage, Stage::Over) {
+            for pin in &capture.pins {
+                pin.visible(true);
+            }
+            for shot in &capture.cards {
+                shot.card.visible(true);
+            }
+        }
         if !capture.done() {
             system::wake_at(wake);
             system::wait();
@@ -93,29 +160,71 @@ fn run(handle: Handle<Kept>, inbox: &Receiver<Kept>, mut instance: Instance, arg
 
 impl Capture {
     fn done(&self) -> bool {
-        matches!(self.stage, Stage::Over) && self.keeping == 0
+        matches!(self.stage, Stage::Over) && self.keeping == 0 && self.cards.is_empty() && self.pins.is_empty()
     }
 
     fn start(&mut self, args: &[OsString]) -> Result<()> {
+        if let [flag, path] = args
+            && flag == "--pin"
+        {
+            let path = PathBuf::from(path);
+            self.keeping += 1;
+            self.handle.spawn("open-pin", move |h| {
+                h.send(Reply::PinFile(picture::open(&path).map(|p| p.image)))
+            });
+            return Ok(());
+        }
         // A card still showing isn't part of the next picture.
+        for pin in &self.pins {
+            pin.visible(false);
+        }
+        for shot in &self.cards {
+            shot.card.visible(false);
+        }
         self.clear();
         let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.get(i + 1));
+        self.text = after("--text").is_some();
+        self.record = after("--record").is_some();
         if let Some(seconds) = after("--delay") {
-            let seconds = seconds.and_then(|s| s.to_str()?.parse().ok()).context("--delay takes seconds")?;
+            let seconds = seconds
+                .and_then(|s| s.to_str()?.parse().ok())
+                .context("--delay takes seconds")?;
             return self.wait(seconds);
+        }
+        if after("--last").is_some() && self.last.is_some() {
+            let displays: Vec<_> = screen::freeze(self.with_pointer)?.into_iter().map(Rc::new).collect();
+            if self.repeat(&displays)? {
+                for pin in &self.pins {
+                    pin.visible(true);
+                }
+                for shot in &self.cards {
+                    shot.card.visible(true);
+                }
+                return Ok(());
+            }
         }
         if after("--display").is_some() {
             let displays = screen::freeze(self.with_pointer)?;
             let at = screen::pointer();
             let display = displays.iter().find(|d| d.holds(at)).unwrap_or(&displays[0]);
-            return self.keep(display.image.clone(), display.at);
+            self.keep(display.image.clone(), display.at)?;
+            for pin in &self.pins {
+                pin.visible(true);
+            }
+            for shot in &self.cards {
+                shot.card.visible(true);
+            }
+            return Ok(());
         }
         self.pick()
     }
 
     /// Takes our own windows off the screen, and waits until the screen shows that.
     fn clear(&mut self) {
-        if !matches!(std::mem::replace(&mut self.stage, Stage::Over), Stage::Over) {
+        if !matches!(std::mem::replace(&mut self.stage, Stage::Over), Stage::Over)
+            || !self.cards.is_empty()
+            || !self.pins.is_empty()
+        {
             // SAFETY: waits for the compositor, twice: the frame under way may still have us.
             unsafe {
                 let _ = DwmFlush();
@@ -140,19 +249,53 @@ impl Capture {
         Ok(())
     }
 
+    fn repeat(&mut self, displays: &[Rc<Display>]) -> Result<bool> {
+        let Some([left, top, x, y, w, h]) = self.last else {
+            return Ok(false);
+        };
+        let Some(d) = displays.iter().find(|d| d.at == (left, top)) else {
+            return Ok(false);
+        };
+        if x < 0
+            || y < 0
+            || w <= 0
+            || h <= 0
+            || x.saturating_add(w) as u32 > d.image.width
+            || y.saturating_add(h) as u32 > d.image.height
+        {
+            return Ok(false);
+        }
+        self.keep(
+            Arc::new(picture::crop(&d.image, x as u32, y as u32, w as u32, h as u32)),
+            d.at,
+        )?;
+        Ok(true)
+    }
+
     fn pick(&mut self) -> Result<()> {
         let displays: Vec<_> = screen::freeze(self.with_pointer)?.into_iter().map(Rc::new).collect();
         let at = screen::pointer();
         let here = displays.iter().position(|d| d.holds(at)).unwrap_or(0);
-        let session = Session { here, with_pointer: self.with_pointer, displays: displays.len(), choice: None };
+        let session = Session {
+            record: self.record,
+            repeat: self.last.is_some(),
+            text: self.text,
+            here,
+            with_pointer: self.with_pointer,
+            displays: displays.len(),
+            ..Default::default()
+        };
         let session = Rc::new(RefCell::new(session));
         let panes = displays
             .iter()
             .enumerate()
             .map(|(i, display)| {
                 let picker = Picker::new(session.clone(), i, display.clone(), (i == here).then_some(at));
-                let place =
-                    Place { at: display.at, size: (display.image.width, display.image.height), scale: display.scale };
+                let place = Place {
+                    at: display.at,
+                    size: (display.image.width, display.image.height),
+                    scale: display.scale,
+                };
                 Overlay::new("Capture", i == here, picker, place)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -162,20 +305,28 @@ impl Capture {
 
     fn input(&mut self, id: glaze_app::glaze_ui::SurfaceId, event: &Event) {
         match &mut self.stage {
+            Stage::Recording(pill, ..) if pill.id() == id => pill.handle(event),
             Stage::Waiting(count, _) if count.id() == id => count.handle(event),
-            Stage::Picking(panes, session, _) => {
-                let before = session.borrow().here;
+            Stage::Picking(panes, session, _) if matches!(event, Event::Key(_) | Event::KeyUp(_)) => {
+                let pane = &mut panes[session.borrow().here];
+                if matches!(event, Event::KeyUp(32)) {
+                    pane.touch(|p| p.space = false);
+                }
+                pane.handle(event);
+            }
+            Stage::Picking(panes, _, _) => {
                 if let Some(pane) = panes.iter_mut().find(|p| p.id() == id) {
                     pane.handle(event);
                 }
-                let here = session.borrow().here;
-                if here != before {
-                    // The bar and the lit window move to the display the pointer is on now.
-                    panes[before].update(Picker::left);
-                    panes[here].update(|_| {});
-                }
             }
-            Stage::Showing(card, _) if card.id() == id => {
+            Stage::Over => {
+                for pin in &mut self.pins {
+                    pin.input(id, event);
+                }
+                let Some(shot) = self.cards.iter_mut().find(|shot| shot.card.id() == id) else {
+                    return;
+                };
+                let card = &mut shot.card;
                 match event {
                     Event::Move(_) if card.touch(|c| c.hover(true)) => card.update(|_| {}),
                     Event::Leave if card.touch(|c| c.hover(false)) => card.update(|_| {}),
@@ -187,13 +338,78 @@ impl Capture {
         }
     }
 
+    fn begin_recording(&mut self, target: Target) -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        self.clear();
+        let screen = screen_at(target.at.0, target.at.1);
+        let scale = screen.dpi as f32 / 96.;
+        let size = ((Pill::SIZE.0 * scale) as u32, (Pill::SIZE.1 * scale) as u32);
+        let place = Place {
+            at: ((screen.work.0 + screen.work.2 - size.0 as i32) / 2, screen.work.1),
+            size,
+            scale,
+        };
+        let mut pill = Overlay::new("Stop recording", false, Pill::new(), place)?;
+        // SAFETY: this process owns the top-level overlay. Do not start until exclusion succeeds.
+        if unsafe { SetWindowDisplayAffinity(pill.hwnd(), WDA_EXCLUDEFROMCAPTURE) }.is_err() {
+            pill.update(|p| {
+                p.done = true;
+                p.label = "Windows cannot hide the stop control.".into();
+            });
+        }
+        self.stage = Stage::Recording(pill, Instant::now() + Duration::from_secs(3), Some(target));
+        Ok(())
+    }
+
     /// Draws, and moves on once something has been decided. Returns when to look again.
     fn step(&mut self) -> Result<Option<Instant>> {
         match &mut self.stage {
+            Stage::Recording(pill, start, pending) => {
+                use std::sync::atomic::Ordering;
+                let now = Instant::now();
+                let _ = pill.frame()?;
+                let mut next = None;
+                let (stop, done, close, reveal) = pill.touch(|p| (p.stop.clone(), p.done, p.close, p.reveal));
+                if close || reveal || (!done && pending.is_some() && stop.load(Ordering::Relaxed)) {
+                    if reveal && let Some(path) = pill.touch(|p| p.result.clone()) {
+                        self.handle.spawn("show-recording", move |_| {
+                            let _ = files::reveal(&path);
+                        });
+                    }
+                    self.stage = Stage::Over;
+                    return self.cards();
+                }
+                if !done {
+                    let label = if now < *start {
+                        let left = (*start - now).as_secs_f32().ceil() as u64;
+                        next = Some(*start - Duration::from_secs(left.saturating_sub(1)));
+                        format!("Starting in {left}")
+                    } else if stop.load(Ordering::Relaxed) {
+                        "Saving…".into()
+                    } else {
+                        if let Some(target) = pending.take() {
+                            let config = self.config.clone();
+                            self.handle.spawn("record-video", move |h| {
+                                let stem = name(SystemTime::now()).replace("Screenshot", "Recording");
+                                h.send(Reply::Recorded(
+                                    folder(&config).and_then(|dir| record::run(target, &dir, &stem, &stop)),
+                                ));
+                            });
+                        }
+                        let seconds = (now - *start).as_secs();
+                        next = Some(*start + Duration::from_secs(seconds + 1));
+                        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+                    };
+                    if pill.touch(|p| p.label != label) {
+                        pill.update(|p| p.label = label);
+                    }
+                }
+                Ok(pill.frame()?.into_iter().chain(next).min())
+            }
             Stage::Waiting(count, until) => {
                 if count.touch(|c| c.cancelled) {
                     self.stage = Stage::Over;
-                    return Ok(None);
+                    return self.cards();
                 }
                 let left = until.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -209,12 +425,78 @@ impl Capture {
                 Ok(count.frame()?.into_iter().chain([next]).min())
             }
             Stage::Picking(panes, session, displays) => {
-                let Some(choice) = session.borrow_mut().choice.take() else {
-                    let wakes = panes.iter_mut().map(Overlay::frame).collect::<Result<Vec<_>>>()?;
+                let before = session.borrow().here;
+                let wakes = panes.iter_mut().map(Overlay::frame).collect::<Result<Vec<_>>>()?;
+                let here = session.borrow().here;
+                if before != here {
+                    panes[before].update(Picker::left);
+                    panes[here].update(|_| {});
+                    return Ok(Some(Instant::now()));
+                }
+                let choice = session.borrow_mut().choice.take();
+                let Some(choice) = choice else {
                     return Ok(wakes.into_iter().flatten().min());
                 };
+                self.text = session.borrow().text;
+                self.record = session.borrow().record;
+                if self.record
+                    && let Choice::Area(index, area) = choice
+                {
+                    let target = Target {
+                        at: displays[index].at,
+                        area,
+                        window: session.borrow().window,
+                        pointer: self.with_pointer,
+                        options: session.borrow().audio,
+                    };
+                    self.begin_recording(target)?;
+                    return self.step();
+                }
                 let displays = std::mem::take(displays);
                 match choice {
+                    Choice::Repeat => {
+                        if !self.repeat(&displays)? {
+                            self.clear();
+                            self.pick()?;
+                        }
+                    }
+                    Choice::Colour(pixel, rgb) => {
+                        let colour = crate::picker::colour_text(pixel, rgb);
+
+                        self.stage = Stage::Over;
+                        let at = screen::pointer();
+                        let screen = screen_at(at.0, at.1);
+                        let scale = screen.dpi as f32 / 96.;
+                        let size = ((card::SIZE.0 * scale) as u32, (card::SIZE.1 * scale) as u32);
+                        let base = Place {
+                            at: (screen.work.2 - size.0 as i32, screen.work.3 - size.1 as i32),
+                            size,
+                            scale,
+                        };
+                        let mut note = Card::new(None);
+                        note.say(colour.clone());
+                        note.show();
+                        let card = Overlay::new("Color", false, note, base)?;
+                        self.taken += 1;
+                        let (id, owner) = (self.taken, card.hwnd().0 as isize);
+                        self.handle.spawn("copy-colour", move |h| {
+                            h.send(Reply::Action(
+                                id,
+                                picture::copy_text(HWND(owner as _), &colour).map(|_| Some(format!("Copied {colour}"))),
+                            ))
+                        });
+                        self.cards.push(Shot {
+                            card,
+                            image: Arc::new(Image {
+                                width: 1,
+                                height: 1,
+                                pixels: pixel.to_vec(),
+                            }),
+                            base,
+                            taken: self.taken,
+                            busy: 1,
+                        });
+                    }
                     Choice::Cancel => self.stage = Stage::Over,
                     Choice::Later(seconds) => self.wait(seconds)?,
                     Choice::Pointer(on) => {
@@ -233,32 +515,181 @@ impl Capture {
                             display.image.clone()
                         } else {
                             let (x, y) = (area.left as u32, area.top as u32);
-                            Arc::new(picture::crop(&display.image, x, y, area.width() as u32, area.height() as u32))
+                            let bounds = [
+                                display.at.0,
+                                display.at.1,
+                                x as i32,
+                                y as i32,
+                                area.width() as i32,
+                                area.height() as i32,
+                            ];
+                            self.last = Some(bounds);
+                            self.handle.spawn("remember-area", move |_| {
+                                if let Ok(dir) = glaze_config::dir() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let _ = std::fs::write(
+                                        dir.join("capture-area"),
+                                        bounds.map(|v| v.to_string()).join(" "),
+                                    );
+                                }
+                            });
+                            Arc::new(picture::crop(
+                                &display.image,
+                                x,
+                                y,
+                                area.width() as u32,
+                                area.height() as u32,
+                            ))
                         };
                         self.keep(image, display.at)?;
                     }
                 }
                 self.step()
             }
-            Stage::Showing(card, image) => {
-                if let Some(act) = card.touch(|c| c.act.take()) {
-                    let saved = card.touch(|c| c.saved.clone());
-                    let done = perform(act, card.hwnd(), image, saved.as_deref());
-                    card.update(|c| match done {
-                        Ok(Some(line)) => c.say(line),
-                        Ok(None) => c.leave(),
-                        Err(why) => c.say(format!("{why:#}")),
+            Stage::Over => self.cards(),
+        }
+    }
+
+    fn cards(&mut self) -> Result<Option<Instant>> {
+        let mut wake = None;
+        for pin in &mut self.pins {
+            let (next, action) = pin.frame()?;
+            wake = next.into_iter().chain(wake).min();
+            if let Some(action) = action {
+                let image = pin.pane.touch(|p| p.image.clone());
+                let owner = pin.pane.hwnd().0 as isize;
+                let config = self.config.clone();
+                let id = pin.id;
+                pin.busy = true;
+                self.handle.spawn("pinned-picture", move |h| {
+                    let result = match action {
+                        Action::Copy => picture::copy(HWND(owner as _), &image).map(|_| "Copied".into()),
+                        Action::Save => save_png(&image, &config).map(|_| "Saved a copy".into()),
+                        _ => unreachable!(),
+                    };
+                    h.send(Reply::Pinned(id, result));
+                });
+            }
+        }
+        self.pins.retain(|p| !p.closed || p.busy);
+        let mut close = false;
+        let mut visible = 0;
+        for shot in self.cards.iter_mut().rev() {
+            if shot.card.touch(|c| !c.left()) {
+                if visible == 5 {
+                    shot.card.update(Card::leave);
+                } else {
+                    visible += 1;
+                }
+            }
+        }
+        let mut index = 0;
+        for shot in &mut self.cards {
+            let card = &mut shot.card;
+            if card.touch(|c| !c.left()) {
+                let mut place = shot.base;
+                let offset = (index as f32 * 68. * place.scale) as i32;
+                place.at.1 -= offset;
+                let compact = index + 1 != visible;
+                let stacked = visible > 1 && !compact;
+                if card.touch(|c| (c.compact, c.stacked)) != (compact, stacked) {
+                    card.update(|c| {
+                        c.compact = compact;
+                        c.stacked = stacked;
                     });
                 }
-                let wake = card.frame()?;
-                // The clipboard is opened in the card's name, so its window stays for that long.
-                if card.touch(|c| c.left()) && !card.animating() && self.keeping == 0 {
-                    self.stage = Stage::Over;
-                }
-                Ok(wake)
+                card.place(place)?;
+                index += 1;
             }
-            Stage::Over => Ok(None),
+            // Pointer handlers run at frame time. Dispatch their requests before sleeping.
+            let _ = card.frame()?;
+            let dropped = card.touch(|c| std::mem::take(&mut c.dropped));
+            if !dropped.is_empty() {
+                let id = shot.taken;
+                shot.busy += 1;
+                self.handle.spawn("open-pictures", move |h| {
+                    h.send(Reply::Action(id, open_photos(dropped).map(|_| None)));
+                });
+            }
+            if let Some(act) = card.touch(|c| c.act.take()) {
+                let saved = card.touch(|c| c.saved.clone());
+                let owner = card.hwnd();
+                match act {
+                    Act::Text => {
+                        let (image, id, hwnd) = (shot.image.clone(), shot.taken, owner.0 as isize);
+                        shot.busy += 1;
+                        card.update(|c| c.say("Reading text…"));
+                        self.handle.spawn("read-text", move |h| {
+                            h.send(Reply::Text(id, copy_text(&image, HWND(hwnd as _))))
+                        });
+                    }
+                    Act::Snippet(i) => {
+                        if let Some((kind, value)) = card.touch(|c| c.snippets.get(i).cloned()) {
+                            let (id, hwnd) = (shot.taken, owner.0 as isize);
+                            shot.busy += 1;
+                            self.handle.spawn("copy-text", move |h| {
+                                h.send(Reply::Action(
+                                    id,
+                                    picture::copy_text(HWND(hwnd as _), &value).map(|_| Some(format!("Copied {kind}"))),
+                                ))
+                            });
+                        }
+                    }
+                    Act::Pin => {
+                        self.pins
+                            .push(Floating::new(shot.taken, shot.image.clone(), shot.base)?);
+                        card.update(Card::leave);
+                    }
+                    Act::CloseAll => close = true,
+                    Act::Drag => {
+                        if let Some(path) = saved {
+                            let small = card.touch(|c| c.small.clone());
+                            let result = glaze_app::drag::pictures(&[path], small.as_deref());
+                            card.handle(&Event::CaptureLost);
+                            card.update(|c| match result {
+                                Ok(true) => c.leave(),
+                                Err(e) => c.say(e.to_string()),
+                                _ => {}
+                            });
+                        }
+                    }
+                    Act::Delete => {
+                        if let Some(path) = saved {
+                            let result = files::recycle(owner, &[path]);
+                            card.update(|c| match result {
+                                Ok(true) => c.leave(),
+                                Err(e) => c.say(e.to_string()),
+                                _ => {}
+                            });
+                        }
+                    }
+                    _ => {
+                        let (image, id, hwnd) = (shot.image.clone(), shot.taken, owner.0 as isize);
+                        shot.busy += 1;
+                        self.handle.spawn("capture-action", move |h| {
+                            let result = perform(act, HWND(hwnd as _), &image, saved.as_deref());
+                            h.send(Reply::Action(id, result));
+                        });
+                    }
+                }
+            }
+            if let Some(next) = card.frame()? {
+                wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
+            }
         }
+        if close {
+            for shot in &mut self.cards {
+                shot.card.update(Card::leave);
+            }
+            wake = Some(Instant::now());
+        }
+        let count = self.cards.len();
+        self.cards
+            .retain_mut(|s| s.busy > 0 || !s.card.touch(|c| c.left()) || s.card.animating());
+        if self.cards.len() != count {
+            wake = Some(Instant::now());
+        }
+        Ok(wake)
     }
 
     /// Copies and saves what was picked, as the person has set, and shows the card for it on
@@ -277,21 +708,119 @@ impl Capture {
         card.update(Card::show);
         let (config, owner, shot) = (self.config.clone(), card.hwnd().0 as isize, image.clone());
         self.taken += 1;
-        self.keeping += 1;
         let taken = self.taken;
+        if self.text {
+            card.update(|c| c.say("Reading text…"));
+            self.handle.spawn("read-text", move |h| {
+                h.send(Reply::Text(taken, copy_text(&shot, HWND(owner as _))))
+            });
+            self.cards.push(Shot {
+                card,
+                image,
+                base: place,
+                taken,
+                busy: 1,
+            });
+            return Ok(());
+        }
+        self.keeping += 1;
         self.handle.spawn("glaze-keep", move |handle| {
-            handle.send(Kept { taken, ..keep(&shot, &config, HWND(owner as _)) });
+            handle.send(Reply::Saved(
+                Kept {
+                    taken,
+                    ..keep(&shot, &config, HWND(owner as _))
+                },
+                glaze_assist::ready().is_some(),
+            ));
         });
-        self.stage = Stage::Showing(card, image);
+        self.cards.push(Shot {
+            card,
+            image,
+            base: place,
+            taken,
+            busy: 1,
+        });
         Ok(())
     }
 
-    fn kept(&mut self, kept: Kept) {
+    fn reply(&mut self, reply: Reply) {
+        let (kept, assist) = match reply {
+            Reply::PinFile(image) => {
+                self.keeping -= 1;
+                self.taken += 1;
+                let at = screen::pointer();
+                let scale = screen_at(at.0, at.1).dpi as f32 / 96.;
+                let place = Place {
+                    at,
+                    size: (1, 1),
+                    scale,
+                };
+                match image.and_then(|image| Floating::new(self.taken, Arc::new(image), place)) {
+                    Ok(pin) => self.pins.push(pin),
+                    Err(e) => log::warn!("open pin: {e:#}"),
+                }
+                return;
+            }
+            Reply::Recorded(result) => {
+                if let Stage::Recording(pill, ..) = &mut self.stage {
+                    pill.update(|p| {
+                        p.done = true;
+                        match result {
+                            Ok(path) => {
+                                p.result = Some(path);
+                                p.label = "Recording saved".into();
+                            }
+                            Err(error) => {
+                                log::warn!("recording: {error:#}");
+                                p.label = error.to_string();
+                            }
+                        }
+                    });
+                }
+                return;
+            }
+            Reply::Text(id, result) => {
+                if let Some(shot) = self.cards.iter_mut().find(|s| s.taken == id) {
+                    shot.busy -= 1;
+                    shot.card.update(|c| match result {
+                        Ok(words) => {
+                            c.reading = Some(glaze_app::ocr::text(&words).chars().take(320).collect());
+                            c.say("Copied text");
+                            c.snippets = glaze_app::ocr::snippets(&words);
+                        }
+                        Err(e) => {
+                            c.reading = Some(e.to_string());
+                            c.say("Try again");
+                        }
+                    });
+                }
+                return;
+            }
+            Reply::Pinned(id, result) => {
+                if let Some(pin) = self.pins.iter_mut().find(|p| p.id == id) {
+                    pin.say(result.unwrap_or_else(|e| format!("{e:#}")));
+                }
+                return;
+            }
+            Reply::Saved(kept, assist) => (kept, assist),
+            Reply::Action(id, result) => {
+                if let Some(shot) = self.cards.iter_mut().find(|s| s.taken == id) {
+                    shot.busy -= 1;
+                    shot.card.update(|c| match result {
+                        Ok(Some(line)) => c.say(line),
+                        Ok(None) => c.leave(),
+                        Err(e) => c.say(format!("{e:#}")),
+                    });
+                }
+                return;
+            }
+        };
         self.keeping -= 1;
-        let Stage::Showing(card, _) = &mut self.stage else { return };
-        if kept.taken != self.taken {
+        let Some(shot) = self.cards.iter_mut().find(|s| s.taken == kept.taken) else {
             return;
-        }
+        };
+        shot.busy -= 1;
+        let card = &mut shot.card;
         let line = match (&kept.copied, &kept.saved) {
             (Some(Err(why)), _) | (_, Some(Err(why))) => {
                 log::warn!("keeping a capture: {why:#}");
@@ -304,23 +833,54 @@ impl Capture {
         };
         card.update(|c| {
             c.say(line);
+            c.assist = assist;
             c.saved = kept.saved.and_then(Result::ok);
         });
     }
 }
 
+fn copy_text(image: &Image, owner: HWND) -> Result<Vec<glaze_app::ocr::Word>> {
+    let words = glaze_app::ocr::read(image)?;
+    picture::copy_text(owner, &glaze_app::ocr::text(&words))?;
+    Ok(words)
+}
+
+fn save_png(image: &Image, config: &CaptureConfig) -> Result<PathBuf> {
+    let config = CaptureConfig {
+        copy: false,
+        save: true,
+        ..config.clone()
+    };
+    keep(image, &config, HWND::default())
+        .saved
+        .context("Could not encode this picture")?
+}
+
 fn keep(image: &Image, config: &CaptureConfig, owner: HWND) -> Kept {
     if !config.copy && !config.save {
-        return Kept { taken: 0, copied: None, saved: None };
+        return Kept {
+            taken: 0,
+            copied: None,
+            saved: None,
+        };
     }
     let png = match picture::encode(image, Format::Png) {
         Ok(png) => png,
-        Err(why) => return Kept { taken: 0, copied: Some(Err(why)), saved: None },
+        Err(why) => {
+            return Kept {
+                taken: 0,
+                copied: Some(Err(why)),
+                saved: None,
+            };
+        }
     };
     Kept {
         taken: 0,
         copied: config.copy.then(|| picture::copy_with(owner, image, &png)),
         saved: config.save.then(|| {
+            // A second shot can finish encoding in the same second and same process.
+            static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
             let folder = folder(config)?;
             let path = files::free_name(&folder, &name(SystemTime::now()), "png")?;
             picture::write(&png, &path)?;
@@ -341,7 +901,10 @@ fn folder(config: &CaptureConfig) -> Result<PathBuf> {
 /// "Screenshot 2026-12-22 014532": sorts by time in any language.
 fn name(at: SystemTime) -> String {
     let t = when::local(at);
-    format!("Screenshot {}-{:02}-{:02} {:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    format!(
+        "Screenshot {}-{:02}-{:02} {:02}{:02}{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
 }
 
 /// The capture as the card shows it, in device pixels.
@@ -354,16 +917,40 @@ pub fn small(image: &Image, scale: f32) -> Image {
 /// it is done with.
 fn perform(act: Act, owner: HWND, image: &Image, saved: Option<&Path>) -> Result<Option<String>> {
     match (act, saved) {
+        (Act::History, _) => history().map(|_| None),
         (Act::Copy, _) => picture::copy(owner, image).map(|()| Some("Copied".into())),
         (Act::Reveal, Some(path)) => files::reveal(path).map(|()| None),
-        (Act::Delete, Some(path)) => files::recycle(owner, &[path.to_owned()]).map(|_| None),
-        (Act::Edit, saved) => edit(image, saved).map(|()| None),
-        (Act::Reveal | Act::Delete, None) => Ok(None),
+
+        (Act::Describe | Act::Suggest, Some(path)) => {
+            let flag = if act == Act::Describe {
+                "--describe"
+            } else {
+                "--suggest-name"
+            };
+            open_photos(vec![flag.into(), path.to_owned()]).map(|_| None)
+        }
+        (Act::Describe, None) => send_picture(image, None, true).map(|()| None),
+        (Act::Edit, saved) => send_picture(image, saved, false).map(|()| None),
+        (Act::Reveal, None) => Ok(None),
+        _ => unreachable!("handled by card"),
     }
 }
 
+fn history() -> Result<()> {
+    let dir = folder(&Config::load().map(|c| c.capture).unwrap_or_default())?;
+    open_photos(vec!["--history".into(), dir])
+}
+
+fn open_photos(paths: Vec<PathBuf>) -> Result<()> {
+    Command::new(std::env::current_exe()?.with_file_name("glaze-photos.exe"))
+        .creation_flags(0x0800_0000)
+        .args(paths)
+        .spawn()?;
+    Ok(())
+}
+
 /// Opens the capture in Photos' editor: by its file, or through a pipe when it was never saved.
-fn edit(image: &Image, saved: Option<&Path>) -> Result<()> {
+fn send_picture(image: &Image, saved: Option<&Path>, describe: bool) -> Result<()> {
     const NO_WINDOW: u32 = 0x0800_0000;
     let mut photos = Command::new(std::env::current_exe()?.with_file_name("glaze-photos.exe"));
     photos.creation_flags(NO_WINDOW);
@@ -371,9 +958,14 @@ fn edit(image: &Image, saved: Option<&Path>) -> Result<()> {
         photos.arg("--edit").arg(path).spawn().context("Photos didn't open")?;
         return Ok(());
     }
-    let mut photos = photos.arg("--capture").stdin(Stdio::piped()).spawn().context("Photos didn't open")?;
+    let mut photos = photos
+        .arg(if describe { "--describe-capture" } else { "--capture" })
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("Photos didn't open")?;
     let mut pipe = photos.stdin.take().context("Photos didn't take the capture")?;
-    pipe.write_all(&picture::encode(image, Format::Png)?).context("Photos didn't take the capture")
+    pipe.write_all(&picture::encode(image, Format::Png)?)
+        .context("Photos didn't take the capture")
 }
 
 #[cfg(test)]
@@ -383,19 +975,42 @@ mod tests {
     #[test]
     fn a_capture_is_saved_under_a_name_that_sorts_by_time_and_never_replaces_another() {
         let folder = std::env::temp_dir().join(format!("glaze-capture-test-{}", std::process::id()));
-        let config = CaptureConfig { copy: false, folder: Some(folder.display().to_string()), ..Default::default() };
-        let image = Image { width: 2, height: 1, pixels: vec![10, 20, 30, 255, 40, 50, 60, 255] };
+        let config = CaptureConfig {
+            copy: false,
+            folder: Some(folder.display().to_string()),
+            ..Default::default()
+        };
+        let image = Image {
+            width: 2,
+            height: 1,
+            pixels: vec![10, 20, 30, 255, 40, 50, 60, 255],
+        };
         let paths = [(); 2].map(|()| keep(&image, &config, HWND::default()).saved.unwrap().unwrap());
         assert_ne!(paths[0], paths[1]);
-        assert!(paths[0].file_name().unwrap().to_string_lossy().starts_with("Screenshot 20"));
+        assert!(
+            paths[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Screenshot 20")
+        );
         assert_eq!(picture::open(&paths[1]).unwrap().image.pixels, image.pixels);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn the_card_shows_a_whole_capture_of_any_shape() {
-        for (w, h, shown) in [(2560, 1440, (276, 155)), (40, 30, (40, 30)), (300, 3000, (17, 172)), (3000, 2, (276, 1))] {
-            let image = Image { width: w, height: h, pixels: vec![255; (w * h * 4) as usize] };
+        for (w, h, shown) in [
+            (2560, 1440, (276, 155)),
+            (40, 30, (40, 30)),
+            (300, 3000, (17, 172)),
+            (3000, 2, (276, 1)),
+        ] {
+            let image = Image {
+                width: w,
+                height: h,
+                pixels: vec![255; (w * h * 4) as usize],
+            };
             let small = small(&image, 1.0);
             assert_eq!((small.width, small.height), shown);
         }

@@ -3,9 +3,11 @@
 //! input into it (how Capture hands over what was never saved).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod app;
 mod edit;
 mod editor;
+mod export;
 mod library;
 mod viewer;
 

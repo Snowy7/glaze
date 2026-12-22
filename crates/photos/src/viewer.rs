@@ -9,8 +9,8 @@ use glaze_app::{
     glaze_ui::{
         Cursor, Image, Point, Rect, Role, TextRole,
         el::{
-            self, Align, El, Justify, PointerEvent, PointerPhase, Transition, Tx, WheelEvent, col, el, icon, row,
-            text, token,
+            self, Align, El, Justify, PointerEvent, PointerPhase, Transition, Tx, WheelEvent, col, el, icon, row, text,
+            token,
         },
         icons::Icon,
     },
@@ -29,7 +29,7 @@ use std::{
 
 const STRIP: f32 = 68.0;
 const INFO: f32 = 284.0;
-const MARGIN: f32 = 12.0;
+const MARGIN: f32 = 0.0;
 /// The strip's tiles, and how many go either side of the current one.
 const SMALL: f32 = 44.0;
 const SMALL_STEP: f32 = SMALL + 4.0;
@@ -45,6 +45,7 @@ pub struct Opened {
     /// The file's own size.
     pub size: (u32, u32),
     pub details: Details,
+    histogram: Box<[u32; 64]>,
     /// Its moving pictures, when it is an animation.
     steps: Vec<(Arc<Image>, Duration)>,
 }
@@ -68,7 +69,19 @@ fn open(job: &Job) -> Result<Opened> {
     } else {
         picture::fitted(picture.image, (w * k).ceil() as u32, (h * k).ceil() as u32)
     };
+    let mut histogram = [0u32; 64];
+    for p in image
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by((image.pixels.len() / 400_000).max(1))
+    {
+        let light = (p[2] as usize * 54 + p[1] as usize * 183 + p[0] as usize * 19) / 1024;
+        histogram[light] += 1;
+    }
     Ok(Opened {
+        histogram: Box::new(histogram),
         image: Arc::new(image),
         size: picture.size,
         details: picture.details,
@@ -79,7 +92,11 @@ fn open(job: &Job) -> Result<Opened> {
 pub fn pool(handle: &Handle<Message>) -> Pool<Job> {
     Pool::new(handle, "glaze-open", 2, |job: Job, handle| {
         let result = open(&job).map_err(|e| format!("{e:#}"));
-        handle.send(Message::Opened { path: job.path, whole: job.whole, result });
+        handle.send(Message::Opened {
+            path: job.path,
+            whole: job.whole,
+            result,
+        });
     })
 }
 
@@ -127,7 +144,10 @@ impl Zoom {
             return;
         }
         let under = ((at.x - rect.left) / k, (at.y - rect.top) / k);
-        self.middle = (under.0 + (stage.0 / 2.0 - at.x) / to, under.1 + (stage.1 / 2.0 - at.y) / to);
+        self.middle = (
+            under.0 + (stage.0 / 2.0 - at.x) / to,
+            under.1 + (stage.1 / 2.0 - at.y) / to,
+        );
         self.scale = Some(to);
         self.settle(stage, size, pixel);
     }
@@ -146,7 +166,13 @@ pub struct Viewer {
     /// The current one takes long enough to say so.
     slow: bool,
     step: usize,
-    /// In full screen, the controls show while the pointer moves.
+    previous_size: Option<(u32, u32)>,
+    pub compare: bool,
+    pub slideshow: bool,
+    pub keyboard: bool,
+    pub words: Option<Vec<glaze_app::ocr::Word>>,
+    selection: Option<(usize, usize)>,
+    highlighted: Option<usize>,
     awake: bool,
     moved: u32,
 }
@@ -164,6 +190,13 @@ impl Viewer {
             failed: None,
             slow: false,
             step: 0,
+            previous_size: None,
+            compare: false,
+            slideshow: false,
+            keyboard: false,
+            words: None,
+            selection: None,
+            highlighted: None,
             awake: true,
             moved: 0,
         }
@@ -175,13 +208,20 @@ impl Viewer {
         let path = &self.photo()?.path;
         self.opened.iter().find(|(p, _)| p == path).map(|(_, opened)| opened)
     }
+    pub fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection?;
+        let words = self.words.as_ref()?;
+        Some(glaze_app::ocr::text(&words[a.min(b)..=a.max(b)]))
+    }
+    pub fn clear_text(&mut self) {
+        self.words = None;
+        self.highlighted = None;
+        self.selection = None;
+    }
     fn stage(&self, window: &Window) -> (f32, f32) {
         let (w, h) = window.size();
-        if window.is_fullscreen() {
-            return (w, h);
-        }
-        let info = if self.info { INFO } else { 0.0 };
-        ((w - info).max(1.0), (h - TITLE - STRIP).max(1.0))
+        let width = if self.info { w - INFO } else { w };
+        (if self.compare { width / 2. } else { width }, h)
     }
     /// Asks for what the current picture still needs, then for its neighbours.
     pub fn load(&mut self, window: &Window, pool: &Pool<Job>) {
@@ -194,7 +234,11 @@ impl Viewer {
             let opened = self.opened.iter().find(|(p, _)| *p == photo.path);
             let whole = match opened {
                 None => false,
-                Some((_, opened)) if at == self.at => {
+                Some((_, opened))
+                    if (at == self.at || self.compare)
+                        && (opened.image.width as u64 * opened.image.height as u64)
+                            < picture::MAX_PIXELS * 99 / 100 =>
+                {
                     let size = (opened.size.0 as f32, opened.size.1 as f32);
                     let drawn = self.zoom.place(stage, size, 1.0 / scale).0.width() * scale;
                     if opened.image.width as f32 >= drawn.min(size.0) * 0.98 {
@@ -206,7 +250,11 @@ impl Viewer {
             };
             let failed = self.failed.as_ref().is_some_and(|(p, _)| *p == photo.path);
             if !failed && self.asked.insert((photo.path.clone(), whole)) {
-                pool.push(Job { path: photo.path.clone(), stage: device, whole });
+                pool.push(Job {
+                    path: photo.path.clone(),
+                    stage: device,
+                    whole,
+                });
             }
         }
         for job in pool.keep(4) {
@@ -217,6 +265,11 @@ impl Viewer {
         self.asked.remove(&(path.clone(), whole));
         match result {
             Ok(opened) => {
+                if self.photo().is_some_and(|p| p.path == path)
+                    && self.previous_size.take().is_some_and(|old| old != opened.size)
+                {
+                    self.fit();
+                }
                 self.opened.retain(|(p, _)| *p != path);
                 self.opened.push((path, Arc::new(opened)));
             }
@@ -228,8 +281,15 @@ impl Viewer {
     }
     pub fn go(&mut self, to: usize) {
         if to < self.photos.len() && to != self.at {
+            self.previous_size = self.current().map(|o| o.size).or(self.previous_size);
             self.at = to;
-            self.zoom = Zoom::default();
+            self.clear_text();
+            if let Some(size) = self.current().map(|o| o.size)
+                && self.previous_size.take().is_some_and(|old| old != size)
+            {
+                self.fit();
+            }
+            self.wake();
             self.failed = None;
             self.slow = false;
             self.step = 0;
@@ -239,6 +299,8 @@ impl Viewer {
     pub fn remove(&mut self, path: &Path) -> bool {
         if let Some(index) = self.photos.iter().position(|p| p.path == path) {
             self.photos.remove(index);
+            self.compare = false;
+            self.clear_text();
             if index < self.at || self.at == self.photos.len() {
                 self.at = self.at.saturating_sub(1);
             }
@@ -270,7 +332,11 @@ impl Viewer {
         let (stage, pixel) = (self.stage(window), 1.0 / window.scale());
         let at = at.unwrap_or(Point::new(stage.0 / 2.0, stage.1 / 2.0));
         // Already at full size: look closer instead, so a double click always does something.
-        let to = if Zoom::fit(stage, size, pixel) >= pixel * 0.99 { pixel * 2.0 } else { pixel };
+        let to = if Zoom::fit(stage, size, pixel) >= pixel * 0.99 {
+            pixel * 2.0
+        } else {
+            pixel
+        };
         self.zoom.go(to, at, stage, size, pixel);
     }
     fn pan(&mut self, dx: f32, dy: f32, window: &Window) {
@@ -281,7 +347,12 @@ impl Viewer {
         self.zoom.middle.1 -= dy / k;
         self.zoom.settle(stage, size, pixel);
     }
-    fn wake(&mut self) -> bool {
+    pub fn suspend(&mut self) {
+        self.opened.clear();
+        self.asked.clear();
+        self.step = 0;
+    }
+    pub fn wake(&mut self) -> bool {
         self.moved = self.moved.wrapping_add(1);
         !std::mem::replace(&mut self.awake, true)
     }
@@ -289,43 +360,74 @@ impl Viewer {
 
 pub fn view(m: &Photos, viewer: &Viewer) -> El<Photos> {
     let full = m.window.is_fullscreen();
-    let stage = stage(m, viewer, full);
-    if !full {
-        let mut body = row().h_full().child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(stage.h(0.0).grow(1.0))
-                .child(footer(m, viewer).w_full().h(STRIP)),
-        );
-        if viewer.info {
-            body = body.child(info(viewer));
-        }
-        return parts::page(&m.window, title(viewer), body);
-    }
-    if !viewer.awake {
-        return stage.w_full().h_full().cursor(Cursor::Arrow);
-    }
-    // Over the picture, on the theme's own surface, and gone again when the pointer rests.
-    let over = |bar: El<Photos>| {
-        bar.fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.88))).transition(Transition::fade())
-    };
     let (w, h) = m.window.size();
-    stage
+    let (width, _) = viewer.stage(&m.window);
+    let mut root = el()
         .w_full()
         .h_full()
-        .child(over(leave_bar(viewer)).key("over/top").absolute(0.0, 0.0).w(w).h(TITLE))
-        .child(over(footer(m, viewer)).key("over/strip").absolute(0.0, h - STRIP).w(w).h(STRIP))
-        .child(
-            el().key(format!("rest/{}", viewer.moved))
-                .absolute(0.0, 0.0)
-                .on_timeout(Duration::from_secs(2), |m: &mut Photos| {
-                    if let Some(viewer) = &mut m.viewer {
-                        viewer.awake = false;
-                    }
-                }),
-        )
+        .child(stage(m, viewer, false).absolute(0., 0.).w(width).h(h));
+    if viewer.compare {
+        root = root.child(stage(m, viewer, true).absolute(width, 0.).w(width).h(h));
+    }
+    if viewer.info {
+        root = root.child(info(viewer).absolute(w - INFO, TITLE).h(h - TITLE));
+    }
+    if viewer.slideshow
+        && viewer.photos.len() > 1
+        && m.menu.is_none()
+        && m.review.is_none()
+        && m.export.is_none()
+        && viewer.current().is_some()
+    {
+        root = root.child(el().absolute(0., 0.).key(format!("slide/{}", viewer.at)).on_timeout(
+            Duration::from_secs(5),
+            |m: &mut Photos| {
+                if let Some(v) = &m.viewer {
+                    m.show((v.at + 1) % v.photos.len());
+                }
+            },
+        ));
+    }
+    let hold = viewer.info
+        || viewer.keyboard
+        || m.menu.is_some()
+        || viewer.words.is_some()
+        || m.review.is_some()
+        || m.export.is_some();
+    if !viewer.awake && !hold {
+        return root;
+    }
+    let over = |bar: El<Photos>| {
+        bar.fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.91)))
+            .transition(Transition::fade())
+    };
+    let top = if full {
+        leave_bar(viewer)
+    } else {
+        title(viewer).build(m.window.is_maximized())
+    };
+    let bar_width = if viewer.info { w - INFO } else { w };
+    root = root.child(over(top).absolute(0., 0.).w(w).h(TITLE)).child(
+        over(footer(m, viewer))
+            .key("over/strip")
+            .absolute(0., h - STRIP)
+            .w(bar_width)
+            .h(STRIP),
+    );
+    if !hold {
+        let moved = viewer.moved;
+        root = root.child(el().key(format!("rest/{moved}")).absolute(0., 0.).on_timeout(
+            Duration::from_secs(2),
+            move |m: &mut Photos| {
+                if let Some(v) = &mut m.viewer
+                    && v.moved == moved
+                {
+                    v.awake = false;
+                }
+            },
+        ));
+    }
+    root
 }
 
 fn position(viewer: &Viewer) -> String {
@@ -336,7 +438,11 @@ fn title(viewer: &Viewer) -> TitleBar<Photos> {
     let name = viewer.photo().map(Photo::name).unwrap_or_default();
     let mut title = TitleBar::new(name);
     title = if viewer.from_library {
-        title.leading(parts::tool(Icon::ChevronLeft, "Back to the library (Esc)", Photos::leave))
+        title.leading(parts::tool(
+            Icon::ChevronLeft,
+            "Back to the library (Esc)",
+            Photos::leave,
+        ))
     } else {
         title.leading(parts::tool(Icon::Grid, "Show the library", Photos::leave))
     };
@@ -357,10 +463,18 @@ fn title(viewer: &Viewer) -> TitleBar<Photos> {
             parts::tool(Icon::Info, "Details (I)", Photos::toggle_info),
             viewer.info,
         ))
-        .trailing(parts::tool(icons::FULL_SCREEN, "Full screen (F11)", |m: &mut Photos| {
-            m.window.toggle_fullscreen();
-        }))
-        .trailing(parts::tool(Icon::Delete, "Move to the Recycle Bin (Delete)", Photos::delete_current))
+        .trailing(parts::tool(
+            icons::FULL_SCREEN,
+            "Full screen (F11)",
+            |m: &mut Photos| {
+                m.window.toggle_fullscreen();
+            },
+        ))
+        .trailing(parts::tool(
+            Icon::Delete,
+            "Move to the Recycle Bin (Delete)",
+            Photos::delete_current,
+        ))
         .trailing(parts::tool(Icon::More, "More", |m: &mut Photos| {
             let at = (m.window.size().0 - 300.0, TITLE);
             m.menu = m.viewer.as_ref().and_then(Viewer::photo).map(|p| (p.path.clone(), at));
@@ -374,31 +488,56 @@ fn leave_bar(viewer: &Viewer) -> El<Photos> {
         .gap(10.0)
         .align(Align::Center)
         .child(text(name).font(TextRole::Headline))
-        .child(text(position(viewer)).font(TextRole::Footnote).color(token::SECONDARY).grow(1.0))
-        .child(parts::tool(icons::LEAVE_FULL_SCREEN, "Leave full screen (Esc)", |m: &mut Photos| {
-            m.window.toggle_fullscreen();
-        }))
+        .child(
+            text(position(viewer))
+                .font(TextRole::Footnote)
+                .color(token::SECONDARY)
+                .grow(1.0),
+        )
+        .child(parts::tool(
+            icons::LEAVE_FULL_SCREEN,
+            "Leave full screen (Esc)",
+            |m: &mut Photos| {
+                m.window.toggle_fullscreen();
+            },
+        ))
 }
 
-fn stage(m: &Photos, viewer: &Viewer, full: bool) -> El<Photos> {
+fn stage(m: &Photos, viewer: &Viewer, other: bool) -> El<Photos> {
     let mut stage = el()
-        .key("stage")
+        .key(if other { "comparison" } else { "stage" })
         .clip()
-        .fill(if full {
-            el::Paint::Theme(|_| glaze_app::glaze_ui::Rgba::new(0.0, 0.0, 0.0, 1.0))
-        } else {
-            parts::STAGE
-        })
+        .fill(parts::STAGE)
         .on_pointer(pointer)
         .on_wheel(wheel)
-        .on_context_menu(|m: &mut Photos, x, y| {
-            m.menu = m.viewer.as_ref().and_then(Viewer::photo).map(|p| (p.path.clone(), (x, y)));
+        .on_context_menu(move |m: &mut Photos, x, y| {
+            m.menu = m
+                .viewer
+                .as_ref()
+                .and_then(|v| v.photos.get(if other { 1usize.saturating_sub(v.at) } else { v.at }))
+                .map(|p| (p.path.clone(), (x, y)));
         });
-    let Some(photo) = viewer.photo() else { return stage };
+    let Some(photo) = viewer.photos.get(if other {
+        1usize.saturating_sub(viewer.at)
+    } else {
+        viewer.at
+    }) else {
+        return stage;
+    };
     if let Some((_, why)) = viewer.failed.as_ref().filter(|(p, _)| *p == photo.path) {
-        return stage.child(parts::empty(Icon::Photo, "This picture can't be shown", why.clone(), None));
+        return stage.child(parts::empty(
+            Icon::Photo,
+            "This picture can't be shown",
+            why.clone(),
+            None,
+        ));
     }
-    let Some(opened) = viewer.current() else {
+    let Some(opened) = viewer
+        .opened
+        .iter()
+        .find(|(path, _)| *path == photo.path)
+        .map(|(_, o)| o)
+    else {
         return stage.child(if viewer.slow {
             col()
                 .w_full()
@@ -407,17 +546,27 @@ fn stage(m: &Photos, viewer: &Viewer, full: bool) -> El<Photos> {
                 .justify(Justify::Center)
                 .child(text("Opening…").color(token::SECONDARY))
         } else {
-            el().key(format!("wait/{}", photo.path.display()))
-                .on_timeout(Duration::from_millis(400), |m: &mut Photos| {
+            el().key(format!("wait/{}", photo.path.display())).on_timeout(
+                Duration::from_millis(400),
+                |m: &mut Photos| {
                     if let Some(viewer) = &mut m.viewer {
                         viewer.slow = true;
                     }
-                })
+                },
+            )
         });
     };
     let size = (opened.size.0 as f32, opened.size.1 as f32);
     let room = viewer.stage(&m.window);
-    let (rect, _) = viewer.zoom.place(room, size, 1.0 / m.window.scale());
+    let mut zoom = viewer.zoom;
+    if other && let Some(primary) = viewer.size() {
+        let pixel = 1. / m.window.scale();
+        zoom.middle = (zoom.middle.0 * size.0 / primary.0, zoom.middle.1 * size.1 / primary.1);
+        zoom.scale = zoom
+            .scale
+            .map(|s| s * Zoom::fit(room, size, pixel) / Zoom::fit(room, primary, pixel));
+    }
+    let (rect, _) = zoom.place(room, size, 1.0 / m.window.scale());
     let image = match opened.steps.get(viewer.step) {
         Some((image, _)) => image.clone(),
         None => opened.image.clone(),
@@ -436,15 +585,48 @@ fn stage(m: &Photos, viewer: &Viewer, full: bool) -> El<Photos> {
             .animate()
             .transition(Transition::fade()),
     );
-    if let Some((_, shown)) = opened.steps.get(viewer.step) {
+    if !other && let Some(words) = &viewer.words {
+        stage = stage.cursor(Cursor::Text);
+        let highlighted = viewer.highlighted;
+        let selected = viewer.selection;
+        let boxes: Vec<_> = words
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                if highlighted != Some(i) && !selected.is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&i)) {
+                    return None;
+                }
+                let b = w.bounds;
+                Some(Rect::new(
+                    rect.left + b.left * rect.width() / size.0,
+                    rect.top + b.top * rect.height() / size.1,
+                    b.width() * rect.width() / size.0,
+                    b.height() * rect.height() / size.1,
+                ))
+            })
+            .collect();
+        for b in boxes {
+            stage = stage.child(
+                el().absolute(b.left, b.top)
+                    .w(b.width())
+                    .h(b.height())
+                    .fill(el::Paint::Theme(|t| t.color.accent.with_alpha(0.35))),
+            );
+        }
+    }
+    if !other && let Some((_, shown)) = opened.steps.get(viewer.step) {
         let next = (viewer.step + 1) % opened.steps.len();
-        stage = stage.child(
-            el().key(format!("step/{}", viewer.step)).absolute(0.0, 0.0).on_timeout(*shown, move |m: &mut Photos| {
+        stage = stage.child(el().key(format!("step/{}", viewer.step)).absolute(0.0, 0.0).on_timeout(
+            *shown,
+            move |m: &mut Photos| {
                 if let Some(viewer) = &mut m.viewer {
                     viewer.step = next;
                 }
-            }),
-        );
+            },
+        ));
+    }
+    if viewer.compare || !viewer.awake || viewer.words.is_some() {
+        return stage;
     }
     let side = |glyph, label, x: f32, by: isize, there: bool| {
         there.then(|| {
@@ -457,14 +639,41 @@ fn stage(m: &Photos, viewer: &Viewer, full: bool) -> El<Photos> {
     };
     stage
         .children(side(Icon::ChevronLeft, "Previous (Left)", 14.0, -1, viewer.at > 0))
-        .children(side(Icon::ChevronRight, "Next (Right)", room.0 - 58.0, 1, viewer.at + 1 < viewer.photos.len()))
+        .children(side(
+            Icon::ChevronRight,
+            "Next (Right)",
+            room.0 - 58.0,
+            1,
+            viewer.at + 1 < viewer.photos.len(),
+        ))
 }
 
 fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
-    let full = m.window.is_fullscreen();
     let Some(viewer) = &mut m.viewer else { return false };
+    if let (Some(words), Some(size)) = (&viewer.words, viewer.size()) {
+        let (rect, k) = viewer.zoom.place(viewer.stage(&m.window), size, 1. / m.window.scale());
+        let p = Point::new((e.local.x - rect.left) / k, (e.local.y - rect.top) / k);
+        let index = words.iter().position(|w| w.bounds.inflate(2.).contains(p));
+        match e.phase {
+            PointerPhase::Hover => return std::mem::replace(&mut viewer.highlighted, index) != index,
+            PointerPhase::Down => {
+                viewer.selection = index.map(|i| (i, i));
+                return true;
+            }
+            PointerPhase::Move => {
+                if let (Some((a, b)), Some(i)) = (viewer.selection, index)
+                    && i != b
+                {
+                    viewer.selection = Some((a, i));
+                    return true;
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    }
     match e.phase {
-        PointerPhase::Hover => full && viewer.wake(),
+        PointerPhase::Hover => std::mem::take(&mut viewer.keyboard) | viewer.wake(),
         PointerPhase::Down if e.clicks == 2 => {
             viewer.actual(Some(e.local), &m.window);
             m.load_viewer();
@@ -488,15 +697,21 @@ fn wheel(m: &mut Photos, w: &WheelEvent, _: &mut Tx) -> bool {
 
 /// The strip, with the zoom beside it.
 fn footer(m: &Photos, viewer: &Viewer) -> El<Photos> {
-    let k = viewer
-        .size()
-        .map(|size| viewer.zoom.place(viewer.stage(&m.window), size, 1.0 / m.window.scale()).1 * m.window.scale());
+    let k = viewer.size().map(|size| {
+        viewer
+            .zoom
+            .place(viewer.stage(&m.window), size, 1.0 / m.window.scale())
+            .1
+            * m.window.scale()
+    });
     let percent = k.map_or(String::new(), |k| format!("{:.0}%", k * 100.0));
     let zoom = row()
         .w(152.0)
         .justify(Justify::End)
         .align(Align::Center)
-        .child(parts::tool(Icon::Remove, "Zoom out (−)", |m: &mut Photos| m.zoom(1.0 / 1.4)))
+        .child(parts::tool(Icon::Remove, "Zoom out (−)", |m: &mut Photos| {
+            m.zoom(1.0 / 1.4)
+        }))
         .child(
             row()
                 .key("zoom")
@@ -512,12 +727,25 @@ fn footer(m: &Photos, viewer: &Viewer) -> El<Photos> {
                 .child(text(percent).font(TextRole::Callout).color(token::SECONDARY)),
         )
         .child(parts::tool(Icon::Add, "Zoom in (+)", |m: &mut Photos| m.zoom(1.4)));
-    let info = if viewer.info && !m.window.is_fullscreen() { INFO } else { 0.0 };
+    let info = if viewer.info { INFO } else { 0.0 };
     let width = (m.window.size().0 - info - 152.0 * 2.0 - 24.0).max(0.0);
     row()
         .pad_x(12.0)
         .align(Align::Center)
-        .child(el().w(152.0))
+        .child(
+            row()
+                .w(152.)
+                .align(Align::Center)
+                .child(parts::chosen(
+                    parts::tool(Icon::Notes, "Select text (T)", Photos::read_text),
+                    viewer.words.is_some(),
+                ))
+                .child(parts::tool(
+                    if viewer.slideshow { Icon::Pause } else { Icon::Play },
+                    "Slideshow (Space)",
+                    Photos::slideshow,
+                )),
+        )
         .child(strip(&m.small, viewer, width).w(width).h(SMALL + 8.0))
         .child(if k.is_some() { zoom } else { el().w(152.0) })
 }
@@ -571,7 +799,12 @@ fn info(viewer: &Viewer) -> El<Photos> {
         .pad(20.0)
         .gap(16.0)
         .scroll(el::Axis::Vertical)
-        .child(text("Details").font(TextRole::Title3).role(Role::Heading).label("Details"));
+        .child(
+            text("Details")
+                .font(TextRole::Title3)
+                .role(Role::Heading)
+                .label("Details"),
+        );
     let Some(photo) = viewer.photo() else { return panel };
     let line = |glyph: Icon, main: String, more: String| {
         row()
@@ -584,7 +817,11 @@ fn info(viewer: &Viewer) -> El<Photos> {
                     .gap(1.0)
                     .child(text(main).wrap(3).selectable())
                     .children((!more.is_empty()).then(|| {
-                        text(more).wrap(3).font(TextRole::Footnote).color(token::SECONDARY).selectable()
+                        text(more)
+                            .wrap(3)
+                            .font(TextRole::Footnote)
+                            .color(token::SECONDARY)
+                            .selectable()
                     })),
             )
     };
@@ -595,8 +832,21 @@ fn info(viewer: &Viewer) -> El<Photos> {
     if let Some(opened) = viewer.current() {
         let (w, h) = opened.size;
         let millions = f64::from(w) * f64::from(h) / 1e6;
-        let more = if millions >= 0.95 { format!("{millions:.1} megapixels") } else { String::new() };
+        let more = if millions >= 0.95 {
+            format!("{millions:.1} megapixels")
+        } else {
+            String::new()
+        };
         panel = panel.child(line(Icon::Resize, format!("{w} × {h}"), more));
+        let peak = opened.histogram.iter().max().copied().unwrap_or(1).max(1) as f32;
+        panel = panel.child(
+            row().h(72.).align(Align::End).label("Brightness histogram").children(
+                opened
+                    .histogram
+                    .iter()
+                    .map(|n| el().grow(1.).h(72. * (*n as f32 / peak).sqrt()).fill(token::SECONDARY)),
+            ),
+        );
         if let Some((camera, settings)) = camera(&opened.details) {
             panel = panel.child(line(Icon::Camera, camera, settings));
         }
@@ -615,7 +865,11 @@ fn info(viewer: &Viewer) -> El<Photos> {
 /// What took it, and how: "ƒ/1.8 · 1/120 s · ISO 64 · 24 mm".
 fn camera(d: &Details) -> Option<(String, String)> {
     let exposure = d.exposure.filter(|s| *s > 0.0).map(|s| {
-        if s < 0.5 { format!("1/{:.0} s", 1.0 / s) } else { format!("{s:.1} s") }
+        if s < 0.5 {
+            format!("1/{:.0} s", 1.0 / s)
+        } else {
+            format!("{s:.1} s")
+        }
     });
     let settings: Vec<String> = [
         d.aperture.map(|f| format!("ƒ/{f:.1}")),
@@ -629,7 +883,10 @@ fn camera(d: &Details) -> Option<(String, String)> {
     if d.camera.is_none() && settings.is_empty() {
         return None;
     }
-    Some((d.camera.clone().unwrap_or_else(|| "Camera".into()), settings.join(" · ")))
+    Some((
+        d.camera.clone().unwrap_or_else(|| "Camera".into()),
+        settings.join(" · "),
+    ))
 }
 
 #[cfg(test)]
@@ -655,7 +912,10 @@ mod tests {
             zoom.go(k * 1.5, at, STAGE, SIZE, 1.0);
         }
         let after = under(zoom);
-        assert!((before.0 - after.0).abs() < 1.0 && (before.1 - after.1).abs() < 1.0, "{before:?} {after:?}");
+        assert!(
+            (before.0 - after.0).abs() < 1.0 && (before.1 - after.1).abs() < 1.0,
+            "{before:?} {after:?}"
+        );
         zoom.go(0.0001, at, STAGE, SIZE, 1.0);
         assert_eq!(zoom, Zoom::default());
         assert_eq!(zoom.place(STAGE, SIZE, 1.0).1, fit);
@@ -677,14 +937,22 @@ mod tests {
 
     #[test]
     fn deleting_moves_on_to_the_next_picture() {
-        let photo = |name: &str| Photo { path: name.into(), changed: std::time::SystemTime::UNIX_EPOCH, bytes: 0 };
+        let photo = |name: &str| Photo {
+            path: name.into(),
+            changed: std::time::SystemTime::UNIX_EPOCH,
+            bytes: 0,
+        };
         let mut viewer = Viewer::new(["a", "b", "c"].map(photo).into(), 1, true);
         assert!(viewer.remove(Path::new("b")));
         assert_eq!(viewer.photo().unwrap().name(), "c");
         assert!(viewer.remove(Path::new("c")));
         assert_eq!(viewer.photo().unwrap().name(), "a");
         assert!(!viewer.remove(Path::new("a")));
-        let details = Details { exposure: Some(1.0 / 120.0), iso: Some(64), ..Details::default() };
+        let details = Details {
+            exposure: Some(1.0 / 120.0),
+            iso: Some(64),
+            ..Details::default()
+        };
         assert_eq!(camera(&details), Some(("Camera".into(), "1/120 s · ISO 64".into())));
         assert_eq!(camera(&Details::default()), None);
     }

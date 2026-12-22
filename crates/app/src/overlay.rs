@@ -59,6 +59,30 @@ impl<M: Model> Overlay<M> {
         }
         Ok(overlay)
     }
+    /// Relocate a floating view without losing its input state or animations.
+    pub fn place(&mut self, place: Place) -> Result<()> {
+        if self.place == place { return Ok(()); }
+        if self.place.size != place.size || self.place.scale != place.scale {
+            self.rt.set_scale(place.scale);
+            self.rt.resize(place.size);
+            self.rt.update_instant(|m| { fit(m, place.size, place.scale); });
+            self.rt.frame(Duration::ZERO);
+        }
+        self.place = place;
+        self.rt.present(&mut self.surface, place.at)?;
+        Ok(())
+    }
+    /// Let a deliberate click give a floating tool the keyboard, without activating on show.
+    pub fn focus_on_click(&self) {
+        self.surface.set_no_activate(false);
+        self.surface.set_click_activates(vec![glaze_ui::Rect::new(0., 0., 65536., 65536.)]);
+    }
+    pub fn click_through(&self, through: bool) {
+        self.surface.set_click_through(through);
+    }
+    pub fn visible(&self, show: bool) {
+        if show { self.surface.show(); } else { self.surface.hide(); }
+    }
     pub fn id(&self) -> SurfaceId {
         self.surface.id()
     }

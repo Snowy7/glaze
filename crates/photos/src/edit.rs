@@ -14,6 +14,7 @@ pub struct Changes {
     mirror: bool,
     pub crop: Rect,
     pub light: Light,
+    pub angle: f32,
     pub marks: Vec<Mark>,
     /// The whole picture, turned.
     pub size: (f32, f32),
@@ -26,6 +27,7 @@ pub struct Light {
     pub contrast: f32,
     pub saturation: f32,
     pub warmth: f32,
+    pub auto: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +37,8 @@ pub enum Shape {
     Arrow(Point, Point),
     Box(Point, Point),
     Text(Point, Arc<str>),
+    Step(Point, usize),
+    Cover(Point, Point),
     Blur(Point, Point),
 }
 
@@ -54,6 +58,7 @@ impl Changes {
             mirror: false,
             crop: Rect::new(0.0, 0.0, size.0, size.1),
             light: Light::default(),
+            angle: 0.,
             marks: Vec::new(),
             size,
         }
@@ -79,6 +84,7 @@ impl Changes {
     pub fn flip(&mut self) {
         // A mirror over a turn is the opposite turn over a mirror.
         self.turns = (4 - self.turns) % 4;
+        self.angle = -self.angle;
         self.mirror = !self.mirror;
         let w = self.size.0;
         self.place(|p| Point::new(w - p.x, p.y));
@@ -93,15 +99,46 @@ impl Changes {
             mark.shape.place(&to);
         }
     }
+    pub fn same_pixels(&self, other: &Self) -> bool {
+        self.angle == other.angle
+            && self.turns == other.turns
+            && self.mirror == other.mirror
+            && self.light == other.light
+    }
+    pub fn description(&self, old: &Self) -> &'static str {
+        if self.angle != old.angle {
+            "Straighten"
+        } else if self.light != old.light {
+            "Light"
+        } else if self.turns != old.turns || self.mirror != old.mirror {
+            "Turn or mirror"
+        } else if self.crop != old.crop {
+            "Crop"
+        } else {
+            "Markup"
+        }
+    }
     /// Whether [`develop`](Self::develop) would give the picture back as it was.
     pub fn leaves_pixels(&self) -> bool {
-        self.turns == 0 && !self.mirror && self.light == Light::default()
+        self.angle == 0. && self.turns == 0 && !self.mirror && self.light == Light::default()
     }
     /// The picture's pixels with its light and its turn, at whatever size `image` has.
     pub fn develop(&self, image: &Image) -> Image {
         let mut lit = image.clone();
         self.light.apply(&mut lit);
-        turned(&lit, self.turns, self.mirror)
+        let image = turned(&lit, self.turns, self.mirror);
+        if self.angle == 0. {
+            image
+        } else {
+            straighten(&image, self.angle)
+        }
+    }
+    pub fn ordered_marks(&self) -> impl Iterator<Item = &Mark> {
+        [false, true].into_iter().flat_map(|solid| {
+            self.marks
+                .iter()
+                .filter(move |m| matches!(m.shape, Shape::Cover(..)) == solid)
+        })
     }
     /// The finished picture, from the full-size original.
     pub fn finish(&self, original: &Image) -> anyhow::Result<Image> {
@@ -121,7 +158,8 @@ impl Changes {
                 origin: Point::new(0.0, 0.0),
                 k: 1.0,
             };
-            for mark in &self.marks {
+            // Solid covers must survive later pixelation, which samples the original.
+            for mark in self.ordered_marks() {
                 mark.draw(&mut list.ops, &paper);
             }
             image = render(&mut Ui::new()?, &list, picture.width, picture.height)?;
@@ -150,8 +188,7 @@ impl Paper<'_> {
     fn at(&self, p: Point) -> Point {
         Point::new(self.origin.x + p.x * self.k, self.origin.y + p.y * self.k)
     }
-    /// An area nobody can read any more: large cells, each pulled toward the area's own mean,
-    /// so there is too little left of small text to guess it back.
+    /// Pixelation obscures an area visually. Use a solid cover for private information.
     fn hidden(&self, area: Rect) -> Image {
         const CELL: f32 = 18.0;
         let shrunk = self.picture.width as f32 / self.full.0;
@@ -180,22 +217,62 @@ impl Light {
         [
             ("Exposure", &mut self.exposure),
             ("Contrast", &mut self.contrast),
-            ("Colour", &mut self.saturation),
+            ("Color", &mut self.saturation),
             ("Warmth", &mut self.warmth),
         ]
+    }
+    // Ignore the extreme 1% of shadows and highlights. Limit the grey-world
+    // correction so a warm sunset doesn't lose its colour.
+    fn levels(self, image: &Image) -> (f32, f32, f32) {
+        if self.auto == 0. {
+            return (0., 1., 0.);
+        }
+        let mut bins = [0usize; 256];
+        let (mut n, mut tint) = (0, 0.);
+        for p in image
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .step_by((image.pixels.len() / 160_000).max(1))
+        {
+            if p[3] < 250 {
+                continue;
+            }
+            bins[(p[0] as usize * 29 + p[1] as usize * 150 + p[2] as usize * 77) / 256] += 1;
+            tint += p[0] as f32 - p[2] as f32;
+            n += 1;
+        }
+        if n == 0 {
+            return (0., 1., 0.);
+        }
+        let quantile = |target| {
+            let mut total = 0;
+            bins.iter()
+                .position(|count| {
+                    total += count;
+                    total > target
+                })
+                .unwrap_or(255) as f32
+                / 255.
+        };
+        let low = quantile(n / 100).min(0.12) * self.auto;
+        let high = 1. - (1. - quantile(n - 1 - n / 100).max(0.88)) * self.auto;
+        (low, high - low, (tint / n as f32 / 255.).clamp(-0.08, 0.08) * self.auto)
     }
     fn apply(self, image: &mut Image) {
         if self == Self::default() {
             return;
         }
+        let (floor, span, correction) = self.levels(image);
         let gain = 2f32.powf(self.exposure);
         let table = |tint: f32| -> [f32; 256] {
             std::array::from_fn(|v| {
-                let value = v as f32 / 255.0 * gain * tint;
+                let value = (v as f32 / 255.0 - floor) / span * gain * tint;
                 (value - 0.5) * (1.0 + self.contrast * 0.8) + 0.5
             })
         };
-        let warm = self.warmth * 0.18;
+        let warm = self.warmth * 0.18 + correction;
         let (blue, green, red) = (table(1.0 - warm), table(1.0), table(1.0 + warm));
         let colour = 1.0 + self.saturation;
         for pixel in image.pixels.as_chunks_mut::<4>().0 {
@@ -204,7 +281,13 @@ impl Light {
                 continue;
             }
             // Pixels are premultiplied; light works on the colour itself.
-            let plain = |v: u8| if alpha == 255 { v.into() } else { (u32::from(v) * 255 / alpha).min(255) as usize };
+            let plain = |v: u8| {
+                if alpha == 255 {
+                    v.into()
+                } else {
+                    (u32::from(v) * 255 / alpha).min(255) as usize
+                }
+            };
             let (b, g, r) = (blue[plain(pixel[0])], green[plain(pixel[1])], red[plain(pixel[2])]);
             let grey = 0.114 * b + 0.587 * g + 0.299 * r;
             for (channel, value) in pixel.iter_mut().zip([b, g, r]) {
@@ -219,8 +302,10 @@ impl Shape {
     fn ends(&mut self) -> Vec<&mut Point> {
         match self {
             Self::Pen(points) => points.iter_mut().collect(),
-            Self::Text(at, _) => vec![at],
-            Self::Marker(a, b) | Self::Arrow(a, b) | Self::Box(a, b) | Self::Blur(a, b) => vec![a, b],
+            Self::Step(at, _) | Self::Text(at, _) => vec![at],
+            Self::Marker(a, b) | Self::Arrow(a, b) | Self::Box(a, b) | Self::Cover(a, b) | Self::Blur(a, b) => {
+                vec![a, b]
+            }
         }
     }
     fn place(&mut self, to: impl Fn(Point) -> Point) {
@@ -239,8 +324,12 @@ impl Shape {
                     points.push(to);
                 }
             }
-            Self::Text(..) => {}
-            Self::Marker(_, end) | Self::Arrow(_, end) | Self::Box(_, end) | Self::Blur(_, end) => *end = to,
+            Self::Step(..) | Self::Text(..) => {}
+            Self::Marker(_, end)
+            | Self::Arrow(_, end)
+            | Self::Box(_, end)
+            | Self::Cover(_, end)
+            | Self::Blur(_, end) => *end = to,
         }
     }
 }
@@ -249,9 +338,9 @@ impl Mark {
     /// Whether it is too small to have been meant.
     pub fn is_speck(&self) -> bool {
         match &self.shape {
-            Shape::Pen(_) => false,
+            Shape::Step(..) | Shape::Pen(_) => false,
             Shape::Text(_, text) => text.trim().is_empty(),
-            Shape::Marker(a, b) | Shape::Arrow(a, b) | Shape::Box(a, b) | Shape::Blur(a, b) => {
+            Shape::Marker(a, b) | Shape::Arrow(a, b) | Shape::Box(a, b) | Shape::Cover(a, b) | Shape::Blur(a, b) => {
                 distance(*a, *b) < self.width
             }
         }
@@ -269,18 +358,31 @@ impl Mark {
                 .reduce(Rect::union)
                 .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
                 .inflate(self.width),
+            Shape::Step(at, _) => Rect::new(at.x, at.y, 0., 0.).inflate(self.text_size() * 0.9),
             Shape::Text(at, text) => {
                 let size = self.text_size();
-                Rect::new(at.x, at.y, size * (0.56 * text.chars().count() as f32 + 0.8), size * 1.6)
+                Rect::new(
+                    at.x,
+                    at.y,
+                    size * (0.56 * text.chars().count() as f32 + 0.8),
+                    size * 1.6,
+                )
             }
-            Shape::Marker(a, b) | Shape::Arrow(a, b) | Shape::Box(a, b) | Shape::Blur(a, b) => around(a, b),
+            Shape::Marker(a, b) | Shape::Arrow(a, b) | Shape::Box(a, b) | Shape::Cover(a, b) | Shape::Blur(a, b) => {
+                around(a, b)
+            }
         }
     }
     pub fn draw(&self, ops: &mut Vec<Op>, paper: &Paper) {
         let to = |p: Point| paper.at(p);
         let (color, width) = (self.colour, self.width * paper.k);
         let line = |ops: &mut Vec<Op>, a: Point, b: Point| {
-            ops.push(Op::Line { from: a, to: b, width, color });
+            ops.push(Op::Line {
+                from: a,
+                to: b,
+                width,
+                color,
+            });
             // Lines end square; a dot at each point rounds the ends and joins them.
             for p in [a, b] {
                 ops.push(dot(p, width, color));
@@ -323,18 +425,12 @@ impl Mark {
                 let mut style = TextStyle::new(VARIABLE, size);
                 style.weight = 600;
                 let wide = size * (0.62 * text.chars().count() as f32 + 1.0);
-                // A dark or light edge keeps it readable over any picture.
                 let edge = if luma(color) > 0.5 { 0.0 } else { 1.0 };
-                let edge = Rgba::new(edge, edge, edge, 0.55);
-                let reach = (size / 18.0).max(1.0);
-                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.7, 0.7), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7)] {
-                    ops.push(Op::Text {
-                        rect: Rect::new(at.x + dx * reach, at.y + dy * reach, wide, size * 1.5),
-                        text: text.clone(),
-                        style: style.clone(),
-                        color: edge.with_alpha(0.22),
-                    });
-                }
+                ops.push(Op::Fill {
+                    rect: Rect::new(at.x - size * 0.28, at.y, wide, size * 1.5),
+                    color: Rgba::new(edge, edge, edge, 0.93),
+                    radius: size * 0.25,
+                });
                 ops.push(Op::Text {
                     rect: Rect::new(at.x, at.y, wide, size * 1.5),
                     text: text.clone(),
@@ -342,12 +438,40 @@ impl Mark {
                     color,
                 });
             }
+            Shape::Step(at, n) => {
+                let size = self.text_size() * paper.k;
+                let at = to(*at);
+                ops.push(dot(at, size * 1.8, color));
+                let ink = if luma(color) > 0.58 { 0. } else { 1. };
+                let mut style = TextStyle::new(VARIABLE, size);
+                style.weight = 700;
+                let label = n.to_string();
+                ops.push(Op::Text {
+                    rect: Rect::new(
+                        at.x - size * 0.29 * label.len() as f32,
+                        at.y - size * 0.75,
+                        size * 2.,
+                        size * 1.5,
+                    ),
+                    text: label.into(),
+                    style,
+                    color: Rgba::new(ink, ink, ink, 1.),
+                });
+            }
+            Shape::Cover(a, b) => ops.push(Op::Fill {
+                rect: between(to(*a), to(*b)),
+                radius: 0.,
+                color: color.with_alpha(1.),
+            }),
             Shape::Blur(a, b) => {
                 let whole = Rect::new(0.0, 0.0, paper.full.0, paper.full.1);
                 let area = between(*a, *b).intersect(whole);
                 if !area.is_empty() {
                     ops.push(Op::Image {
-                        rect: between(to(Point::new(area.left, area.top)), to(Point::new(area.right, area.bottom))),
+                        rect: between(
+                            to(Point::new(area.left, area.top)),
+                            to(Point::new(area.right, area.bottom)),
+                        ),
                         image: Arc::new(paper.hidden(area)),
                         opacity: 1.0,
                         source: None,
@@ -380,6 +504,31 @@ pub fn between(a: Point, b: Point) -> Rect {
 }
 
 /// Mirrors, then turns clockwise by quarters.
+// Inverse-map the destination, zooming enough to keep all four corners
+// inside the source. Interpolate premultiplied channels, including alpha.
+fn straighten(src: &Image, degrees: f32) -> Image {
+    let (w, h) = (src.width as usize, src.height as usize);
+    let (x0, y0) = ((w - 1) as f32 * 0.5, (h - 1) as f32 * 0.5);
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let scale = cos + sin.abs() * (w.max(h) as f32 / w.min(h) as f32);
+    let (s, c) = (sin / scale, cos / scale);
+    let mut out = src.clone();
+    let pixels = src.pixels.as_chunks::<4>().0;
+    for (i, dest) in out.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (dx, dy) = ((i % w) as f32 - x0, (i / w) as f32 - y0);
+        let x = (x0 + dx * c + dy * s).clamp(0., 2. * x0);
+        let y = (y0 + dy * c - dx * s).clamp(0., 2. * y0);
+        let (a, b) = (x as usize, y as usize);
+        let (r, t) = ((a + 1).min(w - 1), (b + 1).min(h - 1));
+        let (fx, fy) = (x - a as f32, y - b as f32);
+        for (ch, v) in dest.iter_mut().enumerate() {
+            let sample = |row: usize| pixels[row * w + a][ch] as f32 * (1. - fx) + pixels[row * w + r][ch] as f32 * fx;
+            *v = (sample(b) * (1. - fy) + sample(t) * fy + 0.5) as u8;
+        }
+    }
+    out
+}
+
 fn turned(image: &Image, turns: u8, mirror: bool) -> Image {
     if turns == 0 && !mirror {
         return image.clone();
@@ -498,6 +647,26 @@ mod tests {
     const RED: Rgba = Rgba::new(1.0, 0.0, 0.0, 1.0);
 
     /// 4 x 2, every pixel its own shade.
+    #[test]
+    fn straighten_keeps_the_centre_and_auto_handles_transparency() {
+        let mut source = Image {
+            width: 9,
+            height: 5,
+            pixels: [120, 90, 80, 255].repeat(45),
+        };
+        source.pixels[22 * 4] = 200;
+        let turned = straighten(&source, 12.);
+        assert_eq!(turned.pixels[22 * 4], 200);
+        assert!(turned.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        source.pixels[0..4].fill(0);
+        Light {
+            auto: 1.,
+            ..Light::default()
+        }
+        .apply(&mut source);
+        assert_eq!(&source.pixels[..4], &[0; 4]);
+    }
+
     fn sample() -> Image {
         Image {
             width: 4,
@@ -514,7 +683,11 @@ mod tests {
         let image = sample();
         let mut changes = Changes::new((4, 2));
         // On the shade 6 pixel, at (2, 1).
-        changes.marks.push(Mark { shape: Shape::Pen(vec![Point::new(2.5, 1.5)]), colour: RED, width: 1.0 });
+        changes.marks.push(Mark {
+            shape: Shape::Pen(vec![Point::new(2.5, 1.5)]),
+            colour: RED,
+            width: 1.0,
+        });
         changes.crop = Rect::new(2.0, 1.0, 1.0, 1.0);
         type Step = fn(&mut Changes);
         let steps: [Step; 6] = [
@@ -529,9 +702,15 @@ mod tests {
             step(&mut changes);
             let seen = changes.develop(&image);
             assert_eq!((seen.width as f32, seen.height as f32), changes.size, "step {i}");
-            let Shape::Pen(points) = &changes.marks[0].shape else { unreachable!() };
+            let Shape::Pen(points) = &changes.marks[0].shape else {
+                unreachable!()
+            };
             assert_eq!(shade(&seen, points[0].x as u32, points[0].y as u32), 6, "step {i}");
-            assert_eq!(shade(&seen, changes.crop.left as u32, changes.crop.top as u32), 6, "step {i}");
+            assert_eq!(
+                shade(&seen, changes.crop.left as u32, changes.crop.top as u32),
+                6,
+                "step {i}"
+            );
         }
     }
 
@@ -539,14 +718,23 @@ mod tests {
     fn a_crop_frame_keeps_its_shape_and_stays_inside_the_picture() {
         let size = (400.0, 300.0);
         let start = Rect::new(100.0, 100.0, 100.0, 100.0);
-        assert_eq!(drag(start, (1, 1), (50.0, 20.0), None, size), Rect::new(100.0, 100.0, 150.0, 120.0));
-        assert_eq!(drag(start, (0, 0), (900.0, -900.0), None, size), Rect::new(300.0, 0.0, 100.0, 100.0));
+        assert_eq!(
+            drag(start, (1, 1), (50.0, 20.0), None, size),
+            Rect::new(100.0, 100.0, 150.0, 120.0)
+        );
+        assert_eq!(
+            drag(start, (0, 0), (900.0, -900.0), None, size),
+            Rect::new(300.0, 0.0, 100.0, 100.0)
+        );
         for grip in [(1, 1), (-1, -1), (1, 0), (0, 1), (-1, 1), (0, -1)] {
             for by in [(900.0, 900.0), (-900.0, -900.0), (13.0, -40.0)] {
                 for ratio in [None, Some(1.5), Some(0.5)] {
                     let area = drag(start, grip, by, ratio, size);
                     assert!(area.left >= -0.01 && area.top >= -0.01, "{grip:?} {by:?} {area:?}");
-                    assert!(area.right <= 400.01 && area.bottom <= 300.01, "{grip:?} {by:?} {area:?}");
+                    assert!(
+                        area.right <= 400.01 && area.bottom <= 300.01,
+                        "{grip:?} {by:?} {area:?}"
+                    );
                     assert!(area.width() > 0.0 && area.height() > 0.0);
                     if let Some(ratio) = ratio {
                         assert!((area.width() / area.height() - ratio).abs() < 0.01, "{area:?}");
@@ -562,7 +750,11 @@ mod tests {
 
     #[test]
     fn a_saved_edit_has_its_marks_its_light_and_only_the_cropped_part() -> anyhow::Result<()> {
-        let grey = Image { width: 80, height: 40, pixels: [120, 120, 120, 255].repeat(80 * 40) };
+        let grey = Image {
+            width: 80,
+            height: 40,
+            pixels: [120, 120, 120, 255].repeat(80 * 40),
+        };
         let mut changes = Changes::new((80, 40));
         changes.light.exposure = 0.5;
         changes.marks.push(Mark {
@@ -585,11 +777,20 @@ mod tests {
         let stripes = Image {
             width: 120,
             height: 60,
-            pixels: (0..120 * 60).flat_map(|i| { let v = if i % 2 == 0 { 0 } else { 255 }; [v, v, v, 255] }).collect(),
+            pixels: (0..120 * 60)
+                .flat_map(|i| {
+                    let v = if i % 2 == 0 { 0 } else { 255 };
+                    [v, v, v, 255]
+                })
+                .collect(),
         };
         let mut changes = Changes::new((120, 60));
         let area = (Point::new(110.0, 50.0), Point::new(10.0, 10.0));
-        changes.marks.push(Mark { shape: Shape::Blur(area.0, area.1), colour: RED, width: 2.0 });
+        changes.marks.push(Mark {
+            shape: Shape::Blur(area.0, area.1),
+            colour: RED,
+            width: 2.0,
+        });
         let done = changes.finish(&stripes)?;
         let inside: Vec<u8> = (20..100).map(|x| done.pixel(x, 30)[1]).collect();
         let spread = inside.iter().max().unwrap() - inside.iter().min().unwrap();

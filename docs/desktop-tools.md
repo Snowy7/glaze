@@ -16,25 +16,29 @@ The apps are native and share one window, one set of controls and one theme with
 
 ## Photos
 
-Opens on your Pictures library. `glaze-photos <file or folder>` opens one, and `--edit <file>` goes straight to the editor.
+Open a folder or drop pictures onto Photos. `glaze-photos <file or folder>` opens one and `--edit <file>` goes straight to the editor. Windows supplies the decoders for JPEG, PNG, WebP, GIF, HEIC, AVIF, BMP, TIFF, ICO, JPEG XL and camera raw files.
 
-- **Looking**: arrows, Home and End move between pictures. The wheel or + and − zoom, **0** fits, **1** shows actual pixels, **F** or F11 fills the screen, **I** shows details, Delete moves the picture to the Recycle Bin.
-- **Editing** (**E**): crop to a shape, turn and mirror, adjust the light, or draw with an arrow, box, pen, highlighter, text and blur. Ctrl+Z and Ctrl+Y undo and redo, Ctrl+C copies the result.
-- **Ctrl+S saves a copy** beside the original. The file you opened is never written over.
-
-It opens JPEG, PNG, WebP, GIF, HEIC, AVIF, BMP, TIFF, ICO, JPEG XL and camera raw files where Windows has the decoder.
+- **Browse** by month or day. Drag the date rail, use Ctrl+wheel to change thumbnail size, and press Ctrl+F to search by name, date, extension or camera. Recent shows up to 200 newest pictures in the folder. Favorites stay in Glaze settings. The stack button groups pictures modified within one second.
+- **Compare** two selected pictures with linked zoom. Use Ctrl+click, Shift+click or Shift+drag to select, then Enter to compare. Drag selected files to another app. Ctrl+A selects the visible collection.
+- **View** with arrows, Home and End. Wheel or + and − zoom, **0** fits, **1** shows actual pixels, **F** or F11 fills the screen, Space runs a slideshow and **I** shows details and a histogram. **T** reads text locally. Drag across words and press Ctrl+C. F2 renames a file and Ctrl+P asks Windows to print. Right-click for Open with, a rotated PNG copy and Set as wallpaper. With the assistant enabled, Describe asks before sending a resized picture.
+- **Edit** with **E**. Crop, turn, straighten before adding marks, adjust Auto strength or choose a look. Draw arrows, numbered steps, text or solid covers. Hold Space to compare with the original. Use History or Ctrl+Z and Ctrl+Y to undo and redo. Ctrl+C copies the result.
+- **Ctrl+S saves a copy** beside the original, including for multiple selected files. Choose PNG, JPEG or WebP when Windows can encode it. Adjust size and quality and check the estimate for the first picture. Camera and location details are removed by default. JPEG copies of JPEG files can retain selected camera and GPS tags.
 
 ## Capture
 
 The screen freezes. Drag an area, or click a window. Enter takes the display, Ctrl+A takes every display, and Esc cancels. The bar at the top also has a 3, 5 or 10 second delay and whether the pointer is in the picture. A magnifier shows the exact pixel while you drag.
 
-Use **S** for fixed pixel sizes and aspect ratios. Hold Space while dragging to move the selection. Arrows move it one pixel, Shift+arrows resize, and Ctrl changes the step to ten pixels. Press **C** for the pixel’s hex colour or Shift+C for RGB. **R** or `glaze-capture --last` repeats the previous area if it still fits.
+Use **S** for fixed pixel sizes and aspect ratios. Hold Space while dragging to move the selection. Arrows move it one pixel, Shift+arrows resize, and Ctrl changes the step to ten pixels. Press **C** for the pixel’s hex color or Shift+C for RGB. **R** or `glaze-capture --last` repeats the previous area if it still fits.
 
 Choose **Text** (**T**, or `glaze-capture --text`) and drag to copy text without saving an image. The card also has **Copy text** and individual copy actions for links, email addresses and codes. Windows reads the picture locally. In Photos → Draw, choose **Cover private details**, check each suggestion and apply. Windows may miss entire lines. Use **Solid cover** over anything it misses. Blur can leave readable information.
 
-Hover over a card to keep it. Double-click the picture to edit it in Photos, drag a saved picture to another app to copy the file, or swipe right to dismiss it. Up to five cards stack with the newest on top. Right-click for more actions, including **Close all** on the top card. Drop pictures or a folder onto a card to open them in Photos.
+Hover over a card to keep it. Double-click the picture to edit it in Photos, drag a saved picture to another app to copy the file, or swipe right to dismiss it. Up to five cards stack with the newest on top. Right-click for more actions, including **Close all** on the top card. Drop pictures or a folder onto a card to open them in Photos. With the assistant enabled, choose Describe for a caption or Suggest a name for a saved capture. Photos asks before sending a resized image, and you can edit the result before copying or renaming.
 
-**Studio → Settings → Capture** controls whether to copy or save a capture and where to put it. The default is `Pictures\Screenshots`.
+Press **V** or use `glaze-capture --record` to switch to video. Turn on system sound or the microphone if needed. **GIF** adds a silent animation of the first 15 seconds. Drag an area, click a window or choose Display. A three-second countdown precedes the MP4 recording. Click Stop or invoke Capture again to finish. Recordings go to the capture folder.
+
+Open **History** on the card or run `glaze-capture --history` for the newest 100 pictures and videos in that folder. Ctrl+F searches names and text inside pictures. Recognized text stays in memory while history is open. Right-click a picture to edit, pin, copy the picture or text, rename, reveal or recycle it.
+
+**Glaze Settings → Apps → Capture** controls whether to copy or save a capture and where to put it. The default is `Pictures\Screenshots`.
 
 Choose **Pin on top** to keep a picture above other windows. Drag to move, turn the wheel to resize, or hold Ctrl while turning it to change opacity. Click the pin to use arrows for one-pixel moves or Esc to close. Middle-click also closes. Right-click for actual size, copy, save or click-through. **Unlock picture** turns click-through off.
 
@@ -44,7 +48,7 @@ Choose **Pin on top** to keep a picture above other windows. Drag to move, turn 
 
 ## Media
 
-Drop files, folders or local M3U8 playlists to play, or press Ctrl+O. Drop on a queue row to insert before it. Drag a row to reorder. Opening one file brings its neighbours into the queue. Videos over ten minutes resume automatically unless you're near the start or end.
+Drop files, folders or local M3U8 playlists to play, or press Ctrl+O. Drop on a queue row to insert before it. Drag a row to reorder. Opening one file brings its neighbors into the queue. Videos over ten minutes resume automatically unless you're near the start or end.
 
 Move near the bottom of a video for controls. Point at the timeline for a preview and chapter name. Drag for a quick seek and release for the exact position. Open the side panel with Q for the queue, subtitles, sound, picture and file information.
 
@@ -77,7 +81,7 @@ When an assistant is enabled, Translate sends the selected subtitle text in batc
 
 **Music** starts with your Music folder. Use Folders to add or remove locations from the index. Search by title, artist, album, year or genre. Choose an album or artist to see the tracks. The arrows and plus on each song play it next or add it to the end. Save the queue as a new `.m3u8` in a music folder and refresh to see it in Playlists.
 
-Media reads matching `.lrc` files and lyric tags. Choose a timed line to jump to it. Sound includes the sleep timer, optional visualiser and crossfade. Media prepares the next song before the end when Windows allows it. A tagged ReplayGain track adjustment applies automatically.
+Media reads matching `.lrc` files and lyric tags. Choose a timed line to jump to it. Sound includes the sleep timer, optional visualizer and crossfade. Media prepares the next song before the end when Windows allows it. A tagged ReplayGain track adjustment applies automatically.
 
 With an assistant enabled, **Make playlist** sends your description and tag details (title, artist, album, year and genre). The result opens as an unsaved queue. Rearrange or remove songs before saving.
 
@@ -134,4 +138,4 @@ glaze-tasks.exe --fixture --snap out.png --tree out.json --size 1120x740 --dark 
 
 `--script <json>` adds clicks and typing. The fixtures use made-up data and never touch the system. The window flags are described at the top of `crates/app/src/lib.rs`, and each app's fixtures at the top of its `main.rs` or `app.rs`.
 
-The launcher took its stable search surface from the [Tinycast demo](https://tinycast.dev/) ([dimensions](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/DesignSystem/Theme.swift#L71), [hover behaviour](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/Palette/HoverArming.swift#L3)) and its type labels from the [Raycast demos](https://www.raycast.com/windows).
+The launcher took its stable search surface from the [Tinycast demo](https://tinycast.dev/) ([dimensions](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/DesignSystem/Theme.swift#L71), [hover behavior](https://github.com/abue-ammar/tinycast/blob/378d70142bfd6e84c3dac3cef09c3e4d57ff5d1a/Tinycast/Palette/HoverArming.swift#L3)) and its type labels from the [Raycast demos](https://www.raycast.com/windows).

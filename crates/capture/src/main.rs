@@ -7,7 +7,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod card;
+mod encode;
 mod picker;
+mod pin;
+mod record;
 mod screen;
 mod session;
 
@@ -16,7 +19,12 @@ use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip_while(|arg| arg != "--fixture").skip(1);
-    let options = |size| Options { single: None, title: "Capture", size, min: (100, 100) };
+    let options = |size| Options {
+        single: None,
+        title: "Capture",
+        size,
+        min: (100, 100),
+    };
     let open = |path: &str| -> anyhow::Result<_> { Ok(picture::open(path.as_ref())?.image) };
     match args.next().as_deref() {
         Some("picker") => glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
@@ -24,20 +32,63 @@ fn main() -> ExitCode {
             let (w, h) = (image.width as f32, image.height as f32);
             // Two windows, one over the other, to point at.
             let windows = [(0.52, 0.2, 0.4, 0.5), (0.1, 0.12, 0.6, 0.7)]
-                .map(|(x, y, across, down)| glaze_app::glaze_ui::Rect::new((x * w).round(), (y * h).round(), (across * w).round(), (down * h).round()))
+                .map(|(x, y, across, down)| {
+                    glaze_app::glaze_ui::Rect::new(
+                        (x * w).round(),
+                        (y * h).round(),
+                        (across * w).round(),
+                        (down * h).round(),
+                    )
+                })
+                .map(|r| (r, 0))
                 .into();
-            let display = screen::Display { at: (0, 0), scale: w / 1280.0, image: Arc::new(image), windows };
-            let session = picker::Session { displays: 2, ..Default::default() };
-            Ok(picker::Picker::new(Rc::new(RefCell::new(session)), 0, Rc::new(display), None))
+            let display = screen::Display {
+                at: (0, 0),
+                scale: w / 1280.0,
+                image: Arc::new(image),
+                windows,
+            };
+            let session = picker::Session {
+                displays: 2,
+                ..Default::default()
+            };
+            Ok(picker::Picker::new(
+                Rc::new(RefCell::new(session)),
+                0,
+                Rc::new(display),
+                None,
+            ))
         }),
-        Some("card") => glaze_app::main(Process::Capture, options(card::SIZE), |args, _| {
+        Some("recording") => glaze_app::main(Process::Capture, options(record::Pill::SIZE), |_, _| {
+            let mut p = record::Pill::new();
+            p.label = "00:24".into();
+            Ok(p)
+        }),
+        Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {
+            Ok(pin::Pin::new(Arc::new(open(args.last().map_or("", String::as_str))?)))
+        }),
+        Some("card" | "text") => glaze_app::main(Process::Capture, options(card::SIZE), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
-            let mut card = card::Card::new(Some(session::small(&image, 1.0)));
+            let mut card = card::Card::new(Some(session::small(&image, 2.0)));
             card.saved = Some("Screenshot.png".into());
-            card.say("Copied and saved");
+            if args.iter().any(|s| s == "text") {
+                match std::thread::spawn(move || glaze_app::ocr::read(&image)).join().unwrap() {
+                    Ok(words) => {
+                        card.reading = Some(glaze_app::ocr::text(&words));
+                        card.say("Copied text");
+                        card.snippets = glaze_app::ocr::snippets(&words);
+                    }
+                    Err(e) => card.say(e.to_string()),
+                }
+            } else {
+                card.say("Copied and saved");
+            }
             card.show();
             Ok(card)
         }),
+        _ if std::env::args().any(|s| matches!(s.as_str(), "--fixture" | "--snap" | "--script" | "--tree")) => {
+            ExitCode::FAILURE
+        }
         _ => session::main(),
     }
 }

@@ -58,6 +58,10 @@ pub trait Model: Sized + 'static {
     /// Optional shortcuts that need key releases or must precede scrolling.
     /// Return true to consume this event and refresh the view.
     fn shortcut(&mut self, _event: &Event, _mods: el::Modifiers) -> bool { false }
+    /// A scroll view whose position drives another control, such as a sticky heading.
+    fn watched_scroll(&self) -> Option<&'static str> { None }
+    /// Offset in design pixels. Return true only when the control needs rebuilding.
+    fn scrolled(&mut self, _offset: f32) -> bool { false }
     /// Another launch of this app, with the same argument convention as the first.
     fn opened(&mut self, _args: &[String]) {}
     /// Called once when a real window is created (never in headless mode).
@@ -421,6 +425,7 @@ fn headless<M: Model>(
                 busy = true;
                 rt.update_instant(|model| model.message(message));
             }
+            sync_scroll(rt);
             apply_focus(rt);
             rt.frame(Duration::ZERO);
             // The frame itself may have asked for more: pictures coming into view, say.
@@ -452,6 +457,17 @@ fn headless<M: Model>(
         std::fs::write(path, rt.tree_json()).with_context(|| path.display().to_string())?;
     }
     Ok(())
+}
+
+fn sync_scroll<M: Model>(rt: &mut Runtime<M>) {
+    if let Some(key) = rt.state().watched_scroll()
+        && let Some(offset) = rt.scroll_offset(key)
+    {
+        let offset = offset / rt.scale();
+        if rt.touch(|model| model.scrolled(offset)) {
+            rt.update_instant(|_| {});
+        }
+    }
 }
 
 fn apply_focus<M: Model>(rt: &mut Runtime<M>) {
@@ -629,6 +645,7 @@ impl<M: Model> Host<M> {
             self.rt
                 .set_screen(Some(el::screen_around(corner, self.rt.size())));
         }
+        sync_scroll(&mut self.rt);
         apply_focus(&mut self.rt);
         // The focused field's native editor follows focus, and takes back a refused value after.
         self.rt.sync_text_input(&self.surface);
