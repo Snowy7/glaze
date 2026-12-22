@@ -2,6 +2,7 @@
 
 pub(crate) mod agents;
 pub(crate) mod assistant;
+pub mod color_card;
 mod colors;
 pub(crate) mod choosers;
 pub(crate) mod material;
@@ -212,7 +213,7 @@ pub struct State {
     pub save_doc: std::cell::Cell<Option<crate::docs::DocId>>,
     pub sort_drag: Option<lists::Drag>,
     pub color_drag: Option<colors::Drag>,
-    pub color_overlay: std::cell::RefCell<Vec<glaze_ui::Op>>,
+    pub color: color_card::State,
     pub color_values: std::cell::RefCell<std::collections::HashMap<glaze_ui::controls::Key, (String, glaze_ui::color_row::popover::Hsv)>>,
     pub fonts: std::cell::OnceCell<Vec<String>>,
     pub save_errors: std::cell::RefCell<std::collections::HashMap<crate::docs::DocId, saving::Failure>>,
@@ -278,6 +279,7 @@ pub enum Command {
     Display(usize),
     Peek,
     PickColor(crate::actions::Edit),
+    Color(color_card::Command),
     PickFont(crate::actions::Edit, String),
     ColorDrag(crate::actions::Edit, glaze_ui::color_row::popover::Part, Rect),
     SortRow(SortList, usize),
@@ -315,6 +317,7 @@ pub fn run(app: &mut App, command: Command) {
         &command,
         Command::PickWidget(_)
             | Command::PickColor(_)
+            | Command::Color(_)
             | Command::PickFont(..)
             | Command::PickModule(_)
             | Command::SortRow(_, _)
@@ -323,6 +326,9 @@ pub fn run(app: &mut App, command: Command) {
             | Command::ApplyChoice(..)
             | Command::Preset(_)
     );
+    if !matches!(command, Command::PickColor(_) | Command::Color(_) | Command::ColorDrag(..)) {
+        color_card::close(app);
+    }
     match command {
         Command::Builder(command) => crate::builder::run(app, command),
         Command::Sidebar => crate::view::toggle_sidebar(app),
@@ -475,7 +481,8 @@ pub fn run(app: &mut App, command: Command) {
             }
         }
         Command::Peek => peek::start(app, None),
-        Command::PickColor(edit) => colors::pick(app, &edit),
+        Command::PickColor(edit) => color_card::toggle(app, &edit),
+        Command::Color(command) => color_card::run(app, command),
         Command::ColorDrag(..) => {},
         Command::SortRow(list, index) => {
             app.input.focus = Some(lists::row_key(&list, index));
@@ -805,6 +812,7 @@ pub fn build(app: &App, text: &mut Text) -> Built {
     }
     let body = content(app, &mut b, Rect::new(0.0, top, window.width(), window.height() - top), page);
     pages::toast(app, &mut b, window);
+    if app.overlay.is_none() { color_card::draw(app, &mut b, window); }
     let pairing = app.overlay == Some(crate::app::Overlay::T3Pair);
     if pairing { crate::editing::plugins::pairing::draw(app, &mut b); }
     controls::flash_hovered_display(app, &b);
@@ -897,7 +905,6 @@ pub(crate) fn content(app: &App, b: &mut crate::ui::B, area: Rect, page: Page) -
         }
         pages::view(app, b, &mut c, page);
         controls::boundaries(b);
-        colors::finish(app, b);
         c.y + b.px(16.0)
     });
     lists::drop_overlay(app, b);

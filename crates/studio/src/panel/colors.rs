@@ -1,5 +1,4 @@
-use super::{Command, controls::text, specimens};
-use crate::panel::tokens::radius;
+use super::{Command, color_card, controls::text, specimens};
 use crate::{
     actions::{Action, Edit, FieldId},
     app::App,
@@ -35,17 +34,7 @@ pub fn swatches(
         .and_then(Value::as_str)
         .unwrap_or("");
     let is_windows = edit.path.starts_with("/look/windows/");
-    let target_wallpaper = edit
-        .path
-        .strip_prefix("/theme:")
-        .and_then(|rest| rest.split_once('/'))
-        .and_then(|(folder, _)| {
-            let folder = std::path::PathBuf::from(folder.replace("~1", "/").replace("~0", "~"));
-            app.library
-                .items
-                .iter()
-                .find(|wallpaper| wallpaper.dir == folder)
-        });
+    let target_wallpaper = subject(app, edit);
     let wallpaper = if let Some(wallpaper) = target_wallpaper {
         specimens::wallpaper_color_of(app, wallpaper)
     } else {
@@ -107,7 +96,7 @@ pub fn swatches(
         }
     }));
     choices.push(Choice {
-        label: format!("Custom {}", edit.label),
+        label: format!("Custom {}", edit.label.to_lowercase()),
         color: glaze_config::Color::parse(current).map(|color| Rgba::rgb8(color.0, 1.0)),
         selected: !linked
             && current.starts_with('#')
@@ -132,108 +121,18 @@ pub fn swatches(
         picture.as_ref(),
         &edit.label,
     );
+    color_card::anchor(app, edit, Rect::new(c.x, c.y, c.w, row_height), current);
     c.y += row_height + b.px(6.0);
-    if app.is_open(picker_key(edit)) {
-        let first_op = b.list.ops.len();
-        let rgb = glaze_config::Color::parse(current).map_or([139, 158, 183], |color| color.0);
-        let hsv = color_value(app, edit, current, rgb);
-        app.panel
-            .as_ref()
-            .unwrap()
-            .color_values
-            .borrow_mut()
-            .insert(picker_key(edit), (current.into(), hsv));
-        let viewport = b.clip_rect().unwrap_or(Rect::new(
-            0.0,
-            b.px(48.0),
-            app.size.0 as f32,
-            app.size.1 as f32 - b.px(48.0),
-        ));
-        let width = b
-            .px(212.0)
-            .min(c.w)
-            .min((viewport.height() - b.px(114.0)).max(b.px(100.0)));
-        let popover_height = width + b.px(98.0);
-        let below = c.y + b.px(3.0);
-        let flipped = below + popover_height > viewport.bottom - b.px(6.0);
-        let top = if flipped {
-            (c.y - row_height - popover_height - b.px(8.0)).clamp(
-                viewport.top + b.px(6.0),
-                (viewport.bottom - popover_height - b.px(6.0)).max(viewport.top + b.px(6.0)),
-            )
-        } else {
-            below
-        };
-        let rect = Rect::new(c.right() - width, top, width, popover_height);
-        b.hit(
-            key((picker_key(edit), "background")),
-            rect,
-            glaze_ui::Role::Group,
-            "Custom color",
-            Action::None,
-            glaze_ui::controls::Behavior::Click,
-        );
-        let well = glaze_ui::color_row::popover::draw(
-            b,
-            picker_key(edit),
-            rect,
-            hsv,
-            &format!("Custom {}", edit.label.to_lowercase()),
-            |part, area| Action::Panel(Command::ColorDrag(edit.clone(), part, area)),
-        );
-        super::controls::icon_button(
-            b,
-            Rect::new(
-                rect.right - b.px(36.0),
-                rect.top + b.px(8.0),
-                b.px(28.0),
-                b.px(28.0),
-            ),
-            glaze_ui::icons::Icon::Close.into(),
-            "Close custom color",
-            true,
-            Action::Panel(Command::PickColor(edit.clone())),
-        );
-        let label_width = b.px(30.0 * b.t.text_scale);
-        text(
-            b,
-            Rect::new(well.left, well.top, label_width, well.height()),
-            "Hex",
-            12.0,
-            400,
-            b.p.ink2,
-            Align::Start,
-        );
-        let field = Rect::new(
-            well.left + label_width,
-            well.top,
-            well.width() - label_width,
-            well.height(),
-        );
-        crate::ui::text_field(
-            app,
-            b,
-            field,
-            FieldId::Text(edit.doc, edit.path.clone()),
-            None,
-            "#RRGGBB",
-            &glaze_config::Color(hsv.rgb()).hex(),
-            &format!("{} hex", edit.label),
-        );
-        b.stroke(field, b.px(radius::SMALL), b.px(1.0), b.p.control);
-        if !flipped {
-            c.y = rect.bottom + b.px(10.0);
-        }
-        app.panel
-            .as_ref()
-            .unwrap()
-            .color_overlay
-            .borrow_mut()
-            .extend(b.list.ops.drain(first_op..));
-    }
 }
 
-fn color_name(rgb: [u8; 3]) -> &'static str {
+/// The wallpaper whose own look `edit` changes, when it isn't the desktop's.
+pub(super) fn subject<'a>(app: &'a App, edit: &Edit) -> Option<&'a crate::library::Wallpaper> {
+    let (folder, _) = edit.path.strip_prefix("/theme:")?.split_once('/')?;
+    let folder = std::path::PathBuf::from(folder.replace("~1", "/").replace("~0", "~"));
+    app.library.items.iter().find(|wallpaper| wallpaper.dir == folder)
+}
+
+pub(super) fn color_name(rgb: [u8; 3]) -> &'static str {
     let hsv = Hsv::from_rgb(rgb);
     if hsv.saturation < 0.12 {
         return if hsv.value > 0.8 {
@@ -356,23 +255,11 @@ fn draw_swatches(
     );
 }
 
-/// Popovers paint after the body's final control boundaries, including when they flip up.
-pub fn finish(app: &App, b: &mut B) {
-    b.list.ops.extend(
-        app.panel
-            .as_ref()
-            .unwrap()
-            .color_overlay
-            .borrow_mut()
-            .drain(..),
-    );
-}
-
-fn picker_key(edit: &Edit) -> glaze_ui::controls::Key {
+pub(super) fn picker_key(edit: &Edit) -> glaze_ui::controls::Key {
     key(("panel-color-picker", edit.doc, edit.path.as_ref()))
 }
 
-fn color_value(app: &App, edit: &Edit, current: &str, rgb: [u8; 3]) -> Hsv {
+pub(super) fn color_value(app: &App, edit: &Edit, current: &str, rgb: [u8; 3]) -> Hsv {
     app.panel
         .as_ref()
         .unwrap()
@@ -409,18 +296,15 @@ pub fn field_initial(app: &App, id: &FieldId) -> Option<String> {
         return None;
     };
     let edit = Edit::new(*doc, path.clone(), "");
-    if !app.is_open(picker_key(&edit)) {
+    if !color_card::is_open(app, &edit) {
         return None;
     }
-    app.panel
-        .as_ref()?
-        .color_values
-        .borrow()
-        .get(&picker_key(&edit))
-        .map(|(_, hsv)| glaze_config::Color(hsv.rgb()).hex())
+    let state = app.panel.as_ref()?;
+    let hsv = state.color_values.borrow().get(&picker_key(&edit))?.1;
+    Some(color_card::written(hsv.rgb(), state.color.rgb))
 }
 
-fn remember_color(app: &App, edit: &Edit, hsv: Hsv) -> Value {
+pub(super) fn remember_color(app: &App, edit: &Edit, hsv: Hsv) -> Value {
     let hex = glaze_config::Color(hsv.rgb()).hex();
     let mut cache = app.panel.as_ref().unwrap().color_values.borrow_mut();
     if cache.len() > 32 {
@@ -428,44 +312,6 @@ fn remember_color(app: &App, edit: &Edit, hsv: Hsv) -> Value {
     }
     cache.insert(picker_key(edit), (hex.clone(), hsv));
     json!(hex)
-}
-
-/// The panel uses the kit picker; the legacy dialog and its owner remain untouched.
-pub fn pick(app: &mut App, edit: &Edit) {
-    let picker = picker_key(edit);
-    let opening = !app.is_open(picker);
-    let return_focus = app
-        .frame
-        .targets
-        .iter()
-        .find(|target| target.action == Action::Panel(Command::PickColor(edit.clone())))
-        .map(|target| target.key);
-    let others: Vec<_> = app
-        .frame
-        .targets
-        .iter()
-        .filter_map(|target| {
-            if let Action::Panel(Command::ColorDrag(other, _, _)) = &target.action {
-                Some(picker_key(other))
-            } else {
-                None
-            }
-        })
-        .collect();
-    for other in others {
-        if other != picker {
-            app.nav.more.remove(&other);
-        }
-    }
-    if app.field.as_ref().is_some_and(|field| matches!(&field.id, FieldId::Text(doc,path) if *doc == edit.doc && *path == edit.path)) {
-        app.blur_field();
-    }
-    app.run(Action::More(picker));
-    app.input.focus = if opening {
-        Some(key((picker, "sv")))
-    } else {
-        return_focus
-    };
 }
 
 #[derive(Debug, Clone)]
@@ -504,6 +350,17 @@ fn color_ops(app: &App, edit: &Edit, value: Value) -> Vec<crate::docs::Op> {
 }
 
 pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
+    // Typed into the open card: any way of writing a color becomes the one the files use.
+    if color_card::is_open(app, edit)
+        && let Some(text) = value.as_str().filter(|text| *text != "auto")
+        && glaze_config::Color::parse(text).is_none()
+    {
+        match color_card::read(text) {
+            Some(rgb) => app.set(edit, json!(glaze_config::Color(rgb).hex())),
+            None => app.alert("Write a color like #2f6feb or 47, 111, 235"),
+        }
+        return true;
+    }
     if !first_tint(app, edit)
         || value
             .as_str()
@@ -536,6 +393,9 @@ fn live(app: &mut App, drag: &Drag, at: Point) {
 
 /// Reuse the app's slider commit path: each pointer move previews; release writes once.
 pub fn event(app: &mut App, event: &Event) -> bool {
+    if color_card::event(app, event) {
+        return true;
+    }
     if let Event::Press(pointer, Button::Left) = event {
         let target = app
             .frame
@@ -606,15 +466,7 @@ pub fn on_key(app: &mut App, vk: u16, ctrl: bool, shift: bool, alt: bool) -> boo
         return false;
     }
     if vk == 0x1B {
-        let edit = app.frame.targets.iter().find_map(|target| {
-            if let Action::Panel(Command::ColorDrag(edit, _, _)) = &target.action {
-                Some(edit.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(edit) = edit {
-            pick(app, &edit);
+        if color_card::close(app) {
             return true;
         }
     }
@@ -699,11 +551,7 @@ mod tests {
             ..Default::default()
         });
         app.size = (480, 1800);
-        app.nav.more.insert(picker_key(&Edit::new(
-            DocId::Config,
-            "/look/material/tint",
-            "Tint",
-        )));
+        color_card::toggle(&mut app, &Edit::new(DocId::Config, "/look/material/tint", "Tint"));
         app.frame.targets = crate::panel::build(&app, &mut ui.text).targets;
         app
     }
@@ -820,7 +668,7 @@ mod tests {
         );
         assert_eq!(current_color(&app, &edit).hue, 210.0);
         app.key_with(0x1B, (false, false, false));
-        assert!(!app.is_open(picker_key(&edit)));
+        assert!(!color_card::is_open(&app, &edit));
         assert_eq!(app.panel.as_ref().unwrap().page, Page::Look);
         assert!(!app.quit);
     }

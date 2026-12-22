@@ -119,7 +119,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
                     b,
                     c,
                     &sliders,
-                    Edit::new(DocId::Config, "/look/material/tint", "Tint"),
+                    Edit::new(DocId::Config, "/look/material/tint", "Glass color"),
                     app.get(DocId::Config, "/look/material/tint"),
                     true,
                 );
@@ -159,7 +159,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
                 app,
                 b,
                 c,
-                &Edit::new(DocId::Config, "/look/accent", "Accent"),
+                &Edit::new(DocId::Config, "/look/accent", "Highlight color"),
                 app.get(DocId::Config, "/look/accent"),
                 true,
                 false,

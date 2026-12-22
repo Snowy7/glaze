@@ -116,6 +116,7 @@ fn color(app: &App, b: &mut B, c: &mut Col, path: String, label: &str, value: &V
         .unwrap_or(b.p.ink1);
     b.fill(swatch, b.px(8.0), fill);
     b.stroke(swatch, b.px(8.0), b.px(1.0), b.p.edge);
+    crate::panel::color_card::anchor(app, &edit(app, path.clone(), label), r, hex);
     b.hit(
         key(("builder-color", &path)),
         r,

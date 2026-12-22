@@ -383,6 +383,9 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         &mut b,
         if r.inspector.is_some() { host } else { r.body },
     );
+    if app.overlay.is_none() {
+        crate::panel::color_card::draw(app, &mut b, Rect::new(0.0, 0.0, app.size.0 as f32, app.size.1 as f32));
+    }
     let overlay_from = if matches!(
         app.overlay,
         Some(Overlay::PluginConsent | Overlay::PluginUninstall(_))

@@ -42,6 +42,8 @@ pub struct Session {
     pub with_pointer: bool,
     pub text: bool,
     pub record: bool,
+    /// Only a color is wanted: no bar and no areas, the magnifier follows the pointer.
+    pub color: bool,
     pub audio: crate::record::Options,
     pub window: Option<isize>,
     pub displays: usize,
@@ -205,10 +207,11 @@ impl Model for Picker {
     fn message(&mut self, (): ()) {}
 
     fn view(&self) -> El<Self> {
-        let dragged = self.dragged();
+        let color = self.session.borrow().color;
+        let dragged = self.dragged().filter(|_| !color);
         let bright = dragged.or_else(|| self.under().filter(|_| self.pressed.is_none()));
         let picture = self.display.image.clone();
-        let (scale, at) = (self.display.scale, self.at.filter(|_| dragged.is_some()));
+        let (scale, at) = (self.display.scale, self.at.filter(|_| color || dragged.is_some()));
         let zoomed = at.map(|at| Arc::new(magnified(&picture, at, (TIMES * scale).round() as u32)));
         let mut root = el()
             .key("screen")
@@ -225,6 +228,10 @@ impl Model for Picker {
                         opacity: 1.0,
                         source: None,
                     });
+                    // Dimming the screen would hide the colors being chosen from.
+                    if color {
+                        return;
+                    }
                     f.push(Op::Fill {
                         rect,
                         radius: 0.0,
@@ -264,7 +271,7 @@ impl Model for Picker {
             ));
         }
         let session = self.session.borrow();
-        if session.here == self.index && self.pressed.is_none() {
+        if session.here == self.index && self.pressed.is_none() && !color {
             root = root.child(bar(&session, self.window.size().0, self.sizes, self.display.size()));
         }
         root
@@ -543,9 +550,15 @@ fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
             m.session.borrow_mut().here = m.index;
             let before = m.under();
             m.at = Some(at);
-            return m.under() != before;
+            return m.session.borrow().color || m.under() != before;
         }
         PointerPhase::Down if e.button == glaze_app::glaze_ui::Button::Right => m.choose(Choice::Cancel),
+        _ if m.session.borrow().color => {
+            m.at = Some(at);
+            if e.phase == PointerPhase::Up && let Some(pixel) = m.colour() {
+                m.choose(Choice::Colour(pixel, false));
+            }
+        }
         PointerPhase::Down => {
             m.adjusted = None;
             (m.at, m.pressed) = (Some(at), Some(at));
@@ -586,6 +599,14 @@ fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
 }
 
 fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
+    if m.session.borrow().color {
+        match (key, m.colour()) {
+            (KeyCode::ESCAPE, _) => m.choose(Choice::Cancel),
+            (KeyCode::ENTER | KeyCode::SPACE, Some(pixel)) => m.choose(Choice::Colour(pixel, false)),
+            _ => return Handled::No,
+        }
+        return Handled::Yes;
+    }
     match key {
         // Out of the drag first, then out of the capture.
         KeyCode::ESCAPE if m.sizes => m.sizes = false,

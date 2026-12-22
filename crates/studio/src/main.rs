@@ -638,6 +638,10 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
                     }
                     continue;
                 }
+                if msg.message == glaze_app::COLOR_CHOSEN && studio.borrow().app.window == Some(msg.hwnd) {
+                    panel::color_card::sampled(&mut studio.borrow_mut().app, msg.wParam.0);
+                    continue;
+                }
                 if msg.message == WM_SETTING && studio.borrow().app.window == Some(msg.hwnd) {
                     if let Some(setting) = settings::SETTINGS.get(msg.wParam.0) {
                         panel::editors::open_setting(&mut studio.borrow_mut().app, setting.id);

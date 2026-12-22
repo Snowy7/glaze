@@ -71,6 +71,9 @@ struct Capture {
     with_pointer: bool,
     text: bool,
     record: bool,
+    color: bool,
+    /// The window that asked for a color (`--answer`): it gets it, instead of the clipboard.
+    answer: Option<isize>,
     last: Option<[i32; 6]>,
     stage: Stage,
     /// Captures taken, and those a worker is still keeping: the process outlives its card by them.
@@ -109,6 +112,8 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
         last,
         text: false,
         record: false,
+        color: false,
+        answer: None,
         pins: vec![],
         cards: vec![],
         handle,
@@ -185,6 +190,8 @@ impl Capture {
         let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.get(i + 1));
         self.text = after("--text").is_some();
         self.record = after("--record").is_some();
+        self.color = after("--color").is_some();
+        self.answer = after("--answer").and_then(|window| window?.to_str()?.parse().ok());
         if let Some(seconds) = after("--delay") {
             let seconds = seconds
                 .and_then(|s| s.to_str()?.parse().ok())
@@ -280,6 +287,7 @@ impl Capture {
             record: self.record,
             repeat: self.last.is_some(),
             text: self.text,
+            color: self.color,
             here,
             with_pointer: self.with_pointer,
             displays: displays.len(),
@@ -463,6 +471,10 @@ impl Capture {
                             self.pick()?;
                         }
                     }
+                    Choice::Colour([b, g, r, _], _) if self.answer.is_some() => {
+                        self.stage = Stage::Over;
+                        self.answer(Some([r, g, b]));
+                    }
                     Choice::Colour(pixel, rgb) => {
                         let colour = crate::picker::colour_text(pixel, rgb);
 
@@ -500,7 +512,10 @@ impl Capture {
                             busy: 1,
                         });
                     }
-                    Choice::Cancel => self.stage = Stage::Over,
+                    Choice::Cancel => {
+                        self.stage = Stage::Over;
+                        self.answer(None);
+                    }
                     Choice::Later(seconds) => self.wait(seconds)?,
                     Choice::Pointer(on) => {
                         self.with_pointer = on;
@@ -550,6 +565,22 @@ impl Capture {
                 self.step()
             }
             Stage::Over => self.cards(),
+        }
+    }
+
+    /// Tells the window that asked which color was chosen, and gives it the keyboard back.
+    fn answer(&mut self, color: Option<[u8; 3]>) {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{PostMessageW, SetForegroundWindow},
+        };
+        let Some(window) = self.answer.take() else { return };
+        let window = HWND(window as _);
+        let color = color.map_or(0, |[r, g, b]| 1 << 24 | usize::from(r) << 16 | usize::from(g) << 8 | usize::from(b));
+        // SAFETY: a message without pointers; a window that is gone makes both calls fail.
+        unsafe {
+            let _ = SetForegroundWindow(window);
+            let _ = PostMessageW(Some(window), glaze_app::COLOR_CHOSEN, WPARAM(color), LPARAM(0));
         }
     }
 

@@ -46,6 +46,10 @@ pub use pool::Pool;
 pub use stillkit_kit as kit;
 pub use underlay::Underlay;
 
+/// Capture's answer to the window that asked for a color (`--color --answer <window>`): wParam is
+/// 0x1RRGGBB, or 0 when none was picked.
+pub const COLOR_CHOSEN: u32 = 0x8000 + 46;
+
 /// An error in the words an app shows. A message that is a whole sentence already says what to
 /// do, so the cause behind it is left out; a shorter one is followed by its cause.
 pub fn explain(error: &anyhow::Error) -> String {
