@@ -593,7 +593,7 @@ impl App {
         self.indexed = false;
         self.query = 0;
         self.typeahead.clear();
-        let previous = std::mem::take(&mut self.storage.root);
+        let previous = self.storage.root.clone();
         self.storage.leave();
         let root = path.strip_prefix(storage::PREFIX).map(str::to_owned);
         self.epoch = if root.is_some() {
@@ -618,9 +618,6 @@ impl App {
             .ok();
         if let Some(root) = root {
             let location = storage::location(&root);
-            self.storage.root = root;
-            self.storage.zoom_from(previous);
-            self.storage.provider = glaze_assist::ready();
             if record {
                 self.history.visit(location.path.clone());
             }
@@ -629,7 +626,7 @@ impl App {
             self.pending_history = false;
             self.loading = false;
             self.set_window_title("Storage");
-            self.measure(storage::Mode::Map)?;
+            self.open_storage(root, previous)?;
             self.save_session_best_effort();
         } else if let Some(folder) = cached {
             self.entries = folder.entries.clone();
@@ -1076,7 +1073,8 @@ impl App {
         native::field(field != Field::None);
         match &field {
             Field::Address => {
-                self.address.set_text(&self.tabs[self.active_tab].path)?;
+                let path = &self.tabs[self.active_tab].path;
+                self.address.set_text(path.strip_prefix(storage::PREFIX).unwrap_or(path))?;
                 self.address.set_rect(self.geometry.address);
                 self.surface.set_text_field(Some(self.address.clone()));
                 self.address.request_redraw();
@@ -1666,7 +1664,18 @@ impl App {
 
     pub fn submit(&mut self) -> Result<()> {
         match self.field.clone() {
-            Field::Address => self.navigate(self.address.text()?, true)?,
+            Field::Address => {
+                let text = self.address.text()?;
+                let path = Path::new(text.trim());
+                // In Storage a drive or folder is one to measure.
+                let drive = text.trim().len() == 2 && text.trim().ends_with(':');
+                if self.storage.active() && (path.is_absolute() || drive) {
+                    let root = if drive { "\\" } else { "" };
+                    self.navigate(storage::address(&format!("{}{root}", text.trim())), true)?;
+                } else {
+                    self.navigate(text, true)?;
+                }
+            }
             Field::Search => {
                 self.run_search();
             }
@@ -2057,7 +2066,7 @@ impl App {
             return Ok(());
         }
         if (storage::BASE..ITEM).contains(&id) {
-            return self.storage_hit(id);
+            return self.storage_hit(ui, id);
         }
         match id {
             LOOK_OPEN => {
@@ -2959,9 +2968,17 @@ impl App {
         while let Ok(reply) = self.backend.replies.try_recv() {
             match reply {
                 Reply::Storage(stop, update)
-                    if Arc::ptr_eq(&stop, &self.storage.stop)
-                        && !stop.load(std::sync::atomic::Ordering::Relaxed) =>
+                    if !stop.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
+                    if !Arc::ptr_eq(&stop, &self.storage.stop) {
+                        // Measured while another page is shown. Only the result is of use later.
+                        if !matches!(update, storage::Update::Partial(_))
+                            && let Some(parked) = self.storage.measured_by(&stop)
+                        {
+                            parked.receive(update);
+                        }
+                        continue;
+                    }
                     // A press belongs to what was under it, so nothing moves until it ends.
                     if matches!(update, storage::Update::Partial(_))
                         && self.interaction.pressed.is_some()

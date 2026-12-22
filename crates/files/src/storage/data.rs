@@ -19,9 +19,10 @@ use windows::{
     Win32::{
         Foundation::CloseHandle,
         System::{ProcessStatus::K32EnumProcesses, Threading::*},
+        Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW},
         UI::Shell::*,
     },
-    core::{PCWSTR, PWSTR},
+    core::{HSTRING, PCWSTR, PWSTR},
 };
 
 pub const DAY: u32 = 86400;
@@ -265,6 +266,8 @@ pub struct Report {
     pub accessed: HashMap<String, u32>,
     pub note: String,
     pub blocked: HashMap<String, &'static str>,
+    /// When it was complete; 0 while files are still being read.
+    pub measured: u32,
 }
 /// Why something is suggested. The list groups by it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -313,6 +316,15 @@ const COPIES: Reason = reason(
     "same contents as another file",
     false,
 );
+/// The reason with this title, for suggestions kept on disk.
+pub fn reason_called(title: &str) -> Option<Reason> {
+    [
+        CACHES, PACKAGES, TEMPORARY, BUILDS, CRASHES, EXTRACTED, DOWNLOADS, VIDEOS, UNTOUCHED,
+        COPIES,
+    ]
+    .into_iter()
+    .find(|reason| reason.title == title)
+}
 
 #[derive(Clone)]
 pub struct Suggestion {
@@ -799,23 +811,15 @@ fn digest(path: &Path, limit: u64, stop: &AtomicBool) -> Result<[u8; 32]> {
 }
 
 /// Called on this module's own threads, which end with their measurement.
-fn background() {
+pub fn background() {
     // SAFETY: lower only this disposable worker's priority.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 
-pub fn measure(root: &str, mode: Mode, stop: &AtomicBool, send: &dyn Fn(Update)) -> Result<Report> {
-    background();
-    plain(Path::new(root))?;
-    let index = (mode == Mode::Map).then(|| {
-        let (answer, index) = mpsc::channel();
-        let root = root.to_owned();
-        std::thread::spawn(move || answer.send(indexed(&root)));
-        index
-    });
-    let guard = Guard::current();
+/// The space on the drive of `root`, and in the person's Recycle Bin.
+fn space(root: &str) -> (Option<crate::model::DriveSpace>, u64) {
     let space = shell::drive_space(root);
     let mut bin = SHQUERYRBINFO {
         cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
@@ -826,6 +830,67 @@ pub fn measure(root: &str, mode: Mode, stop: &AtomicBool, send: &dyn Fn(Update))
         Ok(()) => bin.i64Size.max(0) as u64,
         Err(_) => 0,
     };
+    (space, bin)
+}
+
+/// A kept `report` with what is only true now: the drive's space, when its items were last
+/// opened and which of them can't be cleared.
+pub fn described(root: &str, mut report: Report, stop: &AtomicBool) -> Report {
+    let guard = Guard::current();
+    (report.space, report.bin) = space(root);
+    if let Some(tree) = &report.tree {
+        times(tree, &mut report.accessed, stop, &guard, &mut report.blocked);
+    }
+    for h in &report.largest {
+        if let Some(reason) = guard.reason(&h.path) {
+            report.blocked.insert(h.path.clone(), reason);
+        }
+    }
+    report
+}
+
+/// A drive as the list of places shows it.
+pub struct Drive {
+    pub path: String,
+    pub label: String,
+}
+
+/// The drives there is something to clear on: not a disc or a server.
+pub fn drives() -> Vec<Drive> {
+    let paths = shell::drives().into_iter();
+    // SAFETY: a query with a terminated string that outlives it. 2 is removable, 3 is fixed.
+    let paths = paths.filter(|path| matches!(unsafe { GetDriveTypeW(&HSTRING::from(path.as_str())) }, 2 | 3));
+    paths
+        .filter_map(|path| {
+            let space = shell::drive_space(&path)?;
+            let mut name = [0; 64];
+            // SAFETY: both strings outlive the call, which is given the buffer's length.
+            let named = unsafe {
+                GetVolumeInformationW(&HSTRING::from(path.as_str()), Some(&mut name), None, None, None, None)
+            };
+            let name = String::from_utf16_lossy(&name);
+            let name = name.trim_end_matches('\0');
+            let name = if named.is_err() || name.is_empty() { "Local Disk" } else { name };
+            let letter = path.trim_end_matches('\\');
+            Some(Drive {
+                label: format!("{name} ({letter})  ·  {}", space.label()),
+                path,
+            })
+        })
+        .collect()
+}
+
+pub fn measure(root: &str, mode: Mode, stop: &AtomicBool, send: &dyn Fn(Update)) -> Result<Report> {
+    background();
+    plain(Path::new(root))?;
+    let index = matches!(mode, Mode::Map | Mode::Check).then(|| {
+        let (answer, index) = mpsc::channel();
+        let root = root.to_owned();
+        std::thread::spawn(move || answer.send(indexed(&root)));
+        index
+    });
+    let guard = Guard::current();
+    let (space, bin) = space(root);
     // What has been looked up for the map, kept from one update to the next.
     let (mut accessed, mut blocked) = (HashMap::new(), HashMap::new());
     let mut complete = |mut report: Report, guard: &Guard| {
@@ -837,17 +902,25 @@ pub fn measure(root: &str, mode: Mode, stop: &AtomicBool, send: &dyn Fn(Update))
                 blocked.insert(h.path.clone(), reason);
             }
         }
+        report.measured = seconds(SystemTime::now());
         report.accessed = accessed.clone();
         report.blocked = blocked.clone();
         (report.space, report.bin) = (space, bin);
         report
     };
+    // Only checking: the person has a map already, so there is no hurry and no reading instead.
+    let patience = if mode == Mode::Check {
+        Duration::from_millis(PATIENCE.into())
+    } else {
+        HEAD_START
+    };
     let known = index
         .as_ref()
-        .and_then(|index| index.recv_timeout(HEAD_START).ok()?);
+        .and_then(|index| index.recv_timeout(patience).ok()?);
     if let Some(report) = known {
         return Ok(complete(tallied(report), &guard));
     }
+    ensure!(mode != Mode::Check, "The index doesn’t know this folder");
 
     let norm = |p: PathBuf| {
         let p = fs::canonicalize(&p)
@@ -924,7 +997,7 @@ pub fn measure(root: &str, mode: Mode, stop: &AtomicBool, send: &dyn Fn(Update))
 }
 
 /// The index doesn't count kinds, so add up the files that its map names.
-fn tallied(mut report: Report) -> Report {
+pub fn tallied(mut report: Report) -> Report {
     fn tally(n: &SizeTree, kinds: &mut [u64; 9]) {
         if !n.entry.directory {
             kinds[kind(&n.entry.name)] += n.entry.size;

@@ -267,17 +267,41 @@ pub fn draw(
             }
         }
         let (header, body) = inner.take_top(px(48.), px(12.));
-        let (tools, header) = if st.measuring || !st.excluded.is_empty() {
+        let stoppable = st.measuring && !st.quiet;
+        let (tools, header) = if stoppable || !st.excluded.is_empty() {
             header.take_right(px(94.), px(12.))
         } else {
             (Rect::default(), header)
         };
-        if st.measuring {
+        if stoppable {
             button(f, &mut actions, tools, Cancel, "Stop", ButtonKind::Gray);
         } else if !st.excluded.is_empty() {
             button(f, &mut actions, tools, Reset, "Show all", ButtonKind::Gray);
         }
         let (line, bar) = header.take_top(px(32.), px(6.));
+        // What is measured, and the way to another drive or folder.
+        let name = if shell::drive_root(&st.root) {
+            let drive = st.drives.iter().find(|d| d.path.eq_ignore_ascii_case(&st.root));
+            drive.and_then(|d| Some(d.label.split_once("  ·  ")?.0.to_owned()))
+                .unwrap_or_else(|| format!("Drive ({})", st.root.trim_end_matches('\\')))
+        } else {
+            let folder = Path::new(&st.root).file_name();
+            folder.map_or_else(|| st.root.clone(), |n| n.to_string_lossy().into_owned())
+        };
+        let font = f.font(TextRole::Headline);
+        let wide = (f.text.measure(&name, &font).0.ceil() + px(65.)).min(line.width() * 0.4);
+        let (place, line) = line.take_left(wide, px(12.));
+        st.places = place;
+        let hit = id(&mut actions, Places);
+        f.fill(place, px(8.), c.fill);
+        f.wash(hit, place, px(8.), true);
+        let (symbol, label) = place.inset(Insets::xy(px(10.), 0.)).take_left(px(17.), px(8.));
+        let symbol_icon = if shell::drive_root(&st.root) { crate::tabs::DRIVE } else { Icon::Folder };
+        f.icon(symbol, symbol_icon, 16., c.secondary);
+        let (chevron, label) = label.take_right(px(14.), px(4.));
+        f.icon(chevron, Icon::ChevronDown, 14., c.secondary);
+        text(f, label, &name, TextRole::Headline, c.label);
+        f.hit(hit, place, Role::Button, "Choose another drive or folder", true, None);
         let total = st.report.tree.as_ref().map_or(0, |t| t.entry.size);
         let mut summary = st.report.space.map(|d| d.label()).unwrap_or_default();
         if let Some(d) = st.report.space {
@@ -298,9 +322,17 @@ pub fn draw(
         } else if st.partial {
             format!("{} so far", size_label(total))
         } else {
-            format!("{} measured", size_label(total))
+            size_label(total)
         };
         text(f, name, &title, TextRole::Title3, c.label);
+        // Whose numbers these are: a map kept from earlier looks just like a new one.
+        if st.report.measured > 0 && !st.partial {
+            let after = name.take_left(f.text.measure(&title, &f.font(TextRole::Title3)).0, px(9.)).1;
+            let when = format!("measured {}", saved::ago(st.report.measured));
+            if f.text.measure(&when, &f.font(TextRole::Callout)).0 <= after.width() {
+                text(f, after, &when, TextRole::Callout, c.secondary);
+            }
+        }
         let (list, map) = if narrow {
             if st.show_list {
                 (body, Rect::default())

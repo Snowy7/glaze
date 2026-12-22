@@ -225,6 +225,14 @@ the excluded tooltip, and a lower-bound selection total.
 
 Open Storage in Places to measure the system drive. On This PC, use the map button on
 a drive. Choose **Show what takes space** on a folder to open a new Storage tab.
+The button at the top left of the page names what is measured: press it to change to another
+drive, one of your own folders or any folder you choose.
+
+A measurement is kept, so the map is there at once when you come back to it, zoom out or open
+Files again, with the time it was made beside its size. One from the last ten minutes is shown
+as it is, one from the last day is brought up to date from the file index, and an older one is
+measured again while you look at it. A measurement you leave goes on without you. Refresh
+measures everything again.
 The address bar, breadcrumbs, Back and Forward work in these tabs too.
 
 Area represents logical bytes. Click a folder strip or file, use Ctrl or Shift to

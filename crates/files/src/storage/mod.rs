@@ -1,7 +1,9 @@
-//! A storage: path participates in ordinary tab navigation. Only the active map
-//! owns measurements. The review basket and the last undo survive navigation.
+//! A storage: path participates in ordinary tab navigation. Each measured root is put aside
+//! when another page is shown, and its measurement goes on, so coming back shows it as it was.
+//! The review basket and the last undo survive navigation.
 pub mod data;
 mod map;
+mod saved;
 mod view;
 use crate::{
     app::{App, Command, control, shift},
@@ -52,10 +54,17 @@ pub fn location(path: &str) -> shell::Location {
 pub enum Mode {
     #[default]
     Map,
+    /// Only what the index answers, for a map that is shown already.
+    Check,
     Scan,
     Duplicates,
 }
 pub enum Update {
+    Drives(Vec<data::Drive>),
+    /// The last measurement, before it is brought up to date.
+    Known(Box<data::Report>),
+    /// What is shown needs no newer measurement.
+    Current,
     Progress(usize),
     /// What a running scan has found so far.
     Partial(Box<data::Report>),
@@ -77,6 +86,10 @@ pub enum Action {
     Remove(usize),
     Zoom,
     Up,
+    /// The list of drives and folders to look at.
+    Places,
+    Place(usize),
+    Browse,
     Open,
     Copy,
     CopyPath,
@@ -146,6 +159,13 @@ pub struct Storage {
     /// The map covers only what a scan has read so far.
     partial: bool,
     mode: Mode,
+    /// Bringing a complete map up to date, without a word unless something changed.
+    quiet: bool,
+    /// Other roots, the last one shown first.
+    parked: Vec<Storage>,
+    drives: Vec<data::Drive>,
+    /// Where the list of places opens.
+    places: Rect,
     pub notice: String,
     explanation: Option<String>,
     zoom: Option<(Rect, Instant)>,
@@ -157,16 +177,66 @@ impl Storage {
     pub fn active(&self) -> bool {
         !self.root.is_empty()
     }
+    /// Moves what belongs to every root from `from` to this one.
+    fn take_shared(&mut self, from: &mut Self) {
+        self.basket = std::mem::take(&mut from.basket);
+        self.receipts = std::mem::take(&mut from.receipts);
+        self.excluded = std::mem::take(&mut from.excluded);
+        self.parked = std::mem::take(&mut from.parked);
+        self.drives = std::mem::take(&mut from.drives);
+        self.working = from.working;
+        self.age = from.age;
+        self.provider = from.provider;
+    }
+    /// Puts this root aside. Its measurement goes on and is there when it is shown again.
     pub fn leave(&mut self) {
+        let mut left = std::mem::take(self);
+        self.take_shared(&mut left);
+        if !left.active() || left.report.tree.is_none() && !left.measuring {
+            left.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        left.tiles = None;
+        left.review = false;
+        left.explanation = None;
+        (left.zoom, left.zoom_out) = (None, None);
+        self.parked.insert(0, left);
+        // Two drives read at once are slower than one after the other.
+        let mut reading = 0;
+        for (i, parked) in self.parked.iter_mut().enumerate() {
+            reading += usize::from(parked.measuring && !parked.quiet);
+            if parked.measuring && (reading > 1 || i >= PARKED) {
+                parked.halt();
+            }
+        }
+        self.parked.truncate(PARKED);
+    }
+    /// Shows `root` as it was left, or as part of the map of a folder around it.
+    fn enter(&mut self, root: String) {
+        if let Some(i) = self.parked.iter().position(|p| p.root.eq_ignore_ascii_case(&root)) {
+            let mut back = self.parked.remove(i);
+            back.take_shared(self);
+            *self = back;
+            return;
+        }
+        let complete = self.parked.iter().filter(|p| !p.partial);
+        let part = complete.map(|p| &p.report).find_map(|report| saved::part(report, &root));
+        self.root = root;
+        if let Some(part) = part {
+            self.show(part);
+        }
+    }
+    /// The root that `stop` measures: the one shown, or one that was put aside.
+    pub fn measured_by(&mut self, stop: &Arc<AtomicBool>) -> Option<&mut Self> {
+        if Arc::ptr_eq(stop, &self.stop) {
+            return Some(self);
+        }
+        self.parked.iter_mut().find(|p| Arc::ptr_eq(stop, &p.stop))
+    }
+    /// Ends the measurement; what it found by now stays.
+    fn halt(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        *self = Self {
-            basket: std::mem::take(&mut self.basket),
-            receipts: std::mem::take(&mut self.receipts),
-            excluded: std::mem::take(&mut self.excluded),
-            working: self.working,
-            age: self.age,
-            ..Default::default()
-        };
+        (self.measuring, self.quiet) = (false, false);
     }
     /// The list beside the map needs more than the index knows.
     pub fn wants_scan(&self) -> bool {
@@ -188,8 +258,7 @@ impl Storage {
         self.show(report);
     }
     fn install(&mut self, report: data::Report) {
-        self.measuring = false;
-        self.partial = false;
+        (self.measuring, self.quiet, self.partial) = (false, false, false);
         self.notice = report.note.clone();
         self.show(report);
     }
@@ -455,6 +524,17 @@ impl Storage {
     }
     pub fn receive(&mut self, update: Update) {
         match update {
+            Update::Drives(drives) => self.drives = drives,
+            Update::Known(report) => {
+                self.quiet = true;
+                self.notice = "Checking for changes…".into();
+                self.show(*report);
+            }
+            Update::Current => {
+                (self.measuring, self.quiet) = (false, false);
+                self.notice = self.report.note.clone();
+            }
+            Update::Progress(_) if self.quiet => {}
             Update::Progress(n) => {
                 self.notice = format!(
                     "{}… {n} files",
@@ -469,7 +549,7 @@ impl Storage {
             Update::Ready(r) => self.install(*r),
             Update::Failed(error) => {
                 self.notice = error;
-                self.measuring = false;
+                (self.measuring, self.quiet) = (false, false);
                 self.explanation = None;
             }
             Update::Answer(text) => {
@@ -481,10 +561,37 @@ impl Storage {
     }
 }
 
+/// How many roots are kept beside the one shown.
+const PARKED: usize = 6;
+
 impl App {
+    /// Shows `root` with what is known about it, and measures only what isn't.
+    pub fn open_storage(&mut self, root: String, previous: String) -> Result<()> {
+        self.storage.enter(root);
+        self.storage.provider = glaze_assist::ready();
+        self.storage.zoom_from(previous);
+        let st = &mut self.storage;
+        // Still at it since it was left.
+        if st.measuring {
+            return Ok(());
+        }
+        let shown = (st.report.tree.is_some() && !st.partial).then_some(st.report.measured);
+        st.halt();
+        st.stop = Arc::default();
+        st.measuring = true;
+        st.quiet = shown.is_some();
+        st.mode = Mode::Map;
+        st.notice = if st.quiet { "Checking for changes…" } else { "Measuring…" }.into();
+        let (root, stop) = (st.root.clone(), st.stop.clone());
+        self.backend.storage(stop.clone(), move |send| {
+            send(Update::Drives(data::drives()));
+            saved::open(&root, shown, &stop, send)
+        })
+    }
+    /// Measures the shown root again. What is on screen stays until there is something newer.
     pub fn measure(&mut self, mode: Mode) -> Result<()> {
         let st = &mut self.storage;
-        st.stop.store(true, Ordering::Relaxed);
+        st.halt();
         st.stop = Arc::default();
         st.measuring = true;
         st.mode = mode;
@@ -492,10 +599,43 @@ impl App {
         let root = st.root.clone();
         let stop = st.stop.clone();
         self.backend.storage(stop.clone(), move |send| {
-            let result = data::measure(&root, mode, &stop, send)?;
-            send(Update::Ready(Box::new(result)));
+            saved::finish(&root, data::measure(&root, mode, &stop, send)?, send);
             Ok(())
         })
+    }
+    /// The drives, then the person's own folders: name and path.
+    fn storage_places(&self) -> (Vec<(String, String)>, usize) {
+        let drives = self.storage.drives.iter();
+        let mut places: Vec<_> = drives.map(|d| (d.label.clone(), d.path.clone())).collect();
+        if places.is_empty() {
+            let drives = shell::drives().into_iter();
+            places.extend(drives.map(|d| (format!("Drive ({})", d.trim_end_matches('\\')), d)));
+        }
+        let drives = places.len();
+        let own = self.sidebar.iter();
+        let own = own.filter(|(_, path, _)| Path::new(path).is_absolute() && !shell::drive_root(path));
+        places.extend(own.map(|(name, path, _)| (name.clone(), path.clone())));
+        (places, drives)
+    }
+    fn storage_places_menu(&mut self, ui: &mut Ui) -> Result<()> {
+        let (places, drives) = self.storage_places();
+        let mut entries: Vec<_> = places
+            .iter()
+            .enumerate()
+            .map(|(i, (name, path))| {
+                let current = path.eq_ignore_ascii_case(&self.storage.root);
+                Entry::check(name, Command::StorageAction(Action::Place(i)), current)
+            })
+            .collect();
+        entries.insert(drives, Entry::Separator);
+        entries.push(Entry::Separator);
+        entries.push(Entry::action("Choose a folder…", Command::StorageAction(Action::Browse)));
+        let at = self.storage.places;
+        let origin = native::origin(self.surface.hwnd());
+        let at = (origin.0 + at.left as i32, origin.1 + at.bottom as i32 + 4);
+        self.menu
+            .open(ui, entries, at, screen_at(at.0, at.1), &self.theme.tokens())?;
+        Ok(())
     }
     pub fn storage_menu(&mut self, ui: &mut Ui, at: (i32, i32)) -> Result<()> {
         use Action::*;
@@ -603,9 +743,8 @@ impl App {
                 if st.review {
                     st.review = false;
                     self.scroll.reset();
-                } else if st.measuring {
-                    st.stop.store(true, Ordering::Relaxed);
-                    st.measuring = false;
+                } else if st.measuring && !st.quiet {
+                    st.halt();
                     st.notice = if st.partial {
                         "Stopped · This is what was read by then. Refresh to measure again"
                     } else {
@@ -638,6 +777,19 @@ impl App {
             Up => {
                 if let Some(parent) = self.location.as_ref().and_then(|l| l.parent.clone()) {
                     self.navigate(parent, true)?;
+                }
+            }
+            // Opened by `storage_hit`, which has the text to lay a menu out.
+            Places => {}
+            Place(i) => {
+                if let Some((_, path)) = self.storage_places().0.into_iter().nth(i) {
+                    self.navigate(address(&path), true)?;
+                }
+            }
+            Browse => {
+                let start = Path::new(&st.root).to_path_buf();
+                if let Some(path) = glaze_ui::dialog::pick_folder("Choose a folder to measure", Some(&start)) {
+                    self.navigate(address(&path.to_string_lossy()), true)?;
                 }
             }
             Zoom | Open => {
@@ -721,7 +873,10 @@ impl App {
         Ok(())
     }
 
-    pub fn storage_hit(&mut self, id: u32) -> Result<()> {
+    pub fn storage_hit(&mut self, ui: &mut Ui, id: u32) -> Result<()> {
+        if self.storage.action(id) == Some(Action::Places) {
+            return self.storage_places_menu(ui);
+        }
         if id >= DRIVE {
             if let Some(entry) = self.shown.get((id - DRIVE) as usize) {
                 self.new_tab(address(&entry.path))?;
@@ -780,7 +935,7 @@ impl App {
             {
                 let id = self.interaction.focus.unwrap();
                 self.interaction.focus_visible = false;
-                self.storage_hit(id)?;
+                self.storage_hit(ui, id)?;
                 return Ok(true);
             }
             0x21 | 0x22 => {
@@ -990,11 +1145,16 @@ pub fn fixture(count: usize, page: usize) -> Storage {
         }
     }
     report.tree = Some(tree);
+    report.measured = now - 12 * 60;
     let mut st = Storage {
         root: r"C:\".into(),
         list: if page == 4 { 2 } else { page.min(1) },
         age: page == 2,
         open: (page == 2).then_some(data::CACHES.title),
+        drives: vec![data::Drive {
+            path: r"C:\".into(),
+            label: "Studio (C:)  ·  85.0 GB free of 512.0 GB".into(),
+        }],
         ..Default::default()
     };
     st.install(report);
