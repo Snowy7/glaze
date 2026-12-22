@@ -179,8 +179,8 @@ Settings for each live in Studio. See [docs/widgets.md](docs/widgets.md) and
   <img src="docs/media/readme/studio-look.jpg" alt="Glaze Studio's Look page: a live preview of the desktop beside the five styles and their settings" width="85%">
 </p>
 
-Studio is the native settings app, on the same UI kit as the shell. It opens in about 250 ms, uses
-13–25 MB while open and nothing once closed. Every page edits the same settings files the shell
+Studio is the native settings app, on the same UI kit as the shell. It opens in about 0.3 s, uses
+about 37 MB while open and nothing once closed. Every page edits the same settings files the shell
 watches, so changes show on the desktop at once, with undo and redo:
 
 - **Themes:** wallpaper, bars, widgets, windows and apps in one click.
@@ -209,7 +209,10 @@ private bytes.
 | GPU for all 16 glass plates together, iGPU | **0.275 ms** per frame, median | ≤0.3 ms |
 | Liquid Glass per screen, 8-plate lab fixture | **0.08 ms** RTX 4070 SUPER · 2.48 ms AMD iGPU | ≤2 ms (iGPU open) |
 | Steady processes · WebView2 processes | **3 · 0** | 3 · 0 |
-| Studio, open · closed | 13–25 MB · no process | |
+| Studio, open · closed (0.4.0, 22 December 2026) | 37 MB, median of 4 · no process | |
+
+The other rows are from before 0.4.0. On 22 December 2026, on the same PC with 15 widgets, 0.4.0's
+shell used 30 MB, the core 5 MB, the taskbar recovery helper 1 MB and the plugin host 12 MB.
 
 **How it's measured.** `tools/perf` (`glaze-perf --native`) takes the desktop lock, launches the
 engine with a fixed plate fixture in isolated settings, and samples private bytes and process CPU
