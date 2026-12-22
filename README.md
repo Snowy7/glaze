@@ -33,6 +33,13 @@
 
 ## What's inside
 
+### Themes for the whole PC
+
+One click changes the wallpaper, bars, widgets, windows and apps together: Catppuccin, Tokyo Night,
+Nord, Dracula, Gruvbox, Rosé Pine, Everforest, Solarized and more, clear glass ones, and two made
+from your own wallpaper. Pointing at one in Studio shows it on the desktop first. Every color can
+be changed afterwards, in a floating card with ready colors and a picker for any color on the screen.
+
 ### Wallpapers
 
 One engine process (`glaze-wallpaper`) draws every screen behind the desktop icons.
@@ -76,12 +83,14 @@ when covered. See [docs/glass.md](docs/glass.md#glass-over-web-and-app-wallpaper
 
 ### Top bar and dock
 
-Choose from 18 bar and dock presets, or mix 16 top bars with 19 dock designs. The eight new
-pairs range from Paper's cream background and serif clock to Terminal's compact, labeled
-taskbar. You can keep the Windows taskbar, auto-hide it, or let Glaze replace it.
+Choose from 21 bar and dock presets, or mix 20 top bars with 21 dock designs, from Paper's cream
+background and serif clock to Terminal's compact, labeled taskbar and a System monitor bar. You can
+keep the Windows taskbar, auto-hide it, or let Glaze replace it.
 The dock groups windows by app, magnifies, and shows live window previews. A real
-tray host shows your tray icons without injection. Bar modules include T3 Code, OBS, Docker and
-Tailscale. See [docs/bars.md](docs/bars.md).
+tray host shows your tray icons without injection. Bar modules cover
+graphs of the processor, memory and graphics card, disk space, weather, a timer, a sound
+visualizer, running apps, T3 Code, OBS, Docker, Tailscale and buttons of your own; write their text
+yourself and choose what a click or scroll does. See [docs/bars.md](docs/bars.md).
 
 ### Five styles
 
@@ -107,9 +116,9 @@ known hangs and crashes keep this experimental. Presets, undo and current limits
 - **Control Center:** Wi-Fi, Bluetooth, do not disturb, night light, power mode, display and
   sound.
 - **Notifications:** grouped per app, with the month below.
-- **Launcher** opens with Win when Glaze replaces Start. Use Ctrl+Tab to cycle search scopes
-  and Ctrl+K for result actions. The launcher also supports calculations, conversions and
-  clipboard history.
+- **Launcher** opens with Win when Glaze replaces Start. One field finds apps, windows, settings,
+  files, clipboard history, emoji, themes and commands, and answers sums, units, money, times and
+  dates as you type. Ctrl+K shows what else a result can do. See [docs/launcher.md](docs/launcher.md).
 - **Desktop menu:** the full right-click menu, with each item's real icon.
 
 Flyouts also cover Wi-Fi, a per-app volume mixer, the keyboard layout, power and the tray. Our
@@ -156,7 +165,8 @@ only while visible:
 - **T3 Code** combines activity, pending requests, 30-day usage and subscription limits
   [across paired machines](docs/plugins.md#t3-code-across-machines). New threads and approvals
   use this PC. Remote requests open in T3 Code on the right environment.
-- **Discord**, **Docker**, **OBS**, **Tailscale** and **Grok Bot**.
+- **Discord** (calls, recent and pinned chats), **Docker**, **OBS**, **Tailscale** and **Grok Bot**.
+- **Steam** and **Epic Games:** your games, read from files on this PC, and the free games of the week.
 - **Calendars:** read-only calendar sources shown in the calendar widget.
 - **Custom widgets:** your own, from a JSON file ([below](#make-your-own)).
 
