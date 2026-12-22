@@ -260,6 +260,13 @@ fn extras(m: &App) -> View {
     }
 }
 
+fn inset(m: &App) -> f32 {
+    if m.mode == Sheet {
+        12. + ((m.window.size().0 - 780.) / 2.).max(0.)
+    } else {
+        12.
+    }
+}
 fn menu(m: &App, which: &str) -> el::Overlay<App> {
     let mut menu = Menu::new().on_dismiss(|m: &mut App| m.menu = None);
     if which == "mode" {
@@ -297,7 +304,7 @@ fn menu(m: &App, which: &str) -> el::Overlay<App> {
             .scroll(Axis::Vertical),
     )
     .at(
-        if which == "to" { 142. } else { 12. },
+        if which == "to" { 142. } else { inset(m) },
         if which == "mode" { 84. } else { 166. },
     )
     .on_dismiss(|m| m.menu = None)
@@ -356,7 +363,7 @@ pub fn page(m: &App) -> View {
         .grow(1.)
         .h_full()
         .gap(6.)
-        .pad_x(12.)
+        .pad_x(inset(m))
         .pad_y(8.)
         .child(head);
     if m.mode == Graph {

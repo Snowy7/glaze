@@ -18,21 +18,24 @@ pub struct Graph {
     center: Pair,
     scale: f64,
     cursor: Option<Pair>,
+    first: usize,
 }
 impl Default for Graph {
     fn default() -> Self {
         Self {
             equations: vec!["y = x^2 - 3".into(), "a*sin(b*x)".into()],
             values: [1.; 26],
-            center: (0., 0.),
+            center: (0., -1.12),
             scale: 32.,
             cursor: None,
+            first: 0,
         }
     }
 }
 impl Graph {
     pub fn reset_view(&mut self) {
-        self.center = (0., 0.);
+        self.center = (0., -1.12);
+        self.first = 0;
         self.scale = 32.;
         self.cursor = None;
     }
@@ -47,7 +50,7 @@ impl Graph {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Mark(&'static str, f64, f64);
 impl Mark {
     fn label(self) -> String {
@@ -169,10 +172,8 @@ pub fn view(m: &App) -> El<App> {
     let g = &m.graph;
     let (w, h) = m.window.size();
     let width = w - 24.;
-    let height = (h * 0.55).min(h - 268.);
     let (cx, cy) = g.center;
     let scale = g.scale;
-    let span = (width as f64 / scale, height as f64 / scale);
     let mut letters = BTreeSet::new();
     let mut curves = vec![];
     let mut colors = vec![];
@@ -212,6 +213,7 @@ pub fn view(m: &App) -> El<App> {
                         .grow(1.)
                         .on_input(move |m: &mut App, s| {
                             m.graph.equations[i] = s.into();
+                            m.graph.first = 0;
                             m.graph.cursor = None
                         })
                         .on_submit(|m, _| add(m)),
@@ -226,6 +228,9 @@ pub fn view(m: &App) -> El<App> {
                 ),
         );
     }
+    let rows = (g.equations.len() + letters.len()) as f32;
+    let height = (h * 0.65).min(h - 150. - rows * 35.).max(138.);
+    let span = (width as f64 / scale, height as f64 / scale);
     let values = g.values;
     for i in letters {
         let name = char::from(b'a' + i as u8).to_string();
@@ -249,35 +254,82 @@ pub fn view(m: &App) -> El<App> {
         )
     }
     let points = marks(&curves, values, g.center, span);
-    let mut strip = row().h(32.).gap(5.).scroll(Axis::Horizontal);
+    let mut strip = row().h(32.).gap(4.).align(Align::Center);
     let mut highlight = None;
     if let Some((px, py)) = g.cursor {
         let mut v = values;
         v[X] = cx + px / scale;
-        if let Some(y) = curves.iter().filter_map(|c| c.at(&v)).min_by(|a, b| {
-            ((a - cy) * scale + py)
-                .abs()
-                .total_cmp(&((b - cy) * scale + py).abs())
-        }) && (y - cy).abs() < span.1 / 2.
+        let distance = |p: &Mark| ((p.1 - cx) * scale - px).hypot((p.2 - cy) * scale + py);
+        highlight = points
+            .iter()
+            .filter(|p| distance(p) < 9.)
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .copied();
+        if highlight.is_none()
+            && let Some(y) = curves.iter().filter_map(|c| c.at(&v)).min_by(|a, b| {
+                ((a - cy) * scale + py)
+                    .abs()
+                    .total_cmp(&((b - cy) * scale + py).abs())
+            })
+            && (y - cy).abs() < span.1 / 2.
         {
             highlight = Some(Mark("Point", v[X], y));
         }
     }
-    for p in highlight.iter().chain(points.iter()) {
-        let label = p.label();
-        let value = label.clone();
+    let count = points.len();
+    let first = g.first.min(count.saturating_sub(1));
+    let slots = (((width - 70.) / 215.).floor() as usize).max(1);
+    if count > 1 {
         strip = strip.child(
-            small(&label, move |m| {
-                if !m.window.is_headless() {
-                    el::SystemClipboard.set(&value)
-                }
+            small("‹", move |m| {
+                m.graph.cursor = None;
+                m.graph.first = (first + count - 1) % count
             })
-            .tooltip("Copy coordinates")
-            .fill(token::WELL),
+            .label("Previous point")
+            .w(28.),
         )
     }
-    if points.is_empty() && highlight.is_none() {
+    let mut visible = highlight
+        .into_iter()
+        .chain(
+            points
+                .iter()
+                .copied()
+                .cycle()
+                .skip(first)
+                .take(count)
+                .filter(|p| Some(*p) != highlight),
+        )
+        .take(slots);
+    let selected = visible.next();
+    if let Some(p) = selected {
+        for p in std::iter::once(p).chain(visible) {
+            let label = p.label();
+            let value = label.clone();
+            strip = strip.child(
+                small(&label, move |m| {
+                    if !m.window.is_headless() {
+                        el::SystemClipboard.set(&value)
+                    }
+                })
+                .w(0.)
+                .grow(1.)
+                .tooltip(format!("Copy {label}"))
+                .fill(token::WELL),
+            );
+        }
+    } else {
         strip = strip.child(text("Point at a curve to read it").color(token::SECONDARY))
+    }
+    if count > 1 {
+        strip = strip.child(
+            small("›", move |m| {
+                m.graph.cursor = None;
+                m.graph.first = (first + 1) % count
+            })
+            .label("Next point")
+            .w(28.),
+        )
     }
     let plot = el::paint(move |f, r, _| {
         let color = f.theme.color;
@@ -313,7 +365,14 @@ pub fn view(m: &App) -> El<App> {
                 } else {
                     (r.left + 3., p.y + 2.)
                 };
-                if x + f.px(36.) < r.right && y + f.px(16.) < r.bottom {
+                if x + f.px(36.) < r.right
+                    && y + f.px(16.) < r.bottom
+                    && !points.iter().chain(selected.iter()).any(|mark| {
+                        let at = pos(mark.1, mark.2);
+                        (at.x - x - f.px(12.)).abs() < f.px(18.)
+                            && (at.y - y - f.px(8.)).abs() < f.px(13.)
+                    })
+                {
                     f.label(
                         x,
                         y,
@@ -346,9 +405,9 @@ pub fn view(m: &App) -> El<App> {
                 prev = p;
             }
         }
-        for p in points.iter().chain(highlight.iter()) {
+        for (index, p) in points.iter().chain(selected.iter()).enumerate() {
             let at = pos(p.1, p.2);
-            let d = f.px(if p.0 == "Point" { 6. } else { 4. });
+            let d = f.px(if index == count { 5. } else { 3. });
             f.fill(
                 Rect::new(at.x - d, at.y - d, 2. * d, 2. * d),
                 d,
@@ -366,7 +425,7 @@ pub fn view(m: &App) -> El<App> {
     .on_pointer(|m: &mut App, e, _| {
         match e.phase {
             PointerPhase::Move => m.graph.pan(e.delta.x as f64, e.delta.y as f64),
-            PointerPhase::Hover => {
+            PointerPhase::Hover | PointerPhase::Down => {
                 m.graph.cursor = Some((
                     (e.local.x - e.size.0 / 2.) as f64,
                     (e.local.y - e.size.1 / 2.) as f64,
@@ -376,8 +435,14 @@ pub fn view(m: &App) -> El<App> {
         }
         true
     })
-    .on_wheel(|m, e, _| {
+    .on_wheel(move |m, e, _| {
+        let x = e.local.x as f64 - width as f64 / 2.;
+        let y = e.local.y as f64 - height as f64 / 2.;
+        let old = m.graph.scale;
         m.graph.zoom(1.2f64.powf(e.delta as f64));
+        let offset = 1. / old - 1. / m.graph.scale;
+        m.graph.center.0 += x * offset;
+        m.graph.center.1 -= y * offset;
         true
     })
     .on_key(|m, k, _| {
