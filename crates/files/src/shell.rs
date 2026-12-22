@@ -423,6 +423,24 @@ fn bitmap_image(bitmap: HBITMAP) -> Result<Image> {
     })
 }
 
+/// Where today starts and how far local time is from UTC, for grouping by date.
+pub fn days() -> crate::rows::Days {
+    const DAY: i64 = 864_000_000_000;
+    let mut local = FILETIME::default();
+    // SAFETY: returns the time by value, and converts it into a writable local.
+    let now = unsafe {
+        let now = windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime();
+        let _ = FileTimeToLocalFileTime(&now, &mut local);
+        now
+    };
+    let ticks = |t: FILETIME| (i64::from(t.dwHighDateTime) << 32) | i64::from(t.dwLowDateTime);
+    let (now, local) = (ticks(now), ticks(local));
+    crate::rows::Days {
+        midnight: now - local.rem_euclid(DAY),
+        offset: local - now,
+    }
+}
+
 pub fn modified_label(ticks: u64) -> String {
     if ticks == 0 {
         return String::new();

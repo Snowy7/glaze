@@ -29,6 +29,8 @@ mod progress;
 mod archive;
 #[path = "../src/recycle.rs"]
 mod recycle;
+#[path = "../src/rows.rs"]
+mod rows;
 #[path = "../src/shell.rs"]
 mod shell;
 #[path = "../src/storage/mod.rs"]

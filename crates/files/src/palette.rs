@@ -868,6 +868,15 @@ impl App {
             Icon::Gauge,
             Command::SortBy(Column::Size),
         );
+        for (label, group) in [
+            ("Group by Name", Some(Column::Name)),
+            ("Group by Date modified", Some(Column::Modified)),
+            ("Group by Type", Some(Column::Type)),
+            ("Group by Size", Some(Column::Size)),
+            ("Group by None", None),
+        ] {
+            cmd(label, None, Icon::Grid, Command::GroupBy(group));
+        }
         cmd(
             "Reset column widths",
             None,

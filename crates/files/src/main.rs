@@ -12,6 +12,7 @@ mod pane;
 mod preview;
 mod progress;
 mod recycle;
+mod rows;
 mod shell;
 mod storage;
 mod tabs;

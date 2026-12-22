@@ -81,6 +81,11 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 - Details (`Ctrl+Shift+6`) has Name, Date modified, Type and Size columns. Click a heading to sort
   or drag a heading boundary to resize. The **Sort by** menu works in both views. Choose
   the current column again to reverse the order. Folders stay together and names sort naturally.
+- **Group by** cuts the list by date, type, size or first letter, with a heading and a count for
+  each group. Click a heading to select its group. Dates read Today, Yesterday, Last 7 days, Last
+  30 days, Earlier this year and then the year.
+- Drag from an empty spot to select with a box. Hold it past the top or bottom edge, or turn the
+  wheel, to go on: rows that scroll out of sight stay selected.
 - This PC uses drive tiles with a capacity bar and available/total space. Its toolbar hides
   the layout switch until a search shows regular results.
   Each drive's `GetDiskFreeSpaceExW` query runs on an independent one-shot worker, so a

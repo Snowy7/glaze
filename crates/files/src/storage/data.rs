@@ -505,10 +505,11 @@ impl Scan<'_> {
             if depth < 4
                 && let Some(small) = keep(&mut tree.children, branch, [32, 14, 7, 4][depth], |n| {
                     n.entry.size
-                }) {
-                    tree.remaining += 1;
-                    tree.remaining_bytes += small.entry.size;
-                }
+                })
+            {
+                tree.remaining += 1;
+                tree.remaining_bytes += small.entry.size;
+            }
         }
         if !builds.is_empty() && !h.size_unknown && project(path) {
             for b in builds {

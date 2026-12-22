@@ -215,7 +215,7 @@ impl Backend {
                         if let Ok(location) = shell::resolve(&path, None)
                             && let Ok(mut entries) = shell::enumerate(&location, || false, |_| {})
                         {
-                            entries.sort_by(|a, b| sort.compare(a, b));
+                            sort.apply(&mut entries);
                             send(
                                 &out,
                                 hwnd,
@@ -239,7 +239,7 @@ impl Backend {
                             )
                             && current_other.load(Ordering::Relaxed) == epoch
                         {
-                            entries.sort_by(|a, b| sort.compare(a, b));
+                            sort.apply(&mut entries);
                             send(
                                 &out,
                                 hwnd,
@@ -281,7 +281,7 @@ impl Backend {
                                             return;
                                         }
                                         let mut entries = page.to_vec();
-                                        entries.sort_by(|a, b| sort.compare(a, b));
+                                        sort.apply(&mut entries);
                                         if current.load(Ordering::Relaxed) != epoch {
                                             return;
                                         }
@@ -302,7 +302,7 @@ impl Backend {
                                 if current.load(Ordering::Relaxed) != epoch {
                                     return Ok(());
                                 }
-                                entries.sort_by(|a, b| sort.compare(a, b));
+                                sort.apply(&mut entries);
                                 if current.load(Ordering::Relaxed) != epoch {
                                     return Ok(());
                                 }
@@ -434,7 +434,7 @@ impl Backend {
                                         }
                                     }
                                 }
-                                filtered.sort_by(|a, b| sort.compare(a, b));
+                                sort.apply(&mut filtered);
                                 if current.load(Ordering::Relaxed) == epoch
                                     && active_query.load(Ordering::Relaxed) == query
                                 {
@@ -466,7 +466,7 @@ impl Backend {
                                         entry.size = sizes.get(&entry.path).copied().or(entry.size);
                                     }
                                 }
-                                entries.sort_by(|a, b| sort.compare(a, b));
+                                sort.apply(&mut entries);
                                 if current.load(Ordering::Relaxed) == epoch
                                     && active_query.load(Ordering::Relaxed) == query
                                 {
@@ -922,6 +922,7 @@ mod tests {
             Sort {
                 column: Column::Name,
                 descending: false,
+                group: None,
             },
             HashMap::new(),
         );
@@ -930,6 +931,7 @@ mod tests {
             Sort {
                 column: Column::Size,
                 descending: true,
+                group: None,
             },
             HashMap::new(),
         );

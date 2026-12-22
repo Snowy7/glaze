@@ -1168,64 +1168,65 @@ pub fn draw(f: &mut Frame<'_>, br: &mut BatchRename, editor: &TextField, bounds:
 
     // 7. Optional assistant row (absent when off)
     if let Some(provider) = br.provider
-        && y + label_h + field_h + px(4.0) <= controls.bottom {
-            let lbl = Rect::new(controls.left, y, controls.width(), label_h);
-            if br.rules.overrides.is_some() {
-                let (clr, left) = lbl.take_right(px(86.0), px(4.0));
-                f.text_in(
-                    left,
-                    "Describe the names you want",
-                    TextRole::Footnote,
-                    c.secondary,
-                    Align::Start,
-                );
-                let clr_id = push_id(&mut actions, Action::ClearOverrides);
-                f.wash(clr_id, clr, px(4.0), true);
-                f.text_in(clr, "Use rules", TextRole::Footnote, c.accent, Align::End);
-                f.hit(
-                    clr_id,
-                    clr,
-                    Role::Button,
-                    "Return to rename fields",
-                    true,
-                    None,
-                );
-            } else {
-                f.text_in(
-                    lbl,
-                    "Describe the names you want",
-                    TextRole::Footnote,
-                    c.secondary,
-                    Align::Start,
-                );
-            }
-            y += label_h + px(3.0);
-            let ask_row = Rect::new(controls.left, y, controls.width(), field_h);
-            let (ask_btn, ask_in) = ask_row.take_right(px(66.0), px(6.0));
-            draw_input(
-                f,
-                &mut actions,
-                br.active,
-                editor,
-                &mut active_rect,
-                ask_in,
-                InputField::Prompt,
-                "e.g. vacation_01, lowercase",
-                &br.prompt,
+        && y + label_h + field_h + px(4.0) <= controls.bottom
+    {
+        let lbl = Rect::new(controls.left, y, controls.width(), label_h);
+        if br.rules.overrides.is_some() {
+            let (clr, left) = lbl.take_right(px(86.0), px(4.0));
+            f.text_in(
+                left,
+                "Describe the names you want",
+                TextRole::Footnote,
+                c.secondary,
+                Align::Start,
             );
-            let ask_id = push_id(&mut actions, Action::AskAssistant);
-            f.button(
-                ask_id,
-                ask_btn,
-                if br.asking { "…" } else { "Ask" },
+            let clr_id = push_id(&mut actions, Action::ClearOverrides);
+            f.wash(clr_id, clr, px(4.0), true);
+            f.text_in(clr, "Use rules", TextRole::Footnote, c.accent, Align::End);
+            f.hit(
+                clr_id,
+                clr,
+                Role::Button,
+                "Return to rename fields",
+                true,
                 None,
-                ButtonKind::Tinted,
-                !br.asking && !br.prompt.trim().is_empty(),
             );
-            if let Some(last) = f.list.hits.last_mut() {
-                last.label = format!("Send the selected file names to {provider}").into();
-            }
+        } else {
+            f.text_in(
+                lbl,
+                "Describe the names you want",
+                TextRole::Footnote,
+                c.secondary,
+                Align::Start,
+            );
         }
+        y += label_h + px(3.0);
+        let ask_row = Rect::new(controls.left, y, controls.width(), field_h);
+        let (ask_btn, ask_in) = ask_row.take_right(px(66.0), px(6.0));
+        draw_input(
+            f,
+            &mut actions,
+            br.active,
+            editor,
+            &mut active_rect,
+            ask_in,
+            InputField::Prompt,
+            "e.g. vacation_01, lowercase",
+            &br.prompt,
+        );
+        let ask_id = push_id(&mut actions, Action::AskAssistant);
+        f.button(
+            ask_id,
+            ask_btn,
+            if br.asking { "…" } else { "Ask" },
+            None,
+            ButtonKind::Tinted,
+            !br.asking && !br.prompt.trim().is_empty(),
+        );
+        if let Some(last) = f.list.hits.last_mut() {
+            last.label = format!("Send the selected file names to {provider}").into();
+        }
+    }
 
     // Draw live preview table on the right.
     let (phead, plist) = right.take_top(px(26.0), px(6.0));

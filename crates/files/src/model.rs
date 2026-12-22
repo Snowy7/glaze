@@ -117,9 +117,21 @@ pub enum Column {
 pub struct Sort {
     pub column: Column,
     pub descending: bool,
+    /// Cuts the list into groups with a heading each.
+    pub group: Option<Column>,
 }
 
 impl Sort {
+    /// Puts a list in order, group by group.
+    pub fn apply(self, entries: &mut [Entry]) {
+        match crate::rows::Grouping::new(self, crate::shell::days()) {
+            Some(groups) => {
+                entries.sort_by(|a, b| groups.compare(a, b).then_with(|| self.compare(a, b)))
+            }
+            None => entries.sort_by(|a, b| self.compare(a, b)),
+        }
+    }
+
     pub fn compare(self, a: &Entry, b: &Entry) -> Ordering {
         // Size completeness never reverses with direction: unknowns always follow exact sizes.
         let completeness = if self.column == Column::Size {
@@ -534,6 +546,7 @@ mod tests {
             let sort = Sort {
                 column: Column::Size,
                 descending,
+                group: None,
             };
             let mut entries = [
                 entry("excluded", true, Some(Size::Excluded)),
@@ -542,7 +555,7 @@ mod tests {
                 entry("small", false, Some(Size::Exact(1))),
                 entry("large", false, Some(Size::Exact(5))),
             ];
-            entries.sort_by(|a, b| sort.compare(a, b));
+            sort.apply(&mut entries);
             assert!(
                 entries[..2]
                     .iter()

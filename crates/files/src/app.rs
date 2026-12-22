@@ -101,6 +101,7 @@ pub enum Command {
     CopyOther,
     MoveOther,
     SortBy(Column),
+    GroupBy(Option<Column>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -129,6 +130,7 @@ pub enum Drag {
         widths: [f32; 4],
     },
     Rubber {
+        /// Where it began in the list, wherever that has scrolled to.
         start: Point,
         now: Point,
         initial: BTreeSet<usize>,
@@ -147,8 +149,7 @@ pub struct Geometry {
     pub columns: Vec<f32>,
     pub rows: Vec<(usize, Rect)>,
     pub crumbs: Vec<String>,
-    pub row: f32,
-    pub grid_columns: usize,
+    pub list: crate::rows::Rows,
 }
 
 pub struct App {
@@ -209,6 +210,7 @@ pub struct App {
     pub query_text: String,
     pub indexed: bool,
     pub geometry: Geometry,
+    box_scrolled: Instant,
     pub drag: Option<Drag>,
     pub pending_drag: Option<Vec<String>>,
     pub sizes: HashMap<String, crate::model::Size>,
@@ -330,6 +332,7 @@ impl App {
             query_text: String::new(),
             indexed: false,
             geometry: Geometry::default(),
+            box_scrolled: Instant::now(),
             drag: None,
             pending_drag: None,
             sizes: HashMap::new(),
@@ -741,7 +744,7 @@ impl App {
             self.selection = tab.selection;
             self.scroll = tab.scroll;
             // The previous geometry belongs to a different tab's scroll position.
-            self.geometry.row = 0.0;
+            self.geometry.list = Default::default();
             self.query_text = tab.query_text;
             self.search.set_text(&self.query_text)?;
             self.indexed = tab.indexed;
@@ -973,10 +976,78 @@ impl App {
         };
         if let Some(next) = next {
             self.selection.choose(next, false, false);
-            let top = (next / self.geometry.grid_columns.max(1)) as f32 * self.geometry.row;
-            self.scroll
-                .reveal(top, top + self.geometry.row, Instant::now());
+            self.reveal(next);
         }
+    }
+
+    /// Scrolls an item of the list into view.
+    fn reveal(&mut self, index: usize) {
+        let (top, bottom) = self.geometry.list.reveal(index);
+        self.scroll.reveal(top, bottom, Instant::now());
+    }
+
+    /// A place on screen, from one in the list.
+    pub fn from_list(&self, at: Point) -> Point {
+        let view = self.geometry.viewport;
+        Point::new(
+            view.left + at.x,
+            view.top + at.y - self.scroll.offset(Instant::now()),
+        )
+    }
+
+    fn to_list(&self, at: Point) -> Point {
+        let view = self.geometry.viewport;
+        Point::new(
+            at.x - view.left,
+            at.y - view.top + self.scroll.offset(Instant::now()),
+        )
+    }
+
+    /// Selects what the box covers, including rows that have scrolled out of sight.
+    fn box_select(&mut self) {
+        let Some(Drag::Rubber {
+            start,
+            now,
+            initial,
+        }) = &self.drag
+        else {
+            return;
+        };
+        let (start, now) = (*start, self.to_list(*now));
+        let area = Rect {
+            left: start.x.min(now.x),
+            right: start.x.max(now.x),
+            top: start.y.min(now.y),
+            bottom: start.y.max(now.y),
+        };
+        let mut items = initial.clone();
+        items.extend(
+            self.geometry
+                .list
+                .inside(area, self.geometry.viewport.width()),
+        );
+        self.selection.items = items;
+    }
+
+    /// Scrolls while the box is held past the top or bottom of the list. Faster further out.
+    fn box_scroll(&mut self, now: Instant) -> bool {
+        let Some(Drag::Rubber { now: at, .. }) = &self.drag else {
+            return false;
+        };
+        let (view, s) = (self.geometry.viewport, self.surface.scale());
+        let past = (at.y - view.bottom).max(0.0) + (at.y - view.top).min(0.0);
+        if past == 0.0 {
+            return false;
+        }
+        // Pointer moves wake the window more often than frames are due.
+        if now.duration_since(self.box_scrolled) < Duration::from_millis(15) {
+            return true;
+        }
+        self.box_scrolled = now;
+        let step = past.signum() * (past.abs() * 0.25).clamp(4.0 * s, 60.0 * s);
+        let moved = self.scroll.scroll_by(step, false, now);
+        self.box_select();
+        moved
     }
 
     pub fn focus(&mut self, field: Field) -> Result<()> {
@@ -1060,8 +1131,13 @@ impl App {
     }
 
     pub fn can_modify_selection(&self) -> bool {
-        let paths = self.selected_paths();
-        !paths.is_empty() && paths.iter().all(|path| !shell::drive_root(path))
+        let mut items = self
+            .selection
+            .items
+            .iter()
+            .filter_map(|index| self.shown.get(*index))
+            .peekable();
+        items.peek().is_some() && items.all(|item| !shell::drive_root(&item.path))
     }
 
     pub fn can_rename_selection(&self) -> bool {
@@ -1388,11 +1464,15 @@ impl App {
                 )?;
                 self.refresh()?;
             }
-            Command::SortBy(column) => {
-                self.sort = Sort {
-                    column,
-                    descending: self.sort.column == column && !self.sort.descending,
-                };
+            Command::SortBy(_) | Command::GroupBy(_) => {
+                match command {
+                    Command::SortBy(column) => {
+                        self.sort.descending = self.sort.column == column && !self.sort.descending;
+                        self.sort.column = column;
+                    }
+                    Command::GroupBy(group) => self.sort.group = group,
+                    _ => unreachable!(),
+                }
                 if self.query_text.is_empty() {
                     self.query =
                         self.backend
@@ -1878,6 +1958,27 @@ impl App {
             }
             .with_icon(MenuIcon::Glyph('\u{E8CB}')),
         );
+        if !drive_tiles && self.preferences.view != View::Columns {
+            let groups = [
+                (None, "None"),
+                (Some(Column::Name), "Name"),
+                (Some(Column::Modified), "Date modified"),
+                (Some(Column::Type), "Type"),
+                (Some(Column::Size), "Size"),
+            ];
+            items.push(
+                Entry::Submenu {
+                    label: "Group by".into(),
+                    items: groups
+                        .into_iter()
+                        .map(|(group, name)| {
+                            Entry::radio(name, Command::GroupBy(group), self.sort.group == group)
+                        })
+                        .collect(),
+                }
+                .with_icon(MenuIcon::Glyph('\u{F168}')),
+            );
+        }
         items.extend([
             action("Refresh", Command::Refresh, Icon::Refresh.glyph(), true),
             Entry::Separator,
@@ -2273,27 +2374,22 @@ impl App {
                 if matches!(key, 0x25 | 0x27) && self.column_arrow(key)? {
                     return Ok(());
                 }
-                let columns = self.geometry.grid_columns.max(1);
-                let current = self.selection.focus.unwrap_or(0);
-                let page = (self.geometry.viewport.height() / self.geometry.row.max(1.0))
+                let list = &self.geometry.list;
+                let current = self.selection.focus.unwrap_or(0).min(self.shown.len() - 1);
+                let page = (self.geometry.viewport.height() / list.row.max(1.0))
                     .floor()
-                    .max(1.0) as usize
-                    * columns;
+                    .max(1.0) as usize;
+                let rows = |count, down| (0..count).fold(current, |at, _| list.step(at, down));
                 let next = match key {
                     0x24 => 0,
                     0x23 => self.shown.len() - 1,
-                    0x21 => current.saturating_sub(page),
-                    0x22 => current.saturating_add(page),
+                    0x21 => rows(page, false),
+                    0x22 => rows(page, true),
                     0x25 => current.saturating_sub(1),
                     0x27 => current + 1,
-                    0x26 => current.saturating_sub(columns),
-                    _ => {
-                        if self.selection.focus.is_none() {
-                            0
-                        } else {
-                            current + columns
-                        }
-                    }
+                    0x26 => rows(1, false),
+                    _ if self.selection.focus.is_none() => 0,
+                    _ => rows(1, true),
                 }
                 .min(self.shown.len() - 1);
                 if modifiers.control && !modifiers.shift {
@@ -2304,9 +2400,7 @@ impl App {
                 }
                 self.interaction.focus = Some(ITEM + next as u32);
                 self.interaction.focus_visible = true;
-                let top = (next / columns) as f32 * self.geometry.row;
-                self.scroll
-                    .reveal(top, top + self.geometry.row, Instant::now());
+                self.reveal(next);
             }
             _ => {}
         }
@@ -2344,9 +2438,7 @@ impl App {
             self.selection.choose(index, false, false);
             self.interaction.focus = Some(ITEM + index as u32);
             self.interaction.focus_visible = true;
-            let row = (index / self.geometry.grid_columns.max(1)) as f32 * self.geometry.row;
-            self.scroll
-                .reveal(row, row + self.geometry.row, Instant::now());
+            self.reveal(index);
         }
     }
 
@@ -2407,10 +2499,7 @@ impl App {
                     self.selection.focus = Some(index);
                     self.interaction.focus = Some(id);
                     self.interaction.focus_visible = true;
-                    let top =
-                        (index / self.geometry.grid_columns.max(1)) as f32 * self.geometry.row;
-                    self.scroll
-                        .reveal(top, top + self.geometry.row, Instant::now());
+                    self.reveal(index);
                 } else {
                     self.activate(ui, id)?;
                 }
@@ -2543,11 +2632,19 @@ impl App {
                         self.selection.clear();
                         BTreeSet::new()
                     };
-                    self.drag = Some(Drag::Rubber {
-                        start: pointer.at,
-                        now: pointer.at,
-                        initial,
-                    });
+                    let start = self.to_list(pointer.at);
+                    if let Some(group) = self.geometry.list.heading_at(start.y) {
+                        self.selection.focus = Some(group.start);
+                        self.selection.anchor = Some(group.start);
+                        self.selection.items = initial;
+                        self.selection.items.extend(group);
+                    } else {
+                        self.drag = Some(Drag::Rubber {
+                            start,
+                            now: pointer.at,
+                            initial,
+                        });
+                    }
                 } else if target != Some(SEARCH)
                     && target != Some(ADDRESS)
                     && !matches!(self.field, Field::Rename(_) | Field::New { .. })
@@ -2569,24 +2666,9 @@ impl App {
                         self.preferences.widths =
                             crate::view::resize_columns(*widths, *index, delta).to_vec();
                     }
-                    Some(Drag::Rubber {
-                        start,
-                        now,
-                        initial,
-                    }) => {
+                    Some(Drag::Rubber { now, .. }) => {
                         *now = pointer.at;
-                        let rect = Rect {
-                            left: start.x.min(now.x),
-                            right: start.x.max(now.x),
-                            top: start.y.min(now.y),
-                            bottom: start.y.max(now.y),
-                        };
-                        self.selection.items = initial.clone();
-                        for (index, row) in &self.geometry.rows {
-                            if row.intersects(&rect) {
-                                self.selection.items.insert(*index);
-                            }
-                        }
+                        self.box_select();
                     }
                     Some(Drag::Item { start })
                         if (pointer.at.x - start.x).abs() + (pointer.at.y - start.y).abs()
@@ -3077,7 +3159,7 @@ impl App {
                 Reply::Sizes { epoch, sizes } if epoch == self.epoch => {
                     changed = true;
                     self.sizes = sizes;
-                    if self.sort.column == Column::Size {
+                    if self.sort.column == Column::Size || self.sort.group == Some(Column::Size) {
                         if self.query_text.is_empty() {
                             self.query = self.backend.sort(
                                 self.entries.clone(),
@@ -3284,7 +3366,12 @@ impl App {
     }
 
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
+        let boxed = self.box_scroll(Instant::now());
         let a = self.scroll.tick(Instant::now());
+        if a.0 {
+            // The wheel moves the list under a selection box too.
+            self.box_select();
+        }
         let b = self.sidebar_scroll.tick(Instant::now());
         let c = self.preview_scroll.tick(Instant::now());
         let d = self
@@ -3315,9 +3402,16 @@ impl App {
             .chain(f_tick.1)
             .chain(g_tick.1)
             .min();
+        let next = next.map(|at| at.saturating_duration_since(Instant::now()));
         (
-            a.0 || b.0 || c.0 || d.0 || e.0 || f_tick.0 || g_tick.0,
-            next.map(|at| at.saturating_duration_since(Instant::now())),
+            boxed || a.0 || b.0 || c.0 || d.0 || e.0 || f_tick.0 || g_tick.0,
+            if boxed {
+                Some(next.map_or(Duration::from_millis(16), |n| {
+                    n.min(Duration::from_millis(16))
+                }))
+            } else {
+                next
+            },
         )
     }
 }
@@ -4191,6 +4285,162 @@ mod tests {
             let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12.0, false, 1.0);
             assert!(list.hits.iter().any(|h| h.id >= crate::progress::HIT_BASE));
             let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    /// A folder of `count` files, written over the last weeks, grouped by date.
+    fn grouped(count: usize) -> Result<App> {
+        let mut app = App::new(r"C:\Users\Alex\Downloads".into(), Some(Scheme::Dark))?;
+        app.location = Some(Location {
+            path: r"C:\Users\Alex\Downloads".into(),
+            name: "Downloads".into(),
+            parent: Some(r"C:\Users\Alex".into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        app.sort.group = Some(Column::Modified);
+        let kinds = ["PDF", "PNG", "ZIP", "DOCX"];
+        let mut entries: Vec<_> = (0..count)
+            .map(|i| FileEntry {
+                path: format!(r"C:\Users\Alex\Downloads\Item {i}.pdf"),
+                name: format!("Item {}.{}", i + 1, kinds[i % 4].to_lowercase()),
+                directory: false,
+                size: Some(crate::model::Size::Exact(40_000 << (i % 12))),
+                modified: (shell::days().midnight - (i * i) as i64 * 20_000_000_000 + 1) as u64,
+                kind: format!("{} file", kinds[i % 4]),
+                hidden: false,
+            })
+            .collect();
+        app.sort.apply(&mut entries);
+        app.shown = Arc::new(entries);
+        app.entries = app.shown.clone();
+        Ok(app)
+    }
+
+    #[test]
+    fn a_selection_box_keeps_what_has_scrolled_out_of_sight() -> Result<()> {
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        let mut app = grouped(400)?;
+        let size = (1000, 700);
+        crate::view::compose_scaled(&mut app, &mut ui, size, 12.0, false, 1.0);
+        let view = app.geometry.viewport;
+        let start = app.to_list(Point::new(view.left + 5.0, view.top + 60.0));
+        let below = Point::new(view.left + 300.0, view.bottom + 400.0);
+        app.drag = Some(Drag::Rubber {
+            start,
+            now: below,
+            initial: BTreeSet::new(),
+        });
+        let mut now = Instant::now();
+        while app.box_scroll(now) {
+            now += Duration::from_millis(16);
+        }
+        assert_eq!(
+            app.scroll.offset(now),
+            app.geometry.list.height() - view.height()
+        );
+        assert_eq!(
+            app.selection.items.iter().copied().collect::<Vec<_>>(),
+            (app.geometry.list.at(start.y)..400).collect::<Vec<_>>(),
+            "everything from where it began, though most of it is out of sight"
+        );
+        crate::view::compose_scaled(&mut app, &mut ui, size, 12.0, false, 1.0);
+        assert!(app.geometry.rows.len() < 40, "only what shows is drawn");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "measures what a frame of a large folder costs"]
+    fn list_costs() -> Result<()> {
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        for count in [500, 5_000, 50_000] {
+            let mut app = grouped(count)?;
+            for group in [None, Some(Column::Modified), Some(Column::Type)] {
+                app.sort.group = group;
+                let mut entries = app.shown.as_ref().clone();
+                let at = Instant::now();
+                app.sort.apply(&mut entries);
+                let sorted = at.elapsed();
+                app.shown = Arc::new(entries);
+                let mut frame = |app: &mut App| -> Result<Duration> {
+                    let mut times = Vec::new();
+                    for _ in 0..30 {
+                        let at = Instant::now();
+                        crate::view::compose_scaled(app, &mut ui, (1280, 800), 12.0, false, 1.0);
+                        times.push(at.elapsed());
+                    }
+                    times.sort();
+                    Ok(times[15])
+                };
+                let plain = frame(&mut app)?;
+                app.drag = Some(Drag::Rubber {
+                    start: Point::new(0.0, 0.0),
+                    now: Point::new(900.0, 1e7),
+                    initial: BTreeSet::new(),
+                });
+                let at = Instant::now();
+                app.box_select();
+                let boxed = at.elapsed();
+                assert_eq!(app.selection.items.len(), count);
+                let selected = frame(&mut app)?;
+                app.drag = None;
+                app.selection.clear();
+                println!(
+                    "{count:>6} {group:?}: sort {sorted:?}, frame {plain:?}, box {boxed:?}, frame with all selected {selected:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_groups() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = grouped(40)?;
+        for (file, scheme, view, group) in [
+            (
+                "groups-details-dark",
+                Scheme::Dark,
+                View::Details,
+                Column::Modified,
+            ),
+            (
+                "groups-details-light",
+                Scheme::Light,
+                View::Details,
+                Column::Type,
+            ),
+            (
+                "groups-icons-dark",
+                Scheme::Dark,
+                View::Icons,
+                Column::Modified,
+            ),
+            (
+                "groups-icons-light",
+                Scheme::Light,
+                View::Icons,
+                Column::Size,
+            ),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.preferences.view = view;
+            app.sort.group = Some(group);
+            let mut entries = app.shown.as_ref().clone();
+            app.sort.apply(&mut entries);
+            app.shown = Arc::new(entries);
+            app.selection.choose(3, false, false);
+            let list =
+                crate::view::compose_scaled(&mut app, &mut ui, (1280, 800), 12.0, false, 1.0);
+            let image = glaze_ui::render(&mut ui, &list, 1280, 800)?;
             glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
         }
         Ok(())

@@ -43,8 +43,7 @@ pub struct PaneState {
     pub rect: Rect,
     pub viewport: Rect,
     pub rows: Vec<(usize, Rect)>,
-    pub row_height: f32,
-    pub grid_columns: usize,
+    pub list: crate::rows::Rows,
 }
 
 impl PaneState {
@@ -112,8 +111,7 @@ impl App {
             rect: Rect::default(),
             viewport: Rect::default(),
             rows: Vec::new(),
-            row_height: 0.0,
-            grid_columns: 1,
+            list: Default::default(),
         };
         self.split = Some(Split {
             active_side: 0,
@@ -162,9 +160,10 @@ impl App {
         if let Some(loc) = &self.location {
             self.set_window_title(&loc.name);
             if loc.filesystem
-                && let Ok(watch) = self.backend.watch(loc.path.clone()) {
-                    self.watch = Some((loc.path.clone(), watch));
-                }
+                && let Ok(watch) = self.backend.watch(loc.path.clone())
+            {
+                self.watch = Some((loc.path.clone(), watch));
+            }
             self.drop_target
                 .destination
                 .lock()
@@ -244,6 +243,7 @@ mod tests {
             app.sort = Sort {
                 column: Column::Name,
                 descending: false,
+                group: None,
             };
 
             app.toggle_split()?;
@@ -265,6 +265,7 @@ mod tests {
             app.sort = Sort {
                 column: Column::Size,
                 descending: true,
+                group: None,
             };
             assert_eq!(app.other_pane_destination().as_deref(), Some(r"C:\Left"));
 

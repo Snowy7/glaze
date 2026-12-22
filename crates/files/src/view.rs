@@ -3,6 +3,7 @@
 use crate::{
     app::*,
     model::{self, View},
+    rows::{Grouping, Rows},
     shell, tabs,
 };
 use anyhow::Result;
@@ -760,6 +761,8 @@ pub(crate) fn compose_scaled(
 
     let indexed = app.indexed && !app.query_text.is_empty();
     let rubber = if let Some(Drag::Rubber { start, now, .. }) = &app.drag {
+        // It starts at a place in the list, which may have scrolled since.
+        let start = app.from_list(*start);
         Some(Rect {
             left: start.x.min(now.x),
             right: start.x.max(now.x),
@@ -801,8 +804,7 @@ pub(crate) fn compose_scaled(
                     viewport: col_out.viewport,
                     columns: Vec::new(),
                     rows: col_out.rows,
-                    row_height: col_out.row_height,
-                    grid_columns: 1,
+                    list: Rows::new(app.shown.len(), 1, col_out.row_height, 0.0, Vec::new()),
                     size_tooltip: None,
                 },
                 None,
@@ -869,8 +871,7 @@ pub(crate) fn compose_scaled(
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
-                    prev_row: app.geometry.row,
-                    prev_cols: app.geometry.grid_columns,
+                    previous: &app.geometry.list,
                     prev_viewport: app.geometry.viewport,
                     pref_widths: &app.preferences.widths,
                     sidebar: &app.sidebar,
@@ -906,8 +907,7 @@ pub(crate) fn compose_scaled(
                         query_text: &other.query_text,
                         loading: other.loading,
                         error: other.error.as_deref(),
-                        prev_row: other.row_height,
-                        prev_cols: other.grid_columns,
+                        previous: &other.list,
                         prev_viewport: other.viewport,
                         pref_widths: &app.preferences.widths,
                         sidebar: &app.sidebar,
@@ -926,8 +926,7 @@ pub(crate) fn compose_scaled(
                 split.other.rect = other_r;
                 split.other.viewport = other_out.viewport;
                 split.other.rows = other_out.rows;
-                split.other.row_height = other_out.row_height;
-                split.other.grid_columns = other_out.grid_columns;
+                split.other.list = other_out.list;
             }
             let tip = active_out.size_tooltip.or(other_out.size_tooltip);
             (active_out, tip)
@@ -949,8 +948,7 @@ pub(crate) fn compose_scaled(
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
-                    prev_row: app.geometry.row,
-                    prev_cols: app.geometry.grid_columns,
+                    previous: &app.geometry.list,
                     prev_viewport: app.geometry.viewport,
                     pref_widths: &app.preferences.widths,
                     sidebar: &app.sidebar,
@@ -970,8 +968,7 @@ pub(crate) fn compose_scaled(
     let content = active_out.viewport;
     let boundaries = active_out.columns;
     let rows = active_out.rows;
-    let row_height = active_out.row_height;
-    let columns = active_out.grid_columns;
+    let list = active_out.list;
     let _ = &mut size_tooltip;
 
     let status_inner = status.inset(Insets::xy(px(18.0), 0.0));
@@ -1189,8 +1186,7 @@ pub(crate) fn compose_scaled(
         columns: boundaries,
         rows,
         crumbs,
-        row: row_height,
-        grid_columns: columns,
+        list,
     };
     f.list.focus = if app.palette.is_some() || app.batch_rename.is_some() {
         None
@@ -1294,8 +1290,7 @@ struct PaneInput<'a> {
     query_text: &'a str,
     loading: bool,
     error: Option<&'a str>,
-    prev_row: f32,
-    prev_cols: usize,
+    previous: &'a Rows,
     prev_viewport: Rect,
     pref_widths: &'a [f32],
     sidebar: &'a [(String, String, Icon)],
@@ -1313,8 +1308,7 @@ struct PaneOutput {
     viewport: Rect,
     columns: Vec<f32>,
     rows: Vec<(usize, Rect)>,
-    row_height: f32,
-    grid_columns: usize,
+    list: Rows,
     size_tooltip: Option<Rect>,
 }
 
@@ -1425,24 +1419,32 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
             (content.width() / tile_w).floor().max(1.0) as usize,
         )
     };
-    let count = p.shown.len().div_ceil(columns);
+    let labels = if p.this_pc || p.indexed {
+        None
+    } else {
+        Grouping::new(p.sort, crate::shell::days()).map(|groups| groups.spans(p.shown))
+    };
+    let list = Rows::new(
+        p.shown.len(),
+        columns,
+        row_height,
+        px(38.0),
+        labels.unwrap_or_default(),
+    );
     let old_offset = p.scroll.offset(p.now);
-    p.scroll
-        .set_extent(count as f32 * row_height, content.height());
-    if (columns != p.prev_cols || row_height != p.prev_row)
-        && p.prev_row > 0.0
-        && !p.shown.is_empty()
-    {
-        let first = (old_offset / p.prev_row).floor() as usize * p.prev_cols;
+    p.scroll.set_extent(list.height(), content.height());
+    let was = p.previous;
+    if (columns != was.columns || row_height != was.row) && was.row > 0.0 && !p.shown.is_empty() {
         let anchor = p
             .selection
             .focus
             .filter(|&i| {
-                let y = (i / p.prev_cols.max(1)) as f32 * p.prev_row;
-                y + p.prev_row > old_offset && y < old_offset + p.prev_viewport.height()
+                let y = was.top(i);
+                y + was.row > old_offset && y < old_offset + p.prev_viewport.height()
             })
-            .unwrap_or(first);
-        let top = (anchor / columns) as f32 * row_height;
+            .unwrap_or_else(|| was.at(old_offset))
+            .min(p.shown.len() - 1);
+        let (top, _) = list.reveal(anchor);
         p.scroll.reset();
         p.scroll.scroll_by(top, false, p.now);
     }
@@ -1495,18 +1497,44 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         }
     }
     f.scroll(content, p.scroll, p.now, |f, origin| {
-        for row in model::visible_range(count, offset, content.height(), row_height) {
-            for column in 0..columns {
-                let index = row * columns + column;
-                let Some(entry) = p.shown.get(index) else {
-                    break;
-                };
+        for (index, top) in list.headings(offset, offset + content.height()) {
+            let group = &list.groups[index];
+            let line = Rect::new(
+                origin.x + px(10.0),
+                (origin.y + top).round() + px(8.0),
+                content.width() - px(20.0),
+                px(24.0),
+            );
+            let width = f
+                .text
+                .measure(&group.label, &f.font(TextRole::Headline))
+                .0
+                .ceil();
+            let (name, count) = line.take_left(width.min(line.width() * 0.7), px(8.0));
+            f.text_in(
+                name,
+                &group.label,
+                TextRole::Headline,
+                color.label,
+                Align::Start,
+            );
+            f.text_in(
+                count,
+                &group.items.len().to_string(),
+                TextRole::Callout,
+                color.tertiary,
+                Align::Start,
+            );
+        }
+        for (row_top, items) in list.visible(offset, offset + content.height()) {
+            for (column, index) in items.enumerate() {
+                let entry = &p.shown[index];
                 let cell_width = content.width() / columns as f32;
                 let left = (origin.x + column as f32 * cell_width).round();
                 let right = (origin.x + (column + 1) as f32 * cell_width).round();
                 let rect = Rect::new(
                     left,
-                    (origin.y + row as f32 * row_height).round(),
+                    (origin.y + row_top).round(),
                     right - left,
                     row_height - px(2.0),
                 );
@@ -1733,7 +1761,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 }
             }
         }
-        count as f32 * row_height
+        list.height()
     });
     if let Some(rubber) = p.rubber {
         f.fill(rubber.intersect(content), 0.0, color.accent_wash);
@@ -1742,8 +1770,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         viewport: content,
         columns: boundaries,
         rows,
-        row_height,
-        grid_columns: columns,
+        list,
         size_tooltip,
     }
 }
