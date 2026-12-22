@@ -149,9 +149,15 @@ name and marks the ones that clash or are not allowed. Apply is one step for Und
 
 **New** makes a folder or an empty text file, ready to be named. The clipboard
 uses the shell's `IDataObject`, including its standard file-drop formats and preferred drop
-effect. Dragging uses OLE `DoDragDrop` and an `IDropTarget` on our window. Hold a drag
-inside the top or bottom edge of the file list to scroll. Drop targets track the window
-even when it moves between displays.
+effect.
+
+Dragging works like Explorer's. A drop moves within a drive and copies to another; Ctrl copies
+and Shift moves. Drop on a folder, a place in the sidebar, a breadcrumb, a tab or the other pane:
+the target lights up, and the words under the pointer say what will happen. Hold a drag over a
+tab to switch to it, or a little longer over a folder to open it. Hold it inside the top or
+bottom edge of the file list to scroll. Files drags with the shell's own picture of the items
+(`SHDoDragDrop`) and takes drops with an `IDropTarget`, whose places follow the window even when
+it moves between displays.
 
 The Menu key opens the Files menu near the focused item. Right-click a folder to pin it,
 open it in a tab or window, or start Terminal there. `Alt+Enter` opens Windows Properties.

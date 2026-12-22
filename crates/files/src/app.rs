@@ -211,6 +211,8 @@ pub struct App {
     pub indexed: bool,
     pub geometry: Geometry,
     box_scrolled: Instant,
+    pub(crate) drag_scrolled: Instant,
+    pub(crate) drag_hover: Option<transfer::Hover>,
     pub drag: Option<Drag>,
     pub pending_drag: Option<Vec<String>>,
     pub sizes: HashMap<String, crate::model::Size>,
@@ -333,6 +335,8 @@ impl App {
             indexed: false,
             geometry: Geometry::default(),
             box_scrolled: Instant::now(),
+            drag_scrolled: Instant::now(),
+            drag_hover: None,
             drag: None,
             pending_drag: None,
             sizes: HashMap::new(),
@@ -3285,13 +3289,13 @@ impl App {
         (dip * self.surface.scale()).round().min(384.0) as i32
     }
 
-    pub fn request_images(&mut self) {
+    /// Where a drop goes to a folder other than the open one.
+    fn drop_regions(&self, hits: &[glaze_ui::Hit]) -> Vec<transfer::DropRegion> {
+        use transfer::Opens;
         let region = |rect: Rect, path: String| transfer::DropRegion {
-            left: rect.left as i32,
-            top: rect.top as i32,
-            right: rect.right as i32,
-            bottom: rect.bottom as i32,
+            rect,
             path,
+            opens: Opens::Folder,
         };
         let mut regions = self
             .geometry
@@ -3304,12 +3308,35 @@ impl App {
                     .map(|e| region(*rect, e.path.clone()))
             })
             .collect::<Vec<_>>();
-        for hit in &self.surface.shown().hits {
-            if (SIDEBAR..CRUMB).contains(&hit.id)
-                && let Some((_, path, _)) = self.sidebar.get((hit.id - SIDEBAR) as usize)
-                && Path::new(path).is_absolute()
-            {
-                regions.push(region(hit.rect, path.clone()));
+        for hit in hits {
+            let (path, opens) = match hit.id {
+                id @ SIDEBAR..CRUMB => (
+                    self.sidebar
+                        .get((id - SIDEBAR) as usize)
+                        .map(|(_, path, _)| path),
+                    Opens::Folder,
+                ),
+                id @ CRUMB..TAB => (
+                    self.geometry.crumbs.get((id - CRUMB) as usize),
+                    Opens::Folder,
+                ),
+                id @ TAB..TAB_CLOSE => {
+                    let index = (id - TAB) as usize;
+                    (self.tabs.get(index).map(|t| &t.path), Opens::Tab(index))
+                }
+                _ => continue,
+            };
+            let open = self.location.as_ref().map(|l| l.path.as_str());
+            if let Some(path) = path.filter(|path| Path::new(path).is_absolute()) {
+                regions.push(transfer::DropRegion {
+                    rect: hit.rect,
+                    path: path.clone(),
+                    opens: if open == Some(path) {
+                        Opens::Nothing
+                    } else {
+                        opens
+                    },
+                });
             }
         }
         if let Some(split) = &self.split {
@@ -3326,9 +3353,18 @@ impl App {
             if let Some(loc) = split.other.location.as_ref().filter(|l| l.filesystem)
                 && !split.other.rect.is_empty()
             {
-                regions.push(region(split.other.rect, loc.path.clone()));
+                regions.push(transfer::DropRegion {
+                    rect: split.other.rect,
+                    path: loc.path.clone(),
+                    opens: Opens::Nothing,
+                });
             }
         }
+        regions
+    }
+
+    pub fn request_images(&mut self) {
+        let regions = self.drop_regions(&self.surface.shown().hits);
         if let Ok(mut targets) = self.drop_target.regions.lock() {
             *targets = regions;
         }
@@ -4353,6 +4389,49 @@ mod tests {
     }
 
     #[test]
+    fn a_held_drag_lights_up_its_target_and_opens_it() -> Result<()> {
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        let mut app = grouped(20)?;
+        let mut entries = app.shown.as_ref().clone();
+        entries[2].directory = true;
+        app.shown = Arc::new(entries);
+        app.tabs.push(crate::tabs::Tab::new(r"D:\Archive".into()));
+        app.tabs[0].path = r"C:\Users\Alex\Downloads".into();
+        app.active_tab = 0;
+        let mut draw = |app: &mut App| {
+            let list = crate::view::compose_scaled(app, &mut ui, (1000, 700), 12.0, false, 1.0);
+            let regions = app.drop_regions(&list.hits);
+            *app.drop_target.regions.lock().unwrap() = regions;
+        };
+        draw(&mut app);
+        let place = |app: &App, path: &str| {
+            let regions = app.drop_target.regions.lock().unwrap();
+            let region = regions.iter().find(|r| r.path == path).unwrap();
+            region.rect.center()
+        };
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let folder = app.shown[2].path.clone();
+        let on = place(&app, &folder);
+        assert!(app.drag_over(on, true, after(0))?);
+        assert!(app.drag_hover.is_some());
+        assert!(!app.drag_over(on, true, after(100))?, "nothing new to draw");
+        assert!(app.drag_over(on, false, after(200))?);
+        assert!(app.drag_hover.is_none(), "a folder is no target for itself");
+
+        // A tab opens sooner, even for the folder the items come from.
+        let tab = place(&app, r"D:\Archive");
+        app.drag_over(tab, false, after(300))?;
+        app.drag_over(tab, false, after(800))?;
+        assert_eq!(app.active_tab, 0);
+        app.drag_over(tab, false, after(950))?;
+        assert_eq!(app.active_tab, 1);
+        assert!(app.drag_end() && !app.drag_end());
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "measures what a frame of a large folder costs"]
     fn list_costs() -> Result<()> {
         let _ole = OleGuard::init();
@@ -4440,6 +4519,9 @@ mod tests {
             app.selection.choose(3, false, false);
             let list =
                 crate::view::compose_scaled(&mut app, &mut ui, (1280, 800), 12.0, false, 1.0);
+            // The next picture shows a drag held over Pictures.
+            *app.drop_target.regions.lock().unwrap() = app.drop_regions(&list.hits);
+            app.drag_over(Point::new(100.0, 340.0), true, Instant::now())?;
             let image = glaze_ui::render(&mut ui, &list, 1280, 800)?;
             glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
         }

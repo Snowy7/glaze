@@ -100,7 +100,6 @@ fn run() -> anyhow::Result<()> {
     }
     let state = std::rc::Rc::new(std::cell::RefCell::new((app, ui)));
     let weak = std::rc::Rc::downgrade(&state);
-    let mut last_scroll = None;
     native::set_geometry_hook(Some(Box::new(move |change| {
         if let Some(state) = weak.upgrade()
             && let Ok(mut state) = state.try_borrow_mut()
@@ -112,19 +111,19 @@ fn run() -> anyhow::Result<()> {
                         return;
                     }
                 }
-                native::GeometryChange::DragOver(x, y) => {
-                    let now = std::time::Instant::now();
-                    if last_scroll.is_some_and(|t| now.duration_since(t).as_millis() < 50) {
-                        return;
-                    }
+                native::GeometryChange::DragOver(x, y, accepts) => {
                     let (left, top) = native::origin(app.surface.hwnd());
                     let point = glaze_ui::Point::new((x - left) as f32, (y - top) as f32);
-                    let distance =
-                        transfer::edge_scroll(app.geometry.viewport, point, app.surface.scale());
-                    if distance == 0.0 || !app.scroll.scroll_by(distance, false, now) {
+                    match app.drag_over(point, accepts, std::time::Instant::now()) {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(error) => app.error = Some(format!("{error:#}")),
+                    }
+                }
+                native::GeometryChange::DragEnd => {
+                    if !app.drag_end() {
                         return;
                     }
-                    last_scroll = Some(now);
                 }
             }
             if let Err(error) = view::draw(app, ui) {
@@ -168,8 +167,9 @@ fn run() -> anyhow::Result<()> {
             if let Some(paths) = app.pending_drag.take() {
                 // OLE may call our own drop target synchronously. Release the
                 // app first so the target can scroll and update its hit map.
+                let window = app.surface.hwnd();
                 drop(borrowed);
-                let result = transfer::drag(&paths);
+                let result = transfer::drag(window, &paths);
                 let mut state = state.borrow_mut();
                 match result {
                     Ok(true) => {

@@ -1097,6 +1097,16 @@ pub(crate) fn compose_scaled(
             f.tooltip(hit.rect, &text, bounds.inset(Insets::all(px(8.0))));
         }
     }
+    if let Some(hover) = &app.drag_hover {
+        f.fill(hover.rect, px(6.0), color.accent_wash);
+        let width = px(1.5);
+        f.push(Op::Stroke {
+            rect: hover.rect.inflate(-width / 2.0),
+            radius: px(6.0) - width / 2.0,
+            width,
+            color: color.accent,
+        });
+    }
     let mut edit = Rect::default();
     if let Some(pal) = &mut app.palette {
         crate::palette::draw(&mut f, pal, &app.editor, bounds);

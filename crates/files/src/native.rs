@@ -22,7 +22,10 @@ thread_local! {
 
 pub enum GeometryChange {
     Window,
-    DragOver(i32, i32),
+    /// A drag is over the window, at a screen position. Whether it could be dropped there.
+    DragOver(i32, i32, bool),
+    /// It left, or was dropped.
+    DragEnd,
 }
 type GeometryHook = Box<dyn FnMut(GeometryChange)>;
 
