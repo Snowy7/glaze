@@ -242,6 +242,7 @@ impl App {
         self.all.clear();
         self.shown.clear();
         self.updating = false;
+        self.names.clear();
         self.hits.clear();
         self.rows = VirtualRows::new(46.);
         if !self.preview.is_empty() {

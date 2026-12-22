@@ -473,7 +473,20 @@ pub fn plan(
         }
         Page::Scheduled => matches!(action, Run | Stop | Disable | Enable),
         Page::Startup => matches!(action, Enable | Disable) && item.enabled.is_some(),
-        Page::Fonts => action == Install || action == Remove && !item.original.is_empty(),
+        Page::Fonts => {
+            if action == Install {
+                let path = std::path::Path::new(&item.name);
+                ensure!(
+                    path.is_absolute()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf")
+                                || ext.eq_ignore_ascii_case("otf")),
+                    "Choose the full path to a .ttf or .otf file."
+                );
+            }
+            action == Install || action == Remove && !item.original.is_empty()
+        }
         _ => false,
     };
     ensure!(allowed, "Choose an available action.");
@@ -637,4 +650,47 @@ fn connections() -> Result<Vec<Entry>> {
     }
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rows)
+}
+
+#[test]
+fn cleanup_never_reorders_surviving_paths() -> Result<()> {
+    let scratch = std::env::temp_dir();
+    let base = scratch.to_string_lossy();
+    let missing = scratch.join(format!("glaze-missing-{}", std::process::id()));
+    let value = format!(
+        "{base};{};{base};%UNRESOLVED_GLAZE_FIXTURE%\\bin",
+        missing.display()
+    );
+    let path = Entry {
+        id: "You/Path".into(),
+        name: "Path".into(),
+        folders: folders(&value),
+        original: value,
+        ..Default::default()
+    };
+    let clean = plan(
+        Page::Variables,
+        path.clone(),
+        Action::Clean,
+        String::new(),
+        0,
+    )?;
+    assert_eq!(
+        clean.value,
+        format!("Missing  ·  {}\nRepeated  ·  {base}", missing.display())
+    );
+    let moved = plan(
+        Page::Variables,
+        path.clone(),
+        Action::Down,
+        String::new(),
+        0,
+    )?;
+    assert!(
+        moved
+            .value
+            .starts_with(&format!("{};{base};", missing.display()))
+    );
+    assert!(plan(Page::Variables, path, Action::Up, String::new(), 0).is_err());
+    Ok(())
 }

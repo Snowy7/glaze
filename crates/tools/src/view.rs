@@ -1149,7 +1149,14 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
         }
         Prompt::Confirm(title, detail, task, _) => {
             submit = "Apply";
-            extra = extra.child(text(detail.clone()).wrap(24));
+            if matches!(task, crate::admin::Task::System(_)) {
+                for line in detail.lines() {
+                    extra = extra.child(text(line.to_string()).wrap(60).tooltip(line.to_string()))
+                }
+            } else {
+                extra = extra.child(text(detail.clone()).wrap(24))
+            }
+
             if let crate::admin::Task::Registry(plan) = task {
                 for change in plan.iter().take(6) {
                     use reg::Change::*;
@@ -1277,9 +1284,11 @@ fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
     } else if k == KeyCode::ENTER && m.selected_entry().is_some() {
         match m.page {
             Page::Variables | Page::Hosts => m.edit_entry(false, false),
-            Page::Connections => m.lookup(),
+            Page::Connections if m.selected_entry().is_some_and(|e| !e.original.is_empty()) => {
+                m.lookup()
+            }
             Page::Scheduled => m.act(Action::Run, 0),
-            Page::Startup => m.act(
+            Page::Startup if m.selected_entry().is_some_and(|e| e.enabled.is_some()) => m.act(
                 if m.selected_entry().is_some_and(|i| i.enabled == Some(true)) {
                     Action::Disable
                 } else {
