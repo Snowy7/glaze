@@ -1292,11 +1292,25 @@ fn one_switch_puts_glaze_in_place_of_windows_and_takes_it_back() {
     let before = app.docs.doc(DocId::Config).raw.clone();
     super::run(&mut app, Command::ReplaceAll(true));
     let config: glaze_config::Config = serde_json::from_value(app.docs.doc(DocId::Config).raw.clone()).unwrap();
-    let glaze_config::Replace { tasks, settings, search, notepad, photos, media, calculator } = config.replace;
+    let mut replace = config.replace;
+    assert!(!replace.file_dialogs);
+    assert!(app.docs.doc(DocId::Config).raw.pointer("/replace/file_dialogs").is_none());
+    replace.read_studio(&app.docs.doc(DocId::Studio).raw);
+    let glaze_config::Replace { tasks, settings, search, notepad, photos, media, calculator, file_dialogs } = replace;
+    assert!(file_dialogs);
     assert!([tasks, settings, search, notepad, photos, media, calculator].iter().all(|on| *on));
     assert!(config.experimental.files_default && config.capture.shortcuts);
+    app.docs.edit("Studio preference", &[crate::docs::Op {
+        doc: DocId::Studio, path: "/split_bars".into(), value: Some(json!(true)),
+    }]).unwrap();
     app.docs.undo().unwrap();
     assert_eq!(app.docs.doc(DocId::Config).raw, before);
+    assert!(app.docs.split_bars());
+    assert!(app.docs.doc(DocId::Studio).raw.pointer("/replace/file_dialogs").is_none());
+    app.docs.redo().unwrap();
+    assert!(super::editors::replaces_all(&app));
+    super::run(&mut app, Command::ReplaceAll(false));
+    assert!(app.docs.doc(DocId::Studio).raw.pointer("/replace/file_dialogs").is_none());
 }
 
 #[test]

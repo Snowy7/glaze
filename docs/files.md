@@ -325,6 +325,41 @@ Returning to a cached folder paints its rows immediately, then reconciles direct
 the background worker. Failed loads do not enter the cache. Inactive tab snapshots retain their
 own rows until that tab closes; images remain bounded by the separate decoration cache.
 
+## Open and save windows
+
+Turn on **Studio → Settings → Apps → In place of Windows → Open and save windows**
+to choose files, folders and save locations in Files. It starts off. **Use Glaze for
+everything** includes it. You can keep Explorer for opening folders.
+
+- Files keeps the app's title, action and file types. When Open has no specific path,
+  **Recent** starts with downloads, screenshots and recently changed files. If the
+  current type accepts PNG, **Copied picture** appears when there is a picture on
+  the clipboard. Choosing it writes a new PNG under the temporary **Glaze** folder.
+- When choosing a folder, **Recent** shows the folders containing recent files and
+  folders you've visited in Files.
+- Type to search, paste a path, or drop a file to find it. The optional index searches
+  other drives. Press Space to preview. Double-click or press Enter to open a folder
+  or choose a file. Ctrl and Shift extend the selection when the app allows it.
+- When saving, type over the selected name to keep its extension. Change the file
+  type to change the extension. **New folder** creates a folder in the current location.
+  **Replace** confirms saving over an existing file.
+- Esc cancels after closing any preview, menu or search. **More actions → Use the
+  Windows window** returns to the app's original dialog.
+
+The shell watches for standard Windows file dialogs. Elevated programs, full-screen
+games and apps with their own pickers keep their windows. Files hands control back
+to Windows for extra controls, unreadable file types and unexpected questions.
+After **Replace**, Files answers only the standard English confirmation for that
+exact name. Other confirmations stay with Windows.
+
+The app receives the result through its original dialog. If Files exits early, the
+shell restores that dialog. If both exit, the shell checks for abandoned dialogs
+when it starts again. Picking leaves Files' saved tabs and folder history alone.
+
+The switch lives at `/replace/file_dialogs` in `studio.json` because older versions
+reject unknown keys in `config.json`. It needs no registry changes or background
+program beyond the shell.
+
 ## Experimental folder routing
 
 Manual launches work independently. This optional flag writes the per-user folder/Win+E

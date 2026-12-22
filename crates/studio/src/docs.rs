@@ -574,7 +574,9 @@ impl Docs {
         }
         let undoable: Vec<_> = changes
             .into_iter()
-            .filter(|(id, ..)| *id != DocId::Studio)
+            .filter(|(id, before, after)| {
+                *id != DocId::Studio || before.get("replace") != after.get("replace")
+            })
             .collect();
         if !undoable.is_empty() {
             self.undo.push(Step {
@@ -912,8 +914,13 @@ impl Docs {
         Ok(changes)
     }
 
-    /// Puts `raw` back as the whole document (undo and redo).
-    fn replace(&mut self, id: DocId, raw: Value) -> Result<()> {
+    /// Studio's own preferences stay outside undo, even when a replacement switch changes.
+    fn replace(&mut self, id: DocId, mut raw: Value) -> Result<()> {
+        if id == DocId::Studio && raw.get("replace") != self.doc(id).raw.get("replace") {
+            let value = raw.get("replace").cloned();
+            raw = self.doc(id).raw.clone();
+            apply_op(&mut raw, &Op { doc: id, path: "/replace".into(), value });
+        }
         let text = render(&raw)?;
         let (raw, effective) = id.parse(&text)?;
         self.write(id, &raw, false)?;

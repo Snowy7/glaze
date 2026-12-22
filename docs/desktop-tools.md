@@ -160,6 +160,7 @@ Agents can read these six pages with `system_list` and request a single change w
 | Switch | What it takes over |
 | --- | --- |
 | Folders | Folders and Win+E |
+| Open and save windows | [Choose files, folders and save locations in Files](files.md#open-and-save-windows) |
 | Settings | Win+I |
 | Task Manager | Ctrl+Shift+Esc |
 | Search, Run and clipboard history | Win+S, Win+Q, Win+R and Win+V |

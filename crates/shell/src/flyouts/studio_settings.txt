@@ -11,6 +11,7 @@ experimental_file_index	File index	Files & search	experimental search files inde
 experimental_files_default	Open folders in Glaze Files	Files & search	experimental explorer files win+e default
 experimental_app_styler	Restyle inside Explorer and Settings	Extras	experimental explorer settings styler restyle theme
 replace_all	Use Glaze for everything	In place of Windows	replace windows apps default everything
+replace_file_dialogs	Open and save windows	In place of Windows	replace windows file picker open save folder upload
 replace_settings	Settings	In place of Windows	replace windows settings control panel shortcut
 replace_tasks	Task Manager	In place of Windows	replace windows task manager processes shortcut
 replace_search	Search, Run and clipboard history	In place of Windows	replace windows launcher run box clipboard shortcut

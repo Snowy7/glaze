@@ -405,9 +405,11 @@ pub static SETTINGS: &[Setting] = &[
         EXTRAS,
     )
     .words("experimental explorer settings styler restyle theme"),
-    // In place of Windows' own tools (`config.json` › `replace`), each its own switch.
+    // The picker uses studio.json because older versions reject new keys in config.json.
     custom("replace_all", "Use Glaze for everything", "One switch for everything below", REPLACE)
         .words("replace windows apps default everything"),
+    sw("replace_file_dialogs", "Open and save windows", "Choose files and folders in Files", S, "/replace/file_dialogs", false, REPLACE)
+        .words("replace windows file picker open save folder upload"),
     sw("replace_settings", "Settings", "Win+I", C, "/replace/settings", false, REPLACE)
         .words("replace windows settings control panel shortcut"),
     sw("replace_tasks", "Task Manager", "Ctrl+Shift+Esc", C, "/replace/tasks", false, REPLACE)
