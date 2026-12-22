@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+glaze-calc = { path = "../calc" }
+glaze-bars.workspace = true
+glaze-plugin-weather = { path = "../../plugins/weather" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 anyhow.workspace = true
 glaze-agent.workspace = true
 glaze-app.workspace = true

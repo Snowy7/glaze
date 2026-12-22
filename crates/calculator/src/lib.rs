@@ -1,7 +1,14 @@
 //! Glaze Calculator. Sums, units, money and dates.
+mod agent;
 mod app;
+mod engine;
+mod programmer;
+mod view;
 
 pub fn main() -> std::process::ExitCode {
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
     let options = glaze_app::Options {
         single: None,
         title: "Calculator",
