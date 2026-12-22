@@ -6,7 +6,7 @@ use std::{
     io::Read,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicIsize, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
 };
@@ -40,6 +40,8 @@ struct Wanted {
     changed: Event,
     /// The preview's window once there is one.
     host: AtomicIsize,
+    /// Until the preview shows or has failed.
+    loading: AtomicBool,
 }
 
 struct Event(HANDLE);
@@ -65,23 +67,33 @@ impl Wanted {
             let _ = unsafe { SetEvent(self.changed.0) };
         }
     }
+    /// Has the window look at [`ShellHandler::loading`] again.
+    fn loaded(&self, window: HWND) {
+        self.loading.store(false, Ordering::Release);
+        // SAFETY: only a wake message, which a closed window rejects.
+        let _ = unsafe { PostMessageW(Some(window), crate::backend::WAKE, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 impl ShellHandler {
     pub fn open(path: &str, window: HWND, place: RECT) -> anyhow::Result<Self> {
         // SAFETY: an unnamed event, closed by its guard.
         let changed = Event(unsafe { CreateEventW(None, false, false, None) }?);
-        let wanted = Arc::new(Wanted { place: Mutex::new(Some(place)), changed, host: AtomicIsize::new(0) });
+        let wanted = Arc::new(Wanted { place: Mutex::new(Some(place)), changed, host: AtomicIsize::new(0), loading: AtomicBool::new(true) });
         let (path, window, theirs) = (path.to_owned(), window.0 as isize, wanted.clone());
         glaze_app::aside("files-preview-handler", move || {
             if let Err(error) = show(&path, HWND(window as _), &theirs) {
                 log::debug!("Shell preview unavailable: {error:#}");
+                theirs.loaded(HWND(window as _));
             }
         });
         Ok(Self(wanted))
     }
     pub fn place(&self, rect: RECT) {
         self.0.want(Some(rect));
+    }
+    pub fn loading(&self) -> bool {
+        self.0.loading.load(Ordering::Acquire)
     }
 }
 impl Drop for ShellHandler {
@@ -123,6 +135,7 @@ fn show(path: &str, window: HWND, wanted: &Wanted) -> anyhow::Result<()> {
             }
             if !std::mem::replace(&mut shown, true) {
                 let _ = ShowWindow(host.0, SW_SHOWNA);
+                wanted.loaded(window);
             }
             MsgWaitForMultipleObjectsEx(Some(&[wanted.changed.0]), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {

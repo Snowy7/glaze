@@ -183,6 +183,8 @@ pub struct App {
     preview_service: Option<crate::preview::Service>,
     preview_ticket: u64,
     preview_handler: Option<crate::preview::ShellHandler>,
+    /// What [`preview_waits`](Self::preview_waits) said last.
+    preview_waited: bool,
     handler_attempted: String,
     pub tabs: Vec<crate::tabs::Tab>,
     // Never retain file lists or thumbnails for closed tabs.
@@ -325,6 +327,7 @@ impl App {
             preview_service: None,
             preview_ticket: 0,
             preview_handler: None,
+            preview_waited: false,
             handler_attempted: String::new(),
             closed_tabs: Vec::new(),
             tabs: paths.into_iter().map(crate::tabs::Tab::new).collect(),
@@ -1034,6 +1037,11 @@ impl App {
                 Err(error) => log::debug!("Shell preview unavailable: {error:#}"),
             }
         }
+    }
+
+    /// Another program is still getting its preview ready.
+    pub fn preview_waits(&self) -> bool {
+        self.preview_handler.as_ref().is_some_and(crate::preview::ShellHandler::loading)
     }
 
     fn quick_step(&mut self, forward: bool) {
@@ -3155,7 +3163,12 @@ impl App {
                     changed = true;
                 }
             }
+            if changed {
+                self.place_preview_handler();
+            }
         }
+        let waits = self.preview_waits();
+        changed |= std::mem::replace(&mut self.preview_waited, waits) != waits;
         while let Ok(reply) = self.backend.replies.try_recv() {
             match reply {
                 Reply::Storage(stop, update)

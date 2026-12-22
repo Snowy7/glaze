@@ -2116,6 +2116,9 @@ fn preview_panel(f: &mut Frame<'_>, app: &App, area: Rect, now: Instant, large: 
                 wrapped.len() as f32 * line
             });
         }
+        Some(crate::preview::Content::Other) if app.preview_waits() => {
+            f.empty(body, Some(Icon::File), "Loading preview…", None);
+        }
         Some(crate::preview::Content::Other) => {
             f.empty(
                 body,
