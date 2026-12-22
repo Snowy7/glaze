@@ -364,7 +364,10 @@ pub fn execute(plan: &[Change]) -> Result<()> {
             match c {
                 Change::Set(path, name, before, after) => {
                     ensure!(
-                        !name.contains('\0') && after.as_ref().is_none_or(|v| v.name == *name),
+                        !name.contains('\0')
+                            && after
+                                .as_ref()
+                                .is_none_or(|v| v.name.eq_ignore_ascii_case(name)),
                         "Invalid value name."
                     );
                     let key = open(path, KEY_QUERY_VALUE | KEY_SET_VALUE, Some(*tx))?;

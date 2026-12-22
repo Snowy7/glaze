@@ -186,7 +186,7 @@ pub fn page(m: &App) -> View {
             .child(
                 SearchField::new("")
                     .key("search")
-                    .placeholder("Find words or event number")
+                    .placeholder("Words or event ID")
                     .value(m.filter.words.clone())
                     .on_input(|m: &mut App, s| m.filter.words = s.into())
                     .on_submit(|m, _| m.refresh())
@@ -259,6 +259,14 @@ pub fn page(m: &App) -> View {
     page.on_key(keys)
         .overlay(m.prompt.as_ref().map(|p| prompt(m, p)))
 }
+// Use fixed rows while results arrive. Once complete, keyed measurements support jumping to either end.
+fn results(m: &App, key: &'static str, height: f32, make: impl Fn(usize) -> View) -> View {
+    if m.loading {
+        el::virtual_list(key, m.len(), height, |r| r.map(make).collect())
+    } else {
+        el::variable_list(key, &m.rows, make)
+    }
+}
 fn registry(m: &App) -> View {
     let address = line()
         .gap(3.)
@@ -320,25 +328,21 @@ fn registry(m: &App) -> View {
         return body.child(if m.hits.is_empty() {
             empty(m)
         } else {
-            el::virtual_list("matches", m.hits.len(), 52., |r| {
-                r.map(|i| {
-                    let (p, n) = &m.hits[i];
-                    let path = p.clone();
-                    choose(p.clone(), i == m.selected, move |m| m.navigate(&path))
-                        .key(format!("item/{i}"))
-                        .h(52.)
-                        .child(
-                            col()
-                                .min_w(0.)
-                                .child(text(if n.is_empty() {
-                                    "Key".into()
-                                } else {
-                                    n.clone()
-                                }))
-                                .child(quiet(p.clone()).tooltip(p.clone())),
-                        )
-                })
-                .collect()
+            results(m, "matches", 52., |i| {
+                let (p, n) = &m.hits[i];
+                choose(p.clone(), i == m.selected, move |m| m.hit(i))
+                    .key(format!("item/{i}"))
+                    .h(52.)
+                    .child(
+                        col()
+                            .min_w(0.)
+                            .child(text(if n.is_empty() {
+                                "Key".into()
+                            } else {
+                                n.clone()
+                            }))
+                            .child(quiet(p.clone()).tooltip(p.clone())),
+                    )
             })
             .h(0.)
             .grow(1.)
@@ -514,50 +518,47 @@ fn events(m: &App) -> View {
     let Some(e) = m.groups.rows.get(m.selected) else {
         return body.child(empty(m));
     };
-    let list = el::virtual_list("events", m.len(), 68., |r| {
-        r.map(|i| {
-            let e = &m.groups.rows[i];
-            let t = e.time.split_whitespace().last().unwrap_or_default();
-            choose(e.details(), i == m.selected, move |m| m.selected = i)
-                .key(format!("item/{i}"))
-                .h(68.)
-                .child(
-                    icon(if e.level <= 3 {
-                        Icon::Warning
-                    } else {
-                        Icon::Info
-                    })
-                    .size(17.)
-                    .color(if e.level <= 2 {
-                        parts::DANGER
-                    } else {
-                        token::SECONDARY
-                    }),
-                )
-                .child(
-                    col()
-                        .w(0.)
-                        .grow(1.)
-                        .gap(4.)
-                        .child(
-                            line()
-                                .child(
-                                    text(e.source.clone())
-                                        .font(TextRole::Headline)
-                                        .min_w(0.)
-                                        .grow(1.),
-                                )
-                                .child(quiet(t.to_string())),
-                        )
-                        .child(
-                            line()
-                                .child(quiet(format!("{}  ·  {}", e.severity(), e.id)))
-                                .child(flex())
-                                .children((e.count > 1).then(|| quiet(format!("× {}", e.count)))),
-                        ),
-                )
-        })
-        .collect()
+    let list = results(m, "events", 68., |i| {
+        let e = &m.groups.rows[i];
+        let t = e.time.split_whitespace().last().unwrap_or_default();
+        choose(e.details(), i == m.selected, move |m| m.selected = i)
+            .key(format!("item/{i}"))
+            .h(68.)
+            .child(
+                icon(if e.level <= 3 {
+                    Icon::Warning
+                } else {
+                    Icon::Info
+                })
+                .size(17.)
+                .color(if e.level <= 2 {
+                    parts::DANGER
+                } else {
+                    token::SECONDARY
+                }),
+            )
+            .child(
+                col()
+                    .w(0.)
+                    .grow(1.)
+                    .gap(4.)
+                    .child(
+                        line()
+                            .child(
+                                text(e.source.clone())
+                                    .font(TextRole::Headline)
+                                    .min_w(0.)
+                                    .grow(1.),
+                            )
+                            .child(quiet(t.to_string())),
+                    )
+                    .child(
+                        line()
+                            .child(quiet(format!("{}  ·  {}", e.severity(), e.id)))
+                            .child(flex())
+                            .children((e.count > 1).then(|| quiet(format!("× {}", e.count)))),
+                    ),
+            )
     })
     .w(0.)
     .grow(0.9)
@@ -808,13 +809,7 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
     let title = match p {
         Prompt::Menu => {
             submit = "";
-            let mut menu = col().gap(5.);
-            for (_, name, _) in reg::ROOTS {
-                menu = menu.child(button(name, move |m| {
-                    cancel(m);
-                    m.navigate(name)
-                }))
-            }
+            let menu = quiet(m.path.clone()).wrap(6);
             let root = !m.path.contains('\\');
             extra = extra
                 .child(menu)
@@ -1166,6 +1161,15 @@ fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
         }
     } else if ctrl && k == KeyCode::of('Z') && matches!(m.page, Page::Registry | Page::Devices) {
         m.undo()
+    } else if m.page == Page::Registry && m.searching && k == KeyCode::ENTER {
+        m.hit(m.selected)
+    } else if m.page == Page::Registry && k == KeyCode(0x72) {
+        if m.searching && m.len() > 0 {
+            m.selected = (m.selected + 1) % m.len();
+            m.rows.reveal(format!("item/{}", m.selected))
+        } else {
+            m.ask(Prompt::Search)
+        }
     } else if m.page == Page::Registry && ctrl && k == KeyCode::of('L') {
         tx.focus("address")
     } else if m.page == Page::Registry && mods.alt && matches!(k, KeyCode::LEFT | KeyCode::RIGHT) {

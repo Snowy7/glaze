@@ -81,6 +81,7 @@ pub struct State {
     pub searching: bool,
     pub hits: Vec<(String, String)>,
     pub selected: usize,
+    pub reveal_value: Option<String>,
     pub filter: Filter,
     pub draft: Filter,
     pub channels: Vec<String>,
@@ -171,9 +172,13 @@ impl App {
         self.complete.store(true, Ordering::Relaxed);
         self.version += 1;
         self.loading = false;
+        if self.searching || self.page == Page::Events {
+            self.reset_rows()
+        }
     }
     pub fn go(&mut self, page: Page) {
         self.page = page;
+        self.reveal_value = None;
         self.prompt = None;
         self.query.clear();
         self.notice.clear();
@@ -262,7 +267,7 @@ impl App {
                             let key = reg::read(&path)?;
                             update(h, version, move |m| {
                                 m.key = key;
-                                m.reset_rows()
+                                m.show_values()
                             })
                         }
                     }
@@ -368,7 +373,22 @@ impl App {
                 }
             }
         }
-        self.reset_rows()
+        self.show_values()
+    }
+    fn show_values(&mut self) {
+        self.reset_rows();
+        if let Some(name) = self.reveal_value.take()
+            && let Some(i) = self.key.values.iter().position(|v| v.name == name)
+        {
+            self.selected = i;
+            self.rows.reveal(format!("item/{i}"))
+        }
+    }
+    pub fn hit(&mut self, i: usize) {
+        if let Some((path, name)) = self.hits.get(i).cloned() {
+            self.reveal_value = Some(name);
+            self.navigate(&path)
+        }
     }
     pub fn len(&self) -> usize {
         match self.page {
@@ -692,7 +712,15 @@ impl App {
                         d.name,
                         v.title(),
                         request.description(),
-                        a.prompt()
+                        match a {
+                            disks::Action::Format=>"This permanently erases all files and formats the volume as NTFS.",
+                            disks::Action::Delete=>"This permanently erases all files and removes the partition.",
+                            disks::Action::Create=>"The new partition will be unformatted and assigned a drive letter.",
+                            disks::Action::Resize=>"Windows will resize this partition. Back up its files first.",
+                            disks::Action::Letter=>"Links to the previous letter will stop working.",
+                            disks::Action::Rename=>"Only the volume label will change.",
+                            _=>a.prompt()
+                        }
                     ),
                     Task::Disk(request),
                     false,
@@ -726,6 +754,9 @@ impl App {
             Message::Update(v, f) if v == self.version || v == 0 => f(self),
             Message::Finished(v, r) if v == self.version => {
                 self.loading = false;
+                if self.page == Page::Events || self.searching {
+                    self.reset_rows()
+                }
                 if let Err(e) = r {
                     self.error = if e.downcast_ref::<windows::core::Error>().is_some_and(|e| {
                         e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult()
@@ -741,6 +772,11 @@ impl App {
                 let reboot = r?;
                 match task {
                     Task::Registry(plan) => {
+                        if let Some(Change::Set(path, _, _, Some(v))) = plan.last()
+                            && *path == self.path
+                        {
+                            self.reveal_value = Some(v.name.clone());
+                        }
                         if undo {
                             self.history.pop();
                         } else {

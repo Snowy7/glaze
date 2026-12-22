@@ -338,3 +338,50 @@ fn refuse_unconfirmed_protected_or_replaced_volumes() -> Result<()> {
     assert!(!d.actions(&v).contains(&Action::Format));
     Ok(())
 }
+
+#[test]
+fn storage_provider_protects_windows_recovery_and_glaze() -> Result<()> {
+    // Exercise just the classification function with invented CIM properties.
+    let script = include_str!("storage.ps1");
+    let start = script
+        .find("function Protected")
+        .context("Missing protection check")?;
+    let end = script
+        .find("if (!$req)")
+        .context("Missing inventory boundary")?;
+    let fixtures = r#"
+$ErrorActionPreference = 'Stop'
+$env:GLAZE_TOOLS_EXE = 'D:\Glaze\glaze-tools.exe'
+$env:SystemDrive = 'C:'
+$homeVolume = @{UniqueId='tools'}
+$d = @{PartitionStyle='GPT';IsReadOnly=$false;IsOffline=$false}
+$p = @{GptType='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}';IsSystem=$false;IsBoot=$false;IsHidden=$false;DriveLetter='E'}
+$v = @{UniqueId='storage'}
+if (Protected $d $p $v) { throw 'Data volume rejected' }
+foreach ($flag in 'IsBoot','IsSystem','IsHidden','IsReadOnly','IsActive') {
+    $p[$flag]=$true
+    if (!(Protected $d $p $v)) { throw $flag }
+    $p[$flag]=$false
+}
+foreach ($id in 'tools','') {
+    if (!(Protected $d $p @{UniqueId=$id})) { throw 'Volume identity ignored' }
+}
+$p.GptType='{de94bba4-06d1-4d40-a16a-bfd50179d6ac}'
+if (!(Protected $d $p $v)) { throw 'Recovery partition' }
+"#;
+    let result = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("{}\n{fixtures}", &script[start..end]),
+        ])
+        .creation_flags(0x08000000)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}
