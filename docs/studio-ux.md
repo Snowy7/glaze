@@ -18,7 +18,7 @@ Studio keeps running.
 | Place | Keys | Question | Contents |
 |---|---|---|---|
 | **Your desktop** | Ctrl 0 | "What's on my desktop, and is it OK?" | The live desktop (click anything to edit it), the wallpapers strip, status, quick switches, ready-made desktops |
-| **Wallpapers** | Ctrl 1 | "What's behind everything?" | One grid with chips to narrow it. A click puts a wallpaper on the desktop; its menu or a right-click does the rest. The one in use shows its details beside the grid |
+| **Wallpapers** | Ctrl 1 | "What's behind everything?" | One grid with chips to narrow it. A click puts a wallpaper on the desktop; its menu or a right-click does the rest. **Show on** picks which display it goes to, **Rotate** changes it by itself. The one in use shows its details beside the grid |
 | **Look** | Ctrl 2, Ctrl 6 | "How does it all look?" | **Desktop** tab: style, material, appearance, accent, text and icons, shape, different for bars, widgets or menus. **Windows** tab: presets, accent, apps, corners, material, pointer, edges, title bars |
 | **Widgets** | Ctrl 4 | "What's on my desktop?" | The canvas, Add widget, a widget's options, size and own look, Always on top |
 | **Bars** | Ctrl 3 | "My top bar and dock." | The stage, presets, a bar, a module, panels, the Windows taskbar |

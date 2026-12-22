@@ -20,6 +20,7 @@ pub fn run(app: &mut App, action: Action) {
     match &action {
         Action::UseWallpaper(_)
         | Action::WallpaperFilter(_)
+        | Action::NextWallpaper
         | Action::Favourite(_)
         | Action::AddWallpaper
         | Action::AddSource(_)

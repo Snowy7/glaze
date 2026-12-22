@@ -291,7 +291,7 @@ impl DesktopMenu {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, at: (i32, i32), state: ViewState) {
+    fn show(&mut self, ui: &mut Ui, at: (i32, i32), mut state: ViewState) {
         let started = std::time::Instant::now();
         self.opened_at = at;
         let screen = screen_at(at.0, at.1);
@@ -312,6 +312,7 @@ impl DesktopMenu {
                         && !ui.text.has_family("Segoe MDL2 Assets")
                 }),
         };
+        state.rotating = glaze_config::Config::load().is_ok_and(|config| config.wallpaper_enabled && config.rotation.every > 0);
         let mut items = items::build_with(&self.settings.menu, state, sources);
         if let Some(files) = files_app_item() {
             if !items.is_empty() {
@@ -391,6 +392,12 @@ impl DesktopMenu {
             Command::New(item) => DesktopView::open()?.create(item)?,
             Command::Paste => DesktopView::open()?.paste()?,
             Command::OpenStudio => apps::open_studio(),
+            // It reads every wallpaper's manifest, which the menu's thread shouldn't wait for.
+            Command::NextWallpaper => drop(std::thread::spawn(|| {
+                if let Err(e) = glaze_theme::rotation::change() {
+                    log::warn!("next wallpaper: {e:#}");
+                }
+            })),
             Command::EditWidgets => apps::toggle_widget_edit_mode(),
             Command::Display => shell_open("ms-settings:display", None)?,
             Command::Personalize => shell_open("ms-settings:personalization", None)?,
@@ -464,6 +471,7 @@ fn view_state() -> ViewState {
                 align_to_grid,
                 sort: view.sort().ok().flatten(),
                 can_paste: clipboard,
+                rotating: false,
             }
         }
         Err(e) => {

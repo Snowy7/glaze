@@ -312,7 +312,7 @@ impl Source for ShaderSource {
         pass.draw(0..3, 0..1);
     }
 
-    fn render_size(&self, size: (u32, u32)) -> (u32, u32) {
+    fn render_size(&self, _screen: usize, size: (u32, u32)) -> (u32, u32) {
         (
             ((size.0 as f32 * self.scale).ceil() as u32).max(1),
             ((size.1 as f32 * self.scale).ceil() as u32).max(1),

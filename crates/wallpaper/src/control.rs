@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use glaze_config::Config;
-use glaze_desktop::{ConfigWatcher, watch_config};
+use glaze_desktop::{ConfigWatcher, Rect, display_paths, monitor_infos, watch_config};
 use glaze_fswatch::{Event, Watch};
+use glaze_theme::LoadedTheme;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
@@ -71,6 +72,8 @@ impl Change {
 /// What a config change asks of the engine.
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
+    /// `display_themes` changed.
+    SetDisplays,
     SwitchTheme(String),
     UpdateRenderer,
     /// Paused / pause-on-battery / pause-on-fullscreen changed.
@@ -84,6 +87,9 @@ fn actions(old: &Config, new: &Config) -> Vec<Action> {
     let mut actions = Vec::new();
     if old.engine != new.engine {
         actions.push(Action::UpdateRenderer);
+    }
+    if old.display_themes != new.display_themes {
+        actions.push(Action::SetDisplays);
     }
     if old.theme != new.theme {
         actions.push(Action::SwitchTheme(new.theme.clone()));
@@ -114,19 +120,22 @@ pub struct Live {
     config: Config,
     apply_at: Option<Instant>,
     theme_watch: Option<Watch>,
+    /// The folders of `display_themes`.
+    display_watches: Vec<Watch>,
     _config_watch: ConfigWatcher,
 }
 
 impl Live {
     /// Starts following `config.json` and the folder of the theme in use.
-    pub fn new(config: Config, theme_dir: &Path) -> Result<Self> {
+    pub fn new(config: Config, theme_dir: &Path, own: &[Option<LoadedTheme>]) -> Result<Self> {
         // SAFETY: no preconditions.
         let thread = unsafe { GetCurrentThreadId() };
         let config_watch = watch_config(move || post(thread, WM_CONFIG))?;
         Ok(Self {
             config,
             apply_at: None,
-            theme_watch: watch_theme(theme_dir),
+            theme_watch: watch_theme(theme_dir, false),
+            display_watches: watch_displays(own),
             _config_watch: config_watch,
         })
     }
@@ -159,6 +168,18 @@ impl Live {
         for action in actions(&self.config, &new) {
             match action {
                 Action::UpdateRenderer => engine.apply_renderer_config(&new.engine),
+                Action::SetDisplays => {
+                    let own = display_themes(&new, engine.monitors());
+                    self.display_watches = watch_displays(&own);
+                    engine.set_own(own);
+                    // Another main wallpaper loads them all anyway, which is the next action.
+                    if new.theme == self.config.theme {
+                        let dir = engine.theme_dir().to_path_buf();
+                        if let Err(e) = engine.switch_theme(&dir) {
+                            log::error!("changing one display's wallpaper: {e:#}");
+                        }
+                    }
+                }
                 Action::SwitchTheme(name) => self.switch_theme(engine, &name),
                 Action::UpdateHold => engine.apply_config(&new),
                 Action::SetSnapshot(on) => engine.set_static_snapshot(on),
@@ -175,7 +196,7 @@ impl Live {
             Ok(dir)
         });
         match switched {
-            Ok(dir) => self.theme_watch = watch_theme(&dir),
+            Ok(dir) => self.theme_watch = watch_theme(&dir, false),
             Err(e) => {
                 log::error!("cannot switch to theme {name:?}: {e:#}\n(keeping the current one)")
             }
@@ -183,14 +204,51 @@ impl Live {
     }
 }
 
+/// The wallpaper each monitor has of its own (`config.display_themes`), in monitor order.
+pub fn display_themes(config: &Config, monitors: &[Rect]) -> Vec<Option<LoadedTheme>> {
+    if config.display_themes.is_empty() {
+        return Vec::new();
+    }
+    let (infos, paths) = (monitor_infos(), display_paths());
+    let name = |rect: &Rect| {
+        let device = &infos.iter().find(|info| info.rect == *rect)?.device;
+        let path = paths
+            .iter()
+            .find(|(name, _)| name == device)
+            .map(|(_, path)| path);
+        let own = path.and_then(|path| config.display_themes.get(path));
+        own.or_else(|| config.display_themes.get(device))
+            .filter(|name| **name != config.theme)
+    };
+    let load = |name: &String| {
+        glaze_theme::locate(Some(name))
+            .and_then(LoadedTheme::load)
+            .inspect_err(|e| log::error!("{name:?} on its own display: {e:#}"))
+            .ok()
+    };
+    monitors
+        .iter()
+        .map(|rect| name(rect).and_then(load))
+        .collect()
+}
+
+fn watch_displays(own: &[Option<LoadedTheme>]) -> Vec<Watch> {
+    own.iter()
+        .flatten()
+        .filter_map(|theme| watch_theme(&theme.dir, true))
+        .collect()
+}
+
 /// Wakes the main thread with `WM_RELOAD` whenever a theme file changes, including descendants
-/// and recovery after a folder replacement. No wakes while idle.
-fn watch_theme(dir: &Path) -> Option<Watch> {
+/// and recovery after a folder replacement. No wakes while idle. `all` reloads everything for any
+/// change: only the main wallpaper can take an edit in place.
+fn watch_theme(dir: &Path, all: bool) -> Option<Watch> {
     // SAFETY: no preconditions.
     let thread = unsafe { GetCurrentThreadId() };
     let root = std::path::absolute(dir).ok()?;
     Watch::directory(dir, true, move |event| {
         if let Some(change) = Change::classify(&root, event, None) {
+            let change = if all { Change::All } else { change };
             // SAFETY: posting to a thread id is always safe; failure means it is gone.
             let _ = unsafe {
                 PostThreadMessageW(thread, WM_RELOAD, WPARAM(change as usize), LPARAM(0))
@@ -272,6 +330,18 @@ mod tests {
         assert_eq!(
             actions(&Config::default(), &new),
             [Action::SwitchTheme("photo".into())]
+        );
+    }
+
+    #[test]
+    fn a_display_of_its_own_is_set_before_the_main_wallpaper_loads() {
+        let new = config(|c| {
+            c.theme = "photo".into();
+            c.display_themes = [("left".to_owned(), "rain-city".to_owned())].into();
+        });
+        assert_eq!(
+            actions(&Config::default(), &new),
+            [Action::SetDisplays, Action::SwitchTheme("photo".into())]
         );
     }
 

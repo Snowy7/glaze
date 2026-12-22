@@ -15,6 +15,8 @@ Baseline labels below refer to the code before this task. **PARTIAL** means a St
 | Document | Path | Baseline | Runtime consumer |
 |---|---|---|---|
 | config.json | `/static_snapshot` | Live | [crates/wallpaper/src/engine.rs:240](../crates/wallpaper/src/engine.rs#L240) |
+| config.json | `/display_themes` | Live | [crates/wallpaper/src/control.rs](../crates/wallpaper/src/control.rs) (`watch_displays`) |
+| config.json | `/rotation` | Live | [crates/core/src/rotation.rs](../crates/core/src/rotation.rs) |
 | studio.json | `/appearance` | Live | [crates/studio/src/app.rs:1177](../crates/studio/src/app.rs#L1177) |
 | config.json | `/experimental/file_index` | Live | [crates/core/src/main.rs:297](../crates/core/src/main.rs#L297) |
 | config.json | `/experimental/files_default` | Live | [crates/core/src/desktop_extras.rs:34](../crates/core/src/desktop_extras.rs#L34); [crates/shell/src/flyouts/mod.rs:1631](../crates/shell/src/flyouts/mod.rs#L1631) |

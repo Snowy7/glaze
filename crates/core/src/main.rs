@@ -25,6 +25,7 @@ mod companions;
 mod desktop_extras;
 mod restart;
 mod restore;
+mod rotation;
 mod styling;
 mod system;
 mod taskbar_guard;
@@ -202,8 +203,10 @@ fn run() -> Result<()> {
         .flatten();
 
     // Installed releases only. Keep HTTP and all update UI out of the desktop loop.
+    let mut rotation = rotation::Schedule::new(&config);
     let mut update_due = updater().map(|_| Instant::now() + Duration::from_secs(90));
     let panicked = loop {
+        rotation.run();
         if update_due.is_some_and(|at| Instant::now() >= at) {
             check_for_updates(true);
             update_due = Some(Instant::now() + Duration::from_secs(12 * 3600));
@@ -230,6 +233,7 @@ fn run() -> Result<()> {
             .flatten()
             .filter_map(|c| c.restart_at())
             .chain(update_due)
+            .chain(rotation.due())
             .min();
         let timeout = next_restart.map_or(INFINITE, |t| {
             t.saturating_duration_since(Instant::now())
@@ -340,6 +344,7 @@ fn run() -> Result<()> {
             extras.follow_config();
             system.follow_config();
             if let Ok(config) = Config::load() {
+                rotation.follow(&config);
                 if wallpaper_enabled != config.wallpaper_enabled {
                     wallpaper_enabled = config.wallpaper_enabled;
                     if wallpaper_enabled {

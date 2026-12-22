@@ -129,7 +129,7 @@ impl Lab {
         let gpu = Gpu::headless().expect("a DX12 GPU");
         let theme = glaze_theme::LoadedTheme::load(theme).unwrap();
         let source = sources::load(&gpu, &theme, &[]).unwrap();
-        let kept = KeptFrame::new(&gpu, source.render_size(SIZE));
+        let kept = KeptFrame::new(&gpu, source.render_size(0, SIZE));
         // `texture` adds COPY_DST, as the swapchain has, so a full-scale restore copies.
         let target = gpu.texture(
             "lab target",
@@ -684,7 +684,7 @@ fn memory() {
     let theme = glaze_theme::LoadedTheme::load(root.join(theme)).unwrap();
     let mut source = sources::load(&gpu, &theme, &[]).unwrap();
     step("source loaded", Some(&gpu));
-    let size = source.render_size(SIZE);
+    let size = source.render_size(0, SIZE);
     let kept = [KeptFrame::new(&gpu, size), KeptFrame::new(&gpu, size)];
     step("two kept frames", Some(&gpu));
     let targets: Vec<_> = (0..2)
@@ -786,7 +786,7 @@ fn release() {
     };
     // Two screens' kept frame, stand-ins and glass, with one frame drawn.
     let draw = |gpu: &Gpu, source: &mut Box<dyn Source>| {
-        let size = source.render_size(SIZE);
+        let size = source.render_size(0, SIZE);
         let kept = KeptFrame::new(gpu, size);
         let targets: Vec<_> = (0..2)
             .map(|_| {
@@ -898,7 +898,7 @@ fn release_cycles() {
     let mut line = format!("start {:.0}", private_mib());
     for _ in 0..6 {
         let mut source = sources::load(&gpu, &theme, &[]).unwrap();
-        let kept = KeptFrame::new(&gpu, source.render_size(SIZE));
+        let kept = KeptFrame::new(&gpu, source.render_size(0, SIZE));
         let targets: Vec<_> = (0..2)
             .map(|_| {
                 gpu.texture(
@@ -958,7 +958,7 @@ fn idle() {
         glaze_config::GpuPreference::Auto,
     ));
     let mut source = sources::load(&gpu, &theme, &[]).unwrap();
-    let kept = KeptFrame::new(&gpu, source.render_size(SIZE));
+    let kept = KeptFrame::new(&gpu, source.render_size(0, SIZE));
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     source.render(
         &gpu,

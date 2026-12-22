@@ -8,6 +8,7 @@
 
 mod app;
 pub mod blit;
+mod displays;
 mod image;
 mod scene;
 pub mod shader;
@@ -58,7 +59,7 @@ pub trait Source {
         None
     }
     /// Size of the kept wallpaper texture; scaled shaders render directly into this target.
-    fn render_size(&self, size: (u32, u32)) -> (u32, u32) {
+    fn render_size(&self, _screen: usize, size: (u32, u32)) -> (u32, u32) {
         size
     }
     /// True when every screen of one render size shows the same frame: the output depends on
@@ -80,6 +81,15 @@ pub trait Source {
     /// Records the commands that draw one screen.
     fn render(&mut self, gpu: &Gpu, frame: Frame<'_>);
     fn redraw(&self, clock: Duration) -> Redraw;
+    /// Whether a frame the engine woke for is `screen`'s: false where another display's wallpaper
+    /// asked for it ([`displays`]).
+    fn due(&self, _screen: usize, _clock: Duration) -> bool {
+        true
+    }
+    /// Whether more frames of `screen` follow by themselves.
+    fn moving(&self, _screen: usize, clock: Duration) -> bool {
+        self.redraw(clock) != Redraw::OnChange
+    }
 
     /// True while `screen` is drawn by a child window of the source's own (a
     /// WebView, an external app) instead of the swapchain. The engine then
@@ -207,6 +217,21 @@ pub fn load(gpu: &Gpu, theme: &LoadedTheme, screens: &[HWND]) -> Result<Box<dyn 
         Wallpaper::App(w) => Box::new(app::AppSource::new(theme, w, screens)?),
         Wallpaper::Stack(w) => Box::new(stack::StackSource::new(gpu, theme, w)?),
     })
+}
+
+/// The source for `theme`, or for several when some screens have a wallpaper of their `own` (one
+/// entry per screen; short or empty means none).
+pub fn load_displays(
+    gpu: &Gpu,
+    theme: &LoadedTheme,
+    own: &[Option<LoadedTheme>],
+    screens: &[HWND],
+) -> Result<Box<dyn Source>> {
+    if own.iter().all(Option::is_none) {
+        return load(gpu, theme, screens);
+    }
+    let load = |theme: &LoadedTheme, screens: &[HWND]| load(gpu, theme, screens);
+    Ok(Box::new(displays::Displays::load(theme, own, screens, load)?))
 }
 
 /// A native wallpaper's cheap covered-screen still, using the same poster names as Studio.

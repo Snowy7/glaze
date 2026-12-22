@@ -69,6 +69,7 @@ const ID_CLASSIC_MENU: usize = 16;
 const ID_OVERLAY_WIDGETS: usize = 17;
 const ID_CHECK_UPDATES: usize = 18;
 const ID_WALLPAPER: usize = 19;
+const ID_NEXT_WALLPAPER: usize = 20;
 /// Theme `i` in the Themes submenu has id `ID_THEME + i`.
 const ID_THEME: usize = 100;
 
@@ -308,6 +309,7 @@ fn ico_image(ico: &[u8], size: u32) -> Option<&[u8]> {
 enum Command {
     ToggleWallpaper,
     TogglePause,
+    NextWallpaper,
     SetTheme(String),
     OpenStudio,
     CheckUpdates,
@@ -338,6 +340,7 @@ fn decode(id: usize, themes: &[String]) -> Option<Command> {
         ID_QUIT => Some(Command::Quit),
         ID_EDIT_WIDGETS => Some(Command::EditWidgets),
         ID_OVERLAY_WIDGETS => Some(Command::ToggleOverlay),
+        ID_NEXT_WALLPAPER => Some(Command::NextWallpaper),
         ID_TOP_BAR => Some(Command::ToggleTopBar),
         ID_DOCK => Some(Command::ToggleDock),
         ID_TASKBAR_KEEP => Some(Command::SetTaskbar(TaskbarMode::Keep)),
@@ -418,6 +421,7 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         append(menu, MF_STRING | check(config.wallpaper_enabled), ID_WALLPAPER, "Glaze wallpaper");
         if config.wallpaper_enabled {
             append(menu, MF_STRING, ID_PAUSE, pause);
+            append(menu, MF_STRING, ID_NEXT_WALLPAPER, "Next wallpaper");
         }
         let themes_flags = if themes.is_empty() {
             MF_GRAYED
@@ -517,6 +521,12 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
             c.wallpaper_enabled = true;
             c.theme = name;
         }),
+        Some(Command::NextWallpaper) => {
+            if let Err(error) = glaze_theme::rotation::change() {
+                log::error!("changing the wallpaper: {error:#}");
+            }
+            update_tooltip(hwnd);
+        }
         Some(Command::OpenStudio) => {
             if let Some(path) = studio
                 && let Err(e) = Process::new(&path).spawn()

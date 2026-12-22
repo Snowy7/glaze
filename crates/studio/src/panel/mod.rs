@@ -241,6 +241,8 @@ pub enum Command {
     PickWidget(String),
     AddWidget,
     Wallpaper(usize),
+    /// Which display a wallpaper is chosen for, or all of them.
+    WallpaperDisplay(Option<usize>),
     WallpaperLook(usize),
     Connection(usize),
     Scope(bool),
@@ -451,6 +453,10 @@ pub fn run(app: &mut App, command: Command) {
         Command::Disconnect(id) => editors::disconnect(app, &id),
         Command::Connect(id) => editors::connect(app, &id),
         Command::MoveModuleTo(bar, zone) => editors::move_module(app, bar, zone),
+        Command::WallpaperDisplay(display) => {
+            app.nav.wallpaper_display = display;
+            app.nav.wallpaper = None;
+        }
         Command::Display(index) => {
             if index < app.monitors.len() {
                 app.nav.display = index;

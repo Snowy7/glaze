@@ -57,6 +57,8 @@ pub enum Flow {
 
 pub struct Engine {
     theme: LoadedTheme,
+    /// The screens that show another wallpaper, one entry per screen. Empty when none does.
+    own: Vec<Option<LoadedTheme>>,
     gpu: DeviceSlot<Gpu>,
     recovering_gpu: Option<(glaze_config::GpuPreference, wgpu::TextureFormat)>,
     source: Box<dyn Source>,
@@ -127,6 +129,7 @@ impl Engine {
     /// Takes the device `gpu` is opening (see [`Opening`]) and shows `theme` in `windows`.
     pub fn new(
         theme: LoadedTheme,
+        own: Vec<Option<LoadedTheme>>,
         gpu: Opening,
         windows: Vec<Window>,
         host: Option<DesktopHost>,
@@ -153,7 +156,7 @@ impl Engine {
             }
         }
         let hwnds: Vec<HWND> = screens.iter().map(|s| s.window.0).collect();
-        let (source, loaded) = load_or_broken(&gpu, &theme, &hwnds);
+        let (source, loaded) = load_or_broken(&gpu, &theme, &own, &hwnds);
         startup::ready("wallpaper", "source_ms");
         let mut snapshot = Snapshot::new();
         snapshot.theme_loaded(loaded);
@@ -168,6 +171,7 @@ impl Engine {
         let render_settings = renderer_config.resolve(id, theme.theme.engine);
         Ok(Self {
             theme,
+            own,
             gpu: gpu.into(),
             recovering_gpu: None,
             source,
@@ -242,7 +246,7 @@ impl Engine {
         self.source_released = true;
         if !self.released {
             let hwnds: Vec<_> = self.screens.iter().map(|s| s.window.0).collect();
-            self.source = load_or_broken(&self.gpu, &self.theme, &hwnds).0;
+            self.source = load_or_broken(&self.gpu, &self.theme, &self.own, &hwnds).0;
             self.source_released = false;
             self.shown.fill(Visibility::Live);
             self.sync_visibility();
@@ -812,7 +816,7 @@ impl Engine {
         self.resuming = Some(Instant::now());
         if std::mem::take(&mut self.source_released) {
             let hwnds: Vec<HWND> = self.screens.iter().map(|s| s.window.0).collect();
-            let (source, _) = load_or_broken(&self.gpu, &self.theme, &hwnds);
+            let (source, _) = load_or_broken(&self.gpu, &self.theme, &self.own, &hwnds);
             self.source = source;
             // A new source starts with every screen visible.
             self.shown.fill(Visibility::Live);
@@ -877,10 +881,10 @@ impl Engine {
         let _ = unsafe { GetCursorPos(&mut cursor) };
         let mut drew = false;
         let mut missed = false;
-        let animated = !matches!(self.redraw(), Redraw::OnChange);
         let mut native = false;
         self.assign_kept_frames();
         for (index, screen) in self.screens.iter_mut().enumerate() {
+            let due = due && self.source.due(index, self.clock);
             if screen.paused || !(due || screen.dirty || screen.glass_dirty) {
                 continue;
             }
@@ -963,7 +967,7 @@ impl Engine {
                         size: screen.size(),
                         kept: &kept,
                         held: self.held,
-                        animated,
+                        animated: self.source.moving(index, self.clock),
                     },
                     &mut encoder,
                 );
@@ -1038,7 +1042,7 @@ impl Engine {
         // First frame of a newly loaded theme: publish its palette, once.
         if drew && std::mem::take(&mut self.palette_due) {
             startup::ready("wallpaper", "first_frame_ms");
-            if let Some(kept) = self.screens.iter().find_map(|s| s.kept.as_ref()) {
+            if let Some(kept) = self.main_frame() {
                 palette::publish(&self.gpu, kept, &self.theme.dir);
             }
         }
@@ -1055,7 +1059,9 @@ impl Engine {
             let monitors = self.monitors.iter().flatten();
             let targets: Vec<Target> = monitors
                 .zip(&self.screens)
-                .map(|(rect, screen)| Target {
+                .enumerate()
+                .map(|(index, (rect, screen))| Target {
+                    theme: self.on_screen(index).dir.clone(),
                     rect: *rect,
                     size: screen.size(),
                     mouse: [(cursor.x - rect.x) as f32, (cursor.y - rect.y) as f32],
@@ -1064,7 +1070,6 @@ impl Engine {
             self.snapshot.capture(
                 &self.gpu,
                 self.source.as_mut(),
-                &self.theme.dir,
                 &targets,
                 self.clock,
                 self.frame,
@@ -1080,7 +1085,7 @@ impl Engine {
         let before = crate::trim::private_mib();
         if std::mem::take(&mut self.source_released) {
             let hwnds: Vec<HWND> = self.screens.iter().map(|s| s.window.0).collect();
-            self.source = load_or_broken(&self.gpu, &self.theme, &hwnds).0;
+            self.source = load_or_broken(&self.gpu, &self.theme, &self.own, &hwnds).0;
             self.shown.fill(Visibility::Live);
             self.sync_visibility();
         }
@@ -1092,7 +1097,7 @@ impl Engine {
             .iter()
             .enumerate()
             .all(|(i, _)| self.source.native(i));
-        let original = if native {
+        let original = if native && self.own.iter().all(Option::is_none) {
             sources::poster(&self.gpu, &self.theme)
                 .map(|poster| std::mem::replace(&mut self.source, poster))
         } else {
@@ -1108,7 +1113,7 @@ impl Engine {
             }
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             let timing = crate::timing::OneOff::new(&self.gpu, &mut encoder);
-            let size = self.source.render_size(screen.size());
+            let size = self.source.render_size(index, screen.size());
             let sibling = self
                 .screens
                 .iter()
@@ -1166,7 +1171,7 @@ impl Engine {
             drawn += 1;
         }
         if drawn != 0 && std::mem::take(&mut self.palette_due) {
-            if let Some(kept) = self.screens.iter().find_map(|s| s.kept.as_ref()) {
+            if let Some(kept) = self.main_frame() {
                 palette::publish(&self.gpu, kept, &self.theme.dir);
             }
         }
@@ -1190,7 +1195,7 @@ impl Engine {
         let shared = self.source.shared();
         for index in 0..self.screens.len() {
             let screen = &self.screens[index];
-            let size = self.source.render_size(screen.size());
+            let size = self.source.render_size(index, screen.size());
             if screen.paused
                 || self.source.native(index)
                 || screen.kept.as_ref().is_some_and(|k| k.size() == size)
@@ -1216,6 +1221,36 @@ impl Engine {
             self.reload_change = self.reload_change.max(Change::Effects);
             log::error!("{e:#}\n(keeping the current wallpaper)");
         }
+    }
+
+    /// The wallpaper `screen` was asked to show.
+    fn on_screen(&self, screen: usize) -> &LoadedTheme {
+        self.own.get(screen).and_then(Option::as_ref).unwrap_or(&self.theme)
+    }
+
+    /// A drawn frame of the main wallpaper, which the palette comes from. Any frame when it is on
+    /// no screen that has one.
+    fn main_frame(&self) -> Option<&Rc<KeptFrame>> {
+        let main = |index: usize| self.own.get(index).is_none_or(Option::is_none);
+        let kept = |main_only: bool| {
+            let screens = self.screens.iter().enumerate();
+            screens.filter(|(i, _)| !main_only || main(*i)).find_map(|(_, s)| s.kept.as_ref())
+        };
+        kept(true).or_else(|| kept(false))
+    }
+
+    /// Gives some screens a wallpaper of their own from the next load on, one entry per screen.
+    pub fn set_own(&mut self, own: Vec<Option<LoadedTheme>>) {
+        self.own = own;
+    }
+
+    pub fn own(&self) -> &[Option<LoadedTheme>] {
+        &self.own
+    }
+
+    /// Monitor rects in screen order; none in a dev window.
+    pub fn monitors(&self) -> &[Rect] {
+        self.monitors.as_deref().unwrap_or_default()
     }
 
     /// Loads the theme in `dir` and swaps it in, in-process. On failure
@@ -1245,7 +1280,7 @@ impl Engine {
         }
         if !edited {
             let hwnds: Vec<HWND> = self.screens.iter().map(|s| s.window.0).collect();
-            self.source = sources::checked(sources::load(&self.gpu, &theme, &hwnds)?)?;
+            self.source = sources::checked(sources::load_displays(&self.gpu, &theme, &self.own, &hwnds)?)?;
             // A new source starts with every screen visible.
             self.shown.fill(Visibility::Live);
         }
@@ -1289,9 +1324,14 @@ impl Engine {
 
 /// A theme that fails at startup shows the red "broken" screen and keeps
 /// watching for a fix, instead of exiting. Also says whether the theme loaded.
-fn load_or_broken(gpu: &Gpu, theme: &LoadedTheme, screens: &[HWND]) -> (Box<dyn Source>, bool) {
+fn load_or_broken(
+    gpu: &Gpu,
+    theme: &LoadedTheme,
+    own: &[Option<LoadedTheme>],
+    screens: &[HWND],
+) -> (Box<dyn Source>, bool) {
     let started = Instant::now();
-    match sources::load(gpu, theme, screens) {
+    match sources::load_displays(gpu, theme, own, screens) {
         Ok(source) => {
             log::info!("{} ready in {:.1?}", theme.theme.name, started.elapsed());
             (source, true)

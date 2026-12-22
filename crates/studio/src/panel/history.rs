@@ -11,6 +11,8 @@ use serde_json::Value;
 use crate::app::App;
 use crate::docs::{DocId, Op, apply_op};
 
+/// What a desktop holds of `config.json`. New paths go last: entries are compared in order.
+const IN_CONFIG: [&str; 4] = ["/theme", "/look", "/desktop_menu", "/display_themes"];
 const SETTINGS_IN_BARS: [&str; 2] = ["/performance", "/animation/reduceMotion"];
 
 fn wallpaper<'a>(app: &'a App, id: Option<&str>) -> Option<&'a crate::library::Wallpaper> {
@@ -75,7 +77,7 @@ impl Desktop {
             );
         }
         Self {
-            config: ["/theme", "/look", "/desktop_menu"]
+            config: IN_CONFIG
                 .into_iter()
                 .map(|path| {
                     (
@@ -202,6 +204,7 @@ impl Desktop {
             config: vec![
                 ("/theme".into(), Some(Value::String(wallpaper.apply_as.clone()))),
                 ("/look".into(), config.get("look").cloned()),
+                ("/display_themes".into(), None),
             ],
             bars,
             widgets,
@@ -397,7 +400,16 @@ fn load(app: &App, history: &mut History) {
         }
     };
     match serde_json::from_slice::<File>(&bytes) {
-        Ok(file) if matches!(file.version, 1 | 2) => history.entries = file.entries,
+        Ok(file) if matches!(file.version, 1 | 2) => {
+            history.entries = file.entries;
+            for entry in &mut history.entries {
+                let config = &mut Arc::make_mut(entry).desktop.config;
+                // Older entries are from before displays could differ.
+                if !config.iter().any(|(path, _)| path == "/display_themes") {
+                    config.push(("/display_themes".into(), None));
+                }
+            }
+        }
         Ok(file) if file.version > 2 => history.error = Some(crate::docs::NEWER.into()),
         Ok(_) => history.error = Some("Can't read studio-panel-history.json, line 1".into()),
         Err(error) if error.to_string().contains("unknown field") => {
@@ -460,7 +472,7 @@ fn capture(app: &App, label: Option<&str>, merge: bool) {
         for ((path, value), (_, before)) in desktop.config.iter().zip(&last.config) {
             if value != before {
                 changed.push(match path.as_str() {
-                    "/theme" => "Wallpaper",
+                    "/theme" | "/display_themes" => "Wallpaper",
                     "/look" => "Look",
                     _ => "Desktop menu",
                 });
@@ -737,7 +749,9 @@ pub fn record_edit(app: &mut App, label: &str, ops: &[Op], checkpoint: usize) {
     }
     let pick = ops.iter().find_map(|op| match (op.doc, op.path.as_str()) {
         (DocId::Theme(index), path) => Some(format!("theme:{index}:{label}:{path}")),
-        (DocId::Config, "/theme" | "/look/style" | "/look/windows") => Some(op.path.clone()),
+        // Trying wallpapers on one display is one step, on another display the next.
+        (DocId::Config, "/theme") => Some(format!("/theme {:?}", app.nav.wallpaper_display)),
+        (DocId::Config, "/look/style" | "/look/windows") => Some(op.path.clone()),
         (DocId::Config, path)
             if path.starts_with("/look/material/")
                 || matches!(path, "/look/appearance" | "/look/accent")

@@ -1008,7 +1008,7 @@ impl Source for StackSource {
         Some(self)
     }
 
-    fn render_size(&self, size: (u32, u32)) -> (u32, u32) {
+    fn render_size(&self, _screen: usize, size: (u32, u32)) -> (u32, u32) {
         if self.moving {
             scaled(size, self.scale)
         } else {
@@ -1949,7 +1949,7 @@ mod tests {
         assert!(still.errors.is_empty(), "{:?}", still.errors);
         assert!(still.still());
         assert_eq!(still.redraw(Duration::ZERO), Redraw::OnChange);
-        assert_eq!(still.render_size((100, 100)), (100, 100));
+        assert_eq!(still.render_size(0, (100, 100)), (100, 100));
         assert!(still.shared() && still.releasable());
 
         let moving = make(
@@ -1959,7 +1959,7 @@ mod tests {
         assert!(!moving.still());
         assert_eq!(moving.split, 1, "color bakes; rain and vignette run");
         assert!(matches!(moving.redraw(Duration::ZERO), Redraw::Every(_)));
-        assert_eq!(moving.render_size((100, 100)), (100, 100));
+        assert_eq!(moving.render_size(0, (100, 100)), (100, 100));
 
         let disabled = make(r#"{ "kind": "effect", "effect": "rain", "enabled": false }"#);
         assert!(
@@ -1982,7 +1982,7 @@ mod tests {
             !toy.still() && toy.split == 0,
             "a moving base runs everything"
         );
-        assert_eq!(toy.render_size((100, 100)), (50, 50));
+        assert_eq!(toy.render_size(0, (100, 100)), (50, 50));
         assert!(!toy.shared(), "Shadertoy reads iMouse");
 
         let mut bare = config.clone();
@@ -2108,7 +2108,7 @@ mod tests {
         let mut source = StackSource::new_in(&gpu, &theme, config, &roots()).unwrap();
         assert!(source.errors.is_empty(), "{:?}", source.errors);
         assert!(!source.still(), "rain moves");
-        let size = source.render_size((960, 540));
+        let size = source.render_size(0, (960, 540));
         let a = render(&gpu, &mut source, size, 1.0);
         let lit = a
             .chunks(4)

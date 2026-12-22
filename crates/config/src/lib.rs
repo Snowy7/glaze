@@ -8,11 +8,13 @@ pub mod apps;
 mod apps_options;
 pub mod desktop_menu;
 mod engine;
+mod rotation;
 mod system;
 pub mod look;
 pub mod time;
 mod windows;
 pub use engine::{DuringGames, EngineConfig, GpuPreference, RenderOptions, RenderSettings};
+pub use rotation::{RotateFrom, Rotation};
 pub use system::{PowerMode, SystemConfig};
 pub use apps::{AppRules, AppsStyle};
 pub use apps_options::{AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig};
@@ -20,6 +22,7 @@ pub use look::Look;
 pub use time::TimeConfig;
 pub use windows::{Backdrop, Color, Corners, Paint, WindowsStyle};
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -42,6 +45,13 @@ pub struct Config {
     pub engine: EngineConfig,
     /// Theme name (looked up like `glaze_theme::locate`) or folder path.
     pub theme: String,
+    /// Another wallpaper on some displays, by monitor device path (`glaze_desktop::display_paths`).
+    /// A display's name (`\\.\DISPLAY2`) works too, but Windows can hand that to another display.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub display_themes: BTreeMap<String, String>,
+    /// Changing `theme` on a schedule (`glaze_theme::rotation`; core does it).
+    #[serde(skip_serializing_if = "Rotation::is_default")]
+    pub rotation: Rotation,
     /// Whether Glaze owns the desktop background. Bars and widgets run independently.
     pub wallpaper_enabled: bool,
     /// Paused by the user (tray or studio).
@@ -90,6 +100,8 @@ impl Default for Config {
             index: IndexConfig::default(),
             engine: EngineConfig::default(),
             theme: "aurora".into(),
+            display_themes: BTreeMap::new(),
+            rotation: Rotation::default(),
             wallpaper_enabled: true,
             paused: false,
             pause_on_battery: true,
@@ -244,7 +256,7 @@ mod tests {
     #[test]
     fn new_sections_stay_out_of_the_file_until_changed_and_nothing_is_shared_unasked() {
         let written = serde_json::to_string(&Config::default()).unwrap();
-        for key in ["\"time\"", "\"privacy\"", "\"capture\"", "\"fun\""] {
+        for key in ["\"display_themes\"", "\"rotation\"", "\"time\"", "\"privacy\"", "\"capture\"", "\"fun\""] {
             assert!(!written.contains(key), "{key} in {written}");
         }
         let config = Config::default();

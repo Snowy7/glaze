@@ -218,7 +218,8 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
 
     let _control = ControlWindow::new(CONTROL_CLASS)?;
     startup::ready("wallpaper", "windows_ms");
-    let mut engine = Engine::new(theme, gpu, windows, host, monitors, config.engine.clone())?;
+    let own = control::display_themes(&config, monitors.as_deref().unwrap_or_default());
+    let mut engine = Engine::new(theme, own, gpu, windows, host, monitors, config.engine.clone())?;
     // Facts first, so the initial hold is logged once.
     engine.set_fact(Fact::OnBattery, glaze_desktop::on_battery());
     engine.apply_config(&config);
@@ -227,7 +228,7 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
     if let Some(status_pub) = &mut status_pub {
         status_pub.publish(engine.status(false, false));
     }
-    let mut live = Live::new(config, engine.theme_dir())?;
+    let mut live = Live::new(config, engine.theme_dir(), engine.own())?;
     let events = host.is_some().then(WindowEvents::install);
     let waiter = Waiter::new()?;
     // Glass under the shell's popups (desktop mode only: a dev window must not take requests).

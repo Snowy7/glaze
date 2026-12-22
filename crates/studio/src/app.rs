@@ -23,6 +23,8 @@ pub struct Nav {
     pub page: Option<Page>,
     pub section: Option<Section>,
     pub wallpaper: Option<usize>,
+    /// The display a wallpaper is chosen for. `None` is all of them.
+    pub wallpaper_display: Option<usize>,
     pub filter: crate::actions::Filter,
     pub look_windows: bool,
     /// Look edits the look the wallpaper brings (its theme file), not the user's.
@@ -154,6 +156,8 @@ pub struct App {
     pub system: System,
     pub registry: glaze_widgets::registry::Registry,
     pub monitors: Vec<glaze_desktop::Monitor>,
+    /// What `config.display_themes` calls each of `monitors`.
+    pub display_ids: Vec<String>,
     pub input: Input,
     pub frame: Frame,
     pub drag: Option<Drag>,
@@ -199,7 +203,7 @@ impl App {
         let theme = Theme::resolve(&docs, glaze_ui::controls::Type::new(text));
         let library = Library::scan(theme_name(&docs).as_deref());
         let mut app = Self::with(docs, theme, library, scale, size, false);
-        app.monitors = glaze_desktop::monitor_infos();
+        app.read_monitors();
         app.system = System::probe();
         app.panel = Some(crate::panel::State::default());
         app.panel.as_mut().unwrap().windowed = !docked;
@@ -253,6 +257,7 @@ impl App {
                 primary: false,
             },
         ];
+        app.display_ids = app.monitors.iter().map(|m| m.device.clone()).collect();
         app.system = System::fixture();
         app
     }
@@ -271,6 +276,7 @@ impl App {
             system: System::default(),
             registry: glaze_widgets::registry::builtins(),
             monitors: Vec::new(),
+            display_ids: Vec::new(),
             input: Input::default(),
             frame: Frame::default(),
             drag: None,
@@ -334,6 +340,15 @@ impl App {
 
     pub fn px(&self, v: f32) -> f32 {
         v * self.scale
+    }
+
+    fn read_monitors(&mut self) {
+        self.monitors = glaze_desktop::monitor_infos();
+        let paths = glaze_desktop::display_paths();
+        // Without a path Windows keeps no lasting name for it; its number is the best there is.
+        self.display_ids = self.monitors.iter()
+            .map(|m| paths.iter().find(|(name, _)| *name == m.device).map_or(&m.device, |(_, path)| path).clone())
+            .collect();
     }
 
     /// The display the stages show.
@@ -442,7 +457,7 @@ impl App {
             }
             Event::SettingChanged => {
                 self.retheme();
-                self.monitors = glaze_desktop::monitor_infos();
+                self.read_monitors();
             }
             Event::Close => self.quit = true,
             _ => {}

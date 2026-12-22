@@ -383,6 +383,8 @@ pub enum Action {
     // Wallpapers
     UseWallpaper(usize),
     WallpaperFilter(Filter),
+    /// Puts the next wallpaper of the rotation on the desktop.
+    NextWallpaper,
     /// Marks or unmarks a favourite.
     Favourite(usize),
     AddWallpaper,

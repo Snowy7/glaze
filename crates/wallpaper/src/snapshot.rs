@@ -62,6 +62,8 @@ const MAX_DEPTH: usize = 4;
 
 /// One screen to snapshot.
 pub struct Target {
+    /// The folder of the wallpaper on it.
+    pub theme: PathBuf,
     /// The monitor's rect, to match Windows' wallpaper monitors by.
     pub rect: Rect,
     /// The screen's size in pixels (the image is exactly this big).
@@ -177,12 +179,10 @@ impl Snapshot {
     }
 
     /// Draws `source` once more per target, offscreen, and queues the stills for the worker.
-    /// `theme` is the theme's folder.
     pub fn capture(
         &mut self,
         gpu: &Gpu,
         source: &mut dyn Source,
-        theme: &Path,
         targets: &[Target],
         clock: Duration,
         frame: u32,
@@ -193,7 +193,6 @@ impl Snapshot {
         };
         let started = Instant::now();
         let dir = base.join(SNAPSHOT_DIR);
-        let fingerprint = fingerprint(theme);
 
         let mut stills = Vec::new();
         let mut native = false;
@@ -202,7 +201,8 @@ impl Snapshot {
                 native = true;
                 continue;
             }
-            let path = dir.join(file_name(theme, fingerprint, index, target.size));
+            let print = fingerprint(&target.theme);
+            let path = dir.join(file_name(&target.theme, print, index, target.size));
             let content = if path.exists() {
                 Content::Existing
             } else {
@@ -241,7 +241,9 @@ impl Snapshot {
             stills.len(),
             started.elapsed()
         );
-        self.send(Job::Apply(stills, self.shown.clone()));
+        // A display whose wallpaper has windows of its own shows no still of it.
+        let shown = if native { Arc::default() } else { self.shown.clone() };
+        self.send(Job::Apply(stills, shown));
     }
 
     /// Queues `job`, starting the worker on first use (and again if it died).
@@ -863,6 +865,7 @@ mod tests {
 
     fn target(width: u32, height: u32) -> Target {
         Target {
+            theme: PathBuf::new(),
             rect: Rect {
                 x: 0,
                 y: 0,
@@ -1127,6 +1130,7 @@ mod tests {
         let targets: Vec<Target> = screens
             .iter()
             .map(|&rect| Target {
+                theme: theme.dir.clone(),
                 rect,
                 size: (rect.width as u32, rect.height as u32),
                 mouse: [0.0, 0.0],
@@ -1141,7 +1145,6 @@ mod tests {
         snapshot.capture(
             &gpu,
             source.as_mut(),
-            &theme.dir,
             &targets,
             Duration::ZERO,
             1,
@@ -1164,7 +1167,6 @@ mod tests {
         snapshot.capture(
             &gpu,
             source.as_mut(),
-            &theme.dir,
             &targets,
             Duration::ZERO,
             2,

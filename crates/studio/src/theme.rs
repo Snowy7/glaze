@@ -171,6 +171,7 @@ pub mod glyph {
     pub const CHEVRON_LEFT: Glyph = i(Icon::ChevronLeft);
     pub const CHEVRON_DOWN: Glyph = i(Icon::ChevronDown);
     pub const ALERT: Glyph = i(Icon::Warning);
+    pub const ROTATE: Glyph = i(Icon::Repeat);
     pub const INFO: Glyph = i(Icon::Info);
     pub const COPY: Glyph = i(Icon::Copy);
     pub const DELETE: Glyph = i(Icon::Delete);

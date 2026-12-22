@@ -16,6 +16,7 @@ pub fn run(app: &mut App, action: Action) {
             app.nav.scroll.clear();
         }
         Action::Favourite(i) => favourite(app, i),
+        Action::NextWallpaper => next(app),
         Action::AddWallpaper => {
             app.go(Page::Wallpapers);
             app.overlay = Some(Overlay::AddWallpaper {
@@ -87,7 +88,77 @@ fn open_add(app: &mut App, source: Source, picked: Option<String>) {
     }
 }
 
-/// Uses wallpaper `i`: the config's theme, one undoable step, and a toast with Undo.
+/// The wallpapers some displays have of their own, by display. One that was set by a display's
+/// number counts under its lasting name.
+fn own_themes(app: &App) -> serde_json::Map<String, Value> {
+    let own = app.get(DocId::Config, "/display_themes").and_then(Value::as_object).cloned().unwrap_or_default();
+    own.into_iter().map(|(name, theme)| {
+        let display = app.monitors.iter().position(|m| m.device == name);
+        (display.and_then(|i| app.display_ids.get(i)).cloned().unwrap_or(name), theme)
+    }).collect()
+}
+
+/// Whether wallpaper `i` is the one on `display`.
+fn is_on(app: &App, i: usize, display: usize) -> bool {
+    let w = &app.library.items[i];
+    let own = app.display_ids.get(display).and_then(|id| own_themes(app).get(id).cloned());
+    match own.as_ref().and_then(Value::as_str) {
+        Some(name) => name == w.apply_as,
+        None => w.active,
+    }
+}
+
+/// Whether wallpaper `i` shows where a click on a card would put it.
+pub fn is_shown(app: &App, i: usize) -> bool {
+    match app.nav.wallpaper_display {
+        Some(display) => is_on(app, i, display),
+        None => app.library.items[i].active,
+    }
+}
+
+/// The displays wallpaper `i` is on, in words. `None` while every display shows the same.
+pub fn shown_where(app: &App, i: usize) -> Option<String> {
+    if app.monitors.len() < 2 || own_themes(app).is_empty() || !app.wallpaper_enabled() {
+        return None;
+    }
+    let on: Vec<_> = crate::panel::controls::display_order(app).into_iter()
+        .filter(|&display| is_on(app, i, display))
+        .map(|display| crate::panel::controls::display_label(app, display))
+        .collect();
+    (!on.is_empty()).then(|| on.join(", "))
+}
+
+/// Puts `name` on the chosen display, or on all of them. `theme` is the main display's, and what
+/// a display without its own shows.
+fn placing(app: &App, name: &str) -> Vec<Op> {
+    let op = |path: &str, value| Op { doc: DocId::Config, path: path.into(), value };
+    let before = own_themes(app);
+    let mut own = before.clone();
+    let mut main = crate::app::theme_name(&app.docs).unwrap_or_default();
+    match app.nav.wallpaper_display.filter(|&d| d < app.display_ids.len()) {
+        None => {
+            own.clear();
+            main = name.to_owned();
+        }
+        Some(display) if app.monitors[display].primary => {
+            for (id, _) in app.display_ids.iter().zip(&app.monitors).filter(|(_, m)| !m.primary) {
+                own.entry(id.clone()).or_insert_with(|| json!(main));
+            }
+            main = name.to_owned();
+        }
+        Some(display) => {
+            own.insert(app.display_ids[display].clone(), json!(name));
+        }
+    }
+    own.retain(|_, theme| *theme != json!(main));
+    let mut edits = vec![op("/theme", Some(json!(main)))];
+    if own != before {
+        edits.push(op("/display_themes", (!own.is_empty()).then_some(Value::Object(own))));
+    }
+    edits
+}
+
+/// Uses wallpaper `i` where the page says: one undoable step, and a toast with Undo.
 pub fn use_wallpaper(app: &mut App, i: usize) {
     let Some(w) = app.library.items.get(i).cloned() else {
         return;
@@ -96,15 +167,11 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
         app.alert(format!("{} can't load", w.name));
         return;
     }
-    if w.active && app.wallpaper_enabled() {
+    if app.wallpaper_enabled() && is_shown(app, i) && (app.nav.wallpaper_display.is_some() || own_themes(app).is_empty()) {
         app.nav.wallpaper = None;
         return;
     }
-    let mut edits = vec![Op {
-        doc: DocId::Config,
-        path: "/theme".into(),
-        value: Some(json!(w.apply_as)),
-    }];
+    let mut edits = placing(app, &w.apply_as);
     if !app.wallpaper_enabled() {
         edits.push(Op {
             doc: DocId::Config,
@@ -113,7 +180,7 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
         });
     }
     app.apply(&format!("Use {}", w.name), edits);
-    if !app.wallpaper_enabled() || app.library.active() != Some(i) {
+    if !app.wallpaper_enabled() || !is_shown(app, i) {
         return;
     }
     // The details beside the grid follow the desktop, also when this is undone.
@@ -236,6 +303,20 @@ pub fn add_files(app: &mut App, files: Vec<std::path::PathBuf>) {
     }
     if let Some(why) = failed {
         app.alert(why);
+    }
+}
+
+/// The same choice core makes on its schedule, as a step that can be undone.
+fn next(app: &mut App) {
+    let picked = glaze_config::Config::load().ok().and_then(|config| glaze_theme::rotation::pick(&config));
+    match picked.and_then(|name| app.library.items.iter().position(|w| w.apply_as == name)) {
+        Some(i) => {
+            // Displays with a wallpaper of their own keep it, as they do on the schedule.
+            let theme = json!(app.library.items[i].apply_as);
+            app.apply("Next wallpaper", vec![Op { doc: DocId::Config, path: "/theme".into(), value: Some(theme) }]);
+            app.nav.wallpaper = None;
+        }
+        None => app.toast("There is no other wallpaper to show", None),
     }
 }
 

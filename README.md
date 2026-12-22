@@ -51,6 +51,10 @@ forests, the Milky Way, seascapes. Each keeps its own licence and credit in
 locked PC pause the engine. The GPU (`auto`, integrated or high-performance) and frame rate are
 settings, per wallpaper too; `auto` renders on the card that drives your screens.
 
+Each display can have a wallpaper of its own, and the wallpaper can change by itself: every few
+minutes, hours or days, from your favorites or everything you have, in order or shuffled. It
+waits while a game or another fullscreen app is in front.
+
 ### Liquid Glass
 
 <p align="center">

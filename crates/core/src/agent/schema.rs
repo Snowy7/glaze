@@ -239,6 +239,10 @@ fn doc_schema(doc: DocId) -> Value {
             "unknown_fields": "rejected_by_owner_parser",
             "paths": {
                 "/theme": { "type": "string", "description": "Theme ID (e.g. 'aurora', 'rain-city') or folder path." },
+                "/display_themes": { "type": "object", "nullable_or_remove": "absent shows /theme on every display", "description": "Another wallpaper on some displays: display name (as in 'capabilities --displays') to theme ID. /theme stays the main display's." },
+                "/rotation/every": { "type": "integer", "default": 0, "description": "Minutes a wallpaper stays before the next one. 0 never changes it." },
+                "/rotation/from": { "type": "enum", "values": ["favorites", "all"] },
+                "/rotation/shuffle": { "type": "boolean", "default": true },
                 "/paused": { "type": "boolean", "default": false },
                 "/wallpaper_enabled": { "type": "boolean", "default": true, "description": "Run the Glaze wallpaper engine. Off leaves the background to Windows or another app." },
                 "/pause_on_battery": { "type": "boolean", "default": true },

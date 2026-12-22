@@ -7,7 +7,7 @@ use super::*;
 use crate::actions::{Filter, MenuItem, Source, menu_icon};
 use crate::app::Overlay;
 use crate::docs::token;
-use crate::editing::wallpapers::is_favourite;
+use crate::editing::wallpapers::{is_favourite, is_shown, shown_where};
 use crate::library::Kind;
 
 fn thumbnail(app: &App, b: &mut B, r: Rect, i: usize) {
@@ -82,7 +82,7 @@ fn add_menu() -> Vec<MenuItem> {
 pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
     let w = &app.library.items[i];
     let usable = w.error.is_none();
-    let applied = w.active && app.wallpaper_enabled();
+    let applied = is_shown(app, i) && app.wallpaper_enabled();
     let mut rows = vec![
         MenuItem::new("Use", Action::UseWallpaper(i)).enabled(usable && !applied),
         MenuItem::new("Edit", Action::Panel(Command::Builder(crate::builder::Command::Edit(i))))
@@ -97,8 +97,49 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
         rows.push(MenuItem::new("Look it brings\u{2026}", Action::Panel(Command::WallpaperLook(i))));
     }
     if w.editable() {
-        rows.extend([MenuItem::Separator, MenuItem::new("Delete", Action::RemoveWallpaper(i)).enabled(!w.active)]);
+        rows.extend([MenuItem::Separator, MenuItem::new("Delete", Action::RemoveWallpaper(i)).enabled(!w.active && shown_where(app, i).is_none())]);
     }
+    rows
+}
+
+/// How often the wallpaper changes by itself: minutes, and what the menu and its button say.
+const EVERY: [(u64, &str); 6] = [
+    (0, "Never"),
+    (15, "Every 15 minutes"),
+    (60, "Every hour"),
+    (180, "Every 3 hours"),
+    (720, "Every 12 hours"),
+    (1440, "Every day"),
+];
+
+fn every(app: &App) -> u64 {
+    app.get(DocId::Config, "/rotation/every").and_then(|v| v.as_u64()).unwrap_or(0)
+}
+
+/// Another interval, written by hand, is shown as it is.
+fn every_label(minutes: u64) -> String {
+    EVERY.iter().find(|(m, _)| *m == minutes)
+        .map_or_else(|| format!("Every {minutes} minutes"), |(_, label)| (*label).to_owned())
+}
+
+fn rotation_menu(app: &App) -> Vec<MenuItem> {
+    let set = |path: &str, label: &str, value| Action::Set(Edit::new(DocId::Config, path, label), value);
+    let now = every(app);
+    let mut rows: Vec<_> = EVERY.iter()
+        .map(|&(m, label)| MenuItem::choice(label, m == now, set("/rotation/every", "Change wallpapers", json!(m))))
+        .collect();
+    if now > 0 {
+        let all = app.get(DocId::Config, "/rotation/from").and_then(|v| v.as_str()) == Some("all");
+        let shuffle = app.get(DocId::Config, "/rotation/shuffle").and_then(|v| v.as_bool()).unwrap_or(true);
+        rows.extend([
+            MenuItem::Separator,
+            MenuItem::choice("From favorites", !all, set("/rotation/from", "Change wallpapers", json!("favorites"))),
+            MenuItem::choice("From all wallpapers", all, set("/rotation/from", "Change wallpapers", json!("all"))),
+            MenuItem::Separator,
+            MenuItem::choice("Random order", shuffle, set("/rotation/shuffle", "Change wallpapers", json!(!shuffle))),
+        ]);
+    }
+    rows.extend([MenuItem::Separator, MenuItem::new("Next wallpaper", Action::NextWallpaper)]);
     rows
 }
 
@@ -108,12 +149,19 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     let add_width = b.measure("Add", &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(48.0);
     let add = Rect::new(c.right() - add_width, c.y, add_width, h);
     button(b, add, "Add", Some(glyph::ADD), true, true, Action::Menu(add_menu()));
+    let label = match every(app) {
+        0 => "Rotate".to_owned(),
+        minutes => every_label(minutes),
+    };
+    let rotate_width = b.measure(&label, &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(48.0);
+    let rotate = Rect::new(add.left - b.px(8.0) - rotate_width, c.y, rotate_width, h);
+    button(b, rotate, &label, Some(glyph::ROTATE), false, true, Action::Menu(rotation_menu(app)));
     let top = c.y;
     page_title(app, b, c, "Wallpapers", "");
-    let inline = c.w >= b.px(520.0) && b.t.text_scale <= 1.0;
+    let inline = c.w >= b.px(640.0) && b.t.text_scale <= 1.0;
     let search = if inline {
         let w = b.px(220.0);
-        Rect::new(add.left - b.px(8.0) - w, top, w, h)
+        Rect::new(rotate.left - b.px(8.0) - w, top, w, h)
     } else {
         let r = Rect::new(c.x, c.y.max(add.bottom + b.px(8.0)), c.w, h);
         c.y = r.bottom + b.px(8.0);
@@ -124,6 +172,7 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     if let Some(name) = crate::builder::parked(app) {
         unfinished(b, c, &name);
     }
+    show_on(app, b, c);
     let choices = filters(app).into_iter().map(|(filter, label)| (label, app.nav.filter == filter, Action::WallpaperFilter(filter))).collect();
     crate::panel::controls::chips(b, c, "panel-wallpaper-filter", choices);
     let query = app.text(&FieldId::WallpaperSearch).to_lowercase();
@@ -141,6 +190,29 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
         text(b, Rect::new(c.x, c.y + b.px(4.0), c.w, h), "Drop a picture, a video or a folder here to use it.", 12.0, 400, b.p.ink3, Align::Start);
         c.y += h + b.px(12.0);
     }
+}
+
+/// With several displays: which one the cards below are for.
+fn show_on(app: &App, b: &mut B, c: &mut Col) {
+    if app.monitors.len() < 2 {
+        return;
+    }
+    let order = crate::panel::controls::display_order(app);
+    let labels: Vec<_> = std::iter::once("All displays".to_owned())
+        .chain(order.iter().map(|&i| crate::panel::controls::display_name(app, i)))
+        .collect();
+    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+    let caption = crate::panel::controls::font(b, 13.0, 500);
+    let label_w = b.measure("Show on", &caption).0 + b.px(12.0);
+    let (y, h) = (c.y + b.px(4.0), height(b, 30.0));
+    text(b, Rect::new(c.x, y, label_w, h), "Show on", 13.0, 500, b.p.ink2, Align::Start);
+    let r = Rect::new(c.x + label_w, y, b.segmented_width(&labels).min(c.w - label_w), h);
+    let on = app.nav.wallpaper_display.and_then(|d| order.iter().position(|&i| i == d)).map_or(0, |i| i + 1);
+    b.segmented(key("panel-wallpaper-display"), r, &labels, Some(on), "Show on", true, |i| {
+        Action::Panel(Command::WallpaperDisplay(i.checked_sub(1).map(|i| order[i])))
+    });
+    b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
+    c.y = r.bottom + b.px(12.0);
 }
 
 /// The wallpaper that was left before it was saved, with the way back to it.
@@ -233,7 +305,7 @@ fn windows_background() -> Option<std::path::PathBuf> {
 
 fn card(app: &App, b: &mut B, r: Rect, i: usize) {
     let w = &app.library.items[i];
-    let applied = w.active && app.wallpaper_enabled();
+    let applied = is_shown(app, i) && app.wallpaper_enabled();
     let k = key(("panel-wallpaper", i));
     let (heart_key, more_key) = (key(("panel-wallpaper-heart", i)), key(("panel-wallpaper-more", i)));
     let hit = Rect::new(r.left, r.top, r.width(), r.height() + b.px(8.0) + height(b, 22.0));
@@ -245,7 +317,7 @@ fn card(app: &App, b: &mut B, r: Rect, i: usize) {
         crate::panel::controls::card_selection(b, r);
     }
     let kind = if w.error.is_some() { "Can\u{2019}t load" } else { shown_kind(w).map_or("", Kind::label) };
-    card_label(b, r, &w.name, kind);
+    card_label(b, r, &w.name, shown_where(app, i).as_deref().unwrap_or(kind));
     let loved = is_favourite(app, w);
     let near = app.input.pointer.is_some_and(|point| hit.contains(point))
         || [k, heart_key, more_key].iter().any(|key| app.input.focus == Some(*key));
@@ -299,7 +371,7 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
     let Some(i) = app
         .nav
         .wallpaper
-        .or_else(|| app.library.active().filter(|_| app.wallpaper_enabled()))
+        .or_else(|| (0..app.library.items.len()).find(|&i| app.wallpaper_enabled() && is_shown(app, i)))
         .filter(|&i| i < app.library.items.len())
     else {
         heading(app, b, c, "Windows background", "Glaze isn\u{2019}t drawing a wallpaper", windowed);
@@ -310,9 +382,11 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
         return;
     };
     let w = &app.library.items[i];
-    let applied = w.active && app.wallpaper_enabled();
+    let applied = is_shown(app, i) && app.wallpaper_enabled();
     let kind = shown_kind(w).map_or("Can\u{2019}t load", Kind::label);
-    heading(app, b, c, &w.name, &if applied { format!("{kind} \u{b7} On your desktop") } else { format!("{kind} \u{b7} {}", w.category()) }, windowed);
+    heading(app, b, c, &w.name, &if let Some(displays) = shown_where(app, i) {
+        format!("{kind} \u{b7} {displays}")
+    } else if applied { format!("{kind} \u{b7} On your desktop") } else { format!("{kind} \u{b7} {}", w.category()) }, windowed);
     let pic = Rect::new(c.x, c.y + b.px(8.0), c.w, c.w * 9.0 / 16.0);
     thumbnail(app, b, pic, i);
     c.y = pic.bottom + b.px(12.0);
@@ -714,6 +788,83 @@ mod tests {
         assert!(shown.len() < all.len() && shown.iter().all(|&i| app.library.items[i].category() == category));
         app.run(Action::Favourite(next));
         assert!(!is_favourite(&app, &app.library.items[next]));
+    }
+    #[test]
+    fn each_display_can_have_its_own_wallpaper_and_all_displays_takes_them_back() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1440, 960));
+        // The fixture's main display is the right one.
+        let (right, left) = (0, 1);
+        let name = |app: &App, i: usize| app.library.items[i].apply_as.clone();
+        let set = |app: &App| -> (String, Value) {
+            (
+                // The fixture spells its own path with a forward slash.
+                app.get(DocId::Config, "/theme").and_then(Value::as_str).unwrap().replace("themes/", "themes\\"),
+                app.get(DocId::Config, "/display_themes").cloned().unwrap_or(Value::Null),
+            )
+        };
+        let first = app.library.active().unwrap();
+        let mut others = (0..app.library.items.len()).filter(|&i| i != first && app.library.items[i].error.is_none());
+        let (a, b) = (others.next().unwrap(), others.next().unwrap());
+        let on = |app: &mut App, display: Option<usize>, i: usize| {
+            app.run(Action::Panel(Command::WallpaperDisplay(display)));
+            app.run(Action::UseWallpaper(i));
+            assert!(is_shown(app, i));
+        };
+
+        on(&mut app, Some(left), a);
+        assert_eq!(set(&app), (name(&app, first), json!({ "\\\\.\\DISPLAY2": name(&app, a) })));
+        assert_eq!(shown_where(&app, a).as_deref(), Some("Left display"));
+        assert_eq!(shown_where(&app, first).as_deref(), Some("Right display"));
+        // The other display keeps what it shows when the main one changes.
+        on(&mut app, Some(right), b);
+        assert_eq!(set(&app), (name(&app, b), json!({ "\\\\.\\DISPLAY2": name(&app, a) })));
+        on(&mut app, Some(left), b);
+        assert_eq!(set(&app), (name(&app, b), Value::Null), "the same one everywhere needs no exception");
+        on(&mut app, Some(right), a);
+        assert_eq!(set(&app), (name(&app, a), json!({ "\\\\.\\DISPLAY2": name(&app, b) })), "nor does it follow along");
+        on(&mut app, None, a);
+        assert_eq!(set(&app), (name(&app, a), Value::Null));
+        app.run(Action::Undo);
+        assert_eq!(set(&app).1, json!({ "\\\\.\\DISPLAY2": name(&app, b) }));
+        assert!(glaze_config::Config::parse(&json!({ "display_themes": set(&app).1 }).to_string()).is_ok());
+        // Set by number, before Windows knew the display by a lasting name.
+        app.display_ids[left] = "lasting".into();
+        assert_eq!(shown_where(&app, b).as_deref(), Some("Left display"));
+        on(&mut app, Some(left), a);
+        assert_eq!(set(&app).1, Value::Null, "the main one again");
+    }
+    #[test]
+    fn the_rotate_button_says_how_often_and_its_menu_sets_the_rest() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1440, 960));
+        app.run(Action::Panel(Command::Open(Page::Wallpapers)));
+        // Runs a row of the menu under the button with this label, and returns the rows it had.
+        let mut choose = |app: &mut App, button: &str, row: &str| -> usize {
+            let built = crate::panel::build(app, &mut ui.text);
+            let at = built.list.hits.iter().find(|hit| &*hit.label == button).expect(button).rect;
+            let rows = built.targets.iter().find_map(|t| match &t.action {
+                Action::Menu(rows) if t.rect == at => Some(rows.clone()),
+                _ => None,
+            }).expect("a menu");
+            let action = rows.iter().find_map(|r| match r {
+                MenuItem::Item { label, action, .. } if label == row => Some(action.clone()),
+                _ => None,
+            }).expect(row);
+            app.run(action);
+            rows.len()
+        };
+        let config = |app: &App| {
+            serde_json::from_value::<glaze_config::Rotation>(app.get(DocId::Config, "/rotation").unwrap().clone()).unwrap()
+        };
+        let off = choose(&mut app, "Rotate", "Every hour");
+        assert_eq!(config(&app), glaze_config::Rotation { every: 60, ..Default::default() });
+        let on = choose(&mut app, "Every hour", "From all wallpapers");
+        assert!(on > off, "where from and in what order only matter once it is on");
+        choose(&mut app, "Every hour", "Random order");
+        assert_eq!(config(&app), glaze_config::Rotation { every: 60, from: glaze_config::RotateFrom::All, shuffle: false });
+        choose(&mut app, "Every hour", "Never");
+        assert_eq!(config(&app).every, 0);
     }
     #[test]
     fn use_now_changes_the_only_creation_primary_without_saving_a_preference() {

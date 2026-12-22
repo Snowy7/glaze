@@ -32,6 +32,7 @@ pub mod glyph {
     // Glaze's own items, each its own glyph (Photo, Tiles, Add, Color), apart from Display
     // settings' monitor, Personalize's brush, View's even grid and New's circled plus.
     pub const WALLPAPER: char = '\u{EB9F}';
+    pub const NEXT: char = '\u{E893}';
     pub const WIDGETS: char = '\u{ECA5}';
     pub const ADD: char = '\u{E710}';
     pub const STUDIO: char = '\u{E790}';
@@ -52,6 +53,7 @@ pub enum Command {
     New(NewItem),
     Paste,
     OpenStudio,
+    NextWallpaper,
     EditWidgets,
     AddWidget,
     Display,
@@ -87,6 +89,8 @@ pub struct ViewState {
     /// The sort column and whether it is ascending.
     pub sort: Option<(SortKey, bool)>,
     pub can_paste: bool,
+    /// Wallpapers change by themselves, so "Next wallpaper" follows "Change wallpaper".
+    pub rotating: bool,
 }
 
 /// What the menu is built from besides the config and the desktop's state.
@@ -167,7 +171,13 @@ pub fn build_with(config: &DesktopMenu, state: ViewState, sources: Sources) -> V
         match slot {
             Slot::Builtin(Builtin::More) => items.extend(extensions(sources.shell)),
             Slot::Builtin(b @ Builtin::Wallpaper) => {
-                items.push(builtin_item(b, state, sources).with_icon(glaze(glyph::WALLPAPER)))
+                items.push(builtin_item(b, state, sources).with_icon(glaze(glyph::WALLPAPER)));
+                if state.rotating {
+                    items.push(
+                        Entry::action("Next wallpaper", Command::NextWallpaper)
+                            .with_icon(MenuIcon::Glyph(glyph::NEXT)),
+                    );
+                }
             }
             Slot::Builtin(b @ Builtin::Widgets) => {
                 items.push(builtin_item(b, state, sources).with_icon(glaze(glyph::WIDGETS)))
@@ -543,6 +553,10 @@ mod tests {
         }
         assert!(default_items().contains(&Configured::Builtin(Builtin::AddWidget)));
         assert!(default_items().contains(&Configured::Builtin(Builtin::Studio)));
+        let rotating = build(&DesktopMenu::default(), ViewState { rotating: true, ..Default::default() });
+        let labels = labels(&rotating);
+        let change = labels.iter().position(|l| *l == "Change wallpaper").unwrap();
+        assert_eq!(labels[change + 1], "Next wallpaper");
     }
 
     #[test]
@@ -702,6 +716,7 @@ mod tests {
             align_to_grid: true,
             sort: Some((SortKey::Modified, false)),
             can_paste: false,
+            rotating: false,
         };
         let items = build_with(&DesktopMenu::default(), state, Sources::default());
         let marks = |item: &Item| -> Vec<(String, Option<bool>, bool)> {
@@ -760,6 +775,7 @@ mod tests {
             align_to_grid: true,
             sort: Some((SortKey::Name, true)),
             can_paste: false,
+            rotating: false,
         };
         let shell = shell();
         let sources = Sources {
