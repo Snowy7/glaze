@@ -244,9 +244,10 @@ used and measured space.
 
 Suggestions appear while the scan runs. It reads your own folder first, on up to eight
 threads below normal priority, and a drive with 13 million files takes about three
-minutes. **Add all** puts everything under Safe to clear in the basket: caches that apps
-and package managers fill again, and temporary files over a week old. The check mark on
-a row takes it out again. Files that programs keep for themselves are never called an
+minutes. They are grouped, such as App caches or Large videos: click a group to see its
+items, or its plus to put all of it in the basket. **Add all** does that for everything
+under Safe to clear: caches that apps and package managers fill again, and temporary
+files over a week old. A check mark takes a group or an item out again. Files that programs keep for themselves are never called an
 inactive project or untouched. Suggestions are limited to 256 entries. Find duplicates
 reads up to 150,000 local files, comparing equal sizes, the first 64 KiB and finally
 the full contents. It skips offline files. A matching file can still be important.

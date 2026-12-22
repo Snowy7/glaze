@@ -775,24 +775,22 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
         });
         return;
     }
-    let suggested = st.list == 1;
-    let rows = if suggested {
-        &st.suggestions
-    } else {
-        &st.largest
-    };
-    if rows.is_empty() {
+    if st.list == 1 && !st.suggestions.is_empty() {
+        suggested(f, st, scroll, body, actions);
+        return;
+    }
+    if st.list == 1 || st.largest.is_empty() {
         let center = body.place(body.width(), px(96.), Align::Center, Align::Center);
         f.empty(
             center,
             None,
-            match (st.measuring, suggested) {
+            match (st.measuring, st.list == 1) {
                 (true, true) => "Looking for things to clear…",
                 (true, false) => "Measuring…",
                 (false, true) => "Nothing to clear here",
                 (false, false) => "Nothing here",
             },
-            Some(if st.measuring && suggested {
+            Some(if st.measuring && st.list == 1 {
                 "They show up here as they’re found."
             } else {
                 "Choose another folder or refresh."
@@ -801,142 +799,242 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
         return;
     }
     let basket = st.held();
-    let max = rows.first().map_or(1, |i| st.items[*i].size.max(1));
+    let max = st.largest.first().map_or(1, |i| st.items[*i].size.max(1));
     f.scroll(body, scroll, Instant::now(), |f, o| {
         let mut y = o.y;
-        let mut group = None;
-        for (j, &i) in rows.iter().enumerate() {
+        for &i in &st.largest {
             let h = &st.items[i];
             if st.hidden(&h.path) {
                 continue;
             }
-            let suggestion = suggested.then(|| &st.report.suggestions[j]);
-            if let Some(g) = suggestion
-                && group != Some(g.safe)
-            {
-                group = Some(g.safe);
-                let mut head = Rect::new(o.x, y, body.width(), px(34.));
-                y += head.height();
-                if g.safe && !st.safe().is_empty() {
-                    let w = f.button_size("Add all", false).0;
-                    let (all, rest) = head.take_right(w, px(6.));
-                    head = rest;
-                    let all = all.place(w, px(28.), Align::Center, Align::Center);
-                    button(f, actions, all, AddSafe, "Add all", ButtonKind::Gray);
-                }
-                let total = st.report.suggestions.iter();
-                let total = total.filter(|s| s.safe == g.safe && !st.hidden(&s.hit.path));
-                let title = format!(
-                    "{} · {}",
-                    if g.safe {
-                        "Safe to clear"
-                    } else {
-                        "Check first"
-                    },
-                    size_label(total.map(|s| s.hit.size).sum())
-                );
-                text(f, head, &title, TextRole::Headline, c.label);
-            }
-            let r = Rect::new(o.x, y, body.width(), px(if suggested { 74. } else { 46. }));
+            let r = Rect::new(o.x, y, body.width(), px(46.));
             y += r.height();
             if !r.intersects(&body) {
                 continue;
             }
-            let hit = id(actions, ListItem(i));
-            let held = around(&h.path, |p| basket.get(p).copied());
-            let folder = held
-                .map(|b| &st.basket[b])
-                .filter(|b| !b.path.eq_ignore_ascii_case(&h.path));
-            let add = id(actions, held.map_or(Add(i), Remove));
-            let on = st.selected.items.contains(&i);
-            if on {
-                f.fill(r, px(6.), c.accent_wash);
-            }
-            f.wash(hit, r, px(6.), true);
-            f.hit(
-                hit,
-                r,
-                Role::ListBoxOption,
-                &format!(
-                    "{}  ·  {}  ·  {}{}",
-                    h.path,
-                    size_label(h.size),
-                    date(h),
-                    suggestion
-                        .map(|s| s.why.as_str())
-                        .or_else(|| st.blocked(h))
-                        .map(|why| format!("  ·  {why}"))
-                        .unwrap_or_default()
-                ),
-                true,
-                Some(on),
+            let rest = item(f, st, actions, &basket, i, r, None);
+            let color = item_tint(f, h);
+            let bar = rest.take_top(px(4.), 0.).0;
+            f.fill(bar, px(2.), c.fill);
+            f.fill(
+                bar.take_left(bar.width() * (h.size as f64 / max as f64) as f32, 0.)
+                    .0,
+                px(2.),
+                color.with_alpha(0.64),
             );
-            let mut inner = r.inset(Insets::xy(px(7.), 0.));
-            let hover = f.input.hover.is_some_and(|v| v == hit || v == add);
-            if held.is_some() || hover && st.blocked(h).is_none() {
-                let (plus, rest) = inner.take_right(px(26.), px(3.));
-                inner = rest;
-                f.quiet_icon_button(
-                    add,
-                    plus.place(px(25.), px(25.), Align::Center, Align::Center),
-                    if held.is_some() {
-                        Icon::Check
-                    } else {
-                        Icon::Add
-                    },
-                    &match (held, folder) {
-                        (_, Some(folder)) => format!("In the basket with {}", folder.name),
-                        (Some(_), _) => "Remove from basket".into(),
-                        _ => "Add to basket (Space)".to_string(),
-                    },
-                    folder.is_none(),
-                    false,
-                );
-            }
-            let (name, rest) = inner.take_top(px(30.), 0.);
-            let (bytes, name) = name.take_right(px(74.), px(4.));
-            let (sym, name) = name.take_left(px(17.), px(6.));
-            let color = if h.directory {
-                c.secondary
-            } else {
-                tint(f, data::kind(&h.name), false)
+        }
+        y - o.y
+    });
+}
+
+fn item_tint(f: &Frame<'_>, h: &Hit) -> Rgba {
+    if h.directory {
+        f.theme.color.secondary
+    } else {
+        tint(f, data::kind(&h.name), false)
+    }
+}
+
+/// One file or folder in the list beside the map: its name, size and basket button. What is left
+/// below the name.
+fn item(
+    f: &mut Frame<'_>,
+    st: &Storage,
+    actions: &mut Vec<Action>,
+    basket: &HashMap<String, usize>,
+    i: usize,
+    r: Rect,
+    why: Option<&str>,
+) -> Rect {
+    let c = f.theme.color;
+    let s = f.s;
+    let px = |n: f32| (n * s).round();
+    let h = &st.items[i];
+    let hit = id(actions, ListItem(i));
+    let held = around(&h.path, |p| basket.get(p).copied());
+    let folder = held
+        .map(|b| &st.basket[b])
+        .filter(|b| !b.path.eq_ignore_ascii_case(&h.path));
+    let add = id(actions, held.map_or(Add(i), Remove));
+    let on = st.selected.items.contains(&i);
+    if on {
+        f.fill(r, px(6.), c.accent_wash);
+    }
+    f.wash(hit, r, px(6.), true);
+    let why = why.or_else(|| st.blocked(h));
+    f.hit(
+        hit,
+        r,
+        Role::ListBoxOption,
+        &format!(
+            "{}  ·  {}  ·  {}{}",
+            h.path,
+            size_label(h.size),
+            date(h),
+            why.map(|why| format!("  ·  {why}")).unwrap_or_default()
+        ),
+        true,
+        Some(on),
+    );
+    let mut inner = r.inset(Insets::xy(px(7.), 0.));
+    let hover = f.input.hover.is_some_and(|v| v == hit || v == add);
+    if held.is_some() || hover && st.blocked(h).is_none() {
+        let (plus, rest) = inner.take_right(px(26.), px(3.));
+        inner = rest;
+        let label = match (held, folder) {
+            (_, Some(folder)) => format!("In the basket with {}", folder.name),
+            (Some(_), _) => "Remove from basket".into(),
+            _ => "Add to basket (Space)".into(),
+        };
+        basket_button(f, add, plus, held.is_some(), &label, folder.is_none());
+    }
+    let (name, rest) = inner.take_top(px(30.), 0.);
+    let (bytes, name) = name.take_right(px(74.), px(4.));
+    let (sym, name) = name.take_left(px(17.), px(6.));
+    let icon = if h.directory {
+        Icon::Folder
+    } else {
+        Icon::File
+    };
+    f.icon(sym, icon, 15., item_tint(f, h));
+    text(f, name, &h.name, TextRole::Callout, c.label);
+    f.text_in(
+        bytes,
+        &size_label(h.size),
+        TextRole::Footnote,
+        c.secondary,
+        Align::End,
+    );
+    rest
+}
+
+/// A plus, or a check mark for what is in the basket.
+fn basket_button(f: &mut Frame<'_>, id: u32, at: Rect, held: bool, label: &str, enabled: bool) {
+    let side = (25. * f.s).round();
+    let icon = if held { Icon::Check } else { Icon::Add };
+    let at = at.place(side, side, Align::Center, Align::Center);
+    f.quiet_icon_button(id, at, icon, label, enabled, false);
+}
+
+/// What could be cleared, by kind: a kind opens to its items, and goes in the basket whole.
+fn suggested(
+    f: &mut Frame<'_>,
+    st: &Storage,
+    scroll: &Scroll,
+    body: Rect,
+    actions: &mut Vec<Action>,
+) {
+    let c = f.theme.color;
+    let s = f.s;
+    let px = |n: f32| (n * s).round();
+    let profile = std::env::var("USERPROFILE").ok();
+    let basket = st.held();
+    f.scroll(body, scroll, Instant::now(), |f, o| {
+        let mut y = o.y;
+        for row in st.rows() {
+            let height = match row {
+                Row::Section(_) => 34.,
+                Row::Group { .. } => 54.,
+                Row::Item { nested: true, .. } => 52.,
+                Row::Item { .. } => 74.,
             };
-            f.icon(
-                sym,
-                if h.directory {
-                    Icon::Folder
-                } else {
-                    Icon::File
-                },
-                15.,
-                color,
-            );
-            text(f, name, &h.name, TextRole::Callout, c.label);
-            f.text_in(
-                bytes,
-                &size_label(h.size),
-                TextRole::Footnote,
-                c.secondary,
-                Align::End,
-            );
-            if let Some(g) = suggestion {
-                let (reason, changed) = rest.take_top(px(18.), 0.);
-                text(f, reason, &g.why, TextRole::Footnote, c.secondary);
-                // Dozens of folders are just called Cache, so say whose it is.
-                let mut place = place(&h.path, std::env::var("USERPROFILE").ok().as_deref());
-                if !h.directory {
-                    place = format!("{} · {place}", date(h));
+            let r = Rect::new(o.x, y, body.width(), px(height));
+            y += r.height();
+            if !r.intersects(&body) {
+                continue;
+            }
+            match row {
+                Row::Section(safe) => {
+                    let mut head = r;
+                    if safe && !st.addable(|r| r.safe).is_empty() {
+                        let w = f.button_size("Add all", false).0;
+                        let (all, rest) = head.take_right(w, px(6.));
+                        head = rest;
+                        let all = all.place(w, px(28.), Align::Center, Align::Center);
+                        button(f, actions, all, AddSafe, "Add all", ButtonKind::Gray);
+                    }
+                    let title = if safe { "Safe to clear" } else { "Check first" };
+                    let bytes = size_label(st.clearable(|r| r.safe == safe));
+                    let title = format!("{title} · {bytes}");
+                    text(f, head, &title, TextRole::Headline, c.label);
                 }
-                text(f, changed, &place, TextRole::Footnote, c.tertiary);
-            } else {
-                let bar = rest.take_top(px(4.), 0.).0;
-                f.fill(bar, px(2.), c.fill);
-                f.fill(
-                    bar.take_left(bar.width() * (h.size as f64 / max as f64) as f32, 0.)
-                        .0,
-                    px(2.),
-                    color.with_alpha(0.64),
-                );
+                Row::Group {
+                    reason,
+                    bytes,
+                    count,
+                    open,
+                } => {
+                    let hit = id(actions, Expand(reason.title));
+                    let held = st.addable(|r| *r == reason).is_empty();
+                    let add = id(actions, Group(reason.title, !held));
+                    let detail = format!("{count} items · {}", reason.note);
+                    f.wash(hit, r, px(6.), true);
+                    f.hit(
+                        hit,
+                        r,
+                        Role::Button,
+                        &format!("{}, {}, {detail}", reason.title, size_label(bytes)),
+                        true,
+                        Some(open),
+                    );
+                    let (plus, inner) = r.inset(Insets::xy(px(7.), 0.)).take_right(px(26.), px(3.));
+                    let label = if held {
+                        format!("Remove {} from the basket", reason.title)
+                    } else {
+                        format!("Add {} to the basket", reason.title)
+                    };
+                    basket_button(f, add, plus, held, &label, true);
+                    let (sym, inner) = inner.take_left(px(17.), px(6.));
+                    let chevron = if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    f.icon(sym, chevron, 13., c.secondary);
+                    let (name, detail_row) = inner
+                        .place(inner.width(), px(40.), Align::Start, Align::Center)
+                        .take_top(px(22.), 0.);
+                    let (size, name) = name.take_right(px(74.), px(4.));
+                    text(f, name, reason.title, TextRole::Callout, c.label);
+                    let size_text = size_label(bytes);
+                    f.text_in(
+                        size,
+                        &size_text,
+                        TextRole::Footnote,
+                        c.secondary,
+                        Align::End,
+                    );
+                    text(f, detail_row, &detail, TextRole::Footnote, c.secondary);
+                }
+                Row::Item { at, nested } => {
+                    let (i, suggestion) = (st.suggestions[at], &st.report.suggestions[at]);
+                    let (h, reason) = (&st.items[i], &suggestion.reason);
+                    let why = match &suggestion.like {
+                        Some(name) => format!("Same contents as {name}"),
+                        None => format!("{} · {}", reason.one, reason.note),
+                    };
+                    let r = Rect {
+                        left: r.left + if nested { px(16.) } else { 0. },
+                        ..r
+                    };
+                    let rest = item(f, st, actions, &basket, i, r, Some(&why));
+                    // Under the name, not the icon.
+                    let mut rest = rest.take_left(px(23.), 0.).1;
+                    // Dozens of folders are just called Cache, so say whose it is.
+                    let mut place = place(&h.path, profile.as_deref());
+                    if !h.directory {
+                        place = format!("{} · {place}", date(h));
+                    }
+                    if !nested {
+                        let (line, below) = rest.take_top(px(18.), 0.);
+                        text(f, line, &why, TextRole::Footnote, c.secondary);
+                        rest = below;
+                    } else if suggestion.like.is_some() {
+                        place = format!("{why} · {place}");
+                    }
+                    let line = rest.take_top(px(18.), 0.).0;
+                    text(f, line, &place, TextRole::Footnote, c.tertiary);
+                }
             }
         }
         y - o.y

@@ -285,11 +285,60 @@ pub struct Report {
     pub note: String,
     pub blocked: HashMap<String, &'static str>,
 }
+/// Why something is suggested. The list groups by it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Reason {
+    pub title: &'static str,
+    /// The title for a single item.
+    pub one: &'static str,
+    pub note: &'static str,
+    pub safe: bool,
+}
+const fn reason(title: &'static str, one: &'static str, note: &'static str, safe: bool) -> Reason {
+    Reason {
+        title,
+        one,
+        note,
+        safe,
+    }
+}
+pub const CACHES: Reason = reason("App caches", "App cache", "rebuilt automatically", true);
+pub const PACKAGES: Reason = reason("Package caches", "Package cache", "downloaded again", true);
+const TEMPORARY: Reason = reason("Temporary files", "Temporary", "over a week old", true);
+const BUILDS: Reason = reason(
+    "Inactive projects",
+    "Inactive project",
+    "rebuild or reinstall",
+    false,
+);
+const CRASHES: Reason = reason("Crash reports", "Crash report", "only for debugging", false);
+const EXTRACTED: Reason = reason(
+    "Extracted archives",
+    "Matching folder",
+    "check extraction",
+    false,
+);
+pub const DOWNLOADS: Reason = reason("Old downloads", "Old download", "keep if needed", false);
+const VIDEOS: Reason = reason("Large videos", "Large video", "check your backup", false);
+pub const UNTOUCHED: Reason = reason(
+    "Untouched for a year",
+    "Untouched for a year",
+    "check first",
+    false,
+);
+const COPIES: Reason = reason(
+    "Duplicates",
+    "Duplicate",
+    "same contents as another file",
+    false,
+);
+
 #[derive(Clone)]
 pub struct Suggestion {
     pub hit: Hit,
-    pub safe: bool,
-    pub why: String,
+    pub reason: Reason,
+    /// The file a duplicate is the same as.
+    pub like: Option<String>,
 }
 
 /// Folders are read on up to this many threads, all below normal priority.
@@ -395,15 +444,15 @@ impl Scan<'_> {
     /// The largest suggestions so far, the safe ones first.
     fn suggested(&self) -> Vec<Suggestion> {
         let mut rows = self.suggestions.lock().unwrap().clone();
-        rows.sort_by_key(|s| !s.safe);
+        rows.sort_by_key(|s| !s.reason.safe);
         rows
     }
-    fn offer(&self, hit: &Hit, safe: bool, why: String) {
+    fn offer(&self, hit: &Hit, reason: Reason, like: Option<String>) {
         if hit.size > 0 && !hit.size_unknown && self.guard.reason(&hit.path).is_none() {
             let suggestion = Suggestion {
                 hit: hit.clone(),
-                safe,
-                why,
+                reason,
+                like,
             };
             keep(
                 &mut self.suggestions.lock().unwrap(),
@@ -420,7 +469,7 @@ impl Scan<'_> {
         let age = self.now.saturating_sub(latest) / DAY;
         let name = h.name.to_ascii_lowercase();
         let k = kind(&name);
-        let (safe, why) = if h.directory {
+        let reason = if h.directory {
             if [
                 r"\.npm\_cacache",
                 r"\npm-cache",
@@ -436,25 +485,25 @@ impl Scan<'_> {
             .iter()
             .any(|s| p.ends_with(s))
             {
-                (true, "Package cache · downloads again")
+                PACKAGES
             } else if matches!(
                 name.as_str(),
                 "cache" | "code cache" | "gpucache" | "cache2" | "shadercache"
             ) && p.contains(r"\appdata\")
                 && !self.guard.cache_running(&p)
             {
-                (true, "App cache · rebuilds automatically")
+                CACHES
             } else if parent_project && age >= 60 {
-                (false, "Inactive project · rebuild or reinstall")
+                BUILDS
             } else {
                 return;
             }
         } else if age > 7 && p_path.starts_with(&self.temp) {
-            (true, "Temporary · over a week old")
+            TEMPORARY
         } else if name.ends_with(".dmp") || name.ends_with(".mdmp") {
-            (false, "Crash report · keep for debugging")
+            CRASHES
         } else if k == 5 && path.with_extension("").is_dir() {
-            (false, "Matching folder · check extraction")
+            EXTRACTED
         } else if p_path.starts_with(&self.downloads)
             && (k == 5
                 || name.ends_with(".msi")
@@ -462,9 +511,9 @@ impl Scan<'_> {
                 || name.ends_with(".msix"))
             && age > 30
         {
-            (false, "Old download · keep if needed")
+            DOWNLOADS
         } else if k == 1 && h.size >= 500_000_000 {
-            (false, "Large video · check your backup")
+            VIDEOS
         } else if age >= 365
             && h.size >= 10_000_000
             && !installed(path)
@@ -472,11 +521,11 @@ impl Scan<'_> {
                 .and_then(|m| m.accessed())
                 .is_ok_and(|t| self.now.saturating_sub(seconds(t)) / DAY >= 365)
         {
-            (false, "Untouched for a year · check first")
+            UNTOUCHED
         } else {
             return;
         };
-        self.offer(h, safe, why.into());
+        self.offer(h, reason, None);
     }
 
     /// `m` comes from the listing of the folder above: asking for each file by itself makes a
@@ -669,7 +718,7 @@ impl Scan<'_> {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or(original.as_str());
-                        self.offer(&hit, false, format!("Same contents as {label}"));
+                        self.offer(&hit, COPIES, Some(label.into()));
                     } else {
                         seen.insert(hash, path.display().to_string());
                     }
@@ -938,7 +987,7 @@ mod tests {
         let report = measure(root.to_str().unwrap(), Mode::Duplicates, &stop, &|_| {})?;
         assert_eq!(report.tree.unwrap().entry.size, 65537 * 3);
         assert_eq!(report.suggestions.len(), 1);
-        assert!(!report.suggestions[0].safe);
+        assert_eq!(report.suggestions[0].reason, COPIES);
         stop.store(true, Ordering::Relaxed);
         assert!(digest(&root.join("one.bin"), 65537, &stop).is_err());
         fs::remove_dir_all(root)?;

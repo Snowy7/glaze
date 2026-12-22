@@ -70,6 +70,10 @@ pub enum Action {
     Add(usize),
     /// Every suggestion that is safe to clear.
     AddSafe,
+    /// Shows or hides the items in a group of suggestions.
+    Expand(&'static str),
+    /// Puts a group of suggestions in the basket, or takes it out again.
+    Group(&'static str, bool),
     Remove(usize),
     Zoom,
     Up,
@@ -91,6 +95,20 @@ pub enum Action {
     Explain,
     Reset,
 }
+/// One line of the suggestions.
+enum Row {
+    /// Whether what follows is safe to clear.
+    Section(bool),
+    Group {
+        reason: data::Reason,
+        bytes: u64,
+        count: usize,
+        open: bool,
+    },
+    /// The suggestion at this place in the report, by itself or in the open group.
+    Item { at: usize, nested: bool },
+}
+
 /// Looks up a path and then each folder around it. Lists ask this for every row on every frame,
 /// so it takes no comparison with every other path.
 fn around<T>(path: &str, find: impl Fn(&str) -> Option<T>) -> Option<T> {
@@ -117,6 +135,8 @@ pub struct Storage {
     review: bool,
     age: bool,
     filter: Option<usize>,
+    /// The group of suggestions whose items show.
+    open: Option<&'static str>,
     list: usize,
     pub show_list: bool,
     pub actions: Vec<Action>,
@@ -224,20 +244,20 @@ impl Storage {
             .collect();
         self.report.suggestions = rows;
     }
-    /// The suggestions that are safe to clear and not in the basket yet.
-    fn safe(&self) -> Vec<usize> {
+    /// The items of the suggestions `among` that are not in the basket yet.
+    fn addable(&self, among: impl Fn(&data::Reason) -> bool) -> Vec<usize> {
         let held = self.held();
         let rows = self.suggestions.iter().zip(&self.report.suggestions);
-        rows.filter(|(_, s)| s.safe && !self.hidden(&s.hit.path))
+        rows.filter(|(_, s)| among(&s.reason) && !self.hidden(&s.hit.path))
             .filter(|(_, s)| around(&s.hit.path, |p| held.get(p)).is_none())
             .map(|(&i, _)| i)
             .collect()
     }
-    /// What clearing one group of suggestions frees. A folder and what is in it count once.
-    fn clearable(&self, safe: bool) -> u64 {
+    /// What clearing the suggestions `among` frees. A folder and what is in it count once.
+    fn clearable(&self, among: impl Fn(&data::Reason) -> bool) -> u64 {
         let rows = self.report.suggestions.iter();
         let mut rows: Vec<_> = rows
-            .filter(|s| s.safe == safe && !self.hidden(&s.hit.path))
+            .filter(|s| among(&s.reason) && !self.hidden(&s.hit.path))
             .map(|s| (Path::new(&s.hit.path), s.hit.size))
             .collect();
         // By path, what is in a folder comes right after it.
@@ -251,6 +271,48 @@ impl Storage {
             !inside
         });
         rows.iter().map(|(_, size)| size).sum()
+    }
+    /// The suggestions as listed: what is safe first, then by how much each group frees. A
+    /// group of one is just that item.
+    fn rows(&self) -> Vec<Row> {
+        let mut groups: Vec<(data::Reason, Vec<usize>)> = Vec::new();
+        for (i, s) in self.report.suggestions.iter().enumerate() {
+            if self.hidden(&s.hit.path) {
+                continue;
+            }
+            match groups.iter_mut().find(|(reason, _)| *reason == s.reason) {
+                Some((_, items)) => items.push(i),
+                None => groups.push((s.reason, vec![i])),
+            }
+        }
+        let mut groups: Vec<_> = groups
+            .into_iter()
+            .map(|(reason, items)| (reason, self.clearable(|r| *r == reason), items))
+            .collect();
+        groups.sort_by_key(|(reason, bytes, _)| (!reason.safe, std::cmp::Reverse(*bytes)));
+        let mut rows = Vec::new();
+        let mut section = None;
+        for (reason, bytes, items) in groups {
+            if section != Some(reason.safe) {
+                section = Some(reason.safe);
+                rows.push(Row::Section(reason.safe));
+            }
+            let count = items.len();
+            let open = self.open == Some(reason.title);
+            if count > 1 {
+                rows.push(Row::Group {
+                    reason,
+                    bytes,
+                    count,
+                    open,
+                });
+            }
+            if count == 1 || open {
+                let nested = count > 1;
+                rows.extend(items.into_iter().map(|at| Row::Item { at, nested }));
+            }
+        }
+        rows
     }
     /// The basket's rows by path, for [`around`].
     fn held(&self) -> HashMap<String, usize> {
@@ -288,7 +350,12 @@ impl Storage {
         if range {
             let order: Vec<_> = if from_list {
                 if self.list == 1 {
-                    self.suggestions.clone()
+                    let rows = self.rows().into_iter();
+                    rows.filter_map(|row| match row {
+                        Row::Item { at, .. } => Some(self.suggestions[at]),
+                        _ => None,
+                    })
+                    .collect()
                 } else {
                     self.largest.clone()
                 }
@@ -492,9 +559,23 @@ impl App {
             }
             Add(i) => st.add(i),
             AddSafe => {
-                for i in st.safe() {
+                for i in st.addable(|r| r.safe) {
                     st.add(i);
                 }
+            }
+            Expand(title) => st.open = (st.open != Some(title)).then_some(title),
+            Group(title, true) => {
+                for i in st.addable(|r| r.title == title) {
+                    st.add(i);
+                }
+            }
+            Group(title, false) => {
+                let rows = st.report.suggestions.iter();
+                let group: HashSet<_> = rows
+                    .filter(|s| s.reason.title == title)
+                    .map(|s| s.hit.path.as_str())
+                    .collect();
+                st.basket.retain(|b| !group.contains(b.path.as_str()));
             }
             Remove(i) => {
                 if i < st.basket.len() {
@@ -865,16 +946,35 @@ pub fn fixture(count: usize, page: usize) -> Storage {
         &mut 0,
     );
     if count > 2 {
-        for (n, why, safe) in [
-            (0, "Package cache · downloads again", true),
-            (1, "Old download · keep if needed", false),
-            (2, "Untouched for a year · check first", false),
-        ] {
+        let mut suggest = |hit: Hit, reason| {
             report.suggestions.push(data::Suggestion {
-                hit: tree.children[2].children[n].entry.clone(),
-                safe,
-                why: why.into(),
-            });
+                hit,
+                reason,
+                like: None,
+            })
+        };
+        for (path, size) in [
+            (r"AppData\Local\Browser\Profile 1\Cache", 4),
+            (r"AppData\Roaming\Chat\Code Cache", 2),
+            (r"AppData\Local\Editor\Cache", 1),
+        ] {
+            let path = format!(r"C:\Users\Alex\{path}");
+            let name = path.rsplit('\\').next().unwrap().into();
+            let hit = Hit {
+                name,
+                path,
+                size: size << 30,
+                directory: true,
+                ..tree.entry.clone()
+            };
+            suggest(hit, data::CACHES);
+        }
+        for (n, reason) in [
+            (0, data::PACKAGES),
+            (1, data::DOWNLOADS),
+            (2, data::UNTOUCHED),
+        ] {
+            suggest(tree.children[2].children[n].entry.clone(), reason);
         }
     }
     report.tree = Some(tree);
@@ -882,6 +982,7 @@ pub fn fixture(count: usize, page: usize) -> Storage {
         root: r"C:\".into(),
         list: if page == 4 { 2 } else { page.min(1) },
         age: page == 2,
+        open: (page == 2).then_some(data::CACHES.title),
         ..Default::default()
     };
     st.install(report);
@@ -935,6 +1036,7 @@ mod tests {
         let mut st = fixture(8, 0);
         st.basket.clear();
         let known = st.report.suggestions[0].hit.path.clone();
+        let before = st.clearable(|r| r.safe);
         st.choose(st.suggestions[0], false, false, true);
         let cache = |path: &str, size| data::Suggestion {
             hit: Hit {
@@ -942,27 +1044,59 @@ mod tests {
                 size,
                 ..st.items[0].clone()
             },
-            safe: true,
-            why: String::new(),
+            reason: data::CACHES,
+            like: None,
         };
         let mut rows = vec![
             cache(r"C:\Apps\Cache", 90),
             cache(r"C:\Apps\Cache\Code Cache", 40),
         ];
         rows.extend(st.report.suggestions.clone());
-        let kept = st.report.suggestions[0].hit.size;
         st.receive(Update::Suggestions(rows));
         let focus = st.selected.focus.unwrap();
         assert_eq!(st.items[focus].path, known);
-        assert_eq!(st.clearable(true), kept + 90, "nested caches count once");
-        for i in st.safe() {
+        let safe = st.clearable(|r| r.safe);
+        assert_eq!(safe, before + 90, "nested caches count once");
+        for i in st.addable(|r| r.safe) {
             st.add(i);
         }
-        assert_eq!(st.basket.len(), 2);
-        assert!(st.safe().is_empty());
+        assert_eq!(st.basket.iter().map(|h| h.size).sum::<u64>(), safe);
+        assert!(st.addable(|r| r.safe).is_empty());
         // The finished scan replaces the rows, and the selection follows the path.
         st.receive(Update::Ready(Box::new(fixture(8, 0).report)));
         let focus = st.selected.focus.unwrap();
         assert_eq!(st.items[focus].path, known);
+    }
+
+    #[test]
+    fn a_group_opens_to_its_items_and_a_range_stays_among_what_shows() {
+        let mut st = fixture(8, 1);
+        let shape = |st: &Storage| -> Vec<_> {
+            st.rows()
+                .iter()
+                .map(|row| match row {
+                    Row::Section(true) => "safe",
+                    Row::Section(false) => "check",
+                    Row::Group { .. } => "group",
+                    Row::Item { .. } => "item",
+                })
+                .collect()
+        };
+        assert_eq!(
+            shape(&st),
+            ["safe", "item", "group", "check", "item", "item"]
+        );
+        st.open = Some(data::CACHES.title);
+        assert_eq!(
+            shape(&st),
+            [
+                "safe", "item", "group", "item", "item", "item", "check", "item", "item"
+            ]
+        );
+        // From the first cache to the last, and nothing in between that another group holds.
+        let caches: Vec<_> = (0..3).map(|i| st.suggestions[i]).collect();
+        st.selected.choose(caches[0], false, false);
+        st.choose(caches[2], false, true, true);
+        assert!(st.selected.items.iter().eq(&caches));
     }
 }
