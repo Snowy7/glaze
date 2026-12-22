@@ -13,11 +13,12 @@ $lock = (Join-Path $env:LOCALAPPDATA "Temp\glaze-tools\desktop.lock")
 $installed = Get-GlazeInstallDirectory
 $destination = if ($installed) { $installed } else { Join-Path $repo 'target\release' }
 Write-Host "Deploying to $destination"
-$names = "glaze-core", "glaze-guard", "glaze-compat", "glaze-wallpaper", "glaze-shell", "glaze-studio"
+$names = "glaze-core", "glaze-guard", "glaze-compat", "glaze-wallpaper", "glaze-shell"
 if ($Only -contains 'glaze-core' -and $Only -notcontains 'glaze-guard') {
   $Only += 'glaze-guard'
 }
-$apps = "glaze-files", "glaze-photos", "glaze-capture", "glaze-media", "glaze-tasks", "glaze-desktop"
+# They share glaze_apps.dll, which goes along with any of them.
+$apps = & { . "$PSScriptRoot\release\release-common.ps1"; $GlazeApps }
 # glaze-ctl runs for as long as an agent that uses Glaze is open: like an open app, it finishes on
 # its old image.
 $optional = $apps + "glaze-ctl", "glaze-index", "glaze-assistant", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
@@ -34,12 +35,13 @@ function Start-DesktopCore {
   }
 }
 # Validate and sign before stopping a working desktop. No Rust build is started by deployment.
-function Assert-FreshBinary([string]$Name) {
-  $binary = Get-Item -LiteralPath "$From\$Name.exe"
+function Assert-FreshBinary([string]$Name, [string]$Extension = 'exe') {
+  $binary = Get-Item -LiteralPath "$From\$Name.$Extension"
   $unitName = $Name.Replace('-', '_')
+  $package = if ($Name -in $apps -or $Name -eq 'glaze_apps') { 'glaze-apps' } else { $Name }
   # Cargo can relink an older cached unit over release\*.exe without compiling anything.
   # Ignore examples and test harnesses: only compare the package's actual binary units.
-  $units = @(Get-ChildItem -Path "$From\build\$Name\*\out\$unitName.exe" -File -ErrorAction SilentlyContinue)
+  $units = @(Get-ChildItem -Path "$From\build\$package\*\out\$unitName.$Extension" -File -ErrorAction SilentlyContinue)
   $newest = $units | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
   if ($newest -and $newest.LastWriteTimeUtc -gt $binary.LastWriteTimeUtc -and
       (Get-FileHash -LiteralPath $newest.FullName).Hash -ne (Get-FileHash -LiteralPath $binary.FullName).Hash) {
@@ -70,53 +72,38 @@ function Assert-FreshBinary([string]$Name) {
 foreach ($exe in $Only) {
   if (($names + $optional) -notcontains $exe) { throw "Unknown program: $exe" }
 }
-foreach ($exe in $(if ($Only) { $Only } else { $names })) {
+foreach ($exe in $(if ($Only) { $Only } else { $names + $apps })) {
   if (-not (Test-Path -LiteralPath "$From\$exe.exe")) { throw "Missing build: $From\$exe.exe" }
 }
 foreach ($exe in $names + $optional) {
   if ((Test-Selected $exe) -and (Test-Path -LiteralPath "$From\$exe.exe")) { Assert-FreshBinary $exe }
 }
+if ($apps | Where-Object { Test-Selected $_ }) { Assert-FreshBinary 'glaze_apps' 'dll' }
 if ($ValidateOnly) { return }
 $identity = if (-not $Only -and -not $installed) { & "$PSScriptRoot\package\build.ps1" -ExternalLocation $destination }
 
 function Copy-CheckoutBuild {
-  $copy = @($stopped | Where-Object { Test-Selected $_ })
+  $copy = @($names | Where-Object { Test-Selected $_ })
 
   New-Item -ItemType Directory -Force $destination | Out-Null
-  # An open Studio keeps running, but its exe is still replaced: a running exe can be renamed,
-  # so the old one moves aside and its "Restart Studio" (or the next launch) gets this build.
-  # Without this an old Studio lingered and misread newer files (2026-11-05: version 2 layouts).
-  if ($stopped -notcontains "glaze-studio" -and (Test-Selected "glaze-studio") -and (Test-Path -LiteralPath "$From\glaze-studio.exe") -and
-      [IO.Path]::GetFullPath("$From\glaze-studio.exe") -ne [IO.Path]::GetFullPath("$destination\glaze-studio.exe")) {
-    Get-ChildItem -LiteralPath $destination -Filter "glaze-studio.exe.old-*" -ErrorAction SilentlyContinue |
-      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
-    $aside = "$destination\glaze-studio.exe.old-$(Get-Date -Format yyyyMMddHHmmss)"
-    try {
-      Move-Item -LiteralPath "$destination\glaze-studio.exe" -Destination $aside -Force
-      Copy-Item -LiteralPath "$From\glaze-studio.exe" -Destination "$destination\glaze-studio.exe" -Force
-      Write-Warning "Studio is open on the old build; restart it to update (the new exe is in place)"
-    } catch {
-      if (-not (Test-Path -LiteralPath "$destination\glaze-studio.exe") -and (Test-Path -LiteralPath $aside)) {
-        Move-Item -LiteralPath $aside -Destination "$destination\glaze-studio.exe" -Force
-      }
-      Write-Warning "Could not swap the open Studio's exe ($_); it stays on the old build"
-    }
-  }
   foreach ($exe in $copy) {
     if ([IO.Path]::GetFullPath("$From\$exe.exe") -ne [IO.Path]::GetFullPath("$destination\$exe.exe")) {
       Copy-Item -LiteralPath "$From\$exe.exe" -Destination "$destination\$exe.exe" -Force
     }
   }
-  # Optional native services and on-demand apps ship beside core; none starts at deployment.
-  foreach ($exe in $apps + "glaze-ctl", "glaze-index", "glaze-assistant") {
-    if ((Test-Selected $exe) -and (Test-Path -LiteralPath "$From\$exe.exe") -and
-        [IO.Path]::GetFullPath("$From\$exe.exe") -ne [IO.Path]::GetFullPath("$destination\$exe.exe")) {
-      if (Get-Process $exe -ErrorAction SilentlyContinue) {
-        # A running optional app can finish on its old image; the next launch gets this build.
-        $aside = "$destination\$exe.exe.old-$(Get-Date -Format yyyyMMddHHmmss)"
-        if (Test-Path -LiteralPath "$destination\$exe.exe") { Move-Item -LiteralPath "$destination\$exe.exe" -Destination $aside -Force }
+  # Optional native services and on-demand apps ship beside core; none starts at deployment. An open
+  # one finishes on its old image, renamed aside (a running program can be): the next launch gets
+  # this build.
+  $files = @($apps + "glaze-ctl", "glaze-index", "glaze-assistant" | Where-Object { Test-Selected $_ } | ForEach-Object { "$_.exe" })
+  if ($apps | Where-Object { Test-Selected $_ }) { $files += 'glaze_apps.dll' }
+  foreach ($file in $files) {
+    if ((Test-Path -LiteralPath "$From\$file") -and [IO.Path]::GetFullPath("$From\$file") -ne [IO.Path]::GetFullPath("$destination\$file")) {
+      Remove-Item -Path "$destination\$file.old-*" -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath "$destination\$file") {
+        Move-Item -LiteralPath "$destination\$file" -Destination "$destination\$file.old-$(Get-Date -Format yyyyMMddHHmmss)" -Force
       }
-      Copy-Item -LiteralPath "$From\$exe.exe" -Destination "$destination\$exe.exe" -Force
+      Copy-Item -LiteralPath "$From\$file" -Destination "$destination\$file" -Force
+      Remove-Item -Path "$destination\$file.old-*" -Force -ErrorAction SilentlyContinue
     }
   }
   foreach ($plugin in "weather", "rss") {
@@ -198,15 +185,13 @@ public static class DeployQuit { [DllImport("user32.dll")] public static extern 
   foreach ($c in $cores) {
     foreach ($t in $c.Threads) { [DeployQuit]::PostThreadMessage([uint32]$t.Id, 0x12, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
   }
-  # Leave an open Studio running on its current image until the next launch.
-  $stopped = $names
-  if (Get-Process glaze-studio -ErrorAction SilentlyContinue) {
-    if (Test-Selected "glaze-studio") { Write-Warning "Restart Studio to pick up this update." }
-    $stopped = $names | Where-Object { $_ -ne "glaze-studio" }
+  # Open apps go on with their current image until the next launch.
+  foreach ($app in Get-Process $apps -ErrorAction SilentlyContinue | Where-Object { Test-Selected $_.ProcessName }) {
+    Write-Warning "Restart $($app.ProcessName) to pick up this update."
   }
   $deadline = (Get-Date).AddSeconds(20)
-  while ((Get-Process $stopped -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
-  if (Get-Process $stopped -ErrorAction SilentlyContinue) { throw "Glaze did not stop" }
+  while ((Get-Process $names -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+  if (Get-Process $names -ErrorAction SilentlyContinue) { throw "Glaze did not stop" }
   if ($installed) {
     $swapping = $true
     Install-GlazeUpdate -Directory $installed -Payload $payload -Work $work

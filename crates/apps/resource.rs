@@ -1,5 +1,5 @@
-// For an app's build.rs: `include!("../app/resource.rs");`, then
-// `fn main() { embed("glaze-photos", "Glaze Photos", "glaze-photos.ico") }`.
+// For a build.rs: `include!("resource.rs");`, then `embed("glaze-photos", "Glaze Photos", "glaze-photos.ico")`
+// for each program of the package.
 // Embeds the icon (resource 101, which the window and the taskbar use), what Explorer and Task
 // Manager show as the program's name, and the manifest every Glaze app has.
 use std::path::PathBuf;
@@ -22,15 +22,16 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 
 fn embed(exe: &str, title: &str, icon: &str) {
     let logo = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/logo").join(icon);
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    println!("cargo:rerun-if-changed=../app/resource.rs");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join(exe);
+    std::fs::create_dir_all(&out).unwrap();
+    println!("cargo:rerun-if-changed=../apps/resource.rs");
     println!("cargo:rerun-if-changed={}", logo.display());
     println!("cargo:rerun-if-env-changed=RC");
 
     let manifest = out.join("app.manifest");
     std::fs::write(&manifest, MANIFEST.replace("NAME", &exe.replace('-', "."))).unwrap();
-    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
-    println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+    println!("cargo:rustc-link-arg-bin={exe}=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bin={exe}=/MANIFESTINPUT:{}", manifest.display());
 
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let numbers = version.split(['.', '-']).filter_map(|n| n.parse::<u16>().ok()).chain([0; 4]).take(4);
@@ -70,7 +71,7 @@ END
         .status()
         .expect("running rc.exe");
     assert!(status.success(), "compiling the resources of {exe} failed");
-    println!("cargo:rustc-link-arg-bins={}", resource.display());
+    println!("cargo:rustc-link-arg-bin={exe}={}", resource.display());
 }
 
 /// Cargo finds MSVC's linker by itself but not the Windows SDK's resource compiler.

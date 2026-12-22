@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
-$GlazeVersion = '0.4.0'
+$GlazeVersion = '0.5.0'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
+# The apps people open. Each program only starts its app from glaze_apps.dll (crates/apps).
+$GlazeApps = 'glaze-studio', 'glaze-files', 'glaze-photos', 'glaze-media', 'glaze-capture', 'glaze-tasks', 'glaze-desktop'
 # Programs of older versions that this one replaced: Studio has the settings, Task Manager the graphs.
 $GlazeFormerApps = 'glaze-settings.exe', 'glaze-performance.exe'
 
@@ -135,7 +137,7 @@ function Invoke-GlazeCommand([string]$Exe, [string[]]$Arguments, [int]$TimeoutSe
 # The single contract with core's recovery command. Failure preserves the install for recovery.
 function Assert-GlazeSessionsClosed([object[]]$Processes) {
     $open = @($Processes | Where-Object { "$($_.ProcessName).exe" -in $GlazeFormerApps -or
-        $_.ProcessName -in 'glaze-desktop','glaze-capture','glaze-photos','glaze-media','glaze-tasks','glaze-studio','glaze-files' })
+        $_.ProcessName -in $GlazeApps })
     if ($open.Count) {
         $names = ($open.ProcessName | Sort-Object -Unique) -join ', '
         throw "Save your work, end any Glaze desktop session and close these apps before continuing ($names)."

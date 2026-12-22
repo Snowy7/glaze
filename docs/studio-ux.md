@@ -273,7 +273,7 @@ the remaining cost. These measurements cover the small canvas; larger canvases r
 
 | File | What |
 |---|---|
-| `main.rs` | Single instance, the window, the message loop, placement |
+| `lib.rs` | Single instance, the window, the message loop, placement |
 | `app.rs` | State, events, keyboard, focus, text fields, applying edits |
 | `actions.rs` | Every `Action` a control can run, and the ids of settings and fields |
 | `view.rs`, `ui.rs` | The frame (sidebar, page bar, regions, toasts, sheets) and inspector building blocks |

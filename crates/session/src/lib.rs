@@ -1,6 +1,4 @@
 //! The preview window, the shell on the other desktop and its independent watchdog.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod app;
 mod catalog;
 mod native;
@@ -9,7 +7,7 @@ mod workspace;
 
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.first().is_some_and(|arg| arg == "--watchdog") {
         return match guard(&args) {

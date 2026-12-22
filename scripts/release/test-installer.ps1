@@ -18,7 +18,7 @@ function Must-Refuse([scriptblock]$Action, [string]$Name) {
     try { & $Action } catch { $refused = $true; Write-Host "PASS $Name : $($_.Exception.Message)" }
     if (-not $refused) { throw "Failed to refuse $Name" }
 }
-foreach ($appName in 'glaze-desktop','glaze-capture','glaze-photos','glaze-media','glaze-settings','glaze-performance','glaze-tasks','glaze-studio','glaze-files') {
+foreach ($appName in $GlazeApps + $GlazeFormerApps.Replace('.exe', '')) {
     Must-Refuse { Assert-GlazeSessionsClosed @([pscustomobject]@{ProcessName=$appName}) } "open app $appName"
 }
 Assert-GlazeSessionsClosed @([pscustomobject]@{ProcessName='glaze-core'}, [pscustomobject]@{ProcessName='glaze-shell'})
@@ -42,7 +42,7 @@ $config = Join-Path $data 'config.json'
 $badConfig = [Text.Encoding]::UTF8.GetBytes('{ malformed user config')
 [IO.File]::WriteAllBytes($config, $badConfig)
 & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
-foreach ($name in 'glaze-media.exe','glaze-photos.exe','glaze-tasks.exe','glaze-studio.exe','glaze-desktop.exe','glaze-capture.exe','glaze-ctl.exe','glaze-files.exe','glaze-assistant.exe') {
+foreach ($name in $GlazeApps.ForEach({ "$_.exe" }) + 'glaze_apps.dll','glaze-ctl.exe','glaze-assistant.exe') {
     if ((Get-FileHash -LiteralPath "$install\$name").Hash -ne (Get-FileHash -LiteralPath "$source\payload\$name").Hash) {
         throw "Missing or changed companion in installed files ($name)"
     }

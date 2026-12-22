@@ -1,8 +1,6 @@
 //! Glaze Media: native audio and video player.
 //! `glaze-media` opens the start screen, `glaze-media <file...>` plays immediately, and
 //! `--fixture` renders synthetic states headlessly. See Media::apply_fixture for names.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod agent;
 mod app;
 mod audio;
@@ -24,7 +22,7 @@ mod translate;
 mod video;
 mod view;
 
-fn main() -> std::process::ExitCode {
+pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }

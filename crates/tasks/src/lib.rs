@@ -1,6 +1,4 @@
 //! Glaze Task Manager. --performance opens the resource graphs.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod about;
 mod action;
 mod agent;
@@ -16,7 +14,7 @@ mod sample;
 mod services;
 mod startup;
 mod view;
-fn main() -> std::process::ExitCode {
+pub fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;

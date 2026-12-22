@@ -1,8 +1,6 @@
 //! Glaze Photos. `glaze-photos` shows the library, `glaze-photos <file or folder>` opens one,
 //! `--edit <file>` goes straight to the editor, and `--capture` reads a picture from standard
 //! input into it (how Capture hands over what was never saved).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod actions;
 mod agent;
 mod app;
@@ -12,7 +10,7 @@ mod export;
 mod library;
 mod viewer;
 
-fn main() -> std::process::ExitCode {
+pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }

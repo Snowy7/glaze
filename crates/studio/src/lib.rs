@@ -7,8 +7,6 @@
 //! One Studio at a time: a second launch brings the first to the front. Closing it ends the
 //! process (nothing of Studio stays running).
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod actions;
 mod agent;
 mod app;
@@ -75,7 +73,7 @@ pub fn wake(thread: u32) {
     let _ = unsafe { PostThreadMessageW(thread, WM_STUDIO, WPARAM(0), LPARAM(0)) };
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }
@@ -488,7 +486,7 @@ fn run() -> Result<()> {
     app.thread = thread;
     app.images.borrow_mut().connect(tx.clone(), thread);
     editing::workshop::look(&app);
-    set_window_icons(surface.hwnd(), scale)?;
+    glaze_app::native::set_icon(surface.hwnd(), scale);
     let (bounds, maximized) = if panel_mode { (panel::placement(&app), false) } else { placement(&app, scale) };
     // (First run moves the window over the whole main display once the curtains are down.)
     surface.place(bounds);
@@ -579,43 +577,6 @@ fn run() -> Result<()> {
     }
     peek::end(&mut s.app);
     result
-}
-
-/// The class and task switchers use the same embedded artwork as executable icon lookup.
-fn set_window_icons(hwnd: windows::Win32::Foundation::HWND, scale: f32) -> Result<()> {
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW,
-        SendMessageW, SetClassLongPtrW, WM_SETICON,
-    };
-    // SAFETY: resource 101 is linked into our exe. LR_SHARED keeps both icons alive for
-    // the class and window lifetime; Windows owns them and they must not be destroyed.
-    unsafe {
-        let instance = GetModuleHandleW(None)?;
-        for (kind, class, size) in [
-            (ICON_BIG, GCLP_HICON, 32.0),
-            (ICON_SMALL, GCLP_HICONSM, 16.0),
-        ] {
-            let size = (size * scale).round() as i32;
-            let icon = LoadImageW(
-                Some(instance.into()),
-                windows::core::PCWSTR(101usize as *const u16),
-                IMAGE_ICON,
-                size,
-                size,
-                LR_SHARED,
-            )
-            .context("Studio icon resource")?;
-            SetClassLongPtrW(hwnd, class, icon.0 as isize);
-            SendMessageW(
-                hwnd,
-                WM_SETICON,
-                Some(WPARAM(kind as usize)),
-                Some(LPARAM(icon.0 as isize)),
-            );
-        }
-    }
-    Ok(())
 }
 
 /// The message loop sleeps until input, a worker's message or the next timer.

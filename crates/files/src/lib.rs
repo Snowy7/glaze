@@ -1,5 +1,3 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod agent;
 mod app;
 mod archive;
@@ -23,7 +21,7 @@ mod transfer;
 mod trash;
 mod view;
 
-fn main() -> std::process::ExitCode {
+pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }
@@ -97,7 +95,7 @@ fn run() -> anyhow::Result<()> {
     let mut ui = glaze_ui::Ui::new()?;
     ui.text.grow_to(640);
     let mut app = app::App::new(path, scheme)?;
-    set_window_icons(app.surface.hwnd(), app.surface.scale())?;
+    glaze_app::native::set_icon(app.surface.hwnd(), app.surface.scale());
     let hwnd = app.surface.hwnd().0 as usize;
     let reload = WM_APP + 172;
     let mut watches = Vec::new();
@@ -279,78 +277,4 @@ fn run() -> anyhow::Result<()> {
         OleUninitialize();
     }
     Ok(())
-}
-
-/// Match executable lookup, the window class and both task-switcher icon sizes.
-fn set_window_icons(hwnd: windows::Win32::Foundation::HWND, scale: f32) -> anyhow::Result<()> {
-    use anyhow::Context;
-    use windows::Win32::{
-        Foundation::{LPARAM, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::{
-            GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW,
-            SendMessageW, SetClassLongPtrW, WM_SETICON,
-        },
-    };
-    // SAFETY: resource 101 is embedded in our exe. LR_SHARED keeps the icons alive
-    // for the window/class lifetime; Windows owns them, so do not destroy them.
-    unsafe {
-        let instance = GetModuleHandleW(None)?;
-        for (kind, class, size) in [
-            (ICON_BIG, GCLP_HICON, 32.0),
-            (ICON_SMALL, GCLP_HICONSM, 16.0),
-        ] {
-            let size = (size * scale).round() as i32;
-            let icon = LoadImageW(
-                Some(instance.into()),
-                windows::core::PCWSTR(101usize as *const u16),
-                IMAGE_ICON,
-                size,
-                size,
-                LR_SHARED,
-            )
-            .context("Files icon resource")?;
-            SetClassLongPtrW(hwnd, class, icon.0 as isize);
-            SendMessageW(
-                hwnd,
-                WM_SETICON,
-                Some(WPARAM(kind as usize)),
-                Some(LPARAM(icon.0 as isize)),
-            );
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod icon_tests {
-    /// Run under the desktop lock. Creates only a hidden icon proof window,
-    /// using the same embedded resource and setup function as Files startup.
-    #[test]
-    #[ignore = "live icon proof requires the desktop lock"]
-    fn embedded_icons_on_a_nonactivating_window() {
-        use glaze_ui::{Kind, Role, Surface, Ui};
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        let _ui = Ui::new().unwrap();
-        let surface = Surface::new(
-            Kind::App { min: (200, 120) },
-            "Files icon proof",
-            Role::Window,
-        )
-        .unwrap();
-        super::set_window_icons(surface.hwnd(), surface.scale()).unwrap();
-        // SAFETY: queries only the HWND created on this test thread.
-        unsafe {
-            for (kind, class) in [(ICON_BIG, GCLP_HICON), (ICON_SMALL, GCLP_HICONSM)] {
-                let window = SendMessageW(
-                    surface.hwnd(),
-                    WM_GETICON,
-                    Some(windows::Win32::Foundation::WPARAM(kind as usize)),
-                    None,
-                );
-                assert_ne!(window.0, 0);
-                assert_eq!(window.0 as usize, GetClassLongPtrW(surface.hwnd(), class));
-            }
-        }
-    }
 }

@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-agent"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-bars",
@@ -1557,7 +1557,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-app-styler"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1574,8 +1574,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-apps"
+version = "0.5.0"
+dependencies = [
+ "glaze-capture",
+ "glaze-files",
+ "glaze-media",
+ "glaze-photos",
+ "glaze-session",
+ "glaze-studio",
+ "glaze-tasks",
+ "windows",
+]
+
+[[package]]
 name = "glaze-assist"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1586,7 +1600,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-bars"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1603,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-capture"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-app",
@@ -1617,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-config"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1626,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1648,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-desktop"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -1662,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-files"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -1688,7 +1702,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-fswatch"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "log",
@@ -1697,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-glass-ipc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "windows",
@@ -1705,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-index"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1724,14 +1738,14 @@ dependencies = [
 
 [[package]]
 name = "glaze-inject"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "glaze-integrations"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1750,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-media"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1767,14 +1781,14 @@ dependencies = [
 
 [[package]]
 name = "glaze-native-host"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "glaze-telemetry",
 ]
 
 [[package]]
 name = "glaze-perf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-bars",
@@ -1787,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-photos"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1802,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-api"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "glaze-plugin-sdk",
  "postcard",
@@ -1812,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-rss"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -1822,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-sdk"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1831,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-weather"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1840,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugins"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -1859,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-session"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-app",
@@ -1873,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-shell"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1905,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-sound"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "log",
  "windows",
@@ -1913,7 +1927,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-studio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1941,7 +1955,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-tasks"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1954,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-telemetry"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1967,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-theme"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1978,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-tweaks"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1993,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-wallpaper"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2024,7 +2038,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-widgets"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -2044,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-workshop"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glaze-theme",

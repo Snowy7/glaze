@@ -478,7 +478,7 @@ mod tests {
         let _sta = crate::shell::Apartment::new()?;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let paths =
-            ["Cargo.toml", r"src\main.rs"].map(|p| root.join(p).to_string_lossy().into_owned());
+            ["Cargo.toml", r"src\lib.rs"].map(|p| root.join(p).to_string_lossy().into_owned());
         let _menu: IContextMenu = selection_object(HWND::default(), &paths).context("menu")?;
         let data = crate::transfer::data_object(&paths).context("data")?;
         let files = crate::transfer::files(&data).context("files")?;
