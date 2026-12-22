@@ -232,6 +232,9 @@ pub struct App {
     pub(crate) epoch: u64,
     query: u64,
     pending_history: bool,
+    /// The open folder's own order is not known yet: `shell:Downloads` gets its real path from
+    /// the first reply.
+    pending_order: bool,
     pub(crate) typeahead: String,
     typed_at: Instant,
     pub closing: bool,
@@ -360,6 +363,7 @@ impl App {
             epoch: 0,
             query: 0,
             pending_history: true,
+            pending_order: true,
             typeahead: String::new(),
             typed_at: Instant::now(),
             closing: false,
@@ -577,6 +581,8 @@ impl App {
         self.palette = None;
         self.remember_folder();
         let started = Instant::now();
+        self.sort = crate::order::of(&path).unwrap_or_default();
+        self.pending_order = true;
         let cached = self.cache.get(&path, self.sort);
         self.pending_paint = Some((started, cached.is_some(), path.clone()));
         self.tabs[self.active_tab].path = path.clone();
@@ -658,6 +664,18 @@ impl App {
             self.tabs[self.active_tab].location = None;
         }
         Ok(())
+    }
+
+    /// The folder comes back in the order just chosen for it.
+    fn remember_order(&mut self) {
+        self.pending_order = false;
+        let path = match &self.location {
+            Some(location) => &location.path,
+            None => &self.tabs[self.active_tab].path,
+        };
+        if let Err(error) = crate::order::remember(path, self.sort) {
+            log::warn!("Remembering the order of {path}: {error:#}");
+        }
     }
 
     fn remember_folder(&mut self) {
@@ -744,6 +762,7 @@ impl App {
             self.typeahead.clear();
             self.epoch = self.backend.folder(location.path.clone(), None, self.sort);
             self.pending_history = false;
+            self.pending_order = false;
             self.loading = true;
             self.refreshing = true;
             self.error = None;
@@ -1487,6 +1506,7 @@ impl App {
                     _ => unreachable!(),
                 }
                 if self.query_text.is_empty() {
+                    self.remember_order();
                     self.query =
                         self.backend
                             .sort(self.entries.clone(), self.sort, self.sizes.clone());
@@ -3085,6 +3105,11 @@ impl App {
                         self.history.visit(location.path.clone());
                         self.pending_history = false;
                     }
+                    if std::mem::take(&mut self.pending_order)
+                        && let Some(order) = crate::order::of(&location.path)
+                    {
+                        self.sort = order;
+                    }
                     self.set_window_title(&location.name);
                     self.drop_target
                         .destination
@@ -3527,6 +3552,71 @@ mod tests {
         app.storage_action(storage::Action::Recycle)?;
         assert!(!app.storage.working);
         assert!(!app.busy);
+        Ok(())
+    }
+
+    /// Carries on until the workers have answered.
+    fn wait(app: &mut App, done: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(app) {
+            assert!(Instant::now() < end, "Files did not answer in time");
+            std::thread::sleep(Duration::from_millis(5));
+            app.replies().unwrap();
+        }
+    }
+
+    #[test]
+    fn create_makes_the_folder_and_a_folder_keeps_the_order_chosen_for_it() -> Result<()> {
+        let _ole = OleGuard::init();
+        let root = std::env::temp_dir().join(format!("glaze-files-order-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("inside"))?;
+        for (name, days) in [("a.txt", 1), ("b.txt", 3), ("c.txt", 2)] {
+            let file = std::fs::File::create(root.join(name))?;
+            let day = Duration::from_secs(86_400);
+            file.set_modified(std::time::UNIX_EPOCH + day * 20_000 + day * days)?;
+        }
+        let path = root.to_string_lossy().into_owned();
+        let names = |app: &App| -> String {
+            let files = app.shown.iter().filter(|entry| !entry.directory);
+            files.filter_map(|entry| entry.name.chars().next()).collect()
+        };
+        let mut ui = Ui::new()?;
+        let mut app = App::new(path.clone(), Some(Scheme::Dark))?;
+        wait(&mut app, |app| !app.loading);
+        assert_eq!(names(&app), "abc");
+
+        // The box covers the list; its buttons are pressed, not the rows beneath them.
+        app.command(Command::NewFolder)?;
+        crate::view::draw(&mut app, &mut ui)?;
+        let hits = app.surface.shown().hits.clone();
+        let create = hits.iter().find(|hit| hit.id == SUBMIT).unwrap().rect;
+        assert!(app.geometry.viewport.contains(create.center()));
+        let pointer = Pointer {
+            at: create.center(),
+            screen: (0, 0),
+        };
+        let id = app.surface.id();
+        app.event(&mut ui, id, Event::Press(pointer, Button::Left))?;
+        app.event(&mut ui, id, Event::Release(pointer, Button::Left))?;
+        wait(&mut app, |app| !app.busy && !app.loading);
+        assert!(root.join("New folder").is_dir(), "{}", app.status);
+
+        app.command(Command::SortBy(Column::Modified))?;
+        app.command(Command::SortBy(Column::Modified))?;
+        wait(&mut app, |app| names(app) == "bca");
+        // Another folder has an order of its own, and this one is as it was left.
+        app.navigate(root.join("inside").to_string_lossy().into_owned(), true)?;
+        wait(&mut app, |app| !app.loading);
+        assert_eq!(app.sort, Sort::default());
+        app.navigate(path.clone(), true)?;
+        wait(&mut app, |app| !app.loading);
+        assert_eq!(names(&app), "bca");
+        drop(app);
+        let mut app = App::new(path, Some(Scheme::Dark))?;
+        wait(&mut app, |app| !app.loading);
+        assert_eq!(names(&app), "bca");
+        drop(app);
+        std::fs::remove_dir_all(root)?;
         Ok(())
     }
 

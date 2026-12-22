@@ -185,6 +185,10 @@ Pins, the chosen view, column widths, tabs, active tab and preview preference ar
 }
 ```
 
+Each folder keeps the sorting and grouping chosen for it, in `%APPDATA%\glaze\files-folders.json`
+(the 500 folders ordered last). Every Files window reads it when it opens a folder. A folder
+without a choice of its own is sorted by name, and sorting search results changes no folder.
+
 ## Search and folder sizes
 
 **Ctrl+Shift+F** starts a search with `here:` in the current tab. It only filters the listed

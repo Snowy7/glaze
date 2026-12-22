@@ -8,6 +8,7 @@ mod batch_rename;
 mod columns;
 mod model;
 mod native;
+mod order;
 mod palette;
 mod pane;
 mod preview;

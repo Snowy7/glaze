@@ -113,7 +113,8 @@ pub enum Column {
     Size,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Sort {
     pub column: Column,
     pub descending: bool,

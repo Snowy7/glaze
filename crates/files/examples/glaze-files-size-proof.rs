@@ -17,6 +17,8 @@ mod columns;
 mod model;
 #[path = "../src/native.rs"]
 mod native;
+#[path = "../src/order.rs"]
+mod order;
 #[path = "../src/palette.rs"]
 mod palette;
 #[path = "../src/pane.rs"]
