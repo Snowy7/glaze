@@ -258,7 +258,9 @@ pub fn view(model: &Model, tokens: &Tokens, frame: Frame, text: &mut Text) -> Di
         _ if model.local_plate => c.f.fill(rect, radius, theme.color.surface.with_alpha(0.92)),
         // A glass widget in a style without glass (Solid, Mono) draws the style's own body.
         _ if theme.glass.is_none() => c.f.fill(rect, radius, theme.color.surface),
-        _ => {}
+        _ => if let Some(lift) = model.lift {
+            c.f.fill(rect, radius, lift.color.with_alpha(lift.opacity(instant)));
+        },
     }
     if let Some(border) = theme.border.filter(|_| surface != "none" && model.edge_override == Some(true)) {
         c.f.push(Op::Stroke {

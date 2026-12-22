@@ -187,6 +187,32 @@ impl EventDraft {
     }
 }
 
+/// The flat plate a glass widget draws itself while it is carried. The wallpaper engine draws
+/// the glass, and always a little after the window has moved: under a moving widget it trails
+/// the content, and every step costs a wallpaper frame. So the glass leaves when the widget is
+/// picked up, and this plate fades out over the new glass once it has landed.
+#[derive(Debug, Clone, Copy)]
+pub struct Lift {
+    /// What the glass looked like where it was picked up.
+    pub color: glaze_ui::Rgba,
+    /// When it came to rest. `None` while it moves.
+    pub landed: Option<Instant>,
+}
+
+impl Lift {
+    /// The new glass gets this long to show before the plate starts to go.
+    const HOLD: f32 = 0.12;
+    const FADE: f32 = 0.28;
+
+    pub fn opacity(&self, now: Instant) -> f32 {
+        self.landed.map_or(1.0, |at| {
+            let left = 1.0 - (now.saturating_duration_since(at).as_secs_f32() - Self::HOLD) / Self::FADE;
+            let left = left.clamp(0.0, 1.0);
+            left * left * (3.0 - 2.0 * left)
+        })
+    }
+}
+
 pub struct Model {
     pub integration: crate::integrations::widgets::Model,
     pub scroll: f32,
@@ -236,6 +262,7 @@ pub struct Model {
     pub task_edit: Option<usize>,
     pub quote_offset: usize,
     pub local_plate: bool,
+    pub lift: Option<Lift>,
     pub visible: bool,
     pub dirty: bool,
     pub next: Option<Instant>,
@@ -358,6 +385,7 @@ impl Model {
             task_edit: None,
             quote_offset: 0,
             local_plate: false,
+            lift: None,
             visible: false,
             dirty: true,
             next: None,

@@ -21,8 +21,10 @@ fn main() -> Result<()> {
     );
     glaze_desktop::init_logging();
     glaze_desktop::enable_dpi_awareness();
-    let _restore = RestoreInput::new();
-    let _awake = Awake::new()?;
+    // The drag measurement never touches the pointer, the focus or anything playing.
+    let drag_only = std::env::var_os("GLAZE_N4_DRAG").is_some();
+    let _restore = (!drag_only).then(RestoreInput::new);
+    let _awake = if drag_only { None } else { Some(Awake::new()?) };
     let seconds = std::env::args()
         .nth(1)
         .and_then(|v| v.parse::<u64>().ok())
@@ -69,12 +71,15 @@ fn main() -> Result<()> {
         )),
     )?;
     let mut ui = Ui::new()?;
-    let _media_pause = PausedMedia::new();
+    let _media_pause = (!drag_only).then(PausedMedia::new);
     if std::env::var_os("GLAZE_N4_SEED_ONLY").is_some() {
         return seed_only(seconds, monitors.len());
     }
     let inbox = inbox::Inbox::new()?;
     let mut host = widgets::Widgets::new(&mut ui, inbox.hwnd(), &[])?;
+    if drag_only {
+        return measure_drag(&mut ui, &mut host);
+    }
     let mut menu = Menu::<u8>::new("N4 fixture menu")?;
     let screen = glaze_ui::screen_at(monitors[0].work.x + 40, monitors[0].work.y + 40);
     menu.open(
@@ -525,34 +530,97 @@ impl Drop for DesktopToggle {
     }
 }
 
-fn pump_for(ui: &mut Ui, host: &mut widgets::Widgets, duration: Duration) {
-    let end = Instant::now() + duration;
+/// One turn of the production loop without its wait.
+fn pump_once(ui: &mut Ui, host: &mut widgets::Widgets) {
     let mut message = MSG::default();
-    while Instant::now() < end {
-        // SAFETY: standard message pumping on the thread that owns the fixture windows.
-        unsafe {
-            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
-                host.raw_message(&message);
-                if message.hwnd.is_invalid() && message.message == glaze_desktop::WM_FACT {
-                    host.fact(message.wParam.0, message.lParam.0);
-                }
-                let _ = TranslateMessage(&message);
-                DispatchMessageW(&message);
+    // SAFETY: standard message pumping on the thread that owns the fixture windows.
+    unsafe {
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            host.raw_message(&message);
+            if message.hwnd.is_invalid() && message.message == glaze_desktop::WM_FACT {
+                host.fact(message.wParam.0, message.lParam.0);
             }
-        }
-        while let Some(message) = inbox::next() {
-            host.handle(ui, message);
-        }
-        while let Some((surface, event)) = next_event() {
-            host.on_event(ui, surface, &event);
-        }
-        integrations::process();
-        host.poll(ui);
-        // SAFETY: bounded fixture-only wait; the production loop uses its real deadline queue.
-        unsafe {
-            MsgWaitForMultipleObjectsEx(None, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
     }
+    while let Some(message) = inbox::next() {
+        host.handle(ui, message);
+    }
+    while let Some((surface, event)) = next_event() {
+        host.on_event(ui, surface, &event);
+    }
+    integrations::process();
+    host.poll(ui);
+}
+
+fn pump_for(ui: &mut Ui, host: &mut widgets::Widgets, duration: Duration) {
+    let end = Instant::now() + duration;
+    while Instant::now() < end {
+        pump_once(ui, host);
+        // SAFETY: bounded fixture-only wait; the production loop uses its real deadline queue.
+        let woke = unsafe {
+            MsgWaitForMultipleObjectsEx(Some(&[host.timer_handle()]), 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+        if woke == WAIT_OBJECT_0 {
+            host.frame_ready();
+        }
+    }
+}
+
+/// What one frame of moving a widget costs the shell's thread (`GLAZE_N4_DRAG=1`). Pointer
+/// messages go straight to the fixture's own window; the gesture is cancelled at the end.
+fn measure_drag(ui: &mut Ui, host: &mut widgets::Widgets) -> Result<()> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    pump_for(ui, host, Duration::from_millis(1500));
+    let edit = |on| inbox::Msg { message: widgets::WM_EDIT, wparam: 0, lparam: if on { 1 } else { -1 } };
+    host.handle(ui, edit(true));
+    pump_for(ui, host, Duration::from_millis(500));
+    let find = |host: &widgets::Widgets, id: &str| {
+        host.live_windows()
+            .into_iter()
+            .find(|w| w.instance == id)
+            .ok_or_else(|| anyhow::anyhow!("{id} is not on the desktop"))
+    };
+    for id in ["notes-1", "calendar-1", "system-monitor-1"] {
+        let widget = find(host, id)?;
+        let grab = (widget.rect.left.round() as i32 + 40, widget.rect.top.round() as i32 + 60);
+        host.begin_drag(id, None, grab);
+        let before = host.costs();
+        let mut frames = Vec::new();
+        for step in 0..400 {
+            // A wide loop across the display, as a hand moves: a few pixels at a time.
+            let turn = step as f32 / 400.0 * std::f32::consts::TAU;
+            let at = (grab.0 - (420.0 * (1.0 - turn.cos())) as i32, grab.1 + (220.0 * turn.sin()) as i32);
+            let window = find(host, id)?;
+            let (x, y) = (at.0 - window.rect.left.round() as i32, at.1 - window.rect.top.round() as i32);
+            let point = LPARAM((((y as u16 as u32) << 16) | x as u16 as u32) as isize);
+            // SAFETY: synchronous pointer input to the fixture's own window.
+            unsafe { SendMessageW(window.hwnd, WM_MOUSEMOVE, Some(WPARAM(1)), Some(point)) };
+            let started = Instant::now();
+            pump_once(ui, host);
+            frames.push(started.elapsed());
+            // One pointer message a millisecond is more than a display can show.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let moved = find(host, id)?.rect != widget.rect;
+        frames.sort();
+        let ms = |i: usize| frames[i].as_secs_f64() * 1e3;
+        println!(
+            "N4_DRAG {id} moved={moved} median={:.3}ms p95={:.3}ms max={:.3}ms\n  before={before:?}\n  after={:?}",
+            ms(200),
+            ms(380),
+            ms(399),
+            host.costs()
+        );
+        host.handle(ui, edit(false));
+        pump_for(ui, host, Duration::from_millis(500));
+        host.handle(ui, edit(true));
+        pump_for(ui, host, Duration::from_millis(300));
+    }
+    host.handle(ui, edit(false));
+    pump_for(ui, host, Duration::from_millis(300));
+    Ok(())
 }
 
 fn exercise(ui: &mut Ui, host: &mut widgets::Widgets) -> Result<()> {

@@ -1533,3 +1533,31 @@ fn widgets_wait_a_moment_for_a_display_that_left() {
     let moved = [screen("D1", 0), screen("D2", 2560)];
     assert!(wait_for_display(&both, &moved, &mut gone, at(4_000)));
 }
+
+/// A carried widget brings its own plate, opaque while it moves; once it has landed the plate
+/// goes over the returning glass, and the face is the plain glass widget again.
+#[test]
+fn a_carried_widget_draws_its_own_plate_until_its_glass_is_back() {
+    let mut ui = Ui::new().unwrap();
+    let mut m = fixture("notes", std::env::temp_dir());
+    let plate = glaze_ui::Rgba { r: 0.2, g: 0.3, b: 0.4, a: 1.0 };
+    let landed = Instant::now();
+    let mut plate_alpha = |lift: Option<super::model::Lift>, after_ms: u64| {
+        m.lift = lift;
+        let list = view::view(&m, &tokens(&m.placed.appearance), view::Frame {
+            size: (240, 240), scale: 1.0, now: now(), instant: landed + Duration::from_millis(after_ms), editing: true,
+        }, &mut ui.text);
+        list.ops.iter().find_map(|op| match op {
+            Op::Fill { color, .. } if (color.r, color.g, color.b) == (plate.r, plate.g, plate.b) => Some(color.a),
+            _ => None,
+        })
+    };
+    let carried = super::model::Lift { color: plate, landed: None };
+    let down = super::model::Lift { landed: Some(landed), ..carried };
+    assert_eq!(plate_alpha(None, 0), None);
+    assert_eq!(plate_alpha(Some(carried), 5000), Some(1.0));
+    assert_eq!(plate_alpha(Some(down), 100), Some(1.0), "the glass gets a moment to show");
+    let half = plate_alpha(Some(down), 260).unwrap();
+    assert!((0.3..0.7).contains(&half), "{half}");
+    assert_eq!(down.opacity(landed + Duration::from_millis(400)), 0.0);
+}

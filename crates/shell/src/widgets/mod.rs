@@ -100,6 +100,24 @@ struct Entry {
     under_pointer: bool,
 }
 
+impl Entry {
+    /// Picks the widget up: from here it draws its own plate ([`model::Lift`]). Returns whether
+    /// it has to be painted for that.
+    fn lift(&mut self) -> bool {
+        if let Some(lift) = &mut self.model.lift {
+            return lift.landed.take().is_some();
+        }
+        // Without glass, or in front of the apps, its plate already moves with it.
+        let Some(material) = self.tokens.glass.filter(|_| !self.topmost && !self.model.local_plate) else {
+            return false;
+        };
+        let under = glass::tone::backdrop(Some(self.rect), self.tokens.colors.text.r > 0.5);
+        let side = self.rect.width().min(self.rect.height()) / self.dpi_scale;
+        self.model.lift = Some(model::Lift { color: glass::tone::face(&material, under, side), landed: None });
+        true
+    }
+}
+
 /// How long a display may be gone before its widgets move to the main one. A monitor that wakes,
 /// or a game that switches resolution, drops it for a moment, and every widget on it would jump
 /// across and back.
@@ -152,6 +170,7 @@ pub struct WorkCosts {
     orders: u64,
     order_us: u64,
     plate_us: u64,
+    drag_us: u64,
     poll_us: u64,
     edit_rebuilds: u64,
 }
@@ -787,7 +806,8 @@ impl Widgets {
         });
         entries
             .chain([
-                self.stats.deadline(),
+                // One sample can take 30 ms: it waits while a widget is carried.
+                self.stats.deadline().filter(|_| self.drag.is_none()),
                 self.plugins.deadline(),
                 self.order_due,
                 self.order_final,
@@ -1056,7 +1076,7 @@ impl Widgets {
             self.answer(ui, answer, now, instant);
         }
         let measured = Instant::now();
-        let deliveries = self.stats.tick(instant);
+        let deliveries = if self.drag.is_some() { Vec::new() } else { self.stats.tick(instant) };
         self.costs.stats_samples = self.stats.samples();
         self.costs.stats_deliveries += deliveries.len() as u64;
         self.costs.stats_us += measured.elapsed().as_micros() as u64;
@@ -1172,6 +1192,7 @@ impl Widgets {
                             && (m.photo.fade.is_some()
                                 || m.action_at.is_some()
                                 || m.flip_at.is_some()
+                                || m.lift.is_some_and(|lift| lift.landed.is_some())
                                 || entry.jiggle.is_some())))
                 {
                     if m.kind == Widget::Clock {
@@ -1195,6 +1216,9 @@ impl Widgets {
                         instant.saturating_duration_since(at) >= Duration::from_millis(650)
                     }) {
                         m.action_at = None;
+                    }
+                    if m.lift.is_some_and(|lift| lift.opacity(instant) == 0.0) {
+                        m.lift = None;
                     }
                     m.next = None;
                     m.dirty = true;
@@ -1276,13 +1300,16 @@ impl Widgets {
             let _ = palette.surface.raise_in_desktop_band();
         }
         if self.motion_frame && self.drag.is_some() {
+            let measured = Instant::now();
             self.drag_frame(ui, now, instant);
+            self.costs.drag_us += measured.elapsed().as_micros() as u64;
         }
         let moving = self.motion_frame && (self.drag.is_some() || !self.settling.is_empty());
         if self.motion_frame && !self.settling.is_empty() {
             self.settle_frame(ui, now, instant);
         }
-        if plates_changed || moving {
+        let landed = self.land(instant);
+        if plates_changed || moving || landed {
             let measured = Instant::now();
             self.publish_plates(moving);
             self.costs.plate_us += measured.elapsed().as_micros() as u64;
@@ -1297,6 +1324,7 @@ impl Widgets {
                             && (e.model.photo.fade.is_some()
                                 || e.model.action_at.is_some()
                                 || e.model.flip_at.is_some()
+                                || e.model.lift.is_some_and(|lift| lift.landed.is_some())
                                 || e.jiggle.is_some())
                     })),
         );
@@ -2171,22 +2199,7 @@ impl Widgets {
                         SetCapture(entry.surface.hwnd());
                         let _ = SetFocus(Some(entry.surface.hwnd()));
                     }
-                    self.settling.remove(&id);
-                    self.drag = Some(Drag {
-                        id,
-                        start: p.screen,
-                        pointer: p.screen,
-                        original: entry.rect,
-                        pending: entry.rect,
-                        resize: hit.is_some_and(|h| view::resize_edges(h).is_some()),
-                        edges: hit.and_then(view::resize_edges).unwrap_or([false; 4]),
-                        monitor: entry.monitor,
-                        dpi_scale: entry.dpi_scale,
-                        cell: entry.model.placed.cell,
-                        size: entry.model.placed.size,
-                        target: None,
-                        ghost_state: None,
-                    });
+                    self.begin_drag(&id, hit, p.screen);
                 }
                 Event::Move(p) => {
                     if self.drag.as_ref().is_some_and(|drag| drag.id == id) {
@@ -3884,6 +3897,28 @@ impl Widgets {
         let (cell, size) = grid.clamp(cell, size);
         self.place_edit(id, monitor, cell, size, shift);
     }
+    /// Starts moving widget `id`, or resizing it when `hit` is one of its handles, from the
+    /// screen point `at`. Public for the live harness, which must not take focus or capture.
+    pub fn begin_drag(&mut self, id: &str, hit: Option<HitId>, at: (i32, i32)) {
+        let Some(entry) = self.entries.get(id) else { return };
+        self.settling.remove(id);
+        let edges = hit.and_then(view::resize_edges);
+        self.drag = Some(Drag {
+            id: id.to_owned(),
+            start: at,
+            pointer: at,
+            original: entry.rect,
+            pending: entry.rect,
+            resize: edges.is_some(),
+            edges: edges.unwrap_or([false; 4]),
+            monitor: entry.monitor,
+            dpi_scale: entry.dpi_scale,
+            cell: entry.model.placed.cell,
+            size: entry.model.placed.size,
+            target: None,
+            ghost_state: None,
+        });
+    }
     fn update_drag_pointer(&mut self, point: (i32, i32)) {
         let Some(drag) = &mut self.drag else { return };
         drag.pointer = point;
@@ -4083,7 +4118,10 @@ impl Widgets {
         let Some(entry) = self.entries.get_mut(&id) else {
             return;
         };
-        let redraw = entry.rect.width().round() != live.width().round()
+        // Resizing goes by whole cells and stays where it is, so it keeps its glass.
+        let lifted = !resize && entry.lift();
+        let redraw = lifted
+            || entry.rect.width().round() != live.width().round()
             || entry.rect.height().round() != live.height().round()
             || entry.dpi_scale != scale;
         entry.rect = live;
@@ -4176,7 +4214,8 @@ impl Widgets {
                     right: blend(motion.from.right, motion.to.right),
                     bottom: blend(motion.from.bottom, motion.to.bottom),
                 };
-                let redraw = entry.rect.width().round() != rect.width().round()
+                let redraw = entry.lift()
+                    || entry.rect.width().round() != rect.width().round()
                     || entry.rect.height().round() != rect.height().round();
                 entry.rect = rect;
                 if redraw {
@@ -4195,6 +4234,21 @@ impl Widgets {
         for id in finished {
             self.settling.remove(&id);
         }
+    }
+    /// Widgets that were carried and came to rest get their glass back. Returns whether any did.
+    fn land(&mut self, instant: Instant) -> bool {
+        let mut any = false;
+        for (id, entry) in &mut self.entries {
+            if let Some(lift) = &mut entry.model.lift
+                && lift.landed.is_none()
+                && !self.settling.contains_key(id)
+                && self.drag.as_ref().is_none_or(|drag| drag.id != *id)
+            {
+                lift.landed = Some(instant);
+                any = true;
+            }
+        }
+        any
     }
     fn drop_drag(&mut self, ui: &mut Ui) {
         let Some(drag) = self.drag.take() else { return };
@@ -4308,6 +4362,7 @@ impl Widgets {
                 .entries
                 .values()
                 .filter(|e| e.monitor == index && e.presence != Presence::Off)
+                .filter(|e| e.model.lift.is_none_or(|lift| lift.landed.is_some()))
                 .filter_map(|e| {
                     let a = &e.model.placed.appearance;
                     let surface = a.get("surface").and_then(Value::as_str).unwrap_or("glass");
