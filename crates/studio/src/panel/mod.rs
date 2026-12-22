@@ -248,6 +248,8 @@ pub enum Command {
     Scope(bool),
     Category(Option<String>),
     Search(usize),
+    /// The page of a setting, scrolled to it.
+    OpenSetting(&'static str),
     History(usize),
     /// Selects and previews a preset; `UsePreset` applies it.
     Preset(usize),
@@ -566,6 +568,7 @@ pub fn run(app: &mut App, command: Command) {
         }
         Command::Category(category) => app.panel.as_mut().unwrap().category = category,
         Command::Search(i) => editors::run_search(app, i),
+        Command::OpenSetting(id) => editors::open_setting(app, id),
         Command::History(i) => history::select(app, i),
         Command::Preset(i) => presets::select(app, i),
         Command::UsePreset(i) => presets::apply(app, i),

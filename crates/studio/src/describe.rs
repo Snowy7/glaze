@@ -1,7 +1,7 @@
 //! "Describe it": the assistant turns a sentence into a wallpaper, a change to the one being
-//! edited, or a look. It answers with choices, never with files or commands. Names, numbers and
-//! colors are checked against what the engine and the settings accept, a shader has to compile
-//! first, and the result lands as one step that Undo takes back.
+//! edited, a look, or changes to settings (`request`). It answers with choices, never with files
+//! or commands. Names, numbers and colors are checked against what the engine and the settings
+//! accept, a shader has to compile first, and the result lands as one step that Undo takes back.
 //!
 //! The fields show only while an assistant is chosen in Settings.
 
@@ -28,6 +28,18 @@ use crate::ui::{B, Col};
 pub enum Target {
     Wallpaper,
     Look,
+    /// Any setting, from the search box.
+    Request,
+}
+
+impl Target {
+    /// Where the words are typed.
+    fn field(self) -> FieldId {
+        match self {
+            Self::Request => FieldId::Palette,
+            Self::Wallpaper | Self::Look => FieldId::Describe(self),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +54,25 @@ pub struct State {
     asking: Option<(u64, Target)>,
     asked: u64,
     error: Option<(Target, String)>,
+    /// What was asked last.
+    pub words: String,
+    /// What the last request changed.
+    pub changed: Option<crate::request::Changed>,
+}
+
+impl State {
+    pub fn asking(&self, target: Target) -> bool {
+        self.asking.is_some_and(|(_, asked)| asked == target)
+    }
+
+    #[cfg(test)]
+    pub fn asked(&self) -> u64 {
+        self.asked
+    }
+
+    pub fn error(&self, target: Target) -> Option<&str> {
+        self.error.as_ref().filter(|(about, _)| *about == target).map(|(_, message)| message.as_str())
+    }
 }
 
 /// An answer, ready to apply.
@@ -49,12 +80,13 @@ pub enum Answer {
     /// For the draft that was open when it was asked.
     Wallpaper(DocId, Wallpaper),
     Look(Look),
+    Request(crate::request::Answer),
 }
 
 // --- Asking ---------------------------------------------------------------------------------
 
 /// Who answers, or `None` while the assistant is off.
-fn who(app: &App) -> Option<&'static str> {
+pub fn who(app: &App) -> Option<&'static str> {
     let provider = app
         .get(DocId::Config, "/assistant/provider")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -74,14 +106,16 @@ pub fn run(app: &mut App, command: Command) {
     match command {
         Command::Stop => state(app).asking = None,
         Command::Ask(target) => {
-            let words = app.text(&FieldId::Describe(target)).trim().to_owned();
+            let words = app.text(&target.field()).trim().to_owned();
             if words.is_empty() {
-                return app.focus_field(FieldId::Describe(target));
+                return app.focus_field(target.field());
             }
-            let Some(job) = job(app, target, words) else { return };
+            let Some(job) = job(app, target, words.clone()) else { return };
             let state = state(app);
             state.asked += 1;
             state.error = None;
+            state.words = words;
+            state.changed = None;
             let id = state.asked;
             state.asking = Some((id, target));
             let Some(inbox) = app.inbox.clone().filter(|_| !app.fixture) else { return };
@@ -118,6 +152,10 @@ fn job(app: &App, target: Target, words: String) -> Option<Job> {
                 glaze_assist::ask_json(&Ask::new(LOOK, prompt), look_schema()).map(Answer::Look)
             }))
         }
+        Target::Request => {
+            let ask = crate::request::ask(app, &words);
+            Some(Box::new(move || ask().map(Answer::Request)))
+        }
     }
 }
 
@@ -142,10 +180,18 @@ pub fn answered(app: &mut App, id: u64, answer: Result<Answer, String>) {
             apply_look(app, look);
             Ok(())
         }
+        Answer::Request(answer) => {
+            let words = state(app).words.clone();
+            let changed = crate::request::apply(app, words, answer)?;
+            state(app).changed = changed;
+            Ok(())
+        }
     });
     match result {
+        // The words stay in the search box, over what they changed.
+        Ok(()) if target == Target::Request => {}
         Ok(()) => {
-            app.texts.remove(&FieldId::Describe(target));
+            app.texts.remove(&target.field());
         }
         Err(message) => state(app).error = Some((target, message)),
     }
@@ -156,7 +202,7 @@ pub fn answered(app: &mut App, id: u64, answer: Result<Answer, String>) {
 pub fn field(app: &App, b: &mut B, c: &mut Col, target: Target, label: &str, placeholder: &str, button: &str) {
     let Some(who) = who(app) else { return };
     let state = &app.panel.as_ref().unwrap().describe;
-    let asking = state.asking.is_some_and(|(_, asked)| asked == target);
+    let asking = state.asking(target);
     let (label_button, action) = if asking { ("Stop", Command::Stop) } else { (button, Command::Ask(target)) };
     let width = (b.measure(label_button, &controls::font(b, 13.0, 500)).0 + b.px(32.0)).max(b.px(84.0));
     // There it stands under the editor's one main button, Use wallpaper.
@@ -169,17 +215,24 @@ pub fn field(app: &App, b: &mut B, c: &mut Col, target: Target, label: &str, pla
     crate::ui::text_field(app, b, input, FieldId::Describe(target), Some(glaze_ui::icons::Icon::Sparkles.into()), placeholder, "", label);
     controls::button(b, press, label_button, None, !asking && !editing, true, Action::Panel(crate::panel::Command::Describe(action)));
     c.y = r.bottom + b.px(6.0);
-    let line = match &state.error {
+    let line = match state.error(target) {
         _ if asking => format!("{who} is working on it…"),
-        Some((about, message)) if *about == target => message.clone(),
-        _ if who == "Claude" => match target {
-            Target::Wallpaper if builder::starting(app) => "Your words go to Claude.".into(),
-            Target::Wallpaper => "Your words and this wallpaper's settings go to Claude. Its pictures don't.".into(),
-            Target::Look => "Your words and the look's settings go to Claude.".into(),
-        },
-        _ => "Answered on this PC.".into(),
+        Some(message) => message.to_owned(),
+        None => sends(app, who, target),
     };
     controls::notice(b, c, &line);
+}
+
+/// What a question takes along.
+pub fn sends(app: &App, who: &str, target: Target) -> String {
+    match target {
+        _ if who != "Claude" => "Answered on this PC.",
+        Target::Wallpaper if builder::starting(app) => "Your words go to Claude.",
+        Target::Wallpaper => "Your words and this wallpaper's settings go to Claude. Its pictures don't.",
+        Target::Look => "Your words and the look's settings go to Claude.",
+        Target::Request => "Your words, your settings and your wallpapers' names go to Claude.",
+    }
+    .into()
 }
 
 // --- A wallpaper ----------------------------------------------------------------------------
@@ -265,7 +318,7 @@ fn wallpaper_schema(effects: &[Effect], editing: bool) -> Value {
 }
 
 /// Every property required and no others: what both providers' structured answers need.
-fn object(properties: Value) -> Value {
+pub fn object(properties: Value) -> Value {
     let required: Vec<&String> = properties.as_object().into_iter().flat_map(|p| p.keys()).collect();
     json!({"type": "object", "required": required, "properties": properties, "additionalProperties": false})
 }
@@ -510,7 +563,7 @@ fn apply_look(app: &mut App, look: Look) {
 }
 
 /// One line of an answer, short enough for where it is shown.
-fn short(text: &str, limit: usize) -> String {
+pub fn short(text: &str, limit: usize) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(limit).collect()
 }
 

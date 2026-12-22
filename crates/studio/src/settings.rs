@@ -817,7 +817,7 @@ pub static SETTINGS: &[Setting] = &[
         .words("transparent glass solid body plate see-through clear"),
     custom("dock_background", "Background", "Transparent, glass or solid", DOCK)
         .words("transparent glass solid body plate see-through clear"),
-    sw("top_hide_maximized", "Hide when a window is maximized", "The dock slides away and comes back when you point at its edge", B, "/top/hide_when_maximized", false, TOP),
+    sw("top_hide_maximized", "Hide when a window is maximized", "The top bar slides away and comes back when you point at its edge", B, "/top/hide_when_maximized", false, TOP),
     ch(
         "top_edge",
         "Edge",

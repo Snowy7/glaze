@@ -124,8 +124,8 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
         c.y += b.px(6.0);
         notice(b, c, match provider {
             Provider::Off => "Optional help inside Glaze's apps. While it is off, nothing is asked and nothing is sent.",
-            Provider::Claude => "Only an action you click asks, and only the text or picture it names goes to Claude. File names and moves wait for your OK, and Undo takes back a wallpaper or a look.",
-            Provider::Local => "Questions are answered on this PC and are not sent anywhere. File names and moves wait for your OK, and Undo takes back a wallpaper or a look.",
+            Provider::Claude => "Only an action you click asks, and only the text or picture it names goes to Claude. File names and moves wait for your OK, and Undo takes back a wallpaper, a look or a setting.",
+            Provider::Local => "Questions are answered on this PC and are not sent anywhere. File names and moves wait for your OK, and Undo takes back a wallpaper, a look or a setting.",
         });
     });
     match provider {
@@ -135,6 +135,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
     }
     group(b, c, "What you can ask it", |b, c| {
         for (icon, app, what) in [
+            (glyph::SEARCH, "Settings", "Say what to change in the search box, such as a smaller dock or a calmer look"),
             (glyph::WALLPAPERS, "Wallpapers and Look", "Make a wallpaper from a description, change one in your own words, or describe a look"),
             (glyph::FOLDER, "Files", "Names for many files at once, what a folder is for, and finding things in your own words"),
             (glyph::IMAGE, "Photos and Capture", "Describe a picture, or name a screenshot by what is in it"),

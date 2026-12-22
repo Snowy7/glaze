@@ -632,7 +632,9 @@ fn search(app: &App, b: &mut B, c: &mut Col) {
         })
         .take(8)
         .collect();
-    if results.is_empty() && wallpapers.is_empty() && widgets.is_empty() {
+    let found = !results.is_empty() || !wallpapers.is_empty() || !widgets.is_empty();
+    crate::request::view(app, b, c, found);
+    if !found && crate::describe::who(app).is_none() {
         notice(
             b,
             c,
@@ -699,7 +701,7 @@ fn search(app: &App, b: &mut B, c: &mut Col) {
                     if let Some(s) = entry.id.strip_prefix("setting:").and_then(crate::settings::Setting::get)
                         && editable_here(s)
                     {
-                        found_setting(app, b, c, s, i);
+                        found_setting(app, b, c, s);
                         continue;
                     }
                     row(
@@ -720,7 +722,7 @@ fn search(app: &App, b: &mut B, c: &mut Col) {
 
 /// Settings whose control works outside its page. A bar's belong to the display picked on its
 /// page, and reports can't be switched on in a build that has none.
-fn editable_here(s: &crate::settings::Setting) -> bool {
+pub fn editable_here(s: &crate::settings::Setting) -> bool {
     use crate::settings::{Kind, Place};
     !matches!(s.kind, Kind::Custom | Kind::Text { .. })
         && !matches!(s.place, Place::Bars(_) | Place::BarsPanel(_))
@@ -728,7 +730,7 @@ fn editable_here(s: &crate::settings::Setting) -> bool {
 }
 
 /// A found setting is its own control, with where it lives under it: a click there opens the page.
-fn found_setting(app: &App, b: &mut B, c: &mut Col, s: &'static crate::settings::Setting, index: usize) {
+pub fn found_setting(app: &App, b: &mut B, c: &mut Col, s: &'static crate::settings::Setting) {
     super::controls::setting(app, b, c, s.id, s.label, "");
     // The row's own line moves below the place.
     b.fill(Rect::new(c.x, c.y - 1.0, c.w, 1.0), 0.0, b.p.panel);
@@ -740,41 +742,42 @@ fn found_setting(app: &App, b: &mut B, c: &mut Col, s: &'static crate::settings:
     let ink = if b.hovered(k) { b.p.ink1 } else { b.p.ink3 };
     b.text_in(r, crumb, &style, ink, Align::Start);
     b.icon(Rect::new(r.right - b.px(16.0), r.top, b.px(14.0), r.height()), glyph::CHEVRON_RIGHT, 11.0, ink);
-    b.hit(k, r, Role::Link, &format!("Open {crumb}"), Action::Panel(Command::Search(index)), Behavior::Click);
+    b.hit(k, r, Role::Link, &format!("Open {crumb}"), Action::Panel(Command::OpenSetting(s.id)), Behavior::Click);
     b.focus_ring(k, r, b.px(radius::SMALL));
     c.y += r.height() + b.px(6.0);
     b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
+}
+
+/// Opens the page a setting is on and scrolls to it.
+pub fn open_setting(app: &mut App, id: &'static str) {
+    let Some(s) = crate::settings::Setting::get(id) else { return };
+    app.reveal(s);
+    let page = match s.place {
+        crate::settings::Place::Look { windows } => {
+            if windows {
+                Page::Windows
+            } else {
+                Page::Look
+            }
+        }
+        crate::settings::Place::Bars(Some(crate::actions::Bar::Top)) => Page::Top,
+        crate::settings::Place::Bars(Some(crate::actions::Bar::Dock)) => Page::Dock,
+        crate::settings::Place::Bars(_) => Page::Bars,
+        crate::settings::Place::BarsPanel(_) => Page::BarPanel,
+        crate::settings::Place::Settings(section) => section_page(section),
+        crate::settings::Place::Page(page) => legacy_page(page),
+    };
+    app.panel.as_mut().unwrap().page = page;
+    let view = key(("studio-panel", page));
+    app.nav.more.insert(key(("panel-more", view)));
 }
 
 pub fn run_search(app: &mut App, index: usize) {
     let Some(entry) = crate::search::results(app).get(index).cloned() else {
         return;
     };
-    if let Some(id) = entry
-        .id
-        .strip_prefix("setting:")
-        .and_then(crate::settings::Setting::get)
-    {
-        app.reveal(id);
-        let page = match id.place {
-            crate::settings::Place::Look { windows } => {
-                if windows {
-                    Page::Windows
-                } else {
-                    Page::Look
-                }
-            }
-            crate::settings::Place::Bars(Some(crate::actions::Bar::Top)) => Page::Top,
-            crate::settings::Place::Bars(Some(crate::actions::Bar::Dock)) => Page::Dock,
-            crate::settings::Place::Bars(_) => Page::Bars,
-            crate::settings::Place::BarsPanel(_) => Page::BarPanel,
-            crate::settings::Place::Settings(section) => section_page(section),
-            crate::settings::Place::Page(page) => legacy_page(page),
-        };
-        app.panel.as_mut().unwrap().page = page;
-        let view = key(("studio-panel", page));
-        app.nav.more.insert(key(("panel-more", view)));
-        return;
+    if let Some(id) = entry.id.strip_prefix("setting:").and_then(crate::settings::Setting::get) {
+        return open_setting(app, id.id);
     }
     let reveal = entry.reveal.clone();
     match entry.action {

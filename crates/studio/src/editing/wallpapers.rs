@@ -130,7 +130,7 @@ pub fn shown_where(app: &App, i: usize) -> Option<String> {
 
 /// Puts `name` on the chosen display, or on all of them. `theme` is the main display's, and what
 /// a display without its own shows.
-fn placing(app: &App, name: &str) -> Vec<Op> {
+pub fn placing(app: &App, name: &str) -> Vec<Op> {
     let op = |path: &str, value| Op { doc: DocId::Config, path: path.into(), value };
     let before = own_themes(app);
     let mut own = before.clone();

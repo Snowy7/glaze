@@ -1134,7 +1134,7 @@ pub fn search(app: &App, b: &mut B, c: &mut Col) {
             b,
             inner,
             if value.is_empty() {
-                "Search everything"
+                if crate::describe::who(app).is_some() { "Search, or say what to change" } else { "Search everything" }
             } else {
                 value
             },

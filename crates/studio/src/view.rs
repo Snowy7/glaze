@@ -507,7 +507,8 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
     b.icon(mark, glyph::WALLPAPERS, 12.0, p.on_solid);
     if !r.rail {
         let font = b.font(Font::Strong);
-        b.text_at(mark.right + b.px(8.0), b.px(14.0), "Studio", &font, p.ink1);
+        // Larger text grows down from its top, so it starts higher to stay beside the icon.
+        b.text_at(mark.right + b.px(8.0), b.px(14.0 - 10.0 * (b.t.text_scale - 1.0)), "Studio", &font, p.ink1);
     }
     let search = Rect::new(x, b.px(52.0), width, b.px(32.0));
     b.fill(search, b.control_radius(search), p.panel);
@@ -533,7 +534,7 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
             Align::Start,
         );
         b.keys(
-            search.right - b.px(58.0),
+            search.right - b.px(58.0 + 18.0 * (b.t.text_scale - 1.0)),
             search.top + b.px(6.0),
             &["Ctrl", "K"],
         );

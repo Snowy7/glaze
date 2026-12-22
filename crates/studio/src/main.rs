@@ -23,6 +23,7 @@ mod edit_mode;
 mod onboarding;
 mod panel;
 mod peek;
+mod request;
 mod search;
 mod settings;
 mod stage;

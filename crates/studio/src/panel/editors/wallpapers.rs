@@ -103,7 +103,7 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
 }
 
 /// How often the wallpaper changes by itself: minutes, and what the menu and its button say.
-const EVERY: [(u64, &str); 6] = [
+pub const EVERY: [(u64, &str); 6] = [
     (0, "Never"),
     (15, "Every 15 minutes"),
     (60, "Every hour"),
