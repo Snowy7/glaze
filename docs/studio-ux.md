@@ -295,7 +295,9 @@ Golden images: `cargo test -p glaze-studio` compares every main screen with
    instructions; "As is" for leaving Windows' own setting alone.
 4. Use the building blocks in `ui.rs` and `crates/ui/src/controls.rs`, never a one-off control.
 5. Add it to `SETTINGS` in `settings.rs`, so search finds it (and shows its control) and deep
-   links reach it. `glaze-studio --settings <page>` opens a settings page by name.
+   links reach it. `glaze-studio --settings <page>` opens a settings page by name, and
+   `glaze-studio --setting <id>` opens at one setting. The launcher lists them from
+   `studio_settings.txt`, which the `the_launcher_knows_every_setting` test rewrites with `GLAZE_BLESS=1`.
 6. In Settings, a thing to do is a row that says what it does with one button at its end
    (`controls::action_row`), never a full-width button.
 7. Write through `App::set` / `App::apply` (the document store), so it is validated and undoable.

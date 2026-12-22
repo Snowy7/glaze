@@ -1,4 +1,30 @@
-//! The retained Windows Settings search index from the old launcher.
+//! The settings the launcher finds: Windows' own pages, and every setting in Studio.
+
+/// Studio's settings, one a line: id, label, place, search words, separated by tabs. Written by
+/// Studio's `the_launcher_knows_every_setting` test (`GLAZE_BLESS=1`), which fails when it is stale.
+const STUDIO: &str = include_str!("studio_settings.txt");
+
+pub struct StudioSetting {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Where it is in Studio, as its last step ("Dock").
+    pub place: &'static str,
+    pub words: &'static str,
+}
+
+pub fn studio() -> impl Iterator<Item = StudioSetting> {
+    STUDIO.lines().filter_map(|line| {
+        let mut parts = line.split('\t');
+        Some(StudioSetting {
+            id: parts.next()?,
+            label: parts.next()?,
+            place: parts.next()?,
+            words: parts.next()?,
+        })
+    })
+}
+
+/// Windows Settings pages: name, `ms-settings:` page, search words.
 pub const PAGES: &[(&str, &str, &[&str])] = &[
     (
         "Display",

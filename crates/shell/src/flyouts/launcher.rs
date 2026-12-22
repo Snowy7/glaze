@@ -83,6 +83,8 @@ const ROW_MENU: HitId = 40_000;
 const FIELD: f32 = 46.0;
 /// How old the app index may be before it is rebuilt in the background.
 const STALE: Duration = Duration::from_secs(10 * 60);
+/// Settings among all results; the Settings filter shows every match.
+const SETTINGS_SHOWN: usize = 5;
 /// Clipboard preview card height, design px.
 const CLIP_CARD: f32 = 58.0;
 const CLIP_GAP: f32 = 6.0;
@@ -132,6 +134,17 @@ pub fn score(query: &str, name: &str, keywords: &[String]) -> Option<u32> {
     }
     if keywords.iter().any(|k| k.to_lowercase().starts_with(query)) {
         return Some(500);
+    }
+    // Several words in any order, from the name and its keywords: "dock size", "size dock".
+    if query.split_whitespace().nth(1).is_some()
+        && query.split_whitespace().all(|part| {
+            std::iter::once(name.as_str())
+                .chain(keywords.iter().map(String::as_str))
+                .flat_map(str::split_whitespace)
+                .any(|word| word.to_lowercase().starts_with(part))
+        })
+    {
+        return Some(480);
     }
     let mut letters = name.chars();
     let mut gaps = 0u32;
@@ -514,7 +527,7 @@ impl Launcher {
             pins,
             pinned_apps: vec![],
             pin_info: vec![],
-            extras: settings(),
+            extras: settings(crate::apps::studio().is_some()),
             recommended: vec![],
             recent_files: vec![],
             files,
@@ -642,6 +655,14 @@ impl Launcher {
             asked: None,
         };
         l.restart();
+        l
+    }
+
+    /// Windows' and Glaze's settings for a query.
+    #[cfg(test)]
+    pub fn with_settings(query: &str) -> Self {
+        let mut l = Self::with_query(vec![], query);
+        l.extras = settings(true);
         l
     }
 
@@ -809,7 +830,8 @@ impl Launcher {
                 .extra_order
                 .get_or_init(|| ranked(&self.extras, &self.history, &self.query));
             let extras = order.iter().map(|&i| &self.extras[i]);
-            found.extend(extras.clone().filter(|a| a.id.starts_with("settings:")));
+            let settings = extras.clone().filter(|a| a.id.starts_with("settings:"));
+            found.extend(settings.take(SETTINGS_SHOWN));
             if let Some(files) = &self.indexed_files {
                 // The service has already applied filters and ranked these names. App fuzzy
                 // search would incorrectly reject `ext:`/`path:` and scramble file ranking.
@@ -928,6 +950,8 @@ impl Launcher {
         } else if app.id == WEB {
             system::open(app.path.clone());
             return Effect::Close;
+        } else if let Some(id) = app.id.strip_prefix(STUDIO_SETTING) {
+            crate::apps::open_studio_setting(id);
         } else {
             open_with_native_files(app);
         }
@@ -1349,6 +1373,9 @@ fn shortcut(f: &mut Frame, id: HitId, rect: Rect, label: &str, key: &str, active
     );
 }
 
+/// Starts the id of a setting in Studio; its `path` is the place it is in ("Glaze › Dock").
+const STUDIO_SETTING: &str = "settings:glaze/";
+
 /// The web row's id, beside `settings:` and `file:`.
 const WEB: &str = "web:";
 
@@ -1515,7 +1542,7 @@ impl Panel for Launcher {
                         Scope::All if self.files => "Search apps, files, settings, or calculate…",
                         Scope::All => "Search apps, settings, or calculate…",
                         Scope::Apps => "Search applications…",
-                        Scope::Settings => "Search Windows settings…",
+                        Scope::Settings => "Search settings…",
                         Scope::Files => "Search files and folders…",
                     }
                 };
@@ -1820,6 +1847,8 @@ impl Panel for Launcher {
                             let action = is_selected && has_actions(app);
                             let category = if tool_icon(app).is_some() {
                                 "Glaze"
+                            } else if app.id.starts_with(STUDIO_SETTING) {
+                                app.path.as_str()
                             } else if app.id.starts_with("settings:") {
                                 "Windows settings"
                             } else if app.id == ask::ID {
@@ -2566,8 +2595,9 @@ fn resolve_pin(
     }
 }
 
-fn settings() -> Vec<App> {
-    super::settings_pages::PAGES
+/// Windows' settings pages and, with Studio installed, Glaze's own settings.
+fn settings(studio: bool) -> Vec<App> {
+    let windows = super::settings_pages::PAGES
         .iter()
         .map(|(name, uri, words)| App {
             id: format!("settings:{uri}"),
@@ -2576,8 +2606,26 @@ fn settings() -> Vec<App> {
             icon: None,
             keywords: words.iter().map(|s| (*s).into()).collect(),
             packaged: false,
-        })
-        .collect()
+        });
+    let glaze = studio.then(studio_settings);
+    windows.chain(glaze.into_iter().flatten()).collect()
+}
+
+/// Glaze's own settings, found by their name, their place and Studio's search words.
+fn studio_settings() -> impl Iterator<Item = App> {
+    super::settings_pages::studio().map(|s| App {
+        id: format!("{STUDIO_SETTING}{}", s.id),
+        name: s.label.into(),
+        path: format!("Glaze › {}", s.place),
+        icon: None,
+        keywords: s
+            .place
+            .split_whitespace()
+            .chain(s.words.split_whitespace())
+            .map(str::to_owned)
+            .collect(),
+        packaged: false,
+    })
 }
 
 #[cfg(test)]
@@ -2620,6 +2668,31 @@ mod search_tests {
             );
         }
         assert!(results(&apps, &History::default(), "xyz").is_empty());
+    }
+
+    #[test]
+    fn glaze_settings_are_found_by_place_and_name_in_any_order() {
+        let settings: Vec<_> = studio_settings().collect();
+        assert!(settings.len() > 80);
+        for (query, id) in [
+            ("dock size", "dock_size"),
+            ("size dock", "dock_size"),
+            ("islamic calendar", "hijri"),
+            ("frame rate", "fps"),
+        ] {
+            let found = results(&settings, &History::default(), query);
+            assert_eq!(
+                found.first().map(|a| a.id.as_str()),
+                Some(format!("{STUDIO_SETTING}{id}").as_str()),
+                "{query}"
+            );
+        }
+        let mut launcher = Launcher::with_query(vec![], "dock");
+        launcher.extras = settings;
+        assert_eq!(launcher.shown().len(), SETTINGS_SHOWN);
+        launcher.scope = Scope::Settings;
+        assert!(launcher.shown().len() > SETTINGS_SHOWN);
+        assert_eq!(launcher.action_target(), None);
     }
 
     #[test]

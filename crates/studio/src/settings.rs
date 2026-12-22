@@ -1476,6 +1476,26 @@ mod tests {
         }
     }
 
+    /// The launcher's copy of this table (it can't link Studio). `GLAZE_BLESS=1` rewrites it.
+    #[test]
+    fn the_launcher_knows_every_setting() {
+        let list: String = SETTINGS
+            .iter()
+            // Windows' own pages are in the launcher already; reports need a build that sends them.
+            .filter(|s| !matches!(s.id, "windows_displays" | "windows_sound" | "windows_settings" | "reports" | "forget"))
+            .map(|s| {
+                let place = s.place.crumb().rsplit(" › ").next().unwrap_or_default();
+                format!("{}\t{}\t{place}\t{}\n", s.id, s.label, s.keywords)
+            })
+            .collect();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../shell/src/flyouts/studio_settings.txt");
+        if std::env::var_os("GLAZE_BLESS").is_some() {
+            std::fs::write(path, &list).unwrap();
+        }
+        let saved = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        assert_eq!(saved, list, "run this test with GLAZE_BLESS=1 to update {path}");
+    }
+
     /// Each setting, written alone into an empty file with every value it offers, passes the
     /// owning program's parser: the rows point at real fields with real values.
     #[test]

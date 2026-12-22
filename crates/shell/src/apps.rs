@@ -14,17 +14,28 @@ const STUDIO_EXE: &str = "glaze-studio.exe";
 
 /// Starts Studio (it focuses itself if it is already running).
 pub fn open_studio() {
-    let studio = std::env::current_exe()
-        .ok()
-        .and_then(|exe| find_studio(&exe));
-    match studio {
+    start_studio(&[]);
+}
+
+/// Opens Studio at one of its settings (an id from `flyouts/studio_settings.txt`).
+pub fn open_studio_setting(id: &str) {
+    start_studio(&["--setting", id]);
+}
+
+fn start_studio(args: &[&str]) {
+    match studio() {
         Some(path) => {
-            if let Err(e) = Command::new(&path).spawn() {
+            if let Err(e) = Command::new(&path).args(args).spawn() {
                 log::error!("could not start {}: {e}", path.display());
             }
         }
         None => log::warn!("{STUDIO_EXE} not found"),
     }
+}
+
+/// Studio's program, when it is installed.
+pub fn studio() -> Option<PathBuf> {
+    find_studio(&std::env::current_exe().ok()?)
 }
 
 /// Studio (`crates/studio`), built beside this exe like the other components.

@@ -310,6 +310,10 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
             Box::new(Launcher::with_query(apps.clone(), "100 km to mi")),
         ),
         (
+            "launcher-settings",
+            Box::new(Launcher::with_settings("time")),
+        ),
+        (
             "launcher-ask",
             Box::new(Launcher::with_question(
                 apps.clone(),

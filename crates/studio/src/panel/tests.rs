@@ -1231,6 +1231,19 @@ fn plugin_widgets_appear_only_once_the_plugin_is_set_up() {
 }
 
 #[test]
+fn the_launcher_opens_one_setting() {
+    let mut ui = Ui::new().unwrap();
+    let mut app = crate::goldens::window_app(true, &ui, (1000, 700));
+    let asked = |id: &str| crate::setting_index(["--no-activate".into(), "--setting".into(), id.into()].into_iter());
+    assert_eq!(asked("no-such-setting"), None);
+    let id = crate::settings::SETTINGS[asked("dock_size").unwrap()].id;
+    super::editors::open_setting(&mut app, id);
+    assert_eq!(super::current_page(&app), Page::Dock);
+    crate::view::build(&app, &mut ui);
+    assert!(app.anchors.borrow().contains_key(id));
+}
+
+#[test]
 fn settings_links_and_search_reach_their_controls() {
     use crate::actions::{FieldId, Section};
     let mut ui = Ui::new().unwrap();

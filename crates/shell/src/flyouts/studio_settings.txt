@@ -1,0 +1,175 @@
+autostart	Start with Windows	General	startup login boot
+wallpaper_enabled	Glaze wallpaper	General	disable background engine widgets only
+static_snapshot	Show the wallpaper while Windows starts	General	startup snapshot still
+studio_appearance	Studio appearance	General	theme dark light mode
+booby_mode	Booby mode	Extras	just for fun jiggle bounce
+booby_sound	Booby mode sound	Extras	just for fun boing audio
+extensions	File extensions	Files & search	explorer show hide known file types
+hidden	Hidden files	Files & search	explorer show hidden folders
+separate_process	Separate Explorer process	Files & search	launch folder windows separately
+experimental_file_index	File index	Files & search	experimental search files index filenames folder size
+experimental_files_default	Open folders in Glaze Files	Files & search	experimental explorer files win+e default
+experimental_app_styler	Restyle inside Explorer and Settings	Extras	experimental explorer settings styler restyle theme
+hours	Time format	Time & calendar	12 hour 24 hour am pm clock
+hijri	Hijri calendar	Time & calendar	islamic calendar muslim gregorian date
+hijri_method	Hijri method	Time & calendar	islamic calendar umm al qura civil calculation
+hijri_offset	Hijri day offset	Time & calendar	islamic calendar moon sighting adjustment
+calendar_first_day	Week starts on	Time & calendar	calendar week first day weekday
+week_numbers	Week numbers	Time & calendar	
+capture_shortcuts	Use Glaze for screenshots	Capture	print screen snipping tool prtsc win shift s hotkeys
+capture_copy	Copy to clipboard	Capture	screenshot
+capture_save	Save screenshots as PNG	Capture	
+capture_folder	Screenshot folder	Capture	save location path directory
+capture_cursor	Include the pointer	Capture	screenshot mouse cursor
+usage	Share usage reports	Privacy	tracking analytics telemetry statistics data
+errors	Share error reports	Privacy	tracking diagnostics telemetry data
+assistant	Assistant	Assistant	ai help claude ollama llm model api key
+setup_file	Your setup in a file	Backup	export import backup restore move transfer save
+history_days	Desktop history	Backup	history undo restore earlier keep clear
+presets	Presets	Backup	preset starter template theme setup desktop
+power_mode	Power mode	Performance	windows battery efficiency balanced
+game_mode	Game Mode	Performance	windows gaming
+idle_fps	After 1 minute idle	Performance	wallpaper frame rate cap limit inactive
+gpu	Graphics card	Performance	gpu integrated discrete nvidia amd intel high performance
+fps	Wallpaper frame rate	Performance	fps frame rate cap hz
+per_wallpaper	Per wallpaper	Wallpapers	gpu fps cap performance
+pause_on_battery	Pause on battery	Performance	battery power laptop
+pause_on_fullscreen	Pause behind fullscreen apps	Performance	games fullscreen
+during_games	During games	Performance	games wallpaper animation power
+save_power	Save power	Performance	performance battery blur
+reduce_motion	Reduce motion	Performance	animation motion accessibility
+desktop_menu	Use Glaze's right-click menu	Right-click menu	context menu right click
+desktop_menu_items	Menu items	Right-click menu	context menu items custom
+classic_menu	Full menus in Explorer	Right-click menu	classic context menu show more options explorer
+style	Style	Look	liquid glass oneui solid fluent mono theme
+clarity	Clarity	Look	opacity transparency tint glass
+blur	Blur	Look	frosted glass
+refraction	Refraction	Look	bend lens liquid
+highlight	Highlight	Look	shine specular rim
+tint	Tint	Look	color colour surface
+appearance	Appearance	Look	dark light mode
+accent	Accent	Look	color colour highlight
+font	Font	Look	typeface family
+text_size	Size	Look	scale text size
+text_shadow	Text shadow	Look	
+text_tone	Text on the wallpaper	Look	
+icon_style	Icon style	Look	glyphs symbols
+icon_pack	Icon pack	Look	icons apps pack
+corners	Corners	Look	radius rounded
+edge	Edge line	Look	border outline
+different	Different for	Look	override bars widgets menus
+windows_look	Windows look	Windows	windows styling dwm
+windows_accent	Accent	Windows	accent colour windows taskbar start
+windows_apps	Apps	Windows	apps light dark mode
+windows_corners	Corners	Windows	window corners rounded square
+windows_material	Window material	Windows	mica acrylic backdrop
+pointer	Pointer	Windows	cursor mouse pointer dark light
+window_edge	Window edge	Windows	border edge
+title_bar	Title bar	Windows	caption
+title_text	Title text	Windows	caption text
+top_enabled	Top bar	Bars	menu bar
+dock_enabled	Dock	Bars	taskbar
+preset	Presets	Bars	pairing macos windows chromeos islands
+taskbar_mode	Windows taskbar	Bars	hide taskbar
+taskbar_alignment	Taskbar icons	Bars	alignment
+top_design	Design	Top bar	
+top_background	Background	Top bar	transparent glass solid body plate see-through clear
+dock_background	Background	Dock	transparent glass solid body plate see-through clear
+top_hide_maximized	Hide when a window is maximized	Top bar	
+top_edge	Edge	Top bar	
+top_height	Height	Top bar	
+top_shape	Shape	Top bar	
+top_width	Width	Top bar	
+top_margin	Margin	Top bar	
+top_padding	Padding	Top bar	
+top_spacing	Spacing	Top bar	
+top_clock_seconds	Clock seconds	Top bar	
+top_clock_format	Clock format	Top bar	
+top_displays	Displays	Top bar	
+top_style	Style	Top bar	
+top_scheme	Light or dark	Top bar	
+top_radius	Corners	Top bar	
+top_font_size	Text size	Top bar	
+top_motion	Animations	Top bar	
+top_motion_style	Appearing	Top bar	
+top_motion_curve	Curve	Top bar	
+top_motion_duration	Duration	Top bar	
+top_family	Drawn like	Top bar	
+top_edge_width	Edge line	Top bar	
+top_edge_color	Edge color	Top bar	
+top_shadow	Shadow	Top bar	
+top_button_radius	Button corners	Top bar	
+top_button_rest_fill	At rest: fill	Top bar	
+top_button_rest_text	At rest: text	Top bar	
+top_button_hover_fill	Pointed at: fill	Top bar	
+top_button_hover_text	Pointed at: text	Top bar	
+top_button_active_fill	Pressed: fill	Top bar	
+top_button_active_text	Pressed: text	Top bar	
+top_motion_hover	Pointing	Top bar	
+top_motion_press	Pressing	Top bar	
+top_menu_style	Open menus	Top bar	
+top_motion_open	Menus opening	Top bar	
+dock_family	Drawn like	Dock	
+dock_edge_width	Edge line	Dock	
+dock_edge_color	Edge color	Dock	
+dock_shadow	Shadow	Dock	
+dock_button_radius	Button corners	Dock	
+dock_button_rest_fill	At rest: fill	Dock	
+dock_button_rest_text	At rest: text	Dock	
+dock_button_hover_fill	Pointed at: fill	Dock	
+dock_button_hover_text	Pointed at: text	Dock	
+dock_button_active_fill	Pressed: fill	Dock	
+dock_button_active_text	Pressed: text	Dock	
+dock_indicator_running	Running	Dock	
+dock_indicator_active	In front	Dock	
+dock_indicator_attention	Wants attention	Dock	
+dock_motion_curve	Curve	Dock	
+dock_motion_duration	Duration	Dock	
+dock_motion_hover	Pointing	Dock	
+dock_motion_press	Pressing	Dock	
+dock_menu_style	Open menus	Dock	
+dock_motion_open	Menus opening	Dock	
+dock_motion_magnify	Magnify	Dock	
+dock_motion_bounce	Launch bounce	Dock	
+dock_motion_attention	Attention	Dock	
+top_modules	Modules	Top bar	modules clock tray
+dock_design	Design	Dock	
+dock_style	Style	Dock	
+dock_edge	Edge	Dock	
+dock_size	Icon size	Dock	
+dock_hide	Visibility	Dock	autohide auto hide maximized screen always Mac
+dock_magnify	Magnify	Dock	
+dock_margin	Margin	Dock	
+dock_padding	Padding	Dock	
+dock_spacing	Spacing	Dock	
+dock_magnify_scale	Magnify scale	Dock	
+dock_magnify_range	Magnify reach	Dock	
+dock_align	Apps	Dock	
+dock_titles	Window titles	Dock	
+dock_button	Button length	Dock	
+dock_clock_seconds	Clock seconds	Dock	
+dock_running	Running apps	Dock	
+dock_split	One per window	Dock	
+dock_counter	Count badge	Dock	
+dock_previews	Window previews	Dock	
+dock_preview_delay	Preview delay	Dock	
+dock_bounce	Bounce on launch	Dock	
+dock_attention	Attention	Dock	
+dock_indicator	Running indicator	Dock	
+dock_extras	After the apps	Dock	
+dock_displays	Displays	Dock	
+dock_style_own	Style	Dock	
+dock_radius	Corners	Dock	
+dock_motion	Animations	Dock	
+dock_motion_style	Appearing	Dock	
+dock_pinned	Pinned apps	Dock	pins favourites apps
+dock_modules	Modules	Dock	
+start_pinned	Pinned apps	Start menu	start pins favourites apps
+start_layout	Layout	Start menu	start menu launcher
+start_files	Search recent files	Start menu	start search files
+start_web	Search the web	Start menu	launcher start internet browser engine google bing
+start_win_key	The Windows key opens it	Start menu	windows key start
+calendar_zones	Other time zones	Calendar	world clock time zone
+sound_switch	Switch the output device	Sound	audio speakers headphones mixer
+tray_host	Collect the tray icons	Tray	notification area tray icons
+always_on_top	Always on top	Widgets	overlay widgets top

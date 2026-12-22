@@ -400,7 +400,17 @@ impl Studio {
     }
 }
 
+/// Opens a page of Settings (wParam: its index in [`actions::Section::ALL`]).
 const WM_SETTINGS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 43;
+/// Opens one setting (wParam: its index in [`settings::SETTINGS`]).
+const WM_SETTING: u32 = WM_SETTINGS + 1;
+
+/// `--setting <id>`: the launcher opens Studio at the setting that was picked.
+fn setting_index(mut args: impl Iterator<Item = String>) -> Option<usize> {
+    args.find(|arg| arg == "--setting")?;
+    let id = args.next()?;
+    settings::SETTINGS.iter().position(|s| s.id == id)
+}
 
 fn settings_section(mut args: impl Iterator<Item = String>) -> Option<actions::Section> {
     use actions::Section;
@@ -429,6 +439,7 @@ fn open_settings(app: &mut App, section: actions::Section) {
 
 fn run() -> Result<()> {
     let section = settings_section(std::env::args());
+    let setting = setting_index(std::env::args());
     let panel_mode = panel::enabled();
     // UI Automation can inspect and invoke Studio without interrupting the user's foreground app.
     let no_activate = std::env::args().any(|arg| arg == "--no-activate");
@@ -439,10 +450,13 @@ fn run() -> Result<()> {
         let _mutex = CreateMutexW(None, true, name).context("mutex")?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(hwnd) = FindWindowW(w!("glaze.ui.app"), &windows::core::HSTRING::from(title)) {
-                if let Some(index) = actions::Section::ALL.iter().position(|&s| Some(s) == section) {
-                    windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        Some(hwnd), WM_SETTINGS, WPARAM(index), LPARAM(0),
-                    )?;
+                let page = actions::Section::ALL.iter().position(|&s| Some(s) == section);
+                for (message, index) in [(WM_SETTINGS, page), (WM_SETTING, setting)] {
+                    if let Some(index) = index {
+                        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(hwnd), message, WPARAM(index), LPARAM(0),
+                        )?;
+                    }
                 }
                 if !no_activate {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -486,6 +500,9 @@ fn run() -> Result<()> {
     }
     if let Some(section) = section {
         open_settings(&mut app, section);
+    }
+    if let Some(index) = setting {
+        panel::editors::open_setting(&mut app, settings::SETTINGS[index].id);
     }
     let onboarding = (!panel_mode && !no_activate && matches!(app.overlay, Some(app::Overlay::FirstRun { .. })))
         .then(|| onboarding::Session::begin(surface.hwnd(), &app.monitors));
@@ -614,6 +631,12 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
                 if msg.message == WM_SETTINGS && studio.borrow().app.window == Some(msg.hwnd) {
                     if let Some(&section) = actions::Section::ALL.get(msg.wParam.0) {
                         open_settings(&mut studio.borrow_mut().app, section);
+                    }
+                    continue;
+                }
+                if msg.message == WM_SETTING && studio.borrow().app.window == Some(msg.hwnd) {
+                    if let Some(setting) = settings::SETTINGS.get(msg.wParam.0) {
+                        panel::editors::open_setting(&mut studio.borrow_mut().app, setting.id);
                     }
                     continue;
                 }
