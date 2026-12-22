@@ -1,0 +1,19 @@
+# Glaze 0.4.0 (draft)
+
+Download **GlazeSetup-0.4.0-x64.exe** for Windows x64. Close Studio, Files and the other Glaze apps, then run setup over your existing installation. Your settings, pins and paired machines stay in place.
+
+## What's new
+
+- **Wallpapers are one grid.** A click puts a wallpaper on the desktop, and its menu does the rest. Drop a picture, a video or a folder on Studio to use it. The wallpaper can change by itself on a schedule, and each display can have its own.
+- **Creating a wallpaper happens on the picture.** Move and resize layers where they are, drag them into order in one list, and keep unsaved work when you leave.
+- **Settings are one list.** Every page is one column, and a setting you search for is its own switch or slider.
+- **Dragging and scrolling are quicker** in Studio, and a widget you carry stays under the pointer.
+- **Files shows what takes space.** Storage draws a drive as boxes inside boxes, suggests what to clear and sends it to the Recycle Bin after you confirm. Files also has two panes, columns, groups, batch rename, a command palette and copies you can pause.
+- **Photos, Capture, Media and Task Manager are native apps** that wear your theme. Capture records the screen, reads text and pins pictures. Media has a music library, an equalizer and three small sizes. Task Manager has history, a process tree and what holds a file or a port. Desktop Preview searches windows, apps and files.
+- **An assistant, off until you turn it on.** Use Claude with your own API key, or a model on your PC through Ollama. Say what to change in Studio's search box, describe a wallpaper, name many files at once or ask what a folder is for. It answers only when you click. [What each action sends](https://github.com/Snowy7/glaze/blob/v0.4.0/docs/assistant.md).
+- **Time your way:** 12 or 24 hours, the first day of the week and a Hijri calendar, everywhere Glaze shows a date.
+- **Widgets** for Steam, Epic Games, and Discord calls, recent chats and pinned chats.
+- **Booby mode** makes everything jiggle. It is off by default.
+- **Usage and error reports** are sent only after you say yes. [What they contain](https://github.com/Snowy7/glaze/blob/v0.4.0/docs/privacy.md).
+
+Windows may show an unknown publisher warning. Glaze's updater verifies a separate installer signature. **Ctrl+Alt+Shift+Backspace** stops Glaze and restores the desktop. See the [installation guide](https://github.com/Snowy7/glaze/blob/v0.4.0/docs/release.md) and [recovery instructions](https://github.com/Snowy7/glaze/blob/v0.4.0/docs/restore.md).
