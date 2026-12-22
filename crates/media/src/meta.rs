@@ -14,9 +14,13 @@ use windows::{
         Foundation::PROPERTYKEY,
         System::Com::{
             COINIT_MULTITHREADED, CoInitializeEx,
-            StructuredStorage::{PROPVARIANT, PropVariantToStringAlloc, PropVariantToUInt32, PropVariantToUInt64},
+            StructuredStorage::{
+                PROPVARIANT, PropVariantToStringAlloc, PropVariantToUInt32, PropVariantToUInt64,
+            },
         },
-        UI::Shell::PropertiesSystem::{GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName},
+        UI::Shell::PropertiesSystem::{
+            GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName,
+        },
     },
     core::{GUID, HSTRING},
 };
@@ -29,6 +33,13 @@ const MAX_COVER_SIDE: u32 = 512;
 #[derive(Debug, Default)]
 pub struct MediaMeta {
     pub title: Option<String>,
+    pub year: u32,
+    pub genre: String,
+    pub number: u32,
+    pub lyrics: String,
+    pub gain: f32,
+    pub backdrop: Option<Arc<Image>>,
+    pub chapters: Vec<(f64, String)>,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub duration: Option<f64>,
@@ -90,35 +101,46 @@ pub fn read(path: &Path, kind: Kind) -> MediaMeta {
     meta.hdr = probed.hdr;
 
     read_property_store(path, kind, &mut meta);
+    if kind == Kind::Video {
+        meta.chapters = crate::chapters::read(path).unwrap_or_default();
+    }
 
     if kind == Kind::Audio {
-        if let Some(bytes) = extract_embedded_cover(path)
-            && let Ok(decoded) = picture::read(std::io::Cursor::new(&bytes))
-        {
-            let fitted = picture::fitted(decoded, MAX_COVER_SIDE, MAX_COVER_SIDE);
-            meta.cover = Some(Arc::new(fitted));
-            if bytes.len() <= 256 * 1024 {
-                meta.cover_bytes = Some(bytes);
-            } else if let Some(img) = &meta.cover {
-                meta.cover_bytes = picture::encode(img, picture::Format::Jpeg).ok();
-            }
+        if let Some((image, bytes)) = cover(path) {
+            meta.cover_bytes =
+                bytes.or_else(|| picture::encode(&image, picture::Format::Jpeg).ok());
+            meta.cover = Some(Arc::new(image));
         }
-        if meta.cover.is_none()
-            && let Some(thumb) = picture::thumbnail(path, MAX_COVER_SIDE)
-        {
-            meta.cover_bytes = picture::encode(&thumb, picture::Format::Jpeg).ok();
-            meta.cover = Some(Arc::new(thumb));
-        }
+        meta.backdrop = meta.cover.as_deref().map(crate::music::backdrop);
+        let (lyrics, gain) = crate::music::extras(path, &meta.lyrics);
+        meta.lyrics = lyrics;
+        meta.gain = gain;
     }
 
     meta
 }
 
+pub fn tags(path: &Path) -> MediaMeta {
+    let mut meta = MediaMeta::default();
+    read_property_store(path, Kind::Audio, &mut meta);
+    meta
+}
 fn read_property_store(path: &Path, kind: Kind, meta: &mut MediaMeta) {
     // SAFETY: joins COM MTA (harmless if already initialized), opens a read-only shell property
     // store, and frees any CoTaskMem string returned by PropVariantToStringAlloc.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        struct Com(bool);
+        impl Drop for Com {
+            fn drop(&mut self) {
+                if self.0 {
+                    // SAFETY: balance this call on the property-store worker.
+                    unsafe {
+                        windows::Win32::System::Com::CoUninitialize();
+                    }
+                }
+            }
+        }
+        let _com = Com(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
         let Ok(store) = SHGetPropertyStoreFromParsingName::<_, _, IPropertyStore>(
             &HSTRING::from(path),
             None,
@@ -148,6 +170,14 @@ fn read_property_store(path: &Path, kind: Kind, meta: &mut MediaMeta) {
             meta.rotation = orient as u16;
         }
         if kind == Kind::Audio {
+            let key = |pid| PROPERTYKEY {
+                fmtid: PKEY_MUSIC_ARTIST.fmtid,
+                pid,
+            };
+            meta.number = prop_u32(&store, &key(7)).unwrap_or_default();
+            meta.year = prop_u32(&store, &key(5)).unwrap_or_default();
+            meta.genre = prop_string(&store, &key(11)).unwrap_or_default();
+            meta.lyrics = prop_string(&store, &key(12)).unwrap_or_default();
             let mut parts = Vec::new();
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 parts.push(ext.to_ascii_uppercase());
@@ -208,6 +238,29 @@ unsafe fn prop_u64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u64> {
         let val = store.GetValue(key).ok()?;
         PropVariantToUInt64(&val).ok()
     }
+}
+
+/// A song's cover: the one inside the file, else its folder's, else the one Windows shows. With
+/// its original bytes when they are small enough to pass on.
+pub fn cover(path: &Path) -> Option<(Image, Option<Vec<u8>>)> {
+    let decoded = |bytes: Vec<u8>| {
+        let image = picture::read(std::io::Cursor::new(&bytes)).ok()?;
+        let image = picture::fitted(image, MAX_COVER_SIDE, MAX_COVER_SIDE);
+        Some((image, (bytes.len() <= 256 * 1024).then_some(bytes)))
+    };
+    extract_embedded_cover(path)
+        .and_then(decoded)
+        .or_else(|| folder_cover(path).and_then(decoded))
+        .or_else(|| picture::thumbnail(path, MAX_COVER_SIDE).map(|image| (image, None)))
+}
+
+/// The picture players leave beside an album's songs.
+fn folder_cover(path: &Path) -> Option<Vec<u8>> {
+    ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png"]
+        .iter()
+        .map(|name| path.with_file_name(name))
+        .find(|file| std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() < 16 << 20))
+        .and_then(|file| std::fs::read(file).ok())
 }
 
 /// Extracts raw embedded cover image bytes (JPEG/PNG) from MP3 (ID3v2), FLAC, or M4A/MP4.
@@ -473,7 +526,10 @@ mod tests {
             (tag_len & 0x7F) as u8,
         ];
         id3.extend_from_slice(&frame);
-        assert_eq!(extract_id3v2_cover_bytes(&id3).as_deref(), Some(fake_png.as_slice()));
+        assert_eq!(
+            extract_id3v2_cover_bytes(&id3).as_deref(),
+            Some(fake_png.as_slice())
+        );
 
         // FLAC PICTURE block (type 6, last).
         let mut pic = Vec::new();
@@ -488,7 +544,10 @@ mod tests {
         let plen = pic.len();
         flac.extend_from_slice(&[0x86, (plen >> 16) as u8, (plen >> 8) as u8, plen as u8]);
         flac.extend_from_slice(&pic);
-        assert_eq!(extract_flac_cover_bytes(&flac).as_deref(), Some(fake_png.as_slice()));
+        assert_eq!(
+            extract_flac_cover_bytes(&flac).as_deref(),
+            Some(fake_png.as_slice())
+        );
 
         // MP4 covr -> data atom.
         let data_len = (16 + fake_png.len()) as u32;
@@ -500,6 +559,9 @@ mod tests {
         mp4.extend_from_slice(b"data");
         mp4.extend_from_slice(&[0, 0, 0, 14, 0, 0, 0, 0]);
         mp4.extend_from_slice(fake_png);
-        assert_eq!(extract_mp4_cover_bytes(&mp4).as_deref(), Some(fake_png.as_slice()));
+        assert_eq!(
+            extract_mp4_cover_bytes(&mp4).as_deref(),
+            Some(fake_png.as_slice())
+        );
     }
 }

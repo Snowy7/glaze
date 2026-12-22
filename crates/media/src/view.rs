@@ -5,7 +5,9 @@
 //! - Picture-in-Picture compact view
 //! - Queue side panel (virtualized rows, drag reordering, remove, context menu)
 use crate::{
-    app::{Media, OpenMenu, QUEUE_ROW_H, QueueDrag, SPEEDS, format_speed, format_time, handle_keys},
+    app::{
+        Media, OpenMenu, QUEUE_ROW_H, QueueDrag, SPEEDS, format_speed, format_time, handle_keys,
+    },
     icons,
     probe::Kind,
     queue::RepeatMode,
@@ -27,19 +29,21 @@ use glaze_app::{
 };
 use std::time::{Duration, UNIX_EPOCH};
 
-const QUEUE_WIDE: f32 = 304.0;
-const QUEUE_NARROW: f32 = 256.0;
+const QUEUE_WIDE: f32 = 350.0;
+const QUEUE_NARROW: f32 = 324.0;
 const HUD_HIDE_DELAY: Duration = Duration::from_millis(2500);
 
 /// Translucent floating surface over video (adapts to owner's light/dark theme tokens).
 const HUD_SURFACE: Paint = Paint::Theme(|t| t.color.surface.with_alpha(0.88));
-/// Subtitle pill backdrop (high contrast over bright or dark video frames).
-const SUBTITLE_BG: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.74);
 const PURE_BLACK: Rgba = Rgba::new(0.0, 0.0, 0.0, 1.0);
 const PURE_WHITE: Rgba = Rgba::new(1.0, 1.0, 1.0, 1.0);
 
 pub fn view(m: &Media) -> El<Media> {
-    let page = if m.queue.is_empty() {
+    let page = if m.window.size().1 < 175. && !m.queue.is_empty() {
+        crate::mini::view(m)
+    } else if m.library.open {
+        crate::library::view(m)
+    } else if m.queue.is_empty() {
         start_screen(m)
     } else if m.error.is_some() {
         error_screen(m)
@@ -53,26 +57,66 @@ pub fn view(m: &Media) -> El<Media> {
 
     // Wrap in an outer container so glaze_app's root `.fill(base)` never overwrites a child's
     // pure-black video stage fill.
-    el().w_full()
+    let mut root = el();
+    if let Some((key, id, fast)) = m.video.held {
+        root = root.child(el().key(format!("hold/{id}")).absolute(0., 0.).on_timeout(
+            Duration::from_millis(40),
+            move |m: &mut Media| {
+                // SAFETY: only the transport key received by our own focused window is queried.
+                let down = unsafe {
+                    windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key.into())
+                } < 0;
+                if down {
+                    let boost = fast || id >= 6;
+                    if boost
+                        && !fast
+                        && let Some(e) = &m.engine
+                    {
+                        e.set_rate(2.);
+                    }
+                    m.video.held = Some((key, id.wrapping_add(1), boost));
+                } else {
+                    m.video.held = None;
+                    if fast {
+                        if let Some(e) = &m.engine {
+                            e.set_rate(m.speed);
+                        }
+                    } else if key == 32 {
+                        m.toggle_play();
+                    } else {
+                        m.seek_by(5.);
+                    }
+                }
+            },
+        ));
+    }
+    root.w_full()
         .h_full()
         .child(page.w_full().h_full())
+        .children(floating_row(m))
         .on_key(handle_keys)
         .on_drop_files(|m: &mut Media, paths| {
             m.open_paths(paths.to_vec(), false);
         })
         .dropping(|e| e.border(2.0, token::ACCENT))
         .overlay(active_menu(m))
+        .overlay(
+            m.shortcuts
+                .then(|| el::dialog(shortcuts(m)).on_dismiss(|m: &mut Media| m.shortcuts = false)),
+        )
         .overlay(toasts(m).build())
 }
 
 // ---- Start screen -------------------------------------------------------------------------
 
 fn start_screen(m: &Media) -> El<Media> {
-    let title = TitleBar::new("Media").trailing(parts::tool(
-        Icon::Folder,
-        "Open files… (Ctrl+O)",
-        |m: &mut Media| m.pick_files(false),
-    ));
+    let title = TitleBar::new("Media")
+        .trailing(crate::library::entry())
+        .trailing(parts::tool(
+            Icon::Folder,
+            "Open files… (Ctrl+O)",
+            |m: &mut Media| m.pick_files(false),
+        ));
 
     let body = if m.store.recent.is_empty() {
         parts::empty(
@@ -125,7 +169,7 @@ fn recent_body(m: &Media) -> El<Media> {
                 .on_press(|m: &mut Media| {
                     m.store.clear_recent();
                     if !m.fixture_mode {
-                        m.store.save();
+                        m.save_settings();
                     }
                 })
                 .build(),
@@ -253,7 +297,7 @@ fn recent_row(m: &Media, index: usize) -> El<Media> {
             parts::tool(Icon::Close, "Remove from recent", move |m: &mut Media| {
                 m.store.remove_recent(&remove_path);
                 if !m.fixture_mode {
-                    m.store.save();
+                    m.save_settings();
                 }
             })
             .key(format!("recent-remove/{index}"))
@@ -267,7 +311,12 @@ fn recent_row(m: &Media, index: usize) -> El<Media> {
 
 fn video_screen(m: &Media) -> El<Media> {
     let (win_w, win_h) = m.window.size();
-    let queue_open = m.show_queue && !m.window.is_fullscreen();
+    let queue_open = m.show_queue;
+    if queue_open && win_w < 660. {
+        return col()
+            .child(video_title_bar(m, win_w).h(TITLE))
+            .child(crate::panel::build(m, win_w).h(0.).grow(1.));
+    }
     if queue_open {
         // With the queue panel open, keep a full-width title bar so window caption buttons stay
         // anchored at the top-right corner of the window above the queue panel.
@@ -285,7 +334,7 @@ fn video_screen(m: &Media) -> El<Media> {
                     .h(0.0)
                     .grow(1.0)
                     .child(stage.w(stage_w).h_full())
-                    .child(queue_panel(m, queue_w)),
+                    .child(crate::panel::build(m, queue_w)),
             );
     }
 
@@ -304,12 +353,15 @@ fn video_stage(m: &Media, stage_w: f32, stage_h: f32, floating_title: bool) -> E
         let mut s = el().key("video-stage").clip().fill(PURE_BLACK);
         if let Some(frame) = &m.fixture_frame {
             let (fw, fh) = (frame.width as f32, frame.height as f32);
-            let k = (stage_w / fw).min(stage_h / fh);
-            let (dw, dh) = ((fw * k).round(), (fh * k).round());
-            let (dx, dy) = (((stage_w - dw) / 2.0).round(), ((stage_h - dh) / 2.0).round());
+            let (dw, dh) = m.video.framing.size((stage_w, stage_h), (fw, fh));
+            let (dx, dy) = (
+                ((stage_w - dw) / 2.0).round(),
+                ((stage_h - dh) / 2.0).round(),
+            );
             s = s.child(
                 el::image(frame.clone())
                     .key("fixture-frame")
+                    .rotate(m.video.framing.turns as f32 * std::f32::consts::FRAC_PI_2)
                     .absolute(dx, dy)
                     .w(dw)
                     .h(dh),
@@ -341,7 +393,9 @@ fn video_stage(m: &Media, stage_w: f32, stage_h: f32, floating_title: bool) -> E
         .pad_x(16.0)
         .pad_y(if hud_shown { 16.0 } else { 28.0 });
 
-    if let Some(sub_text) = m.active_subtitle_text() {
+    if let Some(sub_text) = m.active_subtitle_text()
+        && m.seek_hover.is_none()
+    {
         let mut pill = col()
             .key("subtitles")
             .pad_x(16.0)
@@ -350,13 +404,18 @@ fn video_stage(m: &Media, stage_w: f32, stage_h: f32, floating_title: bool) -> E
             .radius(8.0)
             .max_w(sub_max_w)
             .align(Align::Center)
-            .fill(SUBTITLE_BG);
+            .fill(PURE_BLACK.with_alpha((m.store.prefs.background as f32 / 100.).clamp(0., 1.)))
+            .translate(0., -stage_h * m.store.prefs.lift.clamp(0, 50) as f32 / 100.);
         for line in sub_text.lines().take(3) {
             pill = pill.child(
                 text(line.to_owned())
                     .font(TextRole::Headline)
-                    .text_size(16.0)
-                    .color(PURE_WHITE)
+                    .text_size(m.store.prefs.size.clamp(12, 36) as f32)
+                    .color(match m.store.prefs.colour {
+                        1 => Rgba::new(1., 0.92, 0.4, 1.),
+                        2 => Rgba::new(0.6, 1., 1., 1.),
+                        _ => PURE_WHITE,
+                    })
                     .text_align(TextAlign::Center)
                     .wrap(2)
                     .max_w(sub_max_w - 32.0),
@@ -381,6 +440,29 @@ fn video_stage(m: &Media, stage_w: f32, stage_h: f32, floating_title: bool) -> E
         stage = stage.child(bottom_stack);
     }
 
+    if !hud_shown && m.duration > 0. {
+        stage = stage.child(
+            row()
+                .absolute(0., stage_h - 2.)
+                .w(stage_w)
+                .h(2.)
+                .fill(token::FILL)
+                .child(
+                    el().w(stage_w * (m.position / m.duration).clamp(0., 1.) as f32)
+                        .h(2.)
+                        .fill(token::ACCENT),
+                ),
+        );
+    }
+    if m.video.held.is_some_and(|x| x.2) {
+        stage = stage.child(
+            text("2×")
+                .absolute(stage_w / 2. - 22., 56.)
+                .pad(10.)
+                .fill(HUD_SURFACE)
+                .radius(12.),
+        );
+    }
     if hud_shown && floating_title {
         let top_bar = video_title_bar(m, stage_w)
             .key("video-top-hud")
@@ -407,7 +489,9 @@ fn video_stage(m: &Media, stage_w: f32, stage_h: f32, floating_title: bool) -> E
 
 fn video_title_bar(m: &Media, stage_w: f32) -> El<Media> {
     let track = m.queue.current_track();
-    let title_str = track.map(|t| t.title.clone()).unwrap_or_else(|| "Media".into());
+    let title_str = track
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| "Media".into());
     let detail = if stage_w >= 620.0 {
         let mut bits = Vec::new();
         if m.queue.len() > 1 {
@@ -514,6 +598,7 @@ fn music_screen(m: &Media) -> El<Media> {
         title = title.detail(format!("{} of {}", m.queue.current + 1, m.queue.len()));
     }
     title = title
+        .trailing(crate::library::entry())
         .trailing(parts::tool(
             Icon::Folder,
             "Open files… (Ctrl+O)",
@@ -529,13 +614,24 @@ fn music_screen(m: &Media) -> El<Media> {
             m.show_queue,
         ));
 
+    if m.show_queue && win_w < 660. {
+        return parts::page(&m.window, title, crate::panel::build(m, win_w));
+    }
+    if !m.music.lyrics.is_empty() && win_w >= 540. {
+        title = title.trailing(parts::chosen(
+            parts::tool(icons::CAPTIONS, "Lyrics (Y)", |m: &mut Media| {
+                m.music.show_lyrics ^= true
+            }),
+            m.music.show_lyrics,
+        ));
+    }
     let body_content = music_body(m, stage_w, stage_h);
     let body = if m.show_queue {
         row()
             .w_full()
             .h_full()
             .child(body_content.grow(1.0).min_w(0.0).h_full())
-            .child(queue_panel(m, queue_w))
+            .child(crate::panel::build(m, queue_w))
     } else {
         body_content.w_full().h_full()
     };
@@ -547,7 +643,21 @@ fn music_body(m: &Media, stage_w: f32, stage_h: f32) -> El<Media> {
     let Some(track) = m.queue.current_track() else {
         return el();
     };
-    let art_side = (stage_h - 246.0).clamp(136.0, 296.0).min(stage_w - 64.0).max(120.0);
+    let art_side = (stage_h - 250.0)
+        .clamp(72.0, 320.0)
+        .min(stage_w - 64.0)
+        .max(64.0);
+    let tinted = m.music.backdrop.is_some();
+    let primary = if tinted {
+        Paint::from(PURE_WHITE)
+    } else {
+        token::LABEL
+    };
+    let secondary = if tinted {
+        Paint::from(PURE_WHITE.with_alpha(0.8))
+    } else {
+        token::SECONDARY
+    };
     let controls_w = (stage_w - 64.0).clamp(260.0, 580.0);
 
     let artwork = match &track.cover {
@@ -570,7 +680,11 @@ fn music_body(m: &Media, stage_w: f32, stage_h: f32) -> El<Media> {
             .fill(token::WELL)
             .align(Align::Center)
             .justify(Justify::Center)
-            .child(icon(Icon::Music).size((art_side * 0.28).clamp(36.0, 68.0)).color(token::TERTIARY)),
+            .child(
+                icon(Icon::Music)
+                    .size((art_side * 0.28).clamp(36.0, 68.0))
+                    .color(token::TERTIARY),
+            ),
     };
 
     let sub = track.subtitle();
@@ -582,51 +696,131 @@ fn music_body(m: &Media, stage_w: f32, stage_h: f32) -> El<Media> {
         .child(
             text(track.title.clone())
                 .font(TextRole::Title2)
-                .color(token::LABEL)
+                .color(primary)
                 .text_align(TextAlign::Center)
                 .max_w(controls_w),
         )
         .children((!sub.is_empty()).then(|| {
             text(sub)
                 .font(TextRole::Body)
-                .color(token::SECONDARY)
+                .color(secondary)
                 .text_align(TextAlign::Center)
                 .max_w(controls_w)
         }))
         .children(track.format_detail.as_ref().map(|fmt| {
             text(fmt.clone())
                 .font(TextRole::Caption)
-                .color(token::TERTIARY)
+                .color(secondary)
                 .text_align(TextAlign::Center)
                 .pad_y(2.0)
         }));
 
-    let controls = col()
+    let mut controls = col()
         .w(controls_w)
-        .gap(10.0)
-        .child(seek_bar(m, controls_w))
-        .child(transport_row(m, controls_w, false));
-
-    col()
+        .gap(4.)
+        .pad_x(14.)
+        .pad_y(10.)
+        .on_pointer(hud_pointer)
+        .child(seek_bar(m, controls_w - 28.))
+        .child(transport_row(m, controls_w - 28., false));
+    if tinted {
+        controls = controls.fill(HUD_SURFACE).radius(16.);
+    }
+    let mut stage = col()
         .key("music-stage")
+        .on_pointer(stage_pointer)
         .align(Align::Center)
         .justify(Justify::Center)
-        .pad_x(32.0)
-        .pad_y(20.0)
-        .gap(20.0)
-        .on_context_menu(|m: &mut Media, x, y| {
-            m.menu = Some(OpenMenu::StageContext(x, y));
-        })
-        .child(artwork)
-        .child(meta)
-        .child(controls)
+        .clip()
+        .pad_y(12.)
+        .gap(if stage_h < 450. { 8. } else { 16. })
+        .on_context_menu(|m: &mut Media, x, y| m.menu = Some(OpenMenu::StageContext(x, y)));
+    if let Some(im) = &m.music.backdrop {
+        stage = stage.child(el::image(im.clone()).absolute(0., 0.).w(stage_w).h(stage_h));
+    }
+    if m.music.show_lyrics && !m.music.lyrics.is_empty() {
+        let timed = m.music.lyrics[0].0 >= 0.;
+        let idx = m
+            .music
+            .lyrics
+            .partition_point(|(t, _)| *t <= m.position)
+            .saturating_sub(1);
+        let line = |i: usize| {
+            let (at, lyric) = &m.music.lyrics[i];
+            let at = *at;
+            let active = timed && i == idx;
+            let t = text(lyric.clone())
+                .font(if active {
+                    TextRole::Title2
+                } else {
+                    TextRole::Headline
+                })
+                .text_align(TextAlign::Center)
+                .color(if active { primary } else { secondary })
+                .wrap(2)
+                .w(controls_w);
+            if timed {
+                t.key(format!("line-{i}"))
+                    .on_press(move |m: &mut Media| m.seek(at))
+            } else {
+                t
+            }
+        };
+        if timed {
+            let r = if art_side > 200. { 2 } else { 1 };
+            stage = stage.child(
+                col()
+                    .w(controls_w)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .h(art_side)
+                    .gap(14.)
+                    .clip()
+                    .children(
+                        (idx.saturating_sub(r)..(idx + r + 1).min(m.music.lyrics.len())).map(line),
+                    ),
+            );
+        } else {
+            stage = stage.child(
+                el::virtual_list("lyrics", m.music.lyrics.len(), 44., |range| {
+                    range
+                        .map(|i| row().h(44.).justify(Justify::Center).child(line(i)))
+                        .collect()
+                })
+                .w(controls_w)
+                .h(art_side),
+            );
+        }
+    } else if stage_h >= 330. {
+        stage = stage.child(artwork);
+    }
+    if m.store.prefs.sound.meter {
+        let peaks = m
+            .engine
+            .as_ref()
+            .map(|e| e.audio.lock().unwrap().peaks)
+            .unwrap_or([0.; 12]);
+        stage = stage.child(row().gap(4.).h(16.).align(Align::Center).children(
+            peaks.into_iter().map(|v| {
+                el().w(2.)
+                    .h(2. + 14. * v.min(1.))
+                    .radius(1.)
+                    .fill(secondary)
+                    .animate()
+            }),
+        ));
+    }
+    stage.child(meta).child(controls)
 }
 
 // ---- Picture-in-Picture compact view ------------------------------------------------------
 
 fn pip_screen(m: &Media) -> El<Media> {
     let (w, h) = m.window.size();
-    let mut stage = if m.is_video_view() {
+    if !m.is_video_view() || m.store.mini.size != 1 {
+        return crate::mini::view(m);
+    }
+    let mut stage = {
         if m.uses_live_underlay() {
             el::native("video").key("video-stage").clip()
         } else {
@@ -644,46 +838,13 @@ fn pip_screen(m: &Media) -> El<Media> {
             }
             s
         }
-    } else {
-        // Music mini-player.
-        let track = m.queue.current_track();
-        let art = track.and_then(|t| t.cover.clone());
-        let title = track.map(|t| t.title.clone()).unwrap_or_default();
-        let sub = track.map(crate::queue::Track::subtitle).unwrap_or_default();
-        col()
-            .w_full()
-            .h_full()
-            .pad(14.0)
-            .gap(10.0)
-            .justify(Justify::Center)
-            .child(
-                row()
-                    .gap(12.0)
-                    .align(Align::Center)
-                    .child(match art {
-                        Some(img) => el::image(img).size(56.0).radius(8.0),
-                        None => row()
-                            .size(56.0)
-                            .radius(8.0)
-                            .fill(token::WELL)
-                            .align(Align::Center)
-                            .justify(Justify::Center)
-                            .child(icon(Icon::Music).size(22.0).color(token::TERTIARY)),
-                    })
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(text(title).font(TextRole::Headline).color(token::LABEL))
-                            .children((!sub.is_empty()).then(|| {
-                                text(sub).font(TextRole::Footnote).color(token::SECONDARY)
-                            })),
-                    ),
-            )
     };
 
-    stage = stage.w_full().h_full().on_pointer(stage_pointer).on_wheel(stage_wheel);
+    stage = stage
+        .w_full()
+        .h_full()
+        .on_pointer(stage_pointer)
+        .on_wheel(stage_wheel);
 
     if m.hud_visible() || !m.is_video_view() {
         let title_str = m
@@ -692,7 +853,7 @@ fn pip_screen(m: &Media) -> El<Media> {
             .map(|t| t.title.clone())
             .unwrap_or_else(|| "Media".into());
         let top = row()
-            .key(parts::CAPTION)
+            .key("pip-top")
             .absolute(0.0, 0.0)
             .w(w)
             .h(38.0)
@@ -702,12 +863,15 @@ fn pip_screen(m: &Media) -> El<Media> {
             .fill(HUD_SURFACE)
             .on_pointer(hud_pointer)
             .child(
-                text(title_str)
-                    .font(TextRole::Footnote)
-                    .color(token::LABEL)
-                    .grow(1.0)
-                    .min_w(0.0),
+                crate::mini::drag().child(
+                    text(title_str)
+                        .font(TextRole::Footnote)
+                        .color(token::LABEL)
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
             )
+            .child(crate::mini::resize())
             .child(
                 parts::tool(icons::PIP, "Return to full window (Esc)", Media::toggle_pip)
                     .size(28.0),
@@ -740,7 +904,11 @@ fn pip_screen(m: &Media) -> El<Media> {
             .child(
                 parts::tool(
                     if m.playing { Icon::Pause } else { Icon::Play },
-                    if m.playing { "Pause (Space)" } else { "Play (Space)" },
+                    if m.playing {
+                        "Pause (Space)"
+                    } else {
+                        "Play (Space)"
+                    },
                     Media::toggle_play,
                 )
                 .size(30.0)
@@ -752,11 +920,7 @@ fn pip_screen(m: &Media) -> El<Media> {
                 parts::tool(Icon::Next, "Next (N)", |m: &mut Media| m.next_track(true)).size(28.0),
                 m.queue.has_next(),
             ))
-            .child(
-                el().grow(1.0)
-                    .min_w(0.0)
-                    .child(seek_track_only(m)),
-            )
+            .child(el().grow(1.0).min_w(0.0).child(seek_track_only(m)))
             .child(
                 parts::tool(
                     volume_icon(m.volume, m.muted),
@@ -858,21 +1022,36 @@ fn seek_bar(m: &Media, total_w: f32) -> El<Media> {
     if let Some((frac, _)) = m.seek_hover
         && m.duration > 0.0
     {
-        let tip = format_time(frac * m.duration);
-        let pill_w = if m.duration >= 3600.0 { 58.0 } else { 46.0 };
-        let px = (frac as f32 * track_w - pill_w / 2.0).clamp(0.0, (track_w - pill_w).max(0.0));
+        let t = frac * m.duration;
+        let chapter = m.video.chapters.iter().rev().find(|(at, _)| *at <= t);
+        let tip = chapter.map_or_else(
+            || format_time(t),
+            |(_, label)| format!("{}  ·  {}", format_time(t), label),
+        );
+        let pw = if m.has_video { track_w.min(176.) } else { 68. };
+        let px = (frac as f32 * track_w - pw / 2.).clamp(0., (track_w - pw).max(0.));
+        let mut card = col()
+            .key("seek-preview")
+            .w(pw)
+            .pad(4.)
+            .gap(3.)
+            .fill(token::ELEVATED)
+            .radius(9.)
+            .shadow()
+            .align(Align::Center);
+        let mut height = 28.;
+        if m.has_video
+            && m.window.size().1 > 330.
+            && let Some(img) = m.video.preview(t).or_else(|| m.fixture_frame.clone())
+        {
+            let h = (pw - 8.) * img.height as f32 / img.width.max(1) as f32;
+            let k = (110. / h).min(1.);
+            card = card.child(el::image(img).w((pw - 8.) * k).h(h * k).radius(6.));
+            height += h * k + 3.;
+        }
         track_box = track_box.child(
-            row()
-                .key("seek-preview")
-                .absolute(px, -26.0)
-                .w(pill_w)
-                .h(22.0)
-                .radius(6.0)
-                .fill(token::ELEVATED)
-                .shadow()
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .child(text(tip).font(TextRole::Caption).color(token::LABEL)),
+            card.absolute(px, -height - 10.)
+                .child(text(tip).max_w(pw - 10.).font(TextRole::Footnote)),
         );
     }
 
@@ -882,10 +1061,11 @@ fn seek_bar(m: &Media, total_w: f32) -> El<Media> {
         .gap(10.0)
         .align(Align::Center)
         .child(
-            row()
-                .w(time_w)
-                .justify(Justify::End)
-                .child(text(left_label).font(TextRole::Footnote).color(token::SECONDARY)),
+            row().w(time_w).justify(Justify::End).child(
+                text(left_label)
+                    .font(TextRole::Footnote)
+                    .color(token::SECONDARY),
+            ),
         )
         .child(track_box)
         .child(
@@ -900,11 +1080,15 @@ fn seek_bar(m: &Media, total_w: f32) -> El<Media> {
                 .label("Toggle time remaining or total duration")
                 .tooltip("Switch between time left and total duration")
                 .on_press(|m: &mut Media| m.show_remaining = !m.show_remaining)
-                .child(text(right_label).font(TextRole::Footnote).color(token::SECONDARY)),
+                .child(
+                    text(right_label)
+                        .font(TextRole::Footnote)
+                        .color(token::SECONDARY),
+                ),
         )
 }
 
-fn seek_track_only(m: &Media) -> El<Media> {
+pub fn seek_track_only(m: &Media) -> El<Media> {
     let frac = if m.duration > 0.0 {
         (m.position / m.duration).clamp(0.0, 1.0) as f32
     } else {
@@ -923,7 +1107,13 @@ fn seek_track_only(m: &Media) -> El<Media> {
                 .h(4.0)
                 .radius(2.0)
                 .fill(token::FILL)
-                .child(el().h(4.0).w(0.0).grow(frac).radius(2.0).fill(token::ACCENT))
+                .child(
+                    el().h(4.0)
+                        .w(0.0)
+                        .grow(frac)
+                        .radius(2.0)
+                        .fill(token::ACCENT),
+                )
                 .child(el().h(4.0).w(0.0).grow(1.0 - frac)),
         )
 }
@@ -939,16 +1129,13 @@ fn seek_track_visual(m: &Media, track_w: f32) -> El<Media> {
     let bar_y = (26.0 - bar_h) / 2.0;
     let fill_w = (frac * track_w).round();
 
-    let mut vis = el()
-        .w(track_w)
-        .h(26.0)
-        .child(
-            el().absolute(0.0, bar_y)
-                .w(track_w)
-                .h(bar_h)
-                .radius(bar_h / 2.0)
-                .fill(token::FILL),
-        );
+    let mut vis = el().w(track_w).h(26.0).child(
+        el().absolute(0.0, bar_y)
+            .w(track_w)
+            .h(bar_h)
+            .radius(bar_h / 2.0)
+            .fill(token::FILL),
+    );
 
     if let Some((hover_frac, _)) = m.seek_hover {
         let hw = (hover_frac as f32 * track_w).round();
@@ -969,6 +1156,29 @@ fn seek_track_visual(m: &Media, track_w: f32) -> El<Media> {
             .fill(token::ACCENT),
     );
 
+    if m.duration > 0. {
+        for (t, _) in m
+            .video
+            .chapters
+            .iter()
+            .filter(|(t, _)| *t > 0. && *t < m.duration)
+        {
+            vis = vis.child(
+                el().absolute((*t / m.duration) as f32 * track_w, bar_y)
+                    .w(2.)
+                    .h(bar_h)
+                    .fill(token::ELEVATED),
+            );
+        }
+        for t in [m.video.a, m.video.b].into_iter().flatten() {
+            vis = vis.child(
+                el().absolute((t / m.duration) as f32 * track_w, 5.)
+                    .w(2.)
+                    .h(16.)
+                    .fill(token::LABEL),
+            );
+        }
+    }
     let knob = if active { 14.0 } else { 10.0 };
     let kx = (fill_w - knob / 2.0).clamp(0.0, (track_w - knob).max(0.0));
     vis.child(
@@ -986,19 +1196,14 @@ fn transport_row(m: &Media, avail_w: f32, is_video: bool) -> El<Media> {
     let vol_slider_w = if compact { 60.0 } else { 88.0 };
 
     // Left: Mute + Volume slider.
-    let mut left = row()
-        .w(0.0)
-        .grow(1.0)
-        .align(Align::Center)
-        .gap(6.0)
-        .child(
-            parts::tool(
-                volume_icon(m.volume, m.muted),
-                if m.muted { "Unmute (M)" } else { "Mute (M)" },
-                Media::toggle_mute,
-            )
-            .key("mute"),
-        );
+    let mut left = row().w(0.0).grow(1.0).align(Align::Center).gap(6.0).child(
+        parts::tool(
+            volume_icon(m.volume, m.muted),
+            if m.muted { "Unmute (M)" } else { "Mute (M)" },
+            Media::toggle_mute,
+        )
+        .key("mute"),
+    );
     if show_vol_slider {
         left = left.child(volume_slider(m, vol_slider_w));
     }
@@ -1039,7 +1244,9 @@ fn transport_row(m: &Media, avail_w: f32, is_video: bool) -> El<Media> {
         Icon::Repeat
     };
 
-    let mut center = row().align(Align::Center).gap(if compact { 2.0 } else { 6.0 });
+    let mut center = row()
+        .align(Align::Center)
+        .gap(if compact { 2.0 } else { 6.0 });
     if !compact {
         center = center.child(parts::chosen(
             parts::tool(Icon::Shuffle, "Shuffle", |m: &mut Media| {
@@ -1146,8 +1353,7 @@ fn transport_row(m: &Media, avail_w: f32, is_video: bool) -> El<Media> {
 fn volume_slider(m: &Media, width: f32) -> El<Media> {
     let level = if m.muted { 0.0 } else { m.volume };
     let fill_w = (level * width).round();
-    el()
-        .key("volume-slider")
+    el().key("volume-slider")
         .w(width)
         .h(26.0)
         .role(Role::Slider)
@@ -1193,29 +1399,38 @@ fn volume_icon(volume: f32, muted: bool) -> Icon {
 // ---- Queue side panel (virtual rows, drag reorder, remove) --------------------------------
 
 fn queue_width(win_w: f32) -> f32 {
-    if win_w < 900.0 { QUEUE_NARROW } else { QUEUE_WIDE }
+    if win_w < 900.0 {
+        QUEUE_NARROW
+    } else {
+        QUEUE_WIDE
+    }
 }
 
-fn queue_panel(m: &Media, width: f32) -> El<Media> {
+pub fn queue_panel(m: &Media, width: f32) -> El<Media> {
     let header = row()
         .w_full()
         .h(TITLE)
         .pad_x(14.0)
         .gap(8.0)
         .align(Align::Center)
-        .child(
+        // The panel's tab already says "Queue"; the small player has no tabs.
+        .children(m.pip.then(|| {
             text("Queue")
                 .font(TextRole::Headline)
                 .color(token::LABEL)
                 .role(Role::Heading)
-                .label("Queue"),
-        )
+                .label("Queue")
+        }))
         .child(
-            text(m.queue.len().to_string())
-                .font(TextRole::Footnote)
-                .color(token::SECONDARY)
-                .grow(1.0),
+            text(match m.queue.len() {
+                1 => "1 item".to_owned(),
+                n => format!("{n} items"),
+            })
+            .font(TextRole::Footnote)
+            .color(token::SECONDARY)
+            .grow(1.0),
         )
+        .child(parts::tool(Icon::Folder, "Save queue as playlist", Media::save_playlist).size(30.))
         .child(
             parts::tool(Icon::Add, "Add files to queue", |m: &mut Media| {
                 m.pick_files(true);
@@ -1223,9 +1438,18 @@ fn queue_panel(m: &Media, width: f32) -> El<Media> {
             .size(30.0),
         )
         .children((m.queue.len() > 1).then(|| {
-            parts::tool(Icon::Delete, "Keep only current item", Media::clear_queue_others).size(30.0)
+            parts::tool(
+                Icon::Delete,
+                "Keep only current item",
+                Media::clear_queue_others,
+            )
+            .size(30.0)
         }))
-        .child(parts::tool(Icon::Close, "Close queue (Q)", Media::toggle_queue).size(30.0));
+        .children(
+            (!m.pip).then(|| {
+                parts::tool(Icon::Close, "Close queue (Q)", Media::toggle_queue).size(30.0)
+            }),
+        );
 
     let list = el::virtual_list("queue-list", m.queue.len(), QUEUE_ROW_H, |range| {
         range.map(|idx| queue_row(m, idx)).collect()
@@ -1240,21 +1464,15 @@ fn queue_panel(m: &Media, width: f32) -> El<Media> {
         .key("queue-panel")
         .w(width)
         .h_full()
-        .fill(parts::SIDE)
         .on_drop_files(|m: &mut Media, paths| m.open_paths(paths.to_vec(), true))
         .dropping(|e| e.border(2.0, token::ACCENT))
         .child(header)
         .child(list)
 }
 
-fn queue_row(m: &Media, index: usize) -> El<Media> {
+fn queue_content(m: &Media, index: usize) -> El<Media> {
     let track = &m.queue.items[index];
     let current = index == m.queue.current;
-    let dragging = m.queue_drag.filter(|d| d.active);
-    let is_dragged = dragging.is_some_and(|d| d.from == index);
-    let drop_above = dragging.is_some_and(|d| d.over == index && d.from > index);
-    let drop_below = dragging.is_some_and(|d| d.over == index && d.from < index);
-
     let sub = track.subtitle();
     let dur = track.duration.filter(|&d| d > 0.0).map(format_time);
 
@@ -1266,40 +1484,23 @@ fn queue_row(m: &Media, index: usize) -> El<Media> {
         Icon::Music
     };
 
-    let mut item = row()
-        .key(format!("queue-row/{index}"))
-        .w_full()
-        .h(QUEUE_ROW_H - 4.0)
-        .pad_x(8.0)
-        .gap(8.0)
+    row()
+        .h(QUEUE_ROW_H - 4.)
+        .pad_x(8.)
+        .gap(8.)
         .align(Align::Center)
-        .radius(8.0)
-        .role(Role::ListItem)
-        .label(track.title.clone())
-        .selected(current)
-        .opacity(if is_dragged { 0.45 } else { 1.0 })
-        .cursor(if dragging.is_some() {
-            Cursor::Grabbing
-        } else {
-            Cursor::Arrow
-        })
-        .on_pointer(move |m: &mut Media, e: &PointerEvent, tx: &mut Tx| {
-            queue_row_pointer(m, index, e, tx)
-        })
-        .on_context_menu(move |m: &mut Media, x, y| {
-            m.menu = Some(OpenMenu::QueueItem(index, x, y));
-        })
+        .radius(8.)
         .child(
             icon(Icon::Grip)
                 .size(14.0)
                 .color(token::TERTIARY)
                 .cursor(Cursor::Grab),
         )
-        .child(
-            icon(glyph)
-                .size(15.0)
-                .color(if current { token::ACCENT } else { token::SECONDARY }),
-        )
+        .child(icon(glyph).size(15.0).color(if current {
+            token::ACCENT
+        } else {
+            token::SECONDARY
+        }))
         .child(
             col()
                 .w(0.0)
@@ -1313,7 +1514,7 @@ fn queue_row(m: &Media, index: usize) -> El<Media> {
                         } else {
                             TextRole::Body
                         })
-                        .color(if current { token::ACCENT } else { token::LABEL })
+                        .color(token::LABEL)
                         .w_full()
                         .min_w(0.0),
                 )
@@ -1325,9 +1526,78 @@ fn queue_row(m: &Media, index: usize) -> El<Media> {
                         .min_w(0.0)
                 })),
         )
-        .children(dur.map(|d| {
-            text(d).font(TextRole::Caption).color(token::TERTIARY)
-        }))
+        .children(dur.map(|d| text(d).font(TextRole::Caption).color(token::TERTIARY)))
+}
+
+// Paint last, above even those neighbours that occur later in the virtual list.
+// The original row keeps pointer capture and its place in the scroll extent.
+fn floating_row(m: &Media) -> Option<El<Media>> {
+    let d = m
+        .queue_drag
+        .filter(|d| d.active && d.from < m.queue.len())?;
+    let (left, top, width) = d.bounds;
+    Some(
+        queue_content(m, d.from)
+            .key("moving-item")
+            .child(el().size(26.))
+            .w(width)
+            .absolute(left, top + d.dy)
+            .fill(token::ELEVATED)
+            .shadow()
+            .instant(),
+    )
+}
+
+fn queue_row(m: &Media, index: usize) -> El<Media> {
+    let track = &m.queue.items[index];
+    let current = index == m.queue.current;
+    let dragging = m.queue_drag.filter(|d| d.active);
+    let is_dragged = dragging.is_some_and(|d| d.from == index);
+
+    let mut item = queue_content(m, index)
+        .key(format!("queue-row/{index}"))
+        .w_full()
+        .role(Role::ListItem)
+        .label(track.title.clone())
+        .selected(current)
+        .focusable()
+        .on_key(move |m: &mut Media, k, tx| {
+            use el::{Handled, KeyCode};
+            let target = match k {
+                KeyCode::ENTER => {
+                    m.play_index(index);
+                    return Handled::Yes;
+                }
+                KeyCode::UP if tx.modifiers().alt => index.saturating_sub(1),
+                KeyCode::DOWN if tx.modifiers().alt => {
+                    (index + 1).min(m.queue.len().saturating_sub(1))
+                }
+                KeyCode::DELETE => {
+                    m.remove_queue_item(index);
+                    return Handled::Yes;
+                }
+                _ => return Handled::No,
+            };
+            m.move_queue_item(index, target);
+            tx.focus(format!("queue-row/{target}"));
+            Handled::Yes
+        })
+        .on_drop_files(move |m: &mut Media, paths| m.load_paths(paths.to_vec(), Some(index)))
+        .dropping(|e| {
+            e.fill(parts::CHOSEN)
+                .edges(token::ACCENT, Rgba::TRANSPARENT)
+        })
+        .cursor(if dragging.is_some() {
+            Cursor::Grabbing
+        } else {
+            Cursor::Arrow
+        })
+        .on_pointer(move |m: &mut Media, e: &PointerEvent, tx: &mut Tx| {
+            queue_row_pointer(m, index, e, tx)
+        })
+        .on_context_menu(move |m: &mut Media, x, y| {
+            m.menu = Some(OpenMenu::QueueItem(index, x, y));
+        })
         .child(
             parts::tool(Icon::Close, "Remove from queue", move |m: &mut Media| {
                 m.remove_queue_item(index);
@@ -1340,19 +1610,25 @@ fn queue_row(m: &Media, index: usize) -> El<Media> {
 
     if current {
         item = item.fill(parts::CHOSEN);
-    } else {
+    } else if dragging.is_none() {
         item = item.hovered(|e| e.fill(parts::HOVER));
     }
 
-    let mut wrapper = col().w_full().h(QUEUE_ROW_H).justify(Justify::Center);
-    if drop_above {
-        wrapper = wrapper.child(el().w_full().h(2.0).radius(1.0).fill(token::ACCENT));
+    if is_dragged {
+        item = item.opacity(0.).instant();
+    } else {
+        let shift = match dragging {
+            Some(d) if d.from < index && index <= d.over => -QUEUE_ROW_H,
+            Some(d) if d.from > index && index >= d.over => QUEUE_ROW_H,
+            _ => 0.,
+        };
+        item = item.translate(0., shift).motion(token::MOTION_INTERACTIVE);
     }
-    wrapper = wrapper.child(item);
-    if drop_below {
-        wrapper = wrapper.child(el().w_full().h(2.0).radius(1.0).fill(token::ACCENT));
-    }
-    wrapper
+    col()
+        .w_full()
+        .h(QUEUE_ROW_H)
+        .justify(Justify::Center)
+        .child(item)
 }
 
 // ---- Pointer & wheel handlers -------------------------------------------------------------
@@ -1360,14 +1636,22 @@ fn queue_row(m: &Media, index: usize) -> El<Media> {
 fn stage_pointer(m: &mut Media, e: &PointerEvent, _tx: &mut Tx) -> bool {
     match e.phase {
         PointerPhase::Hover => {
-            let changed = m.hud_hovered || !m.hud_awake || m.seek_hover.is_some();
-            m.hud_hovered = false;
-            m.seek_hover = None;
+            let old = m.hud_visible();
+            let hover = m.seek_hover.take().is_some();
+            m.video.cancel();
+            let near = if m.pip {
+                e.local.y < 48. || e.local.y > e.size.1 - 62.
+            } else {
+                e.local.y < 68. || e.local.y > e.size.1 - 134.
+            };
+            m.hud_hovered = near;
             if m.is_video_view() {
-                m.wake_hud();
-                return true;
+                m.hud_awake = near;
+                if old != m.hud_visible() {
+                    m.sync_time_gate();
+                }
             }
-            changed
+            hover || old != m.hud_visible()
         }
         PointerPhase::Down if e.clicks == 2 => {
             if m.is_video_view() {
@@ -1391,7 +1675,8 @@ fn stage_pointer(m: &mut Media, e: &PointerEvent, _tx: &mut Tx) -> bool {
 
 fn hud_pointer(m: &mut Media, e: &PointerEvent, _tx: &mut Tx) -> bool {
     if e.phase == PointerPhase::Hover {
-        let was = m.hud_hovered;
+        let was = m.seek_hover.take().is_none() && m.hud_hovered;
+        m.video.cancel();
         m.hud_hovered = true;
         m.hud_awake = true;
         return !was;
@@ -1414,6 +1699,19 @@ fn stage_wheel(m: &mut Media, w: &WheelEvent, _tx: &mut Tx) -> bool {
 fn seek_pointer(m: &mut Media, e: &PointerEvent, tx: &mut Tx) -> bool {
     let w = e.size.0.max(1.0);
     let frac = (e.local.x / w).clamp(0.0, 1.0) as f64;
+    if m.has_video
+        && !m.fixture_mode
+        && !m.pip
+        && m.duration > 0.
+        && let Some(t) = m.queue.current_track()
+    {
+        m.video.request(
+            t.path.clone(),
+            m.engine_gen,
+            frac * m.duration,
+            m.handle.clone(),
+        );
+    }
     match e.phase {
         PointerPhase::Hover => {
             m.hud_hovered = true;
@@ -1432,6 +1730,8 @@ fn seek_pointer(m: &mut Media, e: &PointerEvent, tx: &mut Tx) -> bool {
         }
         PointerPhase::Up | PointerPhase::Cancel => {
             m.seeking = false;
+            m.seek_hover = None;
+            m.video.cancel();
             if m.duration > 0.0 && e.phase == PointerPhase::Up {
                 m.seek(frac * m.duration);
             }
@@ -1440,13 +1740,15 @@ fn seek_pointer(m: &mut Media, e: &PointerEvent, tx: &mut Tx) -> bool {
     }
 }
 
-fn queue_row_pointer(m: &mut Media, index: usize, e: &PointerEvent, tx: &mut Tx) -> bool {
+fn queue_row_pointer(m: &mut Media, index: usize, e: &PointerEvent, _tx: &mut Tx) -> bool {
     match e.phase {
         PointerPhase::Down => {
             m.queue_drag = Some(QueueDrag {
                 from: index,
                 over: index,
                 start_y: e.at.y,
+                bounds: (e.at.x - e.local.x, e.at.y - e.local.y, e.size.0),
+                dy: 0.,
                 active: false,
             });
             false
@@ -1459,12 +1761,12 @@ fn queue_row_pointer(m: &mut Media, index: usize, e: &PointerEvent, tx: &mut Tx)
             if !drag.active && dy.abs() < 6.0 {
                 return false;
             }
-            tx.instant();
+            drag.dy = dy;
             drag.active = true;
             let shift = (dy / QUEUE_ROW_H).round() as isize;
             let last = m.queue.len().saturating_sub(1) as isize;
             drag.over = (drag.from as isize + shift).clamp(0, last) as usize;
-            let changed = m.queue_drag.is_none_or(|old| !old.active || old.over != drag.over);
+            let changed = m.queue_drag.is_none_or(|old| !old.active || old.dy != dy);
             m.queue_drag = Some(drag);
             changed
         }
@@ -1525,11 +1827,14 @@ fn active_menu(m: &Media) -> Option<el::Overlay<Media>> {
                         .on_press(move |m: &mut Media| m.select_subtitle(Some(i))),
                 );
             }
-            build = build.separator().item(
-                MenuItem::new("Load subtitle file…")
-                    .icon(Icon::Folder)
-                    .on_press(Media::pick_subtitle),
-            );
+            build = build
+                .separator()
+                .item(MenuItem::new("Subtitle settings").on_press(|m: &mut Media| m.show_tab(1)))
+                .item(
+                    MenuItem::new("Load subtitle file…")
+                        .icon(Icon::Folder)
+                        .on_press(Media::pick_subtitle),
+                );
             build
                 .on_dismiss(|m| m.menu = None)
                 .overlay()
@@ -1551,6 +1856,25 @@ fn active_menu(m: &Media) -> Option<el::Overlay<Media>> {
                 .overlay()
                 .anchor("audio-tracks-btn")
                 .side(Side::Top)
+        }
+        OpenMenu::Song(id, at) => {
+            let menu = Menu::new()
+                .item(
+                    MenuItem::new("Play next")
+                        .icon(Icon::Next)
+                        .on_press(move |m: &mut Media| m.enqueue(id, true)),
+                )
+                .item(
+                    MenuItem::new("Add to the end of the queue")
+                        .icon(Icon::Add)
+                        .on_press(move |m: &mut Media| m.enqueue(id, false)),
+                )
+                .on_dismiss(|m| m.menu = None)
+                .overlay();
+            match at {
+                Some((x, y)) => menu.at(x, y),
+                None => menu.anchor(format!("song-more/{id}")),
+            }
         }
         OpenMenu::StageContext(x, y) => {
             let path = m.queue.current_track().map(|t| t.path.clone());
@@ -1579,6 +1903,22 @@ fn active_menu(m: &Media) -> Option<el::Overlay<Media>> {
             if m.is_video_view() {
                 build = build
                     .item(
+                        MenuItem::new("Save frame")
+                            .shortcut("S")
+                            .on_press(Media::capture),
+                    )
+                    .item(
+                        MenuItem::new(if m.video.b.is_some() {
+                            "Stop repeating"
+                        } else if m.video.a.is_some() {
+                            "Set repeat end"
+                        } else {
+                            "Set repeat start"
+                        })
+                        .shortcut("L")
+                        .on_press(Media::mark),
+                    )
+                    .item(
                         MenuItem::new(if m.window.is_fullscreen() {
                             "Leave full screen"
                         } else {
@@ -1606,12 +1946,21 @@ fn active_menu(m: &Media) -> Option<el::Overlay<Media>> {
                     .on_press(Media::toggle_pip),
                 )
                 .item(
-                    MenuItem::new(if m.show_queue { "Hide queue" } else { "Show queue" })
-                        .icon(icons::QUEUE)
-                        .shortcut("Q")
-                        .on_press(Media::toggle_queue),
+                    MenuItem::new(if m.show_queue {
+                        "Hide queue"
+                    } else {
+                        "Show queue"
+                    })
+                    .icon(icons::QUEUE)
+                    .shortcut("Q")
+                    .on_press(Media::toggle_queue),
                 )
                 .separator()
+                .item(
+                    MenuItem::new("Keyboard shortcuts")
+                        .shortcut("?")
+                        .on_press(|m: &mut Media| m.shortcuts = true),
+                )
                 .item(
                     MenuItem::new("Open files…")
                         .icon(Icon::Folder)
@@ -1689,7 +2038,7 @@ fn active_menu(m: &Media) -> Option<el::Overlay<Media>> {
                             .on_press(move |m: &mut Media| {
                                 m.store.remove_recent(&del_path);
                                 if !m.fixture_mode {
-                                    m.store.save();
+                                    m.save_settings();
                                 }
                             }),
                     );
@@ -1710,4 +2059,109 @@ fn toasts(m: &Media) -> Toaster<Media> {
                 }),
         )
     })
+}
+
+fn shortcuts(m: &Media) -> El<Media> {
+    let mut list = col().scroll(el::Axis::Vertical).h(0.).grow(1.);
+    for (action, keys) in [
+        ("Open files · Music library", "Ctrl+O · Ctrl+L"),
+        ("Play or pause", "Space"),
+        ("Temporary 2×", "Hold Space / →"),
+        ("Skip 5 · 10 · 30 seconds", "← → · Shift · Ctrl"),
+        ("Jump by tenths", "0 – 9"),
+        ("Volume · Mute", "↑ ↓ · M"),
+        ("Previous · Next", "P · N"),
+        ("Playback speed · Reset", "[ ] · Backspace"),
+        ("Step a frame", ", ."),
+        ("Loop start · End · Clear", "L"),
+        ("Subtitles · Audio track", "C · V"),
+        ("Subtitles earlier · Later", "G · H"),
+        ("Lyrics", "Y"),
+        ("Rotate · Aspect · Fill", "R · A · Z"),
+        ("Save frame", "S"),
+        ("Full screen", "F / F11"),
+        ("Side panel", "Q"),
+        ("Move queue item", "Alt+↑ ↓"),
+        ("Play · Remove item", "Enter · Delete"),
+        ("Small player · Size", "I · Shift+I"),
+        ("Next screen corner", "D"),
+        ("Close · Shortcuts", "Esc · ?"),
+    ] {
+        list = list.child(
+            row()
+                .h(29.)
+                .gap(8.)
+                .align(Align::Center)
+                .child(text(action).grow(1.).min_w(0.))
+                .child(text(keys).font(TextRole::Callout).color(token::SECONDARY)),
+        );
+    }
+    col()
+        .w((m.window.size().0 - 24.).min(438.))
+        .h((m.window.size().1 - 32.).min(688.))
+        .fill(token::ELEVATED)
+        .radius(16.)
+        .pad(18.)
+        .gap(10.)
+        .child(
+            row()
+                .align(Align::Center)
+                .child(text("Keyboard shortcuts").font(TextRole::Title2).grow(1.))
+                .child(parts::tool(Icon::Close, "Close (Esc)", |m: &mut Media| {
+                    m.shortcuts = false
+                })),
+        )
+        .child(list)
+}
+
+/// A deterministic local benchmark, including stillkit event dispatch, layout, springs and paint.
+pub fn measure_queue(handle: glaze_app::Handle<crate::app::Message>) -> anyhow::Result<()> {
+    use std::time::Instant;
+    let model = Media::new(&["--fixture".into(), "queue-5000".into()], handle)?;
+    let mut rt = el::Runtime::new(
+        model,
+        |m| {
+            el().w_full()
+                .h_full()
+                .child(queue_panel(m, 350.))
+                .children(floating_row(m))
+        },
+        glaze_app::look::load(None),
+        (350, 680),
+        1.,
+    )?;
+    let dt = Duration::from_millis(16);
+    rt.frame(dt);
+    let r = rt
+        .find("queue-row/0")
+        .ok_or_else(|| anyhow::anyhow!("Missing queue origin"))?;
+    let y = r.top + 20.;
+    rt.pointer_down(90., y);
+    rt.frame(dt);
+    let mut samples = vec![];
+    for i in 0..240 {
+        let dy = if i < 120 { i } else { 240 - i };
+        let start = Instant::now();
+        rt.pointer_move(90., y + dy as f32 * 3. + 12.);
+        rt.frame(dt);
+        samples.push(start.elapsed());
+    }
+    anyhow::ensure!(
+        rt.state().queue_drag.is_some_and(|d| d.active),
+        "Drag did not start"
+    );
+    rt.pointer_move(90., y + 162.);
+    rt.frame(dt);
+    rt.pointer_up(90., y + 162.);
+    rt.frame(dt);
+    anyhow::ensure!(
+        rt.state().queue.items[3].title == "First Light",
+        "Reorder did not land"
+    );
+    samples.sort();
+    eprintln!(
+        "5,000 rows · 240 pointer moves + frames · median {:?} · p95 {:?} · max {:?}",
+        samples[120], samples[227], samples[239]
+    );
+    Ok(())
 }

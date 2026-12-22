@@ -55,6 +55,9 @@ pub trait Model: Sized + 'static {
     fn resized(&mut self) {}
     /// The initially visible window was hidden or minimized, or has returned.
     fn shown(&mut self, _visible: bool) {}
+    /// Optional shortcuts that need key releases or must precede scrolling.
+    /// Return true to consume this event and refresh the view.
+    fn shortcut(&mut self, _event: &Event, _mods: el::Modifiers) -> bool { false }
     /// Another launch of this app, with the same argument convention as the first.
     fn opened(&mut self, _args: &[String]) {}
     /// Called once when a real window is created (never in headless mode).
@@ -412,8 +415,10 @@ fn headless<M: Model>(
         let started = Instant::now();
         loop {
             // Read before draining: a worker sends first and only then stops being busy.
-            let busy = handle.busy.load(Ordering::Acquire) > 0;
+            let mut busy = handle.busy.load(Ordering::Acquire) > 0;
             while let Ok(message) = inbox.try_recv() {
+                // A message may start another worker that replies during this frame.
+                busy = true;
                 rt.update_instant(|model| model.message(message));
             }
             apply_focus(rt);
@@ -520,6 +525,12 @@ impl<M: Model> Host<M> {
             | Event::Wheel(..) = event
             {
                 self.rt.set_modifiers(system::modifiers());
+            }
+            if matches!(event, Event::Key(_) | Event::KeyUp(_) | Event::Wheel(..) | Event::Deactivated)
+                && self.rt.touch(|model| model.shortcut(&event, system::modifiers()))
+            {
+                self.rt.update_instant(|_| {});
+                continue;
             }
             match event {
                 Event::Close => {

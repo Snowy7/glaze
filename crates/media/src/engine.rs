@@ -1,7 +1,7 @@
 //! Media Foundation playback engine (`IMFMediaEngineEx`) with zero-copy hardware video decode
 //! and DirectComposition windowless swapchain presentation under stillkit's layered surface.
 //!
-//! While playing video with the HUD hidden and no subtitle boundary crossing, Media Foundation
+//! While playing video with the HUD hidden and no visible timeline or subtitle change, Media Foundation
 //! presents frames directly from GPU DXVA -> D3D11 Video Processor -> DXGI swapchain -> DWM
 //! without waking the UI thread or copying pixels to CPU memory. While paused, nothing is drawn.
 use anyhow::{Context, Result};
@@ -33,24 +33,23 @@ use windows::{
             },
             Dxgi::{
                 Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM},
-                CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE,
-                DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1,
-                IDXGIDevice, IDXGIFactory6,
+                CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS,
+                DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
             },
         },
         Media::MediaFoundation::{
             CLSID_MFMediaEngineClassFactory, IMFMediaEngine, IMFMediaEngineClassFactory,
-            IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK,
-            MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT,
+            IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+            MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT,
             MF_MEDIA_ENGINE_EVENT_CANPLAY, MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE,
             MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
             MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
             MF_MEDIA_ENGINE_EVENT_PAUSE, MF_MEDIA_ENGINE_EVENT_PLAYING,
             MF_MEDIA_ENGINE_EVENT_RATECHANGE, MF_MEDIA_ENGINE_EVENT_SEEKED,
             MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, MF_MEDIA_ENGINE_EVENT_VOLUMECHANGE,
-            MF_MEDIA_ENGINE_SEEK_MODE_NORMAL, MF_MT_MAJOR_TYPE, MF_SD_LANGUAGE,
-            MF_SD_STREAM_NAME, MF_VERSION, MFARGB, MFCreateAttributes, MFCreateDXGIDeviceManager,
-            MFMediaType_Audio, MFSTARTUP_FULL, MFShutdown, MFStartup,
+            MF_MEDIA_ENGINE_SEEK_MODE_NORMAL, MF_MT_MAJOR_TYPE, MF_SD_LANGUAGE, MF_SD_STREAM_NAME,
+            MF_VERSION, MFARGB, MFCreateAttributes, MFCreateDXGIDeviceManager, MFMediaType_Audio,
+            MFSTARTUP_FULL, MFShutdown, MFStartup,
         },
         System::Com::{
             CLSCTX_INPROC_SERVER, CoCreateInstance,
@@ -77,6 +76,7 @@ pub enum EngineEvent {
         video_size: Option<(u32, u32)>,
         audio_tracks: Vec<AudioTrack>,
     },
+    Embedded(Vec<crate::subtitles::SubtitleTrack>),
     FirstFrameReady,
     Playing,
     Paused,
@@ -95,7 +95,7 @@ pub enum EngineEvent {
 pub struct TimeGate {
     /// True when the UI visibly displays playback position (music screen or visible video HUD).
     pub ui_visible: AtomicBool,
-    /// Next subtitle boundary in milliseconds (`i64::MAX` when subtitles are off or none remain).
+    /// Next visible change or loop boundary in milliseconds (`i64::MAX` when subtitles are off or none remain).
     pub next_subtitle_ms: AtomicI64,
     /// Last position delivered to the UI in milliseconds.
     pub last_position_ms: AtomicI64,
@@ -151,7 +151,12 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
             MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY => {
                 (self.sink)(epoch, EngineEvent::FirstFrameReady);
             }
-            MF_MEDIA_ENGINE_EVENT_CANPLAY => {}
+            MF_MEDIA_ENGINE_EVENT_CANPLAY => {
+                let tracks = self.embedded();
+                if !tracks.is_empty() {
+                    (self.sink)(epoch, EngineEvent::Embedded(tracks));
+                }
+            }
             MF_MEDIA_ENGINE_EVENT_PLAYING => {
                 (self.sink)(epoch, EngineEvent::Playing);
             }
@@ -209,6 +214,67 @@ impl Notify {
         if t.is_finite() && t >= 0.0 { t } else { 0.0 }
     }
 
+    fn embedded(&self) -> Vec<crate::subtitles::SubtitleTrack> {
+        let Ok(guard) = self.engine.lock() else {
+            return vec![];
+        };
+        let Some(engine) = guard.as_ref().map(|e| e.0.clone()) else {
+            return vec![];
+        };
+        drop(guard);
+        // SAFETY: query the optional timed text service on the MF callback thread.
+        unsafe {
+            use windows::Win32::Media::MediaFoundation::{
+                IMFGetService, IMFTimedText, MF_MEDIA_ENGINE_TIMEDTEXT,
+            };
+            let Ok(list) = engine
+                .cast::<IMFGetService>()
+                .and_then(|s| s.GetService::<IMFTimedText>(&MF_MEDIA_ENGINE_TIMEDTEXT))
+                .and_then(|s| s.GetTextTracks())
+            else {
+                return vec![];
+            };
+            let string = |p: windows::core::PWSTR| {
+                let s = p.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(p.0.cast()));
+                s
+            };
+            (0..list.GetLength().min(32))
+                .filter_map(|i| {
+                    let track = list.GetTrack(i).ok()?;
+                    let label = track
+                        .GetLanguage()
+                        .map(string)
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format_language(&s))
+                        .unwrap_or_else(|| format!("Embedded {}", i + 1));
+                    let list = track.GetCueList().ok()?;
+                    let cues: Vec<_> = (0..list.GetLength().min(50000))
+                        .filter_map(|j| {
+                            let cue = list.GetCueByIndex(j).ok()?;
+                            let start = cue.GetStartTime();
+                            let text = (0..cue.GetLineCount().min(16))
+                                .filter_map(|k| cue.GetLine(k).ok()?.GetText().ok().map(string))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            (!text.is_empty()).then(|| crate::subtitles::Cue {
+                                start,
+                                end: start + cue.GetDuration(),
+                                text,
+                            })
+                        })
+                        .collect();
+                    (!cues.is_empty()).then_some(crate::subtitles::SubtitleTrack {
+                        label,
+                        cues,
+                        path: None,
+                    })
+                })
+                .collect()
+        }
+    }
+
     fn current_duration(&self) -> f64 {
         let guard = self.engine.lock().unwrap();
         let Some(eng) = guard.as_ref() else {
@@ -235,7 +301,10 @@ impl Notify {
             let has_video = eng.0.HasVideo().as_bool();
             let video_size = if has_video {
                 let (mut cx, mut cy) = (0u32, 0u32);
-                if eng.0.GetNativeVideoSize(Some(&mut cx), Some(&mut cy)).is_ok()
+                if eng
+                    .0
+                    .GetNativeVideoSize(Some(&mut cx), Some(&mut cy))
+                    .is_ok()
                     && cx > 0
                     && cy > 0
                 {
@@ -274,7 +343,10 @@ unsafe fn read_audio_tracks(ex: &IMFMediaEngineEx) -> Vec<AudioTrack> {
                 continue;
             }
             audio_ordinal += 1;
-            let selected = ex.GetStreamSelection(i).map(|b| b.as_bool()).unwrap_or(false);
+            let selected = ex
+                .GetStreamSelection(i)
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
             let name = ex
                 .GetStreamAttribute(i, &MF_SD_STREAM_NAME)
                 .ok()
@@ -326,7 +398,11 @@ fn prop_string(v: &PROPVARIANT) -> Option<String> {
 }
 
 fn format_language(code: &str) -> String {
-    let base = code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase();
+    let base = code
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(code)
+        .to_ascii_lowercase();
     match base.as_str() {
         "en" | "eng" => "English".into(),
         "ar" | "ara" => "Arabic".into(),
@@ -360,6 +436,7 @@ struct DCompHost {
     video: Option<IDCompositionVisual>,
     swapchain_bound: bool,
     last_size: (u32, u32),
+    framing: crate::video::Framing,
 }
 
 impl DCompHost {
@@ -367,7 +444,9 @@ impl DCompHost {
         // SAFETY: creates a DirectComposition device over the shared D3D11 DXGI device.
         let dcomp: IDCompositionDevice = unsafe {
             let dxgi: IDXGIDevice = d3d.cast()?;
-            DCompositionCreateDevice(&dxgi).context("DirectComposition device")?
+            windows::Win32::Graphics::DirectComposition::DCompositionCreateDevice3(&dxgi)
+                .or_else(|_| DCompositionCreateDevice(&dxgi))
+                .context("DirectComposition device")?
         };
         Ok(Self {
             dcomp,
@@ -382,6 +461,7 @@ impl DCompHost {
             video: None,
             swapchain_bound: false,
             last_size: (0, 0),
+            framing: Default::default(),
         })
     }
 
@@ -441,11 +521,40 @@ impl DCompHost {
         }
 
         if self.last_size != (w, h) || !self.swapchain_bound {
+            let (mut fw, mut fh) = (0, 0);
+            // SAFETY: optional out pointers refer to local dimensions.
+            let _ = unsafe { ex.GetNativeVideoSize(Some(&mut fw), Some(&mut fh)) };
+            let (dw, dh) = if fw > 0 && fh > 0 {
+                self.framing
+                    .size((w as f32, h as f32), (fw as f32, fh as f32))
+            } else {
+                (w as f32, h as f32)
+            };
+            let (dw, dh) = (dw.round(), dh.round());
+            let (s, c) = match self.framing.turns % 4 {
+                1 => (1., 0.),
+                2 => (0., -1.),
+                3 => (-1., 0.),
+                _ => (0., 1.),
+            };
+            if let Some(video) = &self.video {
+                // SAFETY: rotate the presentation about its centre inside the stage clip.
+                unsafe {
+                    video.SetTransform2(&windows_numerics::Matrix3x2 {
+                        M11: c,
+                        M12: s,
+                        M21: -s,
+                        M22: c,
+                        M31: (w as f32 - dw * c + dh * s) / 2.,
+                        M32: (h as f32 - dw * s - dh * c) / 2.,
+                    })?;
+                }
+            }
             let dst = RECT {
                 left: 0,
                 top: 0,
-                right: w as i32,
-                bottom: h as i32,
+                right: dw as i32,
+                bottom: dh as i32,
             };
             let black = MFARGB {
                 rgbBlue: 0,
@@ -455,7 +564,9 @@ impl DCompHost {
             };
             // SAFETY: updates the Media Foundation windowless swapchain destination rect.
             let _ = unsafe { ex.UpdateVideoStream(None, Some(&dst), Some(&black)) };
-            self.last_size = (w, h);
+            if fw > 0 {
+                self.last_size = (w, h);
+            }
         }
 
         if !self.swapchain_bound {
@@ -555,14 +666,8 @@ impl DCompHost {
                 bottom: offset.y as u32 + 1,
                 back: 1,
             };
-            self.context.UpdateSubresource(
-                &texture,
-                0,
-                Some(&area),
-                pixel.as_ptr().cast(),
-                4,
-                0,
-            );
+            self.context
+                .UpdateSubresource(&texture, 0, Some(&area), pixel.as_ptr().cast(), 4, 0);
             surface.EndDraw()?;
             Ok(surface)
         }
@@ -577,13 +682,17 @@ pub struct Engine {
     dcomp: Option<DCompHost>,
     underlay: Option<Underlay>,
     pub gate: Arc<TimeGate>,
+    pub audio: Arc<std::sync::Mutex<crate::audio::Control>>,
     fps: f64,
 }
 
 impl Engine {
     /// Creates the engine with hardware DXVA decode and DirectComposition presentation.
     /// Pass `windowless = false` for headless tests that have no underlay window.
-    pub fn new(windowless: bool, sink: impl Fn(u64, EngineEvent) + Send + Sync + 'static) -> Result<Self> {
+    pub fn new(
+        windowless: bool,
+        sink: impl Fn(u64, EngineEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
         // SAFETY: MFStartup is balanced in Drop; COM/D3D/MF objects follow documented contracts.
         unsafe {
             MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup")?;
@@ -633,6 +742,11 @@ impl Engine {
                 .context("IMFMediaEngineClassFactory::CreateInstance")?;
             let ex: IMFMediaEngineEx = engine.cast().context("IMFMediaEngineEx")?;
 
+            let audio = Arc::new(std::sync::Mutex::new(crate::audio::Control::default()));
+            let effect = crate::audio::effect(audio.clone());
+            if let Err(e) = ex.InsertAudioEffect(&effect, true) {
+                log::warn!("Audio effect unavailable: {e}");
+            }
             // Attach the engine handle into the callback struct.
             let raw_notify: &Notify = windows_core::AsImpl::as_impl(&notify);
             *raw_notify.engine.lock().unwrap() = Some(SendEngine(engine.clone()));
@@ -655,18 +769,22 @@ impl Engine {
                 dcomp,
                 underlay: None,
                 gate,
+                audio,
                 fps: 30.0,
             })
         }
     }
 
-    /// Loads `path` for read-only playback and starts playing immediately. Returns the generation
+    /// Loads `path` for playback, optionally paused. Returns the generation
     /// number for matching asynchronous `EngineEvent`s.
     pub fn open(&mut self, path: &Path, autoplay: bool) -> Result<u64> {
-        let epoch = self.gate.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let epoch = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.gate.generation.store(epoch, Ordering::Release);
         self.gate.last_position_ms.store(0, Ordering::Relaxed);
         if let Some(dcomp) = &mut self.dcomp {
             dcomp.clear_video();
+            dcomp.framing = Default::default();
         }
         let url = BSTR::from(path.to_string_lossy().as_ref());
         // SAFETY: calls MF on our live engine with an owned BSTR.
@@ -692,12 +810,30 @@ impl Engine {
         self.gate.generation.fetch_add(1, Ordering::AcqRel);
         if let Some(dcomp) = &mut self.dcomp {
             dcomp.clear_video();
+            dcomp.framing = Default::default();
         }
         // SAFETY: pauses and clears source on our live engine.
         unsafe {
             let _ = self.engine.Pause();
             let _ = self.engine.SetSource(&BSTR::new());
         }
+    }
+
+    pub fn reframe(&mut self, framing: crate::video::Framing) {
+        if let Some(d) = &mut self.dcomp {
+            d.framing = framing;
+            d.last_size = (0, 0);
+        }
+        self.sync_video();
+    }
+
+    pub fn scrub(&self, t: f64) {
+        use windows::Win32::Media::MediaFoundation::MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE;
+        // SAFETY: the exact seek on release works even if fast seeks are unavailable.
+        let _ = unsafe {
+            self.ex
+                .SetCurrentTimeEx(t, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE)
+        };
     }
 
     pub fn seek(&self, seconds: f64) -> Result<()> {
@@ -715,6 +851,57 @@ impl Engine {
         // SAFETY: read-only query.
         let t = unsafe { self.engine.GetCurrentTime() };
         if t.is_finite() && t >= 0.0 { t } else { 0.0 }
+    }
+
+    pub fn endpoint(&self, id: &str) -> Result<()> {
+        use windows::Win32::Media::MediaFoundation::IMFMediaEngineAudioEndpointId;
+        // SAFETY: endpoint IDs come from active render devices.
+        unsafe {
+            let sink = self.engine.cast::<IMFMediaEngineAudioEndpointId>()?;
+            if id.is_empty() {
+                sink.SetAudioEndpointId(windows::core::PCWSTR::null())?;
+            } else {
+                sink.SetAudioEndpointId(&windows::core::HSTRING::from(id))?;
+            }
+        }
+        Ok(())
+    }
+    pub fn picture(&self, values: [i8; 4]) -> Result<()> {
+        use windows::Win32::Graphics::DirectComposition::IDCompositionDevice3;
+        let Some(d) = &self.dcomp else { return Ok(()) };
+        let Some(video) = &d.video else { return Ok(()) };
+        // SAFETY: the effect and visual share a composition device.
+        unsafe {
+            if values == [0; 4] {
+                video.SetEffect(
+                    None::<&windows::Win32::Graphics::DirectComposition::IDCompositionEffect>,
+                )?;
+            } else {
+                let effect = d
+                    .dcomp
+                    .cast::<IDCompositionDevice3>()?
+                    .CreateColorMatrixEffect()?;
+                let [brightness, contrast, saturation, warmth] = values.map(|x| x as f32 / 100.);
+                for (i, luma) in [0.2126, 0.7152, 0.0722].into_iter().enumerate() {
+                    for j in 0..3 {
+                        let base = if i == j { 1. + saturation } else { 0. };
+                        effect.SetMatrixElement2(
+                            i as i32,
+                            j as i32,
+                            (base - luma * saturation) * (1. + contrast),
+                        )?;
+                    }
+                    effect.SetMatrixElement2(
+                        4,
+                        i as i32,
+                        (brightness - contrast) * 0.5 + warmth * [0.18, 0., -0.18][i],
+                    )?;
+                }
+                video.SetEffect(&effect)?;
+            }
+            d.dcomp.Commit()?;
+        }
+        Ok(())
     }
 
     pub fn set_volume(&self, volume: f64) {
@@ -757,7 +944,9 @@ impl Engine {
                     .ex
                     .SetStreamSelection(t.stream_index, t.stream_index == stream_index);
             }
-            self.ex.ApplyStreamSelections().context("ApplyStreamSelections")?;
+            self.ex
+                .ApplyStreamSelections()
+                .context("ApplyStreamSelections")?;
         }
         Ok(())
     }
@@ -869,7 +1058,6 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        path::PathBuf,
         sync::mpsc,
         time::{Duration, Instant},
     };
@@ -908,9 +1096,10 @@ mod tests {
         use windows::Win32::Media::MediaFoundation::{
             IMFAttributes, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
             MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO,
-            MF_MT_SUBTYPE, MF_SINK_WRITER_DISABLE_THROTTLING, MFCreateAttributes, MFCreateMediaType,
-            MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Video,
-            MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+            MF_MT_SUBTYPE, MF_SINK_WRITER_DISABLE_THROTTLING, MFCreateAttributes,
+            MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
+            MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12,
+            MFVideoInterlace_Progressive,
         };
         use windows::core::HSTRING;
 
@@ -930,7 +1119,10 @@ mod tests {
                     Ok(ty)
                 };
                 let out_ty = describe(&MFVideoFormat_H264)?;
-                out_ty.SetUINT32(&MF_MT_AVG_BITRATE, if width >= 1920 { 4_000_000 } else { 800_000 })?;
+                out_ty.SetUINT32(
+                    &MF_MT_AVG_BITRATE,
+                    if width >= 1920 { 4_000_000 } else { 800_000 },
+                )?;
                 let in_ty = describe(&MFVideoFormat_NV12)?;
                 in_ty.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
 
@@ -1001,7 +1193,7 @@ mod tests {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let dir = PathBuf::from(r"D:\glaze-targets\round7\test-media");
+        let dir = std::env::temp_dir();
         fs::create_dir_all(&dir)?;
         let wav = dir.join(format!("tone-{}.wav", std::process::id()));
         let mp4 = dir.join(format!("clip-{}.mp4", std::process::id()));
@@ -1017,15 +1209,37 @@ mod tests {
 
         // 1. Open WAV: verify metadata, advancing position, seek, and end.
         let g1 = engine.open(&wav, true)?;
+        // A second engine can prepare a song without taking over playback.
+        let (prepared_tx, prepared_rx) = mpsc::channel();
+        let mut prepared = Engine::new(false, move |g, ev| {
+            let _ = prepared_tx.send((g, ev));
+        })?;
+        prepared.set_muted(true);
+        prepared.set_volume(0.);
+        let queued = prepared.open(&wav, false)?;
+        assert_ne!(g1, queued);
         let meta1 = wait_for(&rx, g1, Duration::from_secs(5), |e| {
             matches!(e, EngineEvent::LoadedMetadata { .. })
         })
         .expect("WAV LoadedMetadata");
-        if let EngineEvent::LoadedMetadata { duration, has_video, .. } = meta1 {
-            assert!(duration > 0.7 && duration < 1.2, "unexpected wav duration: {duration}");
+        if let EngineEvent::LoadedMetadata {
+            duration,
+            has_video,
+            ..
+        } = meta1
+        {
+            assert!(
+                duration > 0.7 && duration < 1.2,
+                "unexpected wav duration: {duration}"
+            );
             assert!(!has_video);
         }
-        std::thread::sleep(Duration::from_millis(250));
+        let _ = wait_for(
+            &rx,
+            g1,
+            Duration::from_secs(5),
+            |e| matches!(e,EngineEvent::TimeUpdate(t) if *t>0.05),
+        );
         let pos1 = engine.current_time();
         assert!(pos1 > 0.05, "expected WAV position to advance, got {pos1}");
 
@@ -1039,9 +1253,35 @@ mod tests {
         });
         assert!(ended1.is_some(), "WAV should reach Ended");
 
+        wait_for(&prepared_rx, queued, Duration::from_secs(5), |ev| {
+            matches!(ev, EngineEvent::LoadedMetadata { .. })
+        })
+        .expect("Prepared audio metadata");
+        assert_eq!(prepared.current_time(), 0.);
+        prepared.play()?;
+        wait_for(&prepared_rx, queued, Duration::from_secs(5), |ev| {
+            matches!(ev, EngineEvent::Playing)
+        })
+        .expect("Prepared audio playing");
+        drop(prepared);
+        let processed = engine.audio.lock().unwrap().samples;
+        eprintln!("Audio buffers processed: {processed}");
         // 2. Next track: generated MP4 (if H.264 encoder succeeded on this PC).
         match mp4_ready {
             Ok(()) => {
+                let input = mp4.clone();
+                std::thread::spawn(move || {
+                    crate::video::with_reader(&input, |r| {
+                        let small = crate::video::frame(r, 0.25, true, || false)?;
+                        assert_eq!((small.width, small.height), (160, 90));
+                        let full = crate::video::frame(r, 0.6, false, || false)?;
+                        assert_eq!((full.width, full.height), (320, 180));
+                        eprintln!("Preview and full frame decoded");
+                        Ok(())
+                    })
+                })
+                .join()
+                .unwrap()?;
                 let g2 = engine.open(&mp4, true)?;
                 let meta2 = wait_for(&rx, g2, Duration::from_secs(6), |e| {
                     matches!(e, EngineEvent::LoadedMetadata { .. })
@@ -1054,14 +1294,27 @@ mod tests {
                     ..
                 } = meta2
                 {
-                    assert!(duration > 0.9 && duration < 1.6, "unexpected mp4 duration: {duration}");
+                    assert!(
+                        duration > 0.9 && duration < 1.6,
+                        "unexpected mp4 duration: {duration}"
+                    );
                     assert!(has_video, "MP4 should report has_video");
                     assert_eq!(video_size, Some((320, 180)));
                 }
-                let dst = RECT { left: 0, top: 0, right: 320, bottom: 180 };
+                let dst = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 320,
+                    bottom: 180,
+                };
                 // SAFETY: configures the windowless swapchain size (no HWND attached).
                 let _ = unsafe { engine.ex.UpdateVideoStream(None, Some(&dst), None) };
-                std::thread::sleep(Duration::from_millis(250));
+                let _ = wait_for(
+                    &rx,
+                    g2,
+                    Duration::from_secs(5),
+                    |e| matches!(e,EngineEvent::TimeUpdate(t) if *t>0.05),
+                );
                 let pos2 = engine.current_time();
                 assert!(pos2 > 0.05, "expected MP4 position to advance, got {pos2}");
 
@@ -1103,11 +1356,11 @@ mod tests {
     #[test]
     #[ignore = "performance measurement run explicitly"]
     fn measure_idle_paused_and_1080p_playback() -> Result<()> {
+        use windows::Win32::Foundation::FILETIME;
         use windows::Win32::System::{
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
             Threading::{GetCurrentProcess, GetProcessTimes},
         };
-        use windows::Win32::Foundation::FILETIME;
 
         let sample_stats = || -> (u64, u64) {
             // SAFETY: queries current process CPU time and private working set.
@@ -1120,7 +1373,9 @@ mod tests {
                     FILETIME::default(),
                 );
                 let _ = GetProcessTimes(proc, &mut c, &mut e, &mut k, &mut u);
-                let ft = |t: FILETIME| ((u64::from(t.dwHighDateTime)) << 32) | u64::from(t.dwLowDateTime);
+                let ft = |t: FILETIME| {
+                    ((u64::from(t.dwHighDateTime)) << 32) | u64::from(t.dwLowDateTime)
+                };
                 let cpu_100ns = ft(k) + ft(u);
                 let mut mem = PROCESS_MEMORY_COUNTERS_EX {
                     cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -1142,14 +1397,17 @@ mod tests {
             let dt = t0.elapsed().as_secs_f64();
             let (cpu1, priv_bytes) = sample_stats();
             let cpu_secs = (cpu1.saturating_sub(cpu0)) as f64 / 10_000_000.0;
-            ((cpu_secs / dt) * 100.0, priv_bytes as f64 / (1024.0 * 1024.0))
+            (
+                (cpu_secs / dt) * 100.0,
+                priv_bytes as f64 / (1024.0 * 1024.0),
+            )
         };
 
         // SAFETY: joins COM MTA for the benchmark thread.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let dir = PathBuf::from(r"D:\glaze-targets\round7\test-media");
+        let dir = std::env::temp_dir();
         fs::create_dir_all(&dir)?;
         let mp4 = dir.join(format!("bench-1080p-{}.mp4", std::process::id()));
         write_test_mp4(&mp4, 1920, 1080, 30, 120)?;
@@ -1169,7 +1427,12 @@ mod tests {
         let _ = wait_for(&rx, epoch, Duration::from_secs(6), |e| {
             matches!(e, EngineEvent::LoadedMetadata { .. })
         });
-        let dst = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let dst = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
         // SAFETY: drives full 1920x1080 hardware decode + video processor swapchain without a window.
         let _ = unsafe { engine.ex.UpdateVideoStream(None, Some(&dst), None) };
         let _ = wait_for(&rx, epoch, Duration::from_secs(4), |e| {
@@ -1193,5 +1456,43 @@ mod tests {
         drop(engine);
         let _ = fs::remove_file(&mp4);
         Ok(())
+    }
+}
+
+pub fn devices() -> Vec<(String, String)> {
+    use windows::Win32::{
+        Foundation::PROPERTYKEY,
+        Media::Audio::{DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eRender},
+        System::Com::{
+            COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ,
+        },
+    };
+    // SAFETY: query render endpoints on a dedicated COM thread and copy their identifiers.
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return vec![];
+        }
+        let result = (|| -> Result<Vec<_>> {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+            let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            let key = PROPERTYKEY {
+                fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+                pid: 14,
+            };
+            Ok((0..list.GetCount()?)
+                .filter_map(|i| {
+                    let dev = list.Item(i).ok()?;
+                    let ptr = dev.GetId().ok()?;
+                    let id = ptr.to_string().ok();
+                    CoTaskMemFree(Some(ptr.0.cast()));
+                    let name =
+                        prop_string(&dev.OpenPropertyStore(STGM_READ).ok()?.GetValue(&key).ok()?)?;
+                    Some((id?, name))
+                })
+                .collect())
+        })();
+        CoUninitialize();
+        result.unwrap_or_default()
     }
 }

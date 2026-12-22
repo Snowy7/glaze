@@ -162,6 +162,30 @@ impl Queue {
         first
     }
 
+    /// Pin a requested song immediately after the current one, including during shuffle.
+    pub fn play_next(&mut self, track: Track) {
+        if self.shuffle && !self.is_empty() {
+            let index = self.items.len();
+            self.items.push(track);
+            if let Some(i) = self.order.iter().position(|&x| x == self.current) {
+                self.order.insert(i + 1, index);
+                return;
+            }
+            self.rebuild_order();
+        } else {
+            self.insert(self.current + 1, vec![track]);
+        }
+    }
+
+    pub fn insert(&mut self, index: usize, tracks: Vec<Track>) {
+        let at = index.min(self.len());
+        if !self.is_empty() && at <= self.current {
+            self.current += tracks.len();
+        }
+        self.items.splice(at..at, tracks);
+        self.rebuild_order();
+    }
+
     /// Replaces a single-file queue with its folder siblings while keeping the current track's
     /// loaded metadata and active index intact.
     pub fn merge_siblings(&mut self, mut siblings: Vec<Track>) {
@@ -171,7 +195,10 @@ impl Queue {
         let Some(active) = self.items.first().cloned() else {
             return;
         };
-        let Some(pos) = siblings.iter().position(|t| same_path(&t.path, &active.path)) else {
+        let Some(pos) = siblings
+            .iter()
+            .position(|t| same_path(&t.path, &active.path))
+        else {
             return;
         };
         siblings[pos] = active;
@@ -294,7 +321,9 @@ impl Queue {
         if !self.shuffle || self.items.is_empty() {
             return;
         }
-        let mut rest: Vec<usize> = (0..self.items.len()).filter(|&i| i != self.current).collect();
+        let mut rest: Vec<usize> = (0..self.items.len())
+            .filter(|&i| i != self.current)
+            .collect();
         // Deterministic xorshift64* Fisher-Yates shuffle.
         for i in (1..rest.len()).rev() {
             self.seed ^= self.seed >> 12;
@@ -350,12 +379,15 @@ pub fn expand_paths(paths: &[PathBuf]) -> Vec<Track> {
             let mut dir_tracks: Vec<Track> = entries
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.is_file() && probe::is_media(p))
+                .filter(|p| p.is_file() && (probe::is_media(p) || playlist(p)))
+                .flat_map(|p| if playlist(&p) { read_list(&p) } else { vec![p] })
                 .map(Track::from_path)
                 .collect();
             dir_tracks.sort_by_cached_key(|t| natural_key(&t.file_name()));
             tracks.extend(dir_tracks);
-        } else {
+        } else if playlist(path) {
+            tracks.extend(read_list(path).into_iter().map(Track::from_path));
+        } else if probe::is_media(path) {
             tracks.push(Track::from_path(path.clone()));
         }
     }
@@ -367,7 +399,9 @@ pub fn natural_key(name: &str) -> Vec<(u64, String)> {
     let mut parts = Vec::new();
     let mut rest = name;
     while !rest.is_empty() {
-        let words = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
+        let words = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
         let digits = rest[words..]
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(rest.len() - words);
@@ -383,7 +417,8 @@ pub fn natural_key(name: &str) -> Vec<(u64, String)> {
 
 /// Case-insensitive Windows path comparison.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 #[cfg(test)]
@@ -398,13 +433,24 @@ mod tests {
     fn natural_order_sorts_numbers_as_people_count() {
         let mut names = ["Ep 10.mp4", "ep 2.mp4", "Ep 1.mp4", "ep 11.mp4", "Ep 9.mp4"];
         names.sort_by_cached_key(|n| natural_key(n));
-        assert_eq!(names, ["Ep 1.mp4", "ep 2.mp4", "Ep 9.mp4", "Ep 10.mp4", "ep 11.mp4"]);
+        assert_eq!(
+            names,
+            ["Ep 1.mp4", "ep 2.mp4", "Ep 9.mp4", "Ep 10.mp4", "ep 11.mp4"]
+        );
     }
 
     #[test]
     fn drag_reorder_keeps_active_track_playing() {
         let mut q = Queue::new();
-        q.replace(vec![track("a.mp4"), track("b.mp4"), track("c.mp4"), track("d.mp4")], 1);
+        q.replace(
+            vec![
+                track("a.mp4"),
+                track("b.mp4"),
+                track("c.mp4"),
+                track("d.mp4"),
+            ],
+            1,
+        );
         assert_eq!(q.current_track().unwrap().title, "b");
 
         // Move active item to the end.
@@ -457,4 +503,73 @@ mod tests {
         let next = q.next_index(false).unwrap();
         assert_ne!(next, 0);
     }
+}
+
+pub fn playlist(p: &Path) -> bool {
+    p.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("m3u8") || e.eq_ignore_ascii_case("m3u"))
+}
+pub fn read_list(path: &Path) -> Vec<PathBuf> {
+    use std::io::{BufRead, BufReader, Read};
+    let Ok(f) = std::fs::File::open(path) else {
+        return vec![];
+    };
+    BufReader::new(f.take(16 * 1024 * 1024))
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| {
+            let name = line.trim_start_matches('\u{feff}').trim();
+            if name.starts_with('#')
+                || name.is_empty()
+                || name.contains("://")
+                || name.starts_with(r"\\")
+                || name.starts_with("//")
+            {
+                return None;
+            }
+            let file = path.parent()?.join(name);
+            probe::is_media(&file).then_some(file)
+        })
+        .take(100_000)
+        .collect()
+}
+pub fn write_list(path: &Path, tracks: &[PathBuf]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(path)?);
+    writeln!(writer, "#EXTM3U")?;
+    for track in tracks {
+        let local = path
+            .parent()
+            .and_then(|dir| track.strip_prefix(dir).ok())
+            .unwrap_or(track);
+        if local.to_string_lossy().starts_with('#') {
+            write!(writer, ".\\")?;
+        }
+        writeln!(writer, "{}", local.display())?;
+    }
+    writer.flush()
+}
+#[test]
+fn playlist_round_trip() -> std::io::Result<()> {
+    let dir = std::env::temp_dir();
+    let p = dir.join(format!("Night-{}.m3u8", std::process::id()));
+    let paths = [dir.join("a.flac"), dir.join("#2 – سهرة.mp3")];
+    write_list(&p, &paths)?;
+    assert!(write_list(&p, &paths).is_err());
+    assert_eq!(read_list(&p), paths);
+    Ok(())
+}
+
+#[test]
+fn queue_insertion_and_shuffled_next_keep_the_current_track() {
+    let mut q = Queue::new();
+    q.replace(
+        ["a", "b", "c"].map(|p| Track::from_path(p.into())).into(),
+        1,
+    );
+    q.insert(1, vec![Track::from_path("extra".into())]);
+    assert_eq!(q.current_track().unwrap().title, "b");
+    q.toggle_shuffle();
+    q.play_next(Track::from_path("requested".into()));
+    assert_eq!(q.items[q.next_index(false).unwrap()].title, "requested");
 }

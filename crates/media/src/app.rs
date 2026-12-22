@@ -43,6 +43,8 @@ pub enum OpenMenu {
     StageContext(f32, f32),
     QueueItem(usize, f32, f32),
     RecentItem(usize, f32, f32),
+    /// A song in the music library, at the pointer or under its "…" button.
+    Song(usize, Option<(f32, f32)>),
 }
 
 /// Active drag-reorder state for the queue list.
@@ -51,6 +53,8 @@ pub struct QueueDrag {
     pub from: usize,
     pub over: usize,
     pub start_y: f32,
+    pub dy: f32,
+    pub bounds: (f32, f32, f32),
     pub active: bool,
 }
 
@@ -71,28 +75,60 @@ pub struct ToastNote {
 
 /// Asynchronous messages back from workers, dialogs, Media Foundation, and SMTC.
 pub enum Message {
+    Preview(u64, u64, Arc<Image>),
     Engine(u64, EngineEvent),
     Smtc(SmtcCommand),
-    MetaLoaded { path: PathBuf, meta: Box<MediaMeta> },
-    SiblingsFound { for_path: PathBuf, tracks: Vec<Track> },
-    SubtitlesFound { for_path: PathBuf, tracks: Vec<SubtitleTrack> },
-    SubtitleLoaded(SubtitleTrack),
-    PickedFiles { paths: Vec<PathBuf>, append: bool },
-    ProbeFailed { path: PathBuf, code: u16, hresult: i32, probe: FileProbe },
+    MetaLoaded {
+        path: PathBuf,
+        meta: Box<MediaMeta>,
+    },
+    SiblingsFound {
+        for_path: PathBuf,
+        tracks: Vec<Track>,
+    },
+    SubtitlesFound {
+        for_path: PathBuf,
+        tracks: Vec<SubtitleTrack>,
+    },
+    SubtitleLoaded(u64, SubtitleTrack),
+    Library(crate::library::Update),
+    Assistant(Option<&'static str>),
+    Translated(
+        Arc<std::sync::atomic::AtomicBool>,
+        Result<Vec<subtitles::Cue>>,
+    ),
+    Devices(Vec<(String, String)>),
+    Expanded {
+        tracks: Vec<Track>,
+        insert: Option<usize>,
+        single: bool,
+    },
+    PickedFiles {
+        paths: Vec<PathBuf>,
+        append: bool,
+    },
+    ProbeFailed {
+        path: PathBuf,
+        code: u16,
+        hresult: i32,
+        probe: FileProbe,
+    },
     Toast(Icon, String),
 }
 
 pub struct Media {
     pub window: Window,
-    handle: Handle<Message>,
-    engine: Option<Engine>,
+    pub(crate) handle: Handle<Message>,
+    pub(crate) engine: Option<Engine>,
+    pub video: crate::video::Video,
     smtc: Option<Smtc>,
     hwnd: Option<HWND>,
     underlay: Option<Underlay>,
-    engine_gen: u64,
+    pub engine_gen: u64,
 
     pub queue: Queue,
     pub store: Store,
+    writer: Option<crate::store::Writer>,
     pub fixture_mode: bool,
     /// Optional synthesized still video frame used in `--fixture` headless renders.
     pub fixture_frame: Option<Arc<Image>>,
@@ -112,6 +148,11 @@ pub struct Media {
     pub subtitles: Vec<SubtitleTrack>,
     pub active_subtitle: Option<usize>,
 
+    pub translation: crate::translate::Translation,
+    pub library: crate::library::Library,
+    pub music: crate::music::Music,
+    pub autoplay: bool,
+    pub panel: crate::panel::Panel,
     pub show_queue: bool,
     pub pip: bool,
     saved_bounds: Option<((i32, i32, i32, i32), bool)>,
@@ -123,6 +164,7 @@ pub struct Media {
     pub seek_hover: Option<(f64, f32)>,
     pub seeking: bool,
     pub queue_drag: Option<QueueDrag>,
+    pub shortcuts: bool,
 
     pub error: Option<PlaybackError>,
     pub menu: Option<OpenMenu>,
@@ -161,12 +203,14 @@ impl Media {
             window: Window::default(),
             handle,
             engine: None,
+            video: Default::default(),
             smtc: None,
             hwnd: None,
             underlay: None,
             engine_gen: 0,
             queue: Queue::new(),
             store,
+            writer: (!fixture_mode).then(crate::store::Writer::new),
             fixture_mode,
             fixture_frame: None,
             playing: false,
@@ -182,6 +226,11 @@ impl Media {
             audio_tracks: Vec::new(),
             subtitles: Vec::new(),
             active_subtitle: None,
+            translation: Default::default(),
+            library: Default::default(),
+            music: Default::default(),
+            autoplay: true,
+            panel: Default::default(),
             show_queue: false,
             pip: false,
             saved_bounds: None,
@@ -192,6 +241,7 @@ impl Media {
             seek_hover: None,
             seeking: false,
             queue_drag: None,
+            shortcuts: false,
             error: None,
             menu: None,
             notes: Vec::new(),
@@ -202,6 +252,9 @@ impl Media {
 
         if let Some(kind) = fixture {
             app.apply_fixture(&kind);
+            if kind == "queue-bench" {
+                crate::view::measure_queue(app.handle.clone())?;
+            }
         } else if !files.is_empty() {
             let resolved: Vec<PathBuf> = files
                 .into_iter()
@@ -220,7 +273,11 @@ impl Media {
         if self.queue.is_empty() || self.error.is_some() {
             return false;
         }
-        self.has_video || self.queue.current_track().is_some_and(|t| t.kind == Kind::Video)
+        self.has_video
+            || self
+                .queue
+                .current_track()
+                .is_some_and(|t| t.kind == Kind::Video)
     }
 
     /// Whether the live native video underlay hole should be punched in the view.
@@ -259,7 +316,10 @@ impl Media {
     pub fn active_subtitle_text(&self) -> Option<&str> {
         let idx = self.active_subtitle?;
         let track = self.subtitles.get(idx)?;
-        subtitles::cue_at(&track.cues, self.position)
+        subtitles::cue_at(
+            &track.cues,
+            self.position - self.store.prefs.offset as f64 / 1000.,
+        )
     }
 
     pub fn wake_hud(&mut self) {
@@ -269,45 +329,101 @@ impl Media {
     }
 
     pub fn hide_hud(&mut self) {
-        if self.playing && !self.hud_hovered && !self.hud_focused && self.menu.is_none() && !self.seeking {
+        if self.playing
+            && !self.hud_hovered
+            && !self.hud_focused
+            && self.menu.is_none()
+            && !self.seeking
+        {
             self.hud_awake = false;
             self.seek_hover = None;
             self.sync_time_gate();
         }
     }
 
-    /// Updates Media Foundation's lock-free wake gate so hidden-HUD video never wakes the UI
-    /// thread on `TIMEUPDATE` except when crossing a subtitle cue boundary.
+    /// Suppress hidden playback updates except for loop, handoff and sleep boundaries.
     pub fn sync_time_gate(&self) {
         let Some(engine) = &self.engine else {
             return;
         };
-        let ui_shows_time = self.visible && (!self.is_video_view() || self.hud_visible());
-        engine.gate.ui_visible.store(ui_shows_time, Ordering::Relaxed);
+        let stage_visible = self.visible && !self.library.open;
+        let ui_shows_time = (stage_visible && self.hud_visible())
+            || self.music.sleep.is_some()
+            || self.music.tail.is_some();
+        engine
+            .gate
+            .ui_visible
+            .store(ui_shows_time, Ordering::Relaxed);
         let next_sub_ms = self
             .active_subtitle
             .and_then(|i| self.subtitles.get(i))
-            .and_then(|t| subtitles::next_boundary(&t.cues, self.position))
-            .map(|secs| (secs * 1000.0).floor() as i64)
+            .and_then(|t| {
+                subtitles::next_boundary(
+                    &t.cues,
+                    self.position - self.store.prefs.offset as f64 / 1000.,
+                )
+            })
+            .map(|secs| (secs * 1000.0 + self.store.prefs.offset as f64).ceil() as i64)
             .unwrap_or(i64::MAX);
-        engine
-            .gate
-            .next_subtitle_ms
-            .store(next_sub_ms, Ordering::Relaxed);
+        // The collapsed timeline only changes when the leading edge crosses another pixel.
+        let width = (self.window.size().0 * self.window.scale()).max(1.) as f64;
+        let line_ms = if self.duration > 0. {
+            ((self.position * width / self.duration).floor() + 1.) * self.duration * 1000. / width
+        } else {
+            f64::INFINITY
+        };
+        engine.gate.next_subtitle_ms.store(
+            (if !self.has_video && self.duration > 0. && !self.music.tried {
+                ((self.duration - self.store.fade.min(10) as f64 - 4.) * 1000.) as i64
+            } else if self.music.next.is_some() {
+                ((self.duration - self.store.fade.min(10) as f64) * 1000.) as i64
+            } else {
+                i64::MAX
+            })
+            .min(if stage_visible {
+                next_sub_ms.min(line_ms.ceil() as i64)
+            } else {
+                i64::MAX
+            })
+            .min(self.video.b.map_or(i64::MAX, |b| (b * 1000.) as i64)),
+            Ordering::Relaxed,
+        );
     }
 
     // ---- Opening & queue operations -------------------------------------------------------
 
     /// Opens files or folders. When `append` is true and a queue already exists, adds to the end.
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, append: bool) {
-        let tracks = queue::expand_paths(&paths);
+        self.load_paths(paths, append.then_some(usize::MAX));
+    }
+    pub fn load_paths(&mut self, paths: Vec<PathBuf>, insert: Option<usize>) {
+        if self.fixture_mode {
+            return;
+        }
+        self.handle.spawn("media-files", move |h| {
+            let tracks = queue::expand_paths(&paths);
+            let single = tracks.len() == 1 && paths.len() == 1 && tracks[0].path == paths[0];
+            h.send(Message::Expanded {
+                tracks,
+                insert,
+                single,
+            });
+        });
+    }
+
+    fn expanded(&mut self, tracks: Vec<Track>, insert: Option<usize>, single: bool) {
         if tracks.is_empty() {
             self.toast(Icon::Warning, "No supported audio or video files found.");
             return;
         }
-        if append && !self.queue.is_empty() {
+        if self.library.open {
+            self.library_toggle();
+        }
+        if let Some(index) = insert
+            && !self.queue.is_empty()
+        {
             let added = tracks.len();
-            self.queue.append(tracks);
+            self.queue.insert(index, tracks);
             self.sync_smtc_track();
             self.toast(
                 Icon::Check,
@@ -320,8 +436,7 @@ impl Media {
             return;
         }
 
-        let single_file = (tracks.len() == 1 && paths.len() == 1 && !paths[0].is_dir())
-            .then(|| tracks[0].path.clone());
+        let single_file = single.then(|| tracks[0].path.clone());
         self.save_current_position();
         self.queue.replace(tracks, 0);
         self.start_current();
@@ -362,7 +477,10 @@ impl Media {
         self.window.modal(move |_| {
             let picked = dialog::pick_files("Open media", start.as_deref(), true);
             if !picked.is_empty() {
-                handle.send(Message::PickedFiles { paths: picked, append });
+                handle.send(Message::PickedFiles {
+                    paths: picked,
+                    append,
+                });
             }
         });
     }
@@ -373,23 +491,27 @@ impl Media {
             .queue
             .current_track()
             .and_then(|t| t.path.parent().map(Path::to_owned));
+        let encoding = self.store.prefs.encoding;
+        let epoch = self.engine_gen;
         self.window.modal(move |_| {
-            if let Some(path) = dialog::pick_files("Open subtitles (.srt)", start.as_deref(), false)
-                .into_iter()
-                .next()
-            {
-                let label = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Subtitles".into());
-                match subtitles::load_file(&path, label) {
-                    Ok(track) => handle.send(Message::SubtitleLoaded(track)),
-                    Err(err) => handle.send(Message::Toast(
-                        Icon::Warning,
-                        format!("Couldn't read subtitles: {err}"),
-                    )),
+            let paths =
+                dialog::pick_files("Open subtitles (.srt, .vtt, .ass)", start.as_deref(), true);
+            handle.spawn("media-subtitles", move |h| {
+                for path in paths {
+                    let label = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    match subtitles::load_file(&path, label, encoding) {
+                        Ok(track) => h.send(Message::SubtitleLoaded(epoch, track)),
+                        Err(err) => h.send(Message::Toast(
+                            Icon::Warning,
+                            format!("Couldn't read subtitles · {err}"),
+                        )),
+                    }
                 }
-            }
+            });
         });
     }
 
@@ -398,6 +520,12 @@ impl Media {
             return;
         }
         self.save_current_position();
+        if !self.fixture_mode
+            && let Some(previous) = self.queue.current_track_mut()
+        {
+            previous.cover = None;
+            previous.cover_bytes = None;
+        }
         self.queue.current = index;
         self.start_current();
     }
@@ -433,6 +561,9 @@ impl Media {
     }
 
     pub fn remove_queue_item(&mut self, index: usize) {
+        if self.queue.current == index {
+            self.save_current_position();
+        }
         match self.queue.remove(index) {
             RemoveOutcome::KeepPlaying => {
                 self.sync_smtc_track();
@@ -464,7 +595,12 @@ impl Media {
         if self.window.is_fullscreen() {
             self.window.toggle_fullscreen();
         }
+        self.music = Default::default();
+        self.engine_gen = 0;
         self.queue.replace(Vec::new(), 0);
+        self.translation.cancel();
+        self.queue_drag = None;
+        self.video = Default::default();
         self.playing = false;
         self.ended = false;
         self.loaded = false;
@@ -485,10 +621,28 @@ impl Media {
     }
 
     /// Starts loading and playing `self.queue.current_track()`.
-    fn start_current(&mut self) {
+    pub fn start_current(&mut self) {
         let Some(track) = self.queue.current_track().cloned() else {
             return;
         };
+        let ready = self
+            .music
+            .next
+            .take()
+            .filter(|r| r.path == track.path && r.metadata.is_some() && self.autoplay);
+        if ready.is_none() || self.engine.is_some() {
+            self.music.tail = None;
+        }
+        self.music.backdrop = None;
+        self.music.lyrics.clear();
+        self.music.gain = 0.;
+        self.music.tried = false;
+
+        self.translation.cancel();
+        self.queue_drag = None;
+        self.video = Default::default();
+        self.seek_hover = None;
+        self.seeking = false;
         self.error = None;
         self.loaded = false;
         self.ended = false;
@@ -510,20 +664,6 @@ impl Media {
             return;
         }
 
-        // Check file existence immediately for a crisp, instant missing-file message.
-        if !track.path.exists() {
-            let probe = FileProbe {
-                missing_file: true,
-                ..FileProbe::default()
-            };
-            let (title, detail) = probe::explain_error(&track.path, 0, 0, &probe);
-            self.error = Some(PlaybackError { title, detail });
-            if let Some(engine) = &mut self.engine {
-                engine.stop();
-            }
-            return;
-        }
-
         // Remember resume position for videos over 10 minutes.
         self.pending_seek = if track.kind == Kind::Video {
             self.store.saved_position(&track.path)
@@ -539,7 +679,7 @@ impl Media {
             track.kind == Kind::Video,
             track.duration,
         );
-        self.store.save();
+        self.save_settings();
 
         // Spawn read-only metadata + cover art load on a worker thread.
         let path_for_meta = track.path.clone();
@@ -552,13 +692,14 @@ impl Media {
             });
         });
 
-        // Discover sidecar `.srt` files beside video files.
+        // Read matching subtitle files on a worker.
         if track.kind == Kind::Video {
+            let encoding = self.store.prefs.encoding;
             let path_for_sub = track.path.clone();
             self.handle.spawn("glaze-media-subs", move |handle| {
                 let tracks: Vec<SubtitleTrack> = subtitles::discover_beside(&path_for_sub)
                     .into_iter()
-                    .filter_map(|(p, label)| subtitles::load_file(&p, label).ok())
+                    .filter_map(|(p, label)| subtitles::load_file(&p, label, encoding).ok())
                     .filter(|t| !t.cues.is_empty())
                     .collect();
                 if !tracks.is_empty() {
@@ -570,6 +711,20 @@ impl Media {
             });
         }
 
+        if let Some(mut ready) = ready {
+            self.engine_gen = ready.epoch;
+            ready.engine.set_underlay(self.underlay);
+            ready.engine.set_rate(self.speed);
+            ready.engine.audio.lock().unwrap().sound = self.store.prefs.sound;
+            self.engine = Some(ready.engine);
+            self.update_volume();
+            if let Some(meta) = ready.metadata {
+                self.message(Message::Engine(self.engine_gen, meta));
+            }
+            self.play();
+            return;
+        }
+
         // Lazily initialize Media Foundation engine on first real playback.
         if self.engine.is_none() && !self.window.is_headless() {
             let handle = self.handle.clone();
@@ -577,6 +732,10 @@ impl Media {
                 handle.send(Message::Engine(epoch, ev));
             }) {
                 Ok(mut eng) => {
+                    eng.audio.lock().unwrap().sound = self.store.prefs.sound;
+                    if !self.store.prefs.device.is_empty() {
+                        let _ = eng.endpoint(&self.store.prefs.device);
+                    }
                     eng.set_volume(f64::from(self.volume));
                     eng.set_muted(self.muted);
                     eng.set_rate(self.speed);
@@ -598,10 +757,11 @@ impl Media {
             engine.set_volume(f64::from(self.volume));
             engine.set_muted(self.muted);
             engine.set_rate(self.speed);
-            match engine.open(&track.path, true) {
+            let autoplay = std::mem::replace(&mut self.autoplay, true);
+            match engine.open(&track.path, autoplay) {
                 Ok(epoch) => {
                     self.engine_gen = epoch;
-                    self.playing = true;
+                    self.playing = autoplay;
                 }
                 Err(err) => {
                     log::warn!("opening {}: {err:#}", track.path.display());
@@ -659,6 +819,9 @@ impl Media {
     }
 
     pub fn pause(&mut self) {
+        if self.music.tail.take().is_some() {
+            self.update_volume();
+        }
         if let Some(engine) = &self.engine {
             let _ = engine.pause();
         }
@@ -669,6 +832,9 @@ impl Media {
     }
 
     pub fn seek(&mut self, seconds: f64) {
+        if self.music.tail.take().is_some() {
+            self.update_volume();
+        }
         let clamped = if self.duration > 0.0 {
             seconds.clamp(0.0, self.duration)
         } else {
@@ -677,9 +843,15 @@ impl Media {
         self.position = clamped;
         self.ended = false;
         if let Some(engine) = &self.engine {
-            let _ = engine.seek(clamped);
+            if self.seeking {
+                engine.scrub(clamped);
+            } else {
+                let _ = engine.seek(clamped);
+            }
         }
-        if let Some(smtc) = &self.smtc {
+        if !self.seeking
+            && let Some(smtc) = &self.smtc
+        {
             smtc.set_timeline(self.position, self.duration);
         }
         self.sync_time_gate();
@@ -723,10 +895,7 @@ impl Media {
         if self.volume > 0.0 && self.muted {
             self.muted = false;
         }
-        if let Some(engine) = &self.engine {
-            engine.set_volume(f64::from(self.volume));
-            engine.set_muted(self.muted);
-        }
+        self.update_volume();
         if !self.fixture_mode {
             self.store.volume = self.volume;
             self.store.muted = self.muted;
@@ -748,10 +917,7 @@ impl Media {
         if !self.muted && self.volume <= 0.01 {
             self.volume = 0.5;
         }
-        if let Some(engine) = &self.engine {
-            engine.set_volume(f64::from(self.volume));
-            engine.set_muted(self.muted);
-        }
+        self.update_volume();
         if !self.fixture_mode {
             self.store.volume = self.volume;
             self.store.muted = self.muted;
@@ -778,6 +944,7 @@ impl Media {
     }
 
     pub fn select_subtitle(&mut self, index: Option<usize>) {
+        self.translation.cancel();
         self.active_subtitle = index.filter(|&i| i < self.subtitles.len());
         self.sync_time_gate();
     }
@@ -824,7 +991,11 @@ impl Media {
         if self.audio_tracks.len() < 2 {
             return;
         }
-        let cur = self.audio_tracks.iter().position(|t| t.selected).unwrap_or(0);
+        let cur = self
+            .audio_tracks
+            .iter()
+            .position(|t| t.selected)
+            .unwrap_or(0);
         let next = (cur + 1) % self.audio_tracks.len();
         let stream = self.audio_tracks[next].stream_index;
         self.select_audio_track(stream);
@@ -834,6 +1005,7 @@ impl Media {
         if self.pip {
             return;
         }
+        self.panel.tab = 0;
         self.show_queue = !self.show_queue;
         self.wake_hud();
     }
@@ -852,6 +1024,7 @@ impl Media {
             return;
         }
         if self.pip {
+            self.remember_mini();
             self.pip = false;
             self.window.set_topmost(false);
             if let Some((bounds, had_queue)) = self.saved_bounds.take() {
@@ -866,28 +1039,7 @@ impl Media {
         }
         if let Some(placed) = self.window.placed() {
             self.saved_bounds = Some((placed, self.show_queue));
-            let scale = self.window.scale().max(1.0);
-            let aspect = self
-                .queue
-                .current_track()
-                .and_then(|t| t.dimensions)
-                .map(|(w, h)| (w as f32 / h.max(1) as f32).clamp(0.75, 2.2))
-                .unwrap_or(16.0 / 9.0);
-            let pip_w = (420.0 * scale).round() as i32;
-            let pip_h = if self.is_video_view() {
-                ((420.0 / aspect).clamp(204.0, 320.0) * scale).round() as i32
-            } else {
-                (220.0 * scale).round() as i32
-            };
-            let work = glaze_app::glaze_ui::screen_at(
-                placed.0 + placed.2 / 2,
-                placed.1 + placed.3 / 2,
-            )
-            .work;
-            let margin = (20.0 * scale).round() as i32;
-            let x = (work.2 - pip_w - margin).max(work.0);
-            let y = (work.3 - pip_h - margin).max(work.1);
-            self.window.place((x, y, pip_w, pip_h));
+            self.place_mini(false);
         }
         self.show_queue = false;
         self.menu = None;
@@ -906,6 +1058,10 @@ impl Media {
     }
 
     pub fn toast(&mut self, icon: Icon, text: impl Into<String>) {
+        // News about the same thing takes the old one's place; warnings stay to be read.
+        if icon != Icon::Warning {
+            self.notes.retain(|note| note.icon != icon);
+        }
         self.next_note += 1;
         self.notes.push(ToastNote {
             id: self.next_note,
@@ -921,7 +1077,13 @@ impl Media {
         self.notes.retain(|n| n.id != id);
     }
 
-    fn save_current_position(&mut self) {
+    pub fn save_settings(&self) {
+        if let Some(writer) = &self.writer {
+            writer.save(&self.store);
+        }
+    }
+
+    pub fn save_current_position(&mut self) {
         if self.fixture_mode {
             return;
         }
@@ -934,14 +1096,18 @@ impl Media {
             .map(|e| e.current_time())
             .unwrap_or(self.position);
         let dur = self.duration;
-        self.store
-            .remember_position(&track.path, self.has_video || track.kind == Kind::Video, pos, dur);
+        self.store.remember_position(
+            &track.path,
+            self.has_video || track.kind == Kind::Video,
+            pos,
+            dur,
+        );
         self.store.volume = self.volume;
         self.store.muted = self.muted;
-        self.store.save();
+        self.save_settings();
     }
 
-    fn sync_smtc_track(&self) {
+    pub fn sync_smtc_track(&self) {
         if let Some(smtc) = &self.smtc {
             smtc.set_track(
                 self.queue.current_track(),
@@ -1028,7 +1194,9 @@ impl Media {
                     hdr: false,
                 },
                 Track {
-                    path: PathBuf::from(r"D:\Media\Films\02 Coastal Crossing (Director Cut Extended Edition).mkv"),
+                    path: PathBuf::from(
+                        r"D:\Media\Films\02 Coastal Crossing (Director Cut Extended Edition).mkv",
+                    ),
                     kind: Kind::Video,
                     title: "Coastal Crossing (Director Cut Extended Edition)".into(),
                     artist: String::new(),
@@ -1093,7 +1261,8 @@ impl Media {
                     path: PathBuf::from(r"D:\Media\Music\Solstice\02 Glass Lanterns.flac"),
                     kind: Kind::Audio,
                     title: if long_title {
-                        "Glass Lanterns Over the Quiet Northern Harbour (Extended Acoustic Session)".into()
+                        "Glass Lanterns Over the Quiet Northern Harbour (Extended Acoustic Session)"
+                            .into()
                     } else {
                         "Glass Lanterns".into()
                     },
@@ -1133,6 +1302,16 @@ impl Media {
         };
 
         match kind {
+            "library" | "library-empty" | "library-one" | "album" => {
+                self.library.fixture(match kind {
+                    "library-empty" => 0,
+                    "library-one" => 1,
+                    _ => 25,
+                });
+                if kind == "album" {
+                    self.group(3);
+                }
+            }
             "empty" => {
                 self.store.recent.clear();
             }
@@ -1153,6 +1332,12 @@ impl Media {
             }
             "video" | "video-clean" | "video-queue" | "video-pip" | "video-hover" => {
                 self.queue.replace(sample_video_queue(), 0);
+                self.video.chapters = vec![
+                    (0., "Departure".into()),
+                    (810., "The crossing".into()),
+                    (1680., "High pass".into()),
+                    (2590., "Home".into()),
+                ];
                 self.fixture_frame = Some(Arc::new(synth_video_frame(640, 360)));
                 self.loaded = true;
                 self.has_video = true;
@@ -1174,7 +1359,7 @@ impl Media {
                 ];
                 self.subtitles = vec![
                     SubtitleTrack {
-                        label: "English".into(),
+                        path:None,label: "English".into(),
                         cues: vec![subtitles::Cue {
                             start: 1138.0,
                             end: 1146.0,
@@ -1182,7 +1367,7 @@ impl Media {
                         }],
                     },
                     SubtitleTrack {
-                        label: "Arabic".into(),
+                        path:None,label: "Arabic".into(),
                         cues: vec![subtitles::Cue {
                             start: 1138.0,
                             end: 1146.0,
@@ -1201,13 +1386,39 @@ impl Media {
                     self.seek_hover = Some((0.52, 400.0));
                 }
             }
-            "music" | "music-no-art" | "music-long" => {
+            "pill" | "card" | "tall" => {
+                self.apply_fixture("music");
+                self.pip = true;
+                self.store.mini.size = match kind {
+                    "pill" => 0,
+                    "card" => 1,
+                    _ => 2,
+                };
+            }
+            "music" | "music-no-art" | "music-long" | "lyrics" | "queue-5000" => {
                 let with_art = kind != "music-no-art";
                 let long = kind == "music-long";
                 self.queue.replace(sample_music_queue(with_art, long), 1);
                 self.loaded = true;
                 self.has_video = false;
                 self.playing = true;
+                self.music.backdrop = self
+                    .queue
+                    .current_track()
+                    .and_then(|t| t.cover.as_deref())
+                    .map(crate::music::backdrop);
+                self.music.lyrics = crate::music::lyrics(
+                    "[01:25.10]Cross the river at dusk\n[01:29.10]Take the long way around\n[01:33.30]Every light on the water\n[01:38.00]Is a star we have found\n[01:40.00]And the night rolls on",
+                );
+                self.music.show_lyrics = kind == "lyrics";
+                if kind == "queue-5000" {
+                    self.queue.append(
+                        (3..5000)
+                            .map(|i| Track::from_path(format!("Track {i}.flac").into()))
+                            .collect(),
+                    );
+                    self.show_queue = true;
+                }
                 self.duration = 264.0;
                 self.position = 94.0;
                 self.volume = 0.80;
@@ -1217,7 +1428,9 @@ impl Media {
             }
             "error-codec" => {
                 self.queue.replace(
-                    vec![Track::from_path(PathBuf::from(r"D:\Media\Clips\Sample_4K_AV1.mkv"))],
+                    vec![Track::from_path(PathBuf::from(
+                        r"D:\Media\Clips\Sample_4K_AV1.mkv",
+                    ))],
                     0,
                 );
                 self.error = Some(PlaybackError {
@@ -1227,7 +1440,9 @@ impl Media {
             }
             "error-missing" => {
                 self.queue.replace(
-                    vec![Track::from_path(PathBuf::from(r"D:\Media\Films\Missing_Clip.mp4"))],
+                    vec![Track::from_path(PathBuf::from(
+                        r"D:\Media\Films\Missing_Clip.mp4",
+                    ))],
                     0,
                 );
                 self.error = Some(PlaybackError {
@@ -1237,12 +1452,15 @@ impl Media {
             }
             "error-corrupt" => {
                 self.queue.replace(
-                    vec![Track::from_path(PathBuf::from(r"D:\Media\Films\Damaged_Recording.mp4"))],
+                    vec![Track::from_path(PathBuf::from(
+                        r"D:\Media\Films\Damaged_Recording.mp4",
+                    ))],
                     0,
                 );
                 self.error = Some(PlaybackError {
                     title: "This file can't be played".into(),
-                    detail: "Damaged_Recording.mp4 is damaged or isn't a supported media file.".into(),
+                    detail: "Damaged_Recording.mp4 is damaged or isn't a supported media file."
+                        .into(),
                 });
             }
             _ => {
@@ -1295,10 +1513,17 @@ impl Model for Media {
 
     fn shown(&mut self, visible: bool) {
         self.visible = visible;
+        if !visible {
+            self.video.discard_previews();
+            self.seek_hover = None;
+            if self.video.held.take().is_some()
+                && let Some(e) = &self.engine
+            {
+                e.set_rate(self.speed);
+            }
+        }
         self.sync_time_gate();
-        if visible
-            && let Some(engine) = &mut self.engine
-        {
+        if visible && let Some(engine) = &mut self.engine {
             self.position = engine.current_time();
             if !self.playing {
                 engine.repaint_video();
@@ -1318,14 +1543,31 @@ impl Model for Media {
     }
 
     fn may_close(&mut self) -> bool {
+        if self.pip {
+            self.remember_mini();
+        }
         self.save_current_position();
         true
     }
 
     fn message(&mut self, message: Message) {
         match message {
+            Message::Preview(epoch, key, img) => {
+                if self.visible && !self.library.open && self.engine_gen == epoch {
+                    self.video.remember(key, img)
+                }
+            }
             Message::Engine(epoch, event) => {
                 if epoch != self.engine_gen {
+                    if let Some(next) = &mut self.music.next
+                        && next.epoch == epoch
+                    {
+                        match event {
+                            EngineEvent::LoadedMetadata { .. } => next.metadata = Some(event),
+                            EngineEvent::Error { .. } => self.music.next = None,
+                            _ => {}
+                        }
+                    }
                     return;
                 }
                 match event {
@@ -1362,10 +1604,7 @@ impl Model for Media {
                             && resume < self.duration.saturating_sub_f64(15.0)
                         {
                             self.seek(resume);
-                            self.toast(
-                                Icon::Clock,
-                                format!("Resumed at {}", format_time(resume)),
-                            );
+                            self.toast(Icon::Clock, format!("Resumed at {}", format_time(resume)));
                         }
                         if let Some(engine) = &mut self.engine {
                             engine.sync_video();
@@ -1373,9 +1612,21 @@ impl Model for Media {
                         self.sync_smtc_track();
                         self.sync_time_gate();
                     }
+                    EngineEvent::Embedded(tracks) => {
+                        for t in tracks {
+                            if !self
+                                .subtitles
+                                .iter()
+                                .any(|s| s.path.is_none() && s.label == t.label)
+                            {
+                                self.subtitles.push(t);
+                            }
+                        }
+                    }
                     EngineEvent::FirstFrameReady => {
                         if let Some(engine) = &mut self.engine {
                             engine.sync_video();
+                            let _ = engine.picture(self.store.prefs.picture);
                         }
                     }
                     EngineEvent::Playing => {
@@ -1396,8 +1647,18 @@ impl Model for Media {
                         }
                     }
                     EngineEvent::TimeUpdate(pos) => {
+                        if !self.seeking
+                            && let (Some(a), Some(b)) = (self.video.a, self.video.b)
+                            && pos >= b
+                        {
+                            self.seek(a);
+                            return;
+                        }
                         if !self.seeking {
                             self.position = pos;
+                            if self.music_tick() {
+                                return;
+                            }
                             self.sync_time_gate();
                         }
                     }
@@ -1411,6 +1672,11 @@ impl Model for Media {
                         self.sync_time_gate();
                     }
                     EngineEvent::Ended => {
+                        if let (Some(a), Some(_)) = (self.video.a, self.video.b) {
+                            self.seek(a);
+                            self.play();
+                            return;
+                        }
                         self.playing = false;
                         self.ended = true;
                         if self.duration > 0.0 {
@@ -1451,41 +1717,45 @@ impl Model for Media {
                 SmtcCommand::Rewind => self.seek_by(-10.0),
             },
             Message::MetaLoaded { path, meta } => {
-                let mut current_updated = false;
-                for (i, track) in self.queue.items.iter_mut().enumerate() {
-                    if queue::same_path(&track.path, &path) {
-                        if let Some(title) = &meta.title {
-                            track.title = title.clone();
-                        }
-                        if let Some(artist) = &meta.artist {
-                            track.artist = artist.clone();
-                        }
-                        if let Some(album) = &meta.album {
-                            track.album = album.clone();
-                        }
-                        if track.duration.is_none() {
-                            track.duration = meta.duration;
-                        }
-                        if track.dimensions.is_none() {
-                            track.dimensions = meta.dimensions;
-                        }
-                        if meta.rotation != 0 {
-                            track.rotation = meta.rotation;
-                        }
-                        track.hdr |= meta.hdr;
-                        if meta.format_detail.is_some() {
-                            track.format_detail = meta.format_detail.clone();
-                        }
-                        if meta.cover.is_some() {
-                            track.cover = meta.cover.clone();
-                            track.cover_bytes = meta.cover_bytes.clone();
-                        }
-                        if i == self.queue.current {
-                            current_updated = true;
-                        }
-                    }
+                let Some(track) = self
+                    .queue
+                    .current_track_mut()
+                    .filter(|track| track.path == path)
+                else {
+                    return;
+                };
+                if let Some(title) = &meta.title {
+                    track.title = title.clone();
                 }
-                if current_updated && let Some(track) = self.queue.current_track() {
+                if let Some(artist) = &meta.artist {
+                    track.artist = artist.clone();
+                }
+                if let Some(album) = &meta.album {
+                    track.album = album.clone();
+                }
+                if track.duration.is_none() {
+                    track.duration = meta.duration;
+                }
+                if track.dimensions.is_none() {
+                    track.dimensions = meta.dimensions;
+                }
+                if meta.rotation != 0 {
+                    track.rotation = meta.rotation;
+                }
+                track.hdr |= meta.hdr;
+                if meta.format_detail.is_some() {
+                    track.format_detail = meta.format_detail.clone();
+                }
+                if meta.cover.is_some() {
+                    track.cover = meta.cover.clone();
+                    track.cover_bytes = meta.cover_bytes;
+                }
+                self.video.chapters = meta.chapters;
+                self.music.lyrics = crate::music::lyrics(&meta.lyrics);
+                self.music.backdrop = meta.backdrop;
+                self.music.gain = meta.gain;
+                self.update_volume();
+                if let Some(track) = self.queue.current_track() {
                     self.window.set_title(format!("{} - Media", track.title));
                     self.store.update_recent_meta(
                         &track.path,
@@ -1513,21 +1783,40 @@ impl Model for Media {
                     .is_some_and(|t| queue::same_path(&t.path, &for_path))
                 {
                     let had_exact = tracks.first().is_some_and(|t| t.label == "Subtitles");
-                    self.subtitles = tracks;
+                    let start = self.subtitles.len();
+                    self.subtitles.extend(tracks);
                     // Auto-enable exact `<stem>.srt` beside the video.
                     if had_exact && self.active_subtitle.is_none() {
-                        self.active_subtitle = Some(0);
+                        self.active_subtitle = Some(start);
                     }
                     self.sync_time_gate();
                 }
             }
-            Message::SubtitleLoaded(track) => {
+            Message::Library(msg) => self.library_update(msg),
+            Message::Assistant(provider) => self.translation.provider = provider,
+            Message::Translated(token, result) => {
+                if let Some(err) = self.translation.receive(token, result) {
+                    self.toast(Icon::Warning, err);
+                }
+            }
+            Message::Devices(list) => self.panel.devices = list,
+            Message::SubtitleLoaded(epoch, track) => {
+                if epoch != self.engine_gen {
+                    return;
+                }
+                self.translation.cancel();
+                self.subtitles.retain(|s| s.path != track.path);
                 let label = track.label.clone();
                 self.subtitles.push(track);
                 self.active_subtitle = Some(self.subtitles.len() - 1);
                 self.sync_time_gate();
                 self.toast(crate::icons::CAPTIONS, format!("Loaded subtitles: {label}"));
             }
+            Message::Expanded {
+                tracks,
+                insert,
+                single,
+            } => self.expanded(tracks, insert, single),
             Message::PickedFiles { paths, append } => {
                 self.open_paths(paths, append);
             }
@@ -1558,6 +1847,13 @@ pub fn handle_keys(m: &mut Media, key: KeyCode, tx: &mut Tx) -> Handled {
     let mods = tx.modifiers();
     let letter = |c: char| key == KeyCode::of(c);
 
+    if key == KeyCode(0xBF) && mods.shift || key == KeyCode(0x70) {
+        m.shortcuts = !m.shortcuts;
+        return Handled::Yes;
+    }
+    if m.shortcuts {
+        return Handled::No;
+    }
     // Keep HUD awake whenever keyboard navigation enters controls.
     if key == KeyCode::TAB {
         m.hud_focused = true;
@@ -1568,6 +1864,18 @@ pub fn handle_keys(m: &mut Media, key: KeyCode, tx: &mut Tx) -> Handled {
     if mods.ctrl && letter('O') {
         m.pick_files(false);
         return Handled::Yes;
+    }
+
+    if mods.ctrl && letter('L') {
+        m.library_toggle();
+        return Handled::Yes;
+    }
+    if m.library.open {
+        if key == KeyCode::ESCAPE {
+            m.library_toggle();
+            return Handled::Yes;
+        }
+        return Handled::No;
     }
 
     // Escape steps cleanly out of fullscreen, PiP, open menus, or queue.
@@ -1602,9 +1910,35 @@ pub fn handle_keys(m: &mut Media, key: KeyCode, tx: &mut Tx) -> Handled {
     }
 
     match key {
+        KeyCode::SPACE | KeyCode::RIGHT
+            if !mods.ctrl && !mods.shift && !m.fixture_mode && m.playing =>
+        {
+            if m.video.held.is_none() {
+                m.video.held = Some((key.0, 0, false));
+            }
+        }
         KeyCode::SPACE => m.toggle_play(),
-        KeyCode::LEFT => m.seek_by(if mods.ctrl { -30.0 } else { -5.0 }),
-        KeyCode::RIGHT => m.seek_by(if mods.ctrl { 30.0 } else { 5.0 }),
+        _ if letter('L') && !mods.ctrl => m.mark(),
+        _ if letter('R') && m.has_video && !mods.ctrl => m.reframe(|f| f.turns = (f.turns + 1) % 4),
+        _ if letter('Z') && m.has_video && !mods.ctrl => m.reframe(|f| f.fill = !f.fill),
+        _ if letter('A') && m.has_video && !mods.ctrl => {
+            m.reframe(|f| f.aspect = (f.aspect + 1) % 4)
+        }
+        _ if letter('S') && m.has_video && !mods.ctrl => m.capture(),
+        KeyCode::LEFT => m.seek_by(if mods.ctrl {
+            -30.0
+        } else if mods.shift {
+            -10.
+        } else {
+            -5.0
+        }),
+        KeyCode::RIGHT => m.seek_by(if mods.ctrl {
+            30.0
+        } else if mods.shift {
+            10.
+        } else {
+            5.0
+        }),
         KeyCode::UP => m.step_volume(0.05),
         KeyCode::DOWN => m.step_volume(-0.05),
         KeyCode::HOME => {
@@ -1623,6 +1957,9 @@ pub fn handle_keys(m: &mut Media, key: KeyCode, tx: &mut Tx) -> Handled {
         OEM_BACKSLASH | KeyCode::BACKSPACE => m.set_speed(1.0),
         _ if mods.ctrl && letter('P') => m.toggle_pip(),
         _ if mods.ctrl => return Handled::No,
+        _ if letter('Y') => m.music.show_lyrics ^= true,
+        _ if letter('G') => m.offset(-100),
+        _ if letter('H') => m.offset(100),
         _ if letter('M') => m.toggle_mute(),
         _ if letter('F') => m.toggle_fullscreen(),
         _ if letter('N') => m.next_track(true),
@@ -1630,6 +1967,8 @@ pub fn handle_keys(m: &mut Media, key: KeyCode, tx: &mut Tx) -> Handled {
         _ if letter('Q') => m.toggle_queue(),
         _ if letter('C') => m.cycle_subtitles(),
         _ if letter('V') => m.cycle_audio_track(),
+        _ if letter('I') && mods.shift && m.pip => m.cycle_mini(),
+        _ if letter('D') && m.pip => m.next_corner(),
         _ if letter('I') => m.toggle_pip(),
         // Digits 0..9 (top row and numpad) jump to 0%..90%.
         KeyCode(vk @ 0x30..=0x39) => m.jump_tenth((vk - 0x30) as u8),
@@ -1695,8 +2034,10 @@ fn synth_video_frame(w: u32, h: u32) -> Image {
             let (r, g, b) = if v > water {
                 let wave = ((v - water) * 40.0 + (u * 18.0).sin() * 0.4).sin() * 6.0;
                 (
-                    (22.0 + 48.0 * (1.0 - (u - 0.52).abs() * 1.8).max(0.0) + wave).clamp(8.0, 120.0),
-                    (26.0 + 34.0 * (1.0 - (u - 0.52).abs() * 1.8).max(0.0) + wave).clamp(10.0, 95.0),
+                    (22.0 + 48.0 * (1.0 - (u - 0.52).abs() * 1.8).max(0.0) + wave)
+                        .clamp(8.0, 120.0),
+                    (26.0 + 34.0 * (1.0 - (u - 0.52).abs() * 1.8).max(0.0) + wave)
+                        .clamp(10.0, 95.0),
                     (40.0 + 28.0 * (1.0 - v)).clamp(16.0, 90.0),
                 )
             } else if v > ridge2 {
@@ -1731,7 +2072,19 @@ fn synth_video_frame(w: u32, h: u32) -> Image {
 }
 
 /// Generates calm, refined synthetic album cover artwork for deterministic headless music renders.
-fn synth_album_art(side: u32) -> Image {
+/// A made-up cover that differs from album to album, for fixtures.
+pub fn synth_cover(song: &Path) -> Image {
+    let mut image = synth_album_art(240);
+    let kind = song.to_string_lossy().bytes().map(usize::from).sum::<usize>() % 5;
+    for pixel in image.pixels.as_chunks_mut::<4>().0 {
+        let [b, g, r, _] = *pixel;
+        let turned = [[b, g, r], [r, g, b], [g, b, r], [r, b, g], [g, r, b]][kind];
+        pixel[..3].copy_from_slice(&turned);
+    }
+    image
+}
+
+pub fn synth_album_art(side: u32) -> Image {
     let mut pixels = vec![0u8; (side * side * 4) as usize];
     for y in 0..side {
         let v = y as f32 / side as f32;

@@ -38,6 +38,14 @@ pub struct Store {
     pub volume: f32,
     #[serde(default)]
     pub muted: bool,
+    #[serde(default)]
+    pub prefs: crate::panel::Prefs,
+    #[serde(default)]
+    pub folders: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    pub fade: u8,
+    #[serde(default)]
+    pub mini: crate::mini::Place,
 }
 
 fn default_volume() -> f32 {
@@ -51,6 +59,10 @@ impl Default for Store {
             positions: HashMap::new(),
             volume: default_volume(),
             muted: false,
+            prefs: Default::default(),
+            folders: None,
+            fade: 0,
+            mini: Default::default(),
         }
     }
 }
@@ -136,7 +148,11 @@ impl Store {
         duration: Option<f64>,
     ) {
         let key = normalize_key(path);
-        if let Some(entry) = self.recent.iter_mut().find(|r| normalize_key(&r.path) == key) {
+        if let Some(entry) = self
+            .recent
+            .iter_mut()
+            .find(|r| normalize_key(&r.path) == key)
+        {
             if !title.is_empty() {
                 entry.title = title.to_owned();
             }
@@ -169,7 +185,8 @@ impl Store {
             return;
         }
         let near_start = position < MIN_RESUME_SECS;
-        let near_end = (duration - position) < END_CLEAR_MARGIN_SECS || (position / duration) > 0.97;
+        let near_end =
+            (duration - position) < END_CLEAR_MARGIN_SECS || (position / duration) > 0.97;
         if near_start || near_end {
             self.positions.remove(&key);
         } else {
@@ -224,7 +241,13 @@ mod tests {
         let file = dir.join("media-state.json");
 
         let mut store = Store::default();
-        store.record_open(Path::new(r"C:\Videos\Demo.mp4"), "Demo".into(), String::new(), true, Some(900.0));
+        store.record_open(
+            Path::new(r"C:\Videos\Demo.mp4"),
+            "Demo".into(),
+            String::new(),
+            true,
+            Some(900.0),
+        );
         store.remember_position(Path::new(r"C:\Videos\Demo.mp4"), true, 245.5, 900.0);
         store.volume = 0.65;
         store.save_to(&file)?;
@@ -232,10 +255,54 @@ mod tests {
         let loaded = Store::load_from(&file)?;
         assert_eq!(loaded.recent.len(), 1);
         assert_eq!(loaded.recent[0].title, "Demo");
-        assert_eq!(loaded.saved_position(Path::new(r"c:\videos\demo.mp4")), Some(245.5));
+        assert_eq!(
+            loaded.saved_position(Path::new(r"c:\videos\demo.mp4")),
+            Some(245.5)
+        );
         assert!((loaded.volume - 0.65).abs() < 1e-5);
 
         fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+}
+
+/// Coalesce changes while a slow profile drive is busy. Flush the final resume point at exit.
+pub struct Writer {
+    pending: std::sync::Arc<std::sync::Mutex<Option<Store>>>,
+    wake: Option<std::sync::mpsc::SyncSender<()>>,
+    task: Option<std::thread::JoinHandle<()>>,
+}
+impl Writer {
+    pub fn new() -> Self {
+        let (wake, rx) = std::sync::mpsc::sync_channel(1);
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None::<Store>));
+        let shared = pending.clone();
+        let task = std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                let snapshot = shared.lock().unwrap().take();
+                if let Some(store) = snapshot {
+                    store.save();
+                }
+            }
+        });
+        Self {
+            pending,
+            wake: Some(wake),
+            task: Some(task),
+        }
+    }
+    pub fn save(&self, store: &Store) {
+        *self.pending.lock().unwrap() = Some(store.clone());
+        if let Some(wake) = &self.wake {
+            let _ = wake.try_send(());
+        }
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.wake.take();
+        if let Some(task) = self.task.take() {
+            let _ = task.join();
+        }
     }
 }

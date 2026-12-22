@@ -1,4 +1,4 @@
-//! Simple SubRip (`.srt`) discovery and parsing for local subtitle files beside a video.
+//! Sidecar and embedded subtitle text. ASS styling is intentionally stripped.
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -16,13 +16,15 @@ pub struct Cue {
 #[derive(Debug, Clone)]
 pub struct SubtitleTrack {
     pub label: String,
+    pub path: Option<PathBuf>,
     pub cues: Vec<Cue>,
 }
 
-/// Discovers `.srt` files beside `media` matching `<stem>.srt` or `<stem>.<tag>.srt`.
+/// Discovers subtitle files beside `media` matching `<stem>.srt` or `<stem>.<tag>.srt`.
 /// Exact `<stem>.srt` comes first.
 pub fn discover_beside(media: &Path) -> Vec<(PathBuf, String)> {
-    let (Some(dir), Some(stem)) = (media.parent(), media.file_stem().and_then(|s| s.to_str())) else {
+    let (Some(dir), Some(stem)) = (media.parent(), media.file_stem().and_then(|s| s.to_str()))
+    else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(dir) else {
@@ -35,11 +37,11 @@ pub fn discover_beside(media: &Path) -> Vec<(PathBuf, String)> {
         if !path.is_file() {
             continue;
         }
-        if !path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("srt"))
-        {
+        if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            ["srt", "vtt", "ass"]
+                .iter()
+                .any(|ext| e.eq_ignore_ascii_case(ext))
+        }) {
             continue;
         }
         let Some(sub_stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -52,7 +54,7 @@ pub fn discover_beside(media: &Path) -> Vec<(PathBuf, String)> {
             && let Some(tag) = rest.strip_prefix('.')
             && !tag.is_empty()
         {
-            let label = label_from_tag(&sub_stem[stem.len() + 1..]);
+            let label = label_from_tag(tag);
             found.push((false, path, label));
         }
     }
@@ -60,26 +62,97 @@ pub fn discover_beside(media: &Path) -> Vec<(PathBuf, String)> {
     found.into_iter().map(|(_, p, l)| (p, l)).collect()
 }
 
-/// Loads and parses an `.srt` file from disk.
-pub fn load_file(path: &Path, label: String) -> std::io::Result<SubtitleTrack> {
-    let bytes = fs::read(path)?;
+pub fn load_file(path: &Path, label: String, encoding: usize) -> std::io::Result<SubtitleTrack> {
+    use std::io::Read;
+    use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+    let mut bytes = vec![];
+    fs::File::open(path)?
+        .take(8 * 1024 * 1024)
+        .read_to_end(&mut bytes)?;
+    let code = match encoding {
+        1 => 65001,
+        2 => 1252,
+        3 => 1256,
+        4 => 1251,
+        5 => 932,
+        _ if std::str::from_utf8(&bytes).is_ok() => 65001,
+        _ => 1252,
+    };
+    let text =
+        if encoding == 0 && (bytes.starts_with(&[255, 254]) || bytes.starts_with(&[254, 255])) {
+            String::from_utf16_lossy(
+                &bytes[2..]
+                    .chunks_exact(2)
+                    .map(|b| {
+                        if bytes[0] == 255 {
+                            u16::from_le_bytes([b[0], b[1]])
+                        } else {
+                            u16::from_be_bytes([b[0], b[1]])
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            let mut units = vec![0; bytes.len()];
+            // SAFETY: Windows receives bounded source and destination slices.
+            let len = unsafe {
+                MultiByteToWideChar(
+                    code,
+                    MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+                    &bytes,
+                    Some(&mut units),
+                )
+            };
+            String::from_utf16_lossy(&units[..len as usize])
+        };
+    let cues = if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ass"))
+    {
+        ass(&text)
+    } else {
+        parse_srt(text.as_bytes())
+    };
+    if cues.is_empty() {
+        return Err(std::io::Error::other("No readable subtitles here"));
+    }
     Ok(SubtitleTrack {
         label,
-        cues: parse_srt(&bytes),
+        path: Some(path.to_owned()),
+        cues,
     })
 }
-
-/// Parses `.srt` bytes (UTF-8 with optional BOM, or Windows-1252/Latin-1 fallback).
+fn ass(text: &str) -> Vec<Cue> {
+    let mut cues: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            let fields = line
+                .trim()
+                .strip_prefix("Dialogue:")?
+                .splitn(10, ',')
+                .collect::<Vec<_>>();
+            if fields.len() != 10 {
+                return None;
+            }
+            let start = parse_timestamp(fields[1].trim())?;
+            let end = parse_timestamp(fields[2].trim())?;
+            let text = strip_tags(fields[9])
+                .replace("\\N", "\n")
+                .replace("\\n", "\n")
+                .replace("\\h", " ");
+            (end > start && end.is_finite() && !text.trim().is_empty()).then_some(Cue {
+                start,
+                end,
+                text,
+            })
+        })
+        .collect();
+    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    cues
+}
 pub fn parse_srt(bytes: &[u8]) -> Vec<Cue> {
-    let owned;
-    let text = match std::str::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(_) => {
-            owned = bytes.iter().map(|&b| char::from(b)).collect::<String>();
-            &owned
-        }
-    };
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
     let mut cues = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
@@ -288,4 +361,17 @@ mod tests {
         fs::remove_dir_all(&dir)?;
         Ok(())
     }
+}
+
+#[test]
+fn plain_dialogue_and_vtt() {
+    let cues = ass(r"Dialogue: 0,0:00:01.25,0:00:04.50,Normal,,0,0,0,,{\i1}Go, now\Nplease");
+    assert_eq!(cue_at(&cues, 2.), Some("Go, now\nplease"));
+    assert_eq!(
+        cue_at(
+            &parse_srt(b"WEBVTT\n\n00:01.000 --> 00:03.000 align:left\nHello\n"),
+            2.
+        ),
+        Some("Hello")
+    );
 }
