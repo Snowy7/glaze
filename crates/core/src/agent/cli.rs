@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::agent::desk::Desk;
 use crate::agent::docs::{
     DocId, InspectOptions, current_grid_spec, inspect_displays, inspect_doc, inspect_themes,
     inspect_widgets_catalog,
 };
+use crate::agent::mcp::Server;
 use crate::agent::patch::{
     AgentError, EXIT_OK, EXIT_USAGE, EXIT_VALIDATION, PatchRequest, apply_patch, apply_undo,
     preview_patch, preview_undo,
@@ -23,6 +25,7 @@ use crate::agent::store::{
     AgentPaths, DEFAULT_LOCK_TIMEOUT_MS, HistoryIndex, MAX_HISTORY_ENTRIES,
     MAX_HISTORY_TOTAL_BYTES, MAX_LOCK_TIMEOUT_MS, StateSnapshot,
 };
+use crate::agent::words;
 
 /// Maximum JSON input payload accepted for `patch` via `--json`, `--file`, or `--stdin` (256 KiB).
 pub const MAX_PATCH_INPUT_BYTES: usize = 256 * 1024;
@@ -45,10 +48,39 @@ struct GlobalOpts {
 
 /// Runs `glaze-ctl` using process arguments and real stdin, printing stdout and returning exit code.
 pub fn run_from_env() -> ExitCode {
+    glaze_agent::keep_own_pipes();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Ok((global, rest)) = parse_global_opts(&args)
+        && !global.help
+        && rest.first().is_some_and(|command| command == "mcp")
+    {
+        return serve(&global);
+    }
     let out = execute(&args, None);
     print!("{}", out.stdout);
     ExitCode::from(out.exit_code)
+}
+
+/// `glaze-ctl mcp`: serves an agent until it closes our input.
+fn serve(global: &GlobalOpts) -> ExitCode {
+    match resolve_paths(global) {
+        Ok(paths) => {
+            Server::new(desk(paths, global)).run(std::io::stdin().lock(), std::io::stdout());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{}", error.message);
+            ExitCode::from(error.exit_code)
+        }
+    }
+}
+
+fn desk(paths: AgentPaths, global: &GlobalOpts) -> Desk {
+    let wait = global.lock_timeout_ms.unwrap_or(DEFAULT_LOCK_TIMEOUT_MS);
+    Desk {
+        paths,
+        lock_timeout: Duration::from_millis(wait.min(MAX_LOCK_TIMEOUT_MS)),
+    }
 }
 
 /// Executes `glaze-ctl` with explicit arguments and optional mock stdin bytes (for tests).
@@ -58,10 +90,16 @@ pub fn execute(args: &[String], mock_stdin: Option<&[u8]>) -> CliOutput {
         Err(err) => return render_error(err, false),
     };
 
-    if global.help || rest.is_empty() {
+    // `help <tool>` is `<tool> --help`.
+    let (help, about) = match rest.as_slice() {
+        [help, tool, ..] if help == "help" => (true, words::tool(tool)),
+        [tool, ..] => (global.help, words::tool(tool)),
+        [] => (true, None),
+    };
+    if help {
         return CliOutput {
             exit_code: EXIT_OK,
-            stdout: PLAIN_HELP.to_owned(),
+            stdout: about.map_or_else(|| PLAIN_HELP.replace("{tools}", &words::list()), words::help),
         };
     }
 
@@ -111,6 +149,18 @@ pub fn execute(args: &[String], mock_stdin: Option<&[u8]>) -> CliOutput {
         "undo" => {
             resolve_paths(&global).and_then(|paths| handle_undo(&paths, cmd_args, lock_timeout))
         }
+        "connect" => words::connect(cmd_args)
+            .map(|v| (EXIT_OK, v))
+            .map_err(tool_failed),
+        "disconnect" => words::disconnect(cmd_args)
+            .map(|v| (EXIT_OK, v))
+            .map_err(tool_failed),
+        other if let Some(tool) = words::tool(other) => resolve_paths(&global).and_then(|paths| {
+            let stdin = || read_bounded_stdin(mock_stdin).map_err(|e| anyhow::anyhow!(e.message));
+            words::run(&desk(paths, &global), tool, cmd_args, stdin)
+                .map(|v| (EXIT_OK, v))
+                .map_err(tool_failed)
+        }),
         other => Err(AgentError::usage(
             "unknown_command",
             format!("unknown command {other:?}; run `glaze-ctl help` or `glaze-ctl capabilities`"),
@@ -121,6 +171,10 @@ pub fn execute(args: &[String], mock_stdin: Option<&[u8]>) -> CliOutput {
         Ok((code, payload)) => render_ok(code, payload, global.compact),
         Err(err) => render_error(err, global.compact),
     }
+}
+
+fn tool_failed(error: anyhow::Error) -> AgentError {
+    AgentError::usage("failed", format!("{error:#}"))
 }
 
 fn resolve_paths(global: &GlobalOpts) -> Result<AgentPaths, AgentError> {

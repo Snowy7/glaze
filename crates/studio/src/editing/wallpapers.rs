@@ -116,6 +116,22 @@ pub fn is_shown(app: &App, i: usize) -> bool {
     }
 }
 
+/// The displays wallpaper `i` is on, or would be while the wallpaper is off.
+pub fn displays_of(app: &App, i: usize) -> Vec<usize> {
+    (0..app.monitors.len()).filter(|&display| is_on(app, i, display)).collect()
+}
+
+/// The wallpaper on `display`, or that would be while the wallpaper is off.
+pub fn on_display(app: &App, display: usize) -> Option<usize> {
+    (0..app.library.items.len()).find(|&i| is_on(app, i, display))
+}
+
+/// Whether any display is set to wallpaper `i`, also one that is not connected now.
+pub fn in_use(app: &App, i: usize) -> bool {
+    let w = &app.library.items[i];
+    w.active || own_themes(app).values().any(|theme| *theme == json!(w.apply_as))
+}
+
 /// The displays wallpaper `i` is on, in words. `None` while every display shows the same.
 pub fn shown_where(app: &App, i: usize) -> Option<String> {
     if app.monitors.len() < 2 || own_themes(app).is_empty() || !app.wallpaper_enabled() {

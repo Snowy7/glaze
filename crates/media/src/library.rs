@@ -221,6 +221,84 @@ fn cached() -> Cache {
         .filter(|c| c.version == VERSION)
         .unwrap_or_default()
 }
+/// The person's music folders.
+pub fn folders() -> Vec<PathBuf> {
+    crate::store::Store::load()
+        .folders
+        .unwrap_or_else(|| files::known(&FOLDERID_Music).into_iter().collect())
+}
+/// Songs with all of these words, for an agent. Reads the folders again first, which is quick
+/// when Media knows them already; without words, says what there is to look for.
+pub fn find(words: &str, limit: usize, so_far: glaze_agent::SoFar) -> anyhow::Result<serde_json::Value> {
+    let old = cached();
+    if old.songs.is_empty() {
+        so_far(serde_json::json!({"note": "Reading the music folders for the first time."}));
+    }
+    let all = Catalog::new(scan(folders(), &old));
+    // Media may be saving the same just now; it is only what makes the next reading quick.
+    if let Err(error) = write(&all.cache) {
+        log::warn!("library cache: {error:#}");
+    }
+    Ok(found(&all, words, limit))
+}
+fn found(all: &Catalog, words: &str, limit: usize) -> serde_json::Value {
+    use serde_json::json;
+    let words: Vec<_> = words.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        let mut genres = HashMap::<&str, usize>::new();
+        for song in &all.cache.songs {
+            *genres.entry(&song.genre).or_default() += 1;
+        }
+        genres.remove("");
+        let most = |mut counts: Vec<(&str, usize)>| -> Vec<_> {
+            counts.sort_by_key(|(name, n)| (std::cmp::Reverse(*n), name.to_lowercase()));
+            counts.iter().take(limit).map(|(name, n)| json!({"name": name, "songs": n})).collect()
+        };
+        return json!({
+            "songs": all.cache.songs.len(),
+            "artists": most(all.artists.iter().map(|a| (a.title.as_str(), a.ids.len())).collect()),
+            "genres": most(genres.into_iter().collect()),
+            "playlists": all.cache.lists,
+        });
+    }
+    let hits: Vec<_> = all.cache.songs.iter().filter(|s| words.iter().all(|w| s.search.contains(w))).collect();
+    let songs: Vec<_> = hits
+        .iter()
+        .take(limit)
+        .map(|s| {
+            let mut song = json!({"path": s.path, "title": s.title, "artist": s.artist, "album": s.album});
+            if s.year > 0 {
+                song["year"] = json!(s.year);
+            }
+            if !s.genre.is_empty() {
+                song["genre"] = json!(s.genre);
+            }
+            if s.duration > 0. {
+                song["length"] = json!(crate::agent::clock(s.duration));
+            }
+            song
+        })
+        .collect();
+    json!({"songs": songs, "found": hits.len()})
+}
+#[test]
+fn an_agent_finds_songs_by_every_word() {
+    let song = |title: &str, artist: &str, genre: &str| Song {
+        title: title.into(),
+        artist: artist.into(),
+        genre: genre.into(),
+        year: 1999,
+        ..Default::default()
+    };
+    let songs = vec![song("Rain", "Ada", "Jazz"), song("Sun", "Ada", "Jazz"), song("Rain", "Bo", "")];
+    let all = Catalog::new(Cache { version: VERSION, songs, lists: vec![] });
+    let one = found(&all, "ADA rain", 10);
+    assert_eq!((&one["found"], &one["songs"][0]["artist"]), (&1.into(), &"Ada".into()));
+    assert_eq!(found(&all, "1999", 2)["songs"].as_array().unwrap().len(), 2);
+    let none = found(&all, "", 10);
+    assert_eq!(none["genres"], serde_json::json!([{"name": "Jazz", "songs": 2}]));
+    assert_eq!(none["artists"][0]["name"], "Ada");
+}
 fn write(cache: &Cache) -> anyhow::Result<()> {
     if let Some(file) = cache_file() {
         fs::create_dir_all(file.parent().unwrap())?;

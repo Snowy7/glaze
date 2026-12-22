@@ -18,17 +18,17 @@ use crate::settings::{Kind, Place, SETTINGS, Setting};
 use crate::ui::{B, Col};
 
 /// Something a request may change.
-struct Knob {
-    id: &'static str,
-    name: String,
-    doc: DocId,
+pub struct Knob {
+    pub id: &'static str,
+    pub name: String,
+    pub doc: DocId,
     path: &'static str,
-    takes: Takes,
-    now: Value,
+    pub takes: Takes,
+    pub now: Value,
 }
 
 /// The values a knob takes. The assistant reads and writes them as the page shows them.
-enum Takes {
+pub enum Takes {
     One(Vec<(Value, String)>),
     Number { min: f64, max: f64, step: f64, unit: &'static str, factor: f64 },
     /// What to write, in words.
@@ -40,7 +40,7 @@ impl Takes {
         Self::One(vec![(json!(true), "On".into()), (json!(false), "Off".into())])
     }
 
-    fn describe(&self) -> Value {
+    pub fn describe(&self) -> Value {
         match self {
             Self::One(options) => options.iter().map(|(_, label)| label.as_str()).collect(),
             Self::Number { min, max, unit, factor, .. } => {
@@ -50,7 +50,7 @@ impl Takes {
         }
     }
 
-    fn say(&self, value: &Value) -> String {
+    pub fn say(&self, value: &Value) -> String {
         match self {
             Self::One(options) => options.iter().find(|(v, _)| v == value).map(|(_, label)| label.clone()),
             Self::Number { unit, factor, .. } => value.as_f64().map(|v| controls::unit(v * factor, unit)),
@@ -71,7 +71,7 @@ impl Takes {
     }
 
     /// The value `text` names, if it is one of these.
-    fn read(&self, text: &str) -> Option<Value> {
+    pub fn read(&self, text: &str) -> Option<Value> {
         let text = text.trim();
         match self {
             Self::One(options) => options
@@ -95,7 +95,7 @@ impl Takes {
 
 /// Everything a request may change. Not here: who answers, what is reported, and what can crash
 /// other programs. Those are for the person's own hand.
-fn knobs(app: &App) -> Vec<Knob> {
+pub fn knobs(app: &App) -> Vec<Knob> {
     // With bars of their own on each display, a change here would reach only some of them.
     let split = app.docs.split_bars();
     let settings = SETTINGS.iter().filter_map(|s| {
@@ -118,7 +118,8 @@ fn knobs(app: &App) -> Vec<Knob> {
                 _ => placeholder,
             }),
         };
-        let name = format!("{} › {}", s.place.crumb(), s.label);
+        let group = s.more.map_or(String::new(), |group| format!("{group} › "));
+        let name = format!("{} › {group}{}", s.place.crumb(), s.label);
         Some(Knob { id: s.id, name, doc: s.doc, path: s.path, takes, now: app.value(s) })
     });
     let labels = |choices: &[(&str, &str)]| {
@@ -138,6 +139,10 @@ fn knobs(app: &App) -> Vec<Knob> {
             labels(&[("liquid", "Liquid"), ("oneui", "One UI"), ("solid", "Solid"), ("fluent", "Fluent"), ("mono", "Mono")])),
         ("accent", "Look › Accent", DocId::Config, "/look/accent", Takes::Text("#rrggbb, or auto for the wallpaper's")),
         ("tint", "Look › Glass tint", DocId::Config, "/look/material/tint", Takes::Text("#rrggbb, or auto for the wallpaper's")),
+        ("widgets_opacity", "Widgets › Opacity of all widgets, or transparency", DocId::Widgets, "/appearance/opacity",
+            Takes::Number { min: 0.0, max: 1.0, step: 0.01, unit: "%", factor: 100.0 }),
+        ("widgets_blur", "Widgets › Blur behind all widgets", DocId::Widgets, "/appearance/blur",
+            Takes::Number { min: 0.0, max: 32.0, step: 1.0, unit: "px", factor: 1.0 }),
         ("preset", "Bars › Preset for the top bar and dock", DocId::Bars, "/preset", labels(Preset::CHOICES)),
         ("dock_autohide", "Bars › Dock › Hide until pointed at", DocId::Bars, "/dock/autohide", Takes::switch()),
         ("dock_hide_maximized", "Bars › Dock › Hide when a window is maximized", DocId::Bars, "/dock/hide_when_maximized", Takes::switch()),
@@ -232,7 +237,7 @@ pub fn apply(app: &mut App, words: String, answer: Answer) -> Result<Option<Chan
     Ok(Some(Changed { words, rows, note }))
 }
 
-fn edits(app: &App, knob: &Knob, value: &Value) -> Vec<Op> {
+pub fn edits(app: &App, knob: &Knob, value: &Value) -> Vec<Op> {
     match (knob.id, value.as_str()) {
         ("wallpaper", Some(name)) => crate::editing::wallpapers::placing(app, name),
         ("preset", Some(id)) => crate::editing::bars::preset_ops(app, id),
@@ -245,7 +250,7 @@ fn edits(app: &App, knob: &Knob, value: &Value) -> Vec<Op> {
 }
 
 /// Whether the files are still valid with `edits` on top of what was `tried` before them.
-fn holds(app: &App, tried: &mut Vec<(DocId, Value)>, edits: &[Op]) -> bool {
+pub fn holds(app: &App, tried: &mut Vec<(DocId, Value)>, edits: &[Op]) -> bool {
     let mut next = tried.clone();
     for op in edits {
         let at = next.iter().position(|(doc, _)| *doc == op.doc).unwrap_or_else(|| {
@@ -318,6 +323,7 @@ fn open(id: &'static str) -> Command {
         "wallpaper" | "rotate" | "rotate_from" => Page::Wallpapers,
         "style" | "accent" | "tint" => Page::Look,
         "preset" => Page::Bars,
+        "widgets_opacity" | "widgets_blur" => Page::Widgets,
         "paused" => Page::Root,
         _ => Page::Dock,
     })

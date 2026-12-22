@@ -1527,6 +1527,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-agent"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "glaze-app"
 version = "0.3.0"
 dependencies = [
@@ -1619,6 +1630,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "glaze-agent",
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",
@@ -1654,6 +1666,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "glaze-agent",
  "glaze-app",
  "glaze-assist",
  "glaze-bars",
@@ -1740,6 +1753,7 @@ name = "glaze-media"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "glaze-agent",
  "glaze-app",
  "glaze-assist",
  "glaze-config",
@@ -1776,10 +1790,12 @@ name = "glaze-photos"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "glaze-agent",
  "glaze-app",
  "glaze-assist",
  "glaze-config",
  "log",
+ "serde",
  "serde_json",
  "windows",
 ]
@@ -1892,6 +1908,7 @@ name = "glaze-studio"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "glaze-agent",
  "glaze-app",
  "glaze-assist",
  "glaze-bars",
@@ -1918,6 +1935,7 @@ name = "glaze-tasks"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "glaze-agent",
  "glaze-app",
  "glaze-assist",
  "serde",

@@ -23,7 +23,8 @@ capture_folder	Screenshot folder	Capture	save location path directory
 capture_cursor	Include the pointer	Capture	screenshot mouse cursor
 usage	Share usage reports	Privacy	tracking analytics telemetry statistics data
 errors	Share error reports	Privacy	tracking diagnostics telemetry data
-assistant	Assistant	Assistant	ai help claude ollama llm model api key
+agents_ask	Ask before agents clear files or end programs	AI & agents	claude code codex opencode gemini cursor mcp cli agent permission confirm
+assistant	Assistant in Glaze's apps	AI & agents	ai help claude ollama llm model api key
 setup_file	Your setup in a file	Backup	export import backup restore move transfer save
 history_days	Desktop history	Backup	history undo restore earlier keep clear
 presets	Presets	Backup	preset starter template theme setup desktop

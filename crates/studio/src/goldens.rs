@@ -624,7 +624,7 @@ fn render_window_interaction_states() {
         for (page, name, size) in [
             (Page::General, "large-text", (1280, 800)),
             (Page::DesktopMenu, "desktop-menu", (1280, 800)),
-            (Page::Assistant, "assistant", (1280, 800)),
+            (Page::Assistant, "assistant", (1280, 1500)),
             (Page::Search, "search-settings", (1280, 800)),
             (Page::AddWidget, "add-widget-rail", (960, 640)),
             (Page::AddWidget, "gallery-weather", (1280, 800)),

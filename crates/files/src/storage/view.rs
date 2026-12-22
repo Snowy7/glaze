@@ -1,6 +1,6 @@
 use super::*;
 use Action::*;
-const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 9] = [
     "Pictures", "Video", "Music", "Docs", "Code", "Archives", "Apps", "System", "Other",
 ];
 const AGES: [&str; 5] = ["This week", "Month", "Year", "Over a year", "Unknown"];

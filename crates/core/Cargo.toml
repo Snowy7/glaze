@@ -16,6 +16,7 @@ path = "src/bin/glaze-ctl.rs"
 
 [dependencies]
 glaze-telemetry = { path = "../telemetry" }
+glaze-agent.workspace = true
 glaze-bars.workspace = true
 glaze-config.workspace = true
 glaze-desktop.workspace = true

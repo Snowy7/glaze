@@ -20,6 +20,7 @@
 //! `--snap out.png`, `--tree out.json`, `--script steps.json`, `--size 1100x720`, `--scale 1.5`,
 //! `--light` / `--dark`, `--at seconds` and `--reduced`. `--inactive` opens it without focus.
 
+pub mod ask;
 pub mod backdrop;
 pub mod files;
 pub mod drag;

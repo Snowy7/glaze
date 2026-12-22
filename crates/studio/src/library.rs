@@ -545,6 +545,19 @@ pub fn create_in(root: &Path, new: &NewWallpaper) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Copies the one file a wallpaper is made of into its folder, so it stays when the original
+/// goes.
+pub fn bring_in(dir: &Path) -> Result<()> {
+    let path = dir.join(MANIFEST);
+    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    let source = PathBuf::from(value["wallpaper"]["source"].as_str().context("no source")?);
+    let name = source.file_name().context("no file name")?;
+    std::fs::copy(&source, dir.join(name)).with_context(|| format!("copying {}", source.display()))?;
+    value["wallpaper"]["source"] = json!(name.to_string_lossy());
+    crate::docs::write_atomic(&path, &serde_json::to_vec_pretty(&value)?)?;
+    LoadedTheme::load(dir).map(drop)
+}
+
 fn free_dir(root: &Path, base: &str) -> Result<PathBuf> {
     (1u32..)
         .map(|n| root.join(if n == 1 { base.to_owned() } else { format!("{base}-{n}") }))

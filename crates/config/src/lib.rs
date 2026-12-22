@@ -17,7 +17,7 @@ pub use engine::{DuringGames, EngineConfig, GpuPreference, RenderOptions, Render
 pub use rotation::{RotateFrom, Rotation};
 pub use system::{PowerMode, SystemConfig};
 pub use apps::{AppRules, AppsStyle};
-pub use apps_options::{AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig};
+pub use apps_options::{AgentsConfig, AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig};
 pub use look::Look;
 pub use time::TimeConfig;
 pub use windows::{Backdrop, Color, Corners, Paint, WindowsStyle};
@@ -90,6 +90,8 @@ pub struct Config {
     /// The opt-in helper in Glaze's apps.
     #[serde(skip_serializing_if = "AssistantConfig::is_default")]
     pub assistant: AssistantConfig,
+    #[serde(skip_serializing_if = "AgentsConfig::is_default")]
+    pub agents: AgentsConfig,
 }
 
 impl Default for Config {
@@ -115,6 +117,7 @@ impl Default for Config {
             capture: CaptureConfig::default(),
             fun: FunConfig::default(),
             assistant: AssistantConfig::default(),
+            agents: AgentsConfig::default(),
         }
     }
 }
@@ -256,7 +259,7 @@ mod tests {
     #[test]
     fn new_sections_stay_out_of_the_file_until_changed_and_nothing_is_shared_unasked() {
         let written = serde_json::to_string(&Config::default()).unwrap();
-        for key in ["\"display_themes\"", "\"rotation\"", "\"time\"", "\"privacy\"", "\"capture\"", "\"fun\""] {
+        for key in ["\"display_themes\"", "\"rotation\"", "\"time\"", "\"privacy\"", "\"capture\"", "\"fun\"", "\"agents\""] {
             assert!(!written.contains(key), "{key} in {written}");
         }
         let config = Config::default();

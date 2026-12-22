@@ -259,6 +259,12 @@ pub struct HistoryRecord {
     pub state_before: String,
     pub state_after: String,
     pub docs: Vec<HistoryDocBackup>,
+    /// The agent that asked for it, by the name it gives itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// What brings files back from the Recycle Bin, when the change was that instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<serde_json::Value>,
 }
 
 /// Public, privacy-safe summary of a history entry stored in `index.json` and returned by `history`.
@@ -267,6 +273,8 @@ pub struct HistoryMeta {
     pub id: String,
     pub timestamp_utc: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     pub docs: Vec<String>,
     pub undone: bool,
     pub state_before: String,
@@ -337,6 +345,7 @@ impl HistoryIndex {
             id: record.id.clone(),
             timestamp_utc: record.timestamp_utc.clone(),
             summary: record.summary.clone(),
+            by: record.by.clone(),
             docs,
             undone: false,
             state_before: record.state_before.clone(),

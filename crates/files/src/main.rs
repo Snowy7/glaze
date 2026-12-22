@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod app;
 mod archive;
 mod backend;
@@ -20,6 +21,9 @@ mod transfer;
 mod view;
 
 fn main() -> std::process::ExitCode {
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
     glaze_telemetry::init(glaze_telemetry::Process::Files);
     env_logger::init();
     // Glaze's window names, as the shell and Studio set them.

@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod agent;
 mod app;
 mod edit;
 mod editor;
@@ -12,6 +13,9 @@ mod library;
 mod viewer;
 
 fn main() -> std::process::ExitCode {
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
     let options = glaze_app::Options {
         single: None,
         title: "Photos",

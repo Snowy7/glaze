@@ -116,3 +116,23 @@ impl AssistantConfig {
         self == &Self::default()
     }
 }
+
+/// The person's own agents (Claude Code, Codex…), which use Glaze through `glaze-ctl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentsConfig {
+    /// Ask before one moves files to the Recycle Bin or ends a program.
+    pub ask: bool,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self { ask: true }
+    }
+}
+
+impl AgentsConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}

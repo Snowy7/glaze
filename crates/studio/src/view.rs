@@ -461,7 +461,7 @@ const SETTINGS: [Group; 7] = [
     Group { name: "Desktop", short: "Desktop", glyph: glyph::DESKTOP, pages: &[(Page::DesktopMenu, "Right-click menu"), (Page::Extras, "Extras")] },
     Group { name: "Apps", short: "Apps", glyph: glyph::WIDGETS, pages: &[(Page::Files, "Files & search"), (Page::Capture, "Capture")] },
     Group { name: "Performance", short: "Performance", glyph: glyph::GAUGE, pages: &[(Page::Performance, "Performance")] },
-    Group { name: "Assistant", short: "Assistant", glyph: glyph::SHADER, pages: &[(Page::Assistant, "Assistant")] },
+    Group { name: "AI & agents", short: "AI & agents", glyph: glyph::SHADER, pages: &[(Page::Assistant, "AI & agents")] },
     Group { name: "Privacy & backup", short: "Privacy", glyph: glyph::EYE, pages: &[(Page::Privacy, "Privacy"), (Page::Backup, "Backup")] },
     Group { name: "Help", short: "Help", glyph: glyph::INFO, pages: &[(Page::Troubleshoot, "Troubleshoot"), (Page::Keyboard, "Shortcuts"), (Page::About, "About")] },
 ];

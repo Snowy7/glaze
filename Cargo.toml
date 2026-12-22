@@ -13,6 +13,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+glaze-agent = { path = "crates/agent" }
 glaze-app = { path = "crates/app" }
 glaze-assist = { path = "crates/assist" }
 glaze-glass-ipc = { path = "crates/glass-ipc" }

@@ -1,5 +1,6 @@
 //! Studio's shared pages, editing state and optional docked presentation.
 
+pub(crate) mod agents;
 pub(crate) mod assistant;
 mod colors;
 pub(crate) mod choosers;
@@ -123,7 +124,7 @@ impl Page {
             Self::Time => "Time & calendar",
             Self::Files => "Files & search",
             Self::Extras => "Extras",
-            Self::Assistant => "Assistant",
+            Self::Assistant => "AI & agents",
             Self::Backup => "Backup",
             Self::Capture => "Capture",
             Self::Privacy => "Privacy",
@@ -188,6 +189,7 @@ pub struct State {
     raster: measure::Raster,
     pub page: Page,
     reports: Option<Vec<String>>,
+    pub agents: agents::State,
     pub assistant: assistant::State,
     pub describe: crate::describe::State,
     pub next_minute: std::cell::Cell<Option<std::time::Instant>>,
@@ -259,6 +261,7 @@ pub enum Command {
     Reports,
     Forget,
     Assistant(assistant::Command),
+    Agents(agents::Command),
     Describe(crate::describe::Command),
     CaptureFolder,
     ClearHistory,
@@ -388,9 +391,10 @@ pub fn run(app: &mut App, command: Command) {
             if page == Page::Performance && !app.fixture {
                 app.system.gpus();
             }
-            // Look again for the key and the local server on each visit.
+            // Look again for the agents, the key and the local server on each visit.
             if page == Page::Assistant {
                 app.panel.as_mut().unwrap().assistant = assistant::State::default();
+                app.panel.as_mut().unwrap().agents = agents::State::default();
             }
             if page == Page::Top {
                 app.nav.bar = Some(crate::actions::Bar::Top);
@@ -582,6 +586,7 @@ pub fn run(app: &mut App, command: Command) {
         }
         Command::Forget => editors::forget(app),
         Command::Assistant(command) => assistant::run(app, command),
+        Command::Agents(command) => agents::run(app, command),
         Command::Describe(command) => crate::describe::run(app, command),
         Command::CaptureFolder => {
             if !app.fixture && let Some(folder) = crate::dialogs::pick(app.window, "Save screenshots in", true, &[]) {

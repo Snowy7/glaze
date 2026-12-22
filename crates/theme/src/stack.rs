@@ -863,13 +863,23 @@ pub struct Diagnostic {
 pub mod check {
     use super::*;
 
-    fn validate(module: &naga::Module) -> Result<(), naga::WithSpan<naga::valid::ValidationError>> {
-        naga::valid::Validator::new(
+    fn validate(module: &naga::Module, code: &str, to_line: impl Fn(u32) -> Option<u32>) -> Result<(), Diagnostic> {
+        let mut validator = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::IMMEDIATES,
-        )
-        .validate(module)
-        .map(drop)
+        );
+        let Err(error) = validator.validate(module) else { return Ok(()) };
+        // The error only names the function. What is wrong in it is in the errors below that,
+        // and where is the smallest part of the code it points at.
+        let mut message = error.as_inner().to_string();
+        let mut cause = std::error::Error::source(error.as_inner());
+        while let Some(inner) = cause {
+            message += &format!(": {inner}");
+            cause = inner.source();
+        }
+        let place = error.spans().filter_map(|(span, _)| Some((span.to_range()?.len(), span))).min_by_key(|(size, _)| *size);
+        let line = place.and_then(|(_, span)| to_line(span.location(code).line_number));
+        Err(Diagnostic { line, message })
     }
 
     /// Parses and validates a WGSL module; `to_line` maps a line of `code` to the user's file.
@@ -881,10 +891,7 @@ pub mod check {
             line: e.location(code).and_then(|l| to_line(l.line_number)),
             message: e.message().to_owned(),
         })?;
-        validate(&module).map_err(|e| Diagnostic {
-            line: e.location(code).and_then(|l| to_line(l.line_number)),
-            message: e.as_inner().to_string(),
-        })?;
+        validate(&module, code, to_line)?;
         Ok(module)
     }
 
@@ -921,10 +928,7 @@ pub mod check {
                     message: first.map_or_else(|| "GLSL error".to_owned(), |e| e.kind.to_string()),
                 }
             })?;
-        validate(&module).map_err(|e| Diagnostic {
-            line: e.location(&code).and_then(|l| to_line(l.line_number)),
-            message: e.as_inner().to_string(),
-        })?;
+        validate(&module, &code, to_line)?;
         Ok(module)
     }
 }
@@ -1134,6 +1138,11 @@ mod tests {
         check::pass(&manifest(), ok).unwrap();
         let bad = "fn effect(frag: vec2f, uv: vec2f) -> vec4f {\n    return nope;\n}\n";
         assert_eq!(check::pass(&manifest(), bad).unwrap_err().line, Some(2));
+        // What only the validator sees, with what is wrong and not just the function's name.
+        let wrong = "fn effect(frag: vec2f, uv: vec2f) -> vec4f {\n    let half = uv * 0.5;\n    return half;\n}\n";
+        let error = check::pass(&manifest(), wrong).unwrap_err();
+        assert_eq!(error.line, Some(2), "where the returned value is made: {error:?}");
+        assert!(error.message.contains("return"), "{error:?}");
         let params =
             shader_params("// @param amount float 0..1 = 0.5\n// @param tint color = #ffffff\n");
         check::wgsl(&shader_params_wgsl(&params, &BTreeMap::new()), Some).unwrap();

@@ -73,7 +73,7 @@ impl Place {
             Place::Settings(Section::Files) => "Settings › Files & search",
             Place::Settings(Section::Capture) => "Settings › Capture",
             Place::Settings(Section::Performance) => "Settings › Performance",
-            Place::Settings(Section::Assistant) => "Settings › Assistant",
+            Place::Settings(Section::Assistant) => "Settings › AI & agents",
             Place::Settings(Section::Privacy) => "Settings › Privacy",
             Place::Settings(Section::Backup) => "Settings › Backup",
             Place::Settings(Section::Troubleshoot) => "Settings › Troubleshoot",
@@ -432,8 +432,10 @@ pub static SETTINGS: &[Setting] = &[
         .words("tracking diagnostics telemetry data"),
     custom("reports", "See what was sent", "", PRIVACY).words("tracking telemetry reports"),
     custom("forget", "Delete my data", "", PRIVACY).words("tracking telemetry forget clear"),
-    // Assistant
-    sel("assistant", "Assistant", "Optional help in Glaze's apps", C, "/assistant/provider",
+    // AI & agents
+    sw("agents_ask", "Ask before agents clear files or end programs", "", C, "/agents/ask", true, ASSISTANT)
+        .words("claude code codex opencode gemini cursor mcp cli agent permission confirm"),
+    sel("assistant", "Assistant in Glaze's apps", "Optional help in Glaze's apps", C, "/assistant/provider",
         &[(r#""off""#, "Off"), (r#""claude""#, "Claude, with your own key"), (r#""local""#, "A model on this PC")], r#""off""#, ASSISTANT)
         .words("ai help claude ollama llm model api key"),
     // Backup

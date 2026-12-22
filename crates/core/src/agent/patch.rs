@@ -114,6 +114,9 @@ pub struct PatchRequest {
     #[serde(default)]
     pub expected_state: Option<String>,
     pub ops: Vec<PatchOp>,
+    /// The agent that asks, for the list of changes.
+    #[serde(skip)]
+    pub by: Option<String>,
 }
 
 /// One typed operation inside a patch request.
@@ -409,6 +412,8 @@ pub fn apply_patch(
                 sha256_after: item.sha256_after.clone(),
             })
             .collect(),
+        by: req.by.clone(),
+        receipts: Vec::new(),
     };
 
     // Persist backup snapshot BEFORE touching any config file.
@@ -514,6 +519,7 @@ pub fn preview_undo(
     }
     let record = read_history_record(paths, &meta.id)
         .map_err(|e| AgentError::io("history_error", format!("{e:#}"), None))?;
+    only_settings(&record)?;
     let (state_before, disk_bytes) = StateSnapshot::capture(paths)
         .map_err(|e| AgentError::io("io_error", format!("{e:#}"), None))?;
 
@@ -606,6 +612,7 @@ pub fn apply_undo(
 
     let record = read_history_record(paths, &meta.id)
         .map_err(|e| AgentError::io("history_error", format!("{e:#}"), None))?;
+    only_settings(&record)?;
 
     let diverged_docs = find_diverged_docs(&record, &disk_bytes);
     if !diverged_docs.is_empty() {
@@ -674,6 +681,74 @@ pub fn apply_undo(
         documents,
         apply_hint: None,
     })
+}
+
+/// Takes a change back after its files changed again: only what it did, and only where that is
+/// still as it left it. Later changes stay.
+pub fn undo_among_others(paths: &AgentPaths, record: &HistoryRecord, lock_timeout: Duration) -> Result<(), AgentError> {
+    let io = |e: anyhow::Error| AgentError::io("io_error", format!("{e:#}"), None);
+    let _lock = ProfileLock::acquire(paths, lock_timeout).map_err(map_lock_error)?;
+    let (_, disk) = StateSnapshot::capture(paths).map_err(io)?;
+    let mut index = HistoryIndex::load(paths).map_err(io)?;
+    let mut staged = Vec::new();
+    for item in &record.docs {
+        let now = load_working_doc(item.doc, disk.get(&item.doc).and_then(Option::as_deref))?;
+        let read = |text: &str| serde_json::from_str(text).map_err(|e| io(e.into()));
+        let before = item.before_text.as_deref().map_or_else(|| Ok(item.doc.initial_absent_raw()), read)?;
+        let mut merged = now.initial_raw.clone();
+        let clashes = super::merge::take_back(&before, &read(&item.after_text)?, &mut merged);
+        if !clashes.is_empty() {
+            return Err(AgentError::conflict(
+                "changed_since",
+                format!("This was changed again since, so it stays: {} in {}. Undo the later change first.", clashes.join(", "), item.doc.as_str()),
+                None,
+            ));
+        }
+        let text = serde_json::to_string_pretty(&merged).map_err(|e| io(e.into()))? + "\n";
+        parse_owned(item.doc, &text).map_err(|e| AgentError::validation("validation_failed", format!("{e:#}"), None))?;
+        if item.doc == DocId::Widgets {
+            check_placements(&now.initial_raw, &merged)?;
+        }
+        staged.push((item.doc, now.before_text, text));
+    }
+    let mut written: Vec<&(DocId, Option<String>, String)> = Vec::new();
+    let mut result = Ok(());
+    for item in &staged {
+        result = ensure_unchanged(paths, item.0, item.1.as_deref()).and_then(|()| restore_bytes(paths, item.0, item.2.as_bytes()));
+        if result.is_err() {
+            break;
+        }
+        written.push(item);
+    }
+    if result.is_ok() {
+        index.mark_undone(&record.id);
+        result = index.save(paths);
+    }
+    result.map_err(|error| {
+        for (doc, now, text) in written.into_iter().rev() {
+            if ensure_unchanged(paths, *doc, Some(text)).is_ok() {
+                let _ = match now {
+                    Some(now) => restore_bytes(paths, *doc, now.as_bytes()),
+                    None => remove_if_present(paths, *doc),
+                };
+            }
+        }
+        io(error)
+    })
+}
+
+/// These two know settings only; `undo_change` also brings files back.
+fn only_settings(record: &HistoryRecord) -> Result<(), AgentError> {
+    if record.receipts.is_empty() {
+        return Ok(());
+    }
+    Err(AgentError::usage(
+        "not_settings",
+        format!(
+            "{:?} moved files to the Recycle Bin; use `glaze-ctl undo_change {}`",
+            record.id, record.id
+        ),
+    ))
 }
 
 fn resolve_expected_state(cli: Option<&str>, body: Option<&str>) -> Result<String, AgentError> {

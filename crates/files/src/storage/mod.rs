@@ -23,7 +23,7 @@ use std::{
     },
     time::Instant,
 };
-pub use view::draw;
+pub use view::{KINDS, draw};
 
 pub const PREFIX: &str = "storage:";
 pub const SYMBOL: Icon = Icon::Path(&IconPath {

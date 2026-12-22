@@ -1,6 +1,7 @@
 //! Wallpaper composition. Drafts are ordinary, hidden theme folders; edits use Studio's
 //! document history, while imported assets remain local to the draft until Save.
 mod canvas;
+pub mod make;
 mod preview;
 mod storage;
 #[cfg(test)]
@@ -250,7 +251,7 @@ pub fn validate_theme(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn effects(dir: &Path) -> Vec<Effect> {
+pub fn effects(dir: &Path) -> Vec<Effect> {
     // Later roots win. A theme's packaged copies come first, so built-ins (and their fixes)
     // win over old snapshots, as in the engine's `stack::effect_search`.
     let mut roots = vec![dir.join("effects")];
@@ -1338,23 +1339,8 @@ fn validate_code(app: &mut App) {
         .collect();
     // While editing code the canvas child is stopped. Its previous diagnostics
     // describe an older immutable source, so use only the current local validation.
-    if !editing_code
-        && let Ok(local) = std::env::var("LOCALAPPDATA")
-        && let Ok(bytes) = std::fs::read(PathBuf::from(local).join("glaze/stack-errors.json"))
-        && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
-    {
-        let same_theme = value.get("dir").and_then(Value::as_str).map_or_else(
-            || {
-                value
-                    .get("theme")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| editor.dir.file_name().is_some_and(|name| name == id))
-            },
-            |dir| Path::new(dir) == editor.dir,
-        );
-        if same_theme {
-            collect_engine_errors(&value, &mut errors);
-        }
+    if !editing_code {
+        engine_errors(&editor.dir, &mut errors);
     }
     let changed = errors.len() != editor.diagnostics.len()
         || errors
@@ -1365,6 +1351,25 @@ fn validate_code(app: &mut App) {
     if changed {
         state(app).diagnostics = errors;
         app.dirty = true;
+    }
+}
+
+/// Adds what the engine last said about the wallpaper in `dir`.
+fn engine_errors(dir: &Path, errors: &mut Vec<Diagnostic>) {
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && let Ok(bytes) = std::fs::read(PathBuf::from(local).join("glaze/stack-errors.json"))
+        && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+        && value.get("dir").and_then(Value::as_str).map_or_else(
+            || {
+                value
+                    .get("theme")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| dir.file_name().is_some_and(|name| name == id))
+            },
+            |theirs| Path::new(theirs) == dir,
+        )
+    {
+        collect_engine_errors(&value, errors);
     }
 }
 

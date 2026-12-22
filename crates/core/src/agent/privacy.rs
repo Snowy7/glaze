@@ -118,6 +118,11 @@ fn check_config_mutation(tokens: &[String], value: Option<&Value>) -> Result<(),
             "only the person at the PC can choose what is shared, in Studio > Settings > Privacy",
         ));
     }
+    if matches!(head, "assistant" | "agents") {
+        return Err(PolicyError::denied(
+            "only the person at the PC can choose what AI may do here, in Studio > Settings > AI & agents",
+        ));
+    }
     if head == "desktop_menu" {
         if tokens.len() == 1 {
             if let Some(val) = value

@@ -13,8 +13,10 @@ path = "src/main.rs"
 anyhow.workspace = true
 log.workspace = true
 glaze-config.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 glaze-assist.workspace = true
+glaze-agent.workspace = true
 glaze-app.workspace = true
 
 [dependencies.windows]

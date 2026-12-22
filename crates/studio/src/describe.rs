@@ -245,11 +245,16 @@ pub struct Wallpaper {
     layers: Vec<Layer>,
 }
 
+/// An agent leaves out what it does not use; the assistant's answers always have it all.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Background {
     kind: Kind,
+    #[serde(default)]
     colors: Vec<String>,
+    #[serde(default)]
     angle: f64,
+    #[serde(default)]
     shader: String,
 }
 
@@ -264,11 +269,15 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Layer {
     /// A layer that is already there, by name; empty for a new one.
+    #[serde(default)]
     layer: String,
+    #[serde(default)]
     effect: String,
-    strength: f64,
+    strength: Option<f64>,
+    #[serde(default)]
     settings: Vec<Setting>,
 }
 
@@ -278,17 +287,18 @@ struct Setting {
     value: String,
 }
 
-const WALLPAPER: &str = "You make desktop wallpapers for an app that draws them live. A wallpaper is a background with a few effect layers over it, listed back to front. Turn the person's words into one.
+const WALLPAPER: &str = "You make desktop wallpapers for an app that draws them live. A wallpaper is a background with a few effect layers over it, listed back to front. Turn the person's words into one.";
 
-Taste: it sits behind windows and icons all day, so keep it calm and uncluttered. Few colors that belong together, slow motion, detail away from the edges. No text and no logos. Use zero to four layers, and only effects that serve the idea.
+/// What holds for every wallpaper, whoever makes it.
+const RULES: &str = "Taste: it sits behind windows and icons all day, so keep it calm and uncluttered. Few colors that belong together, slow motion, detail away from the edges. No text and no logos. Use zero to four layers, and only effects that serve the idea.
 
-Background kinds: `color` (one color), `gradient` and `radial` (two to five colors, evenly spread; `angle` in degrees, 0 is left to right and 90 top to bottom), `shader` (a scene, shapes or motion of its own; put the WGSL in `shader`). Leave what a kind does not use empty or 0. Colors are `#rrggbb`.
+Background kinds: `color` (one color), `gradient` and `radial` (two to five colors, evenly spread; `angle` in degrees, 0 is left to right and 90 top to bottom), `shader` (a scene, shapes or motion of its own; put the WGSL in `shader`). Colors are `#rrggbb`.
 
 Shader rules: write plain WGSL that defines `fn wallpaper(frag: vec2f) -> vec4f`, where `frag` is the pixel from the top left. You may read `paper.resolution` (pixels), `paper.time` (seconds) and `paper.mouse` (pixels). Return display (sRGB) color with alpha 1. Do not declare entry points, bindings, textures, or anything named Paper, paper, Params or params. Define your own noise. Measure in fractions of the height, so any screen size and shape looks right. Loops need a constant bound, with at most about 60 steps for a pixel in all, because it runs all day on small graphics chips. Never assign to a vector component picked by a variable index. Avoid visible banding and hard repeats. Up to four sliders are welcome as comment lines at the top, read as `params.name`:
 // @param speed float 0..2 = 0.5 \"Speed\"
-// @param tint color = #88aaff \"Tint\"
+// @param tint color = #88aaff \"Tint\"";
 
-For each layer give the effect id, `strength` from 0 to 1, and only the settings that differ from the default, as text (`0.4`, `#ffcc88`, `true`, or an option's name).";
+const LAYERS: &str = "Leave what a background kind does not use empty or 0. For each layer give the effect id, `strength` from 0 to 1, and only the settings that differ from the default, as text (`0.4`, `#ffcc88`, `true`, or an option's name).";
 
 const CHANGE: &str = "
 
@@ -342,7 +352,7 @@ fn effect_list(effects: &[Effect]) -> String {
 }
 
 /// The wallpaper being edited, in the words the answer uses. File names stay out of it.
-fn current(value: &Value, dir: &std::path::Path) -> Value {
+pub fn current(value: &Value, dir: &std::path::Path) -> Value {
     let base = &value["wallpaper"]["base"];
     let kind = base["kind"].as_str().unwrap_or("color");
     let mut background = json!({"kind": kind});
@@ -370,7 +380,7 @@ fn current(value: &Value, dir: &std::path::Path) -> Value {
 
 fn wallpaper(words: &str, effects: &[Effect], current: Option<Value>) -> Result<Wallpaper> {
     let editing = current.is_some();
-    let system = format!("{WALLPAPER}{}\n\nEffects:\n{}", if editing { CHANGE } else { "" }, effect_list(effects));
+    let system = format!("{WALLPAPER}\n\n{RULES}\n\n{LAYERS}{}\n\nEffects:\n{}", if editing { CHANGE } else { "" }, effect_list(effects));
     let prompt = json!({"request": words, "current": current}).to_string();
     let schema = wallpaper_schema(effects, editing);
     let made: Wallpaper = glaze_assist::ask_json(&Ask::new(system.as_str(), prompt.as_str()), schema.clone())?;
@@ -382,7 +392,40 @@ fn wallpaper(words: &str, effects: &[Effect], current: Option<Value>) -> Result<
     Ok(made)
 }
 
+/// What an agent has to know to make one (`agent.rs`).
+pub fn guide(effects: &[Effect]) -> Value {
+    json!({
+        "a_wallpaper": "A background with effect layers over it, back to front.",
+        "rules": RULES,
+        "pictures": "For a wallpaper over a picture or video, add it with wallpaper_add first, then give its id as `from`.",
+        "example": {"name": "Rainy dusk", "background": {"kind": "gradient", "colors": ["#1b2436", "#46557a"], "angle": 90},
+            "layers": [{"effect": "rain", "strength": 0.6}, {"effect": "vignette"}], "use": true},
+        "effects": effect_list(effects).lines().collect::<Vec<_>>(),
+    })
+}
+
 impl Wallpaper {
+    /// Says what in it does not exist or is out of range. An assistant's slips are passed over;
+    /// an agent can mend its own.
+    pub fn refuse(&self, effects: &[Effect], current: &[Value]) -> Result<()> {
+        ensure!(self.background.colors.iter().all(|c| Color::parse(c.trim()).is_some()), "Colors are #rrggbb.");
+        ensure!(self.layers.len() <= 12, "At most 12 layers.");
+        for layer in &self.layers {
+            let kept = current.iter().find(|l| l["id"].as_str() == Some(&layer.layer));
+            ensure!(layer.layer.is_empty() || kept.is_some(), "There is no layer {:?} to keep. There is {}.", layer.layer,
+                current.iter().map(|l| l["id"].to_string()).collect::<Vec<_>>().join(", "));
+            let id = kept.map_or(layer.effect.as_str(), |l| l["effect"].as_str().unwrap_or_default());
+            let effect = effects.iter().find(|e| e.id == id);
+            ensure!(kept.is_some() || effect.is_some(), "There is no effect {id:?}. wallpaper_guide lists them.");
+            for Setting { id: name, value } in &layer.settings {
+                let kind = effect.and_then(|e| e.params.iter().find(|p| p.id == *name)).map(|p| &p.kind);
+                let kind = kind.with_context(|| format!("{id:?} has no setting {name:?}."))?;
+                ensure!(param(kind, value.trim()).is_some(), "{value:?} is nothing {id:?} takes for {name:?}.");
+            }
+        }
+        self.check().map_err(|problem| anyhow!("The shader does not compile: {problem}"))
+    }
+
     /// Whether its shader is one the engine compiles.
     fn check(&self) -> Result<(), String> {
         if self.background.kind != Kind::Shader {
@@ -429,7 +472,9 @@ fn layers(answer: &[Layer], effects: &[Effect], current: &[Value]) -> Vec<Value>
             // An effect that isn't there.
             (None, None) => continue,
         };
-        layer["mix"] = json!(choice.strength.clamp(0.0, 1.0));
+        if let Some(strength) = choice.strength {
+            layer["mix"] = json!(strength.clamp(0.0, 1.0));
+        }
         for setting in effect.into_iter().flat_map(|_| &choice.settings) {
             let kind = effect.and_then(|e| e.params.iter().find(|p| p.id == setting.id)).map(|p| &p.kind);
             if let Some(value) = kind.and_then(|kind| param(kind, setting.value.trim())) {
@@ -453,9 +498,10 @@ fn param(kind: &ParamKind, text: &str) -> Option<Value> {
     }
 }
 
-fn apply_wallpaper(app: &mut App, made: Wallpaper) -> Result<()> {
+/// The edits that make the open draft this wallpaper.
+pub fn wallpaper_ops(app: &App, made: &Wallpaper) -> Result<Vec<Op>> {
     let editor = builder::active(app).context("No wallpaper is open.")?;
-    let (doc, fresh) = (editor.doc, editor.fresh);
+    let doc = editor.doc;
     let layers = layers(&made.layers, &editor.effects, &builder::layers(app));
     let mut base = base(&made.background)?;
     if let Some(base) = base.as_mut().filter(|_| made.background.kind == Kind::Shader) {
@@ -467,6 +513,12 @@ fn apply_wallpaper(app: &mut App, made: Wallpaper) -> Result<()> {
     if !name.is_empty() {
         ops.push(Op { doc, path: "/name".into(), value: Some(json!(name)) });
     }
+    Ok(ops)
+}
+
+fn apply_wallpaper(app: &mut App, made: Wallpaper) -> Result<()> {
+    let fresh = builder::starting(app);
+    let ops = wallpaper_ops(app, &made)?;
     app.apply("Describe", ops);
     builder::described(app);
     if !fresh {

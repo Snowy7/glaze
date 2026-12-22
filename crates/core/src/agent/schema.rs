@@ -23,13 +23,21 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Concise plain-text usage for `-h` / `--help`.
 pub const PLAIN_HELP: &str = "\
-glaze-ctl - local JSON control CLI for Glaze desktop configuration
+glaze-ctl - the Glaze desktop from a terminal, for people and their agents
 
 USAGE:
-  glaze-ctl [GLOBAL OPTIONS] <COMMAND> [ARGS]
+  glaze-ctl <COMMAND> [ARGS]       (JSON answers; `glaze-ctl <COMMAND> --help` says what one takes)
+
+FOR AGENTS:
+  connect [AGENT ...]   Give Glaze to claude, codex, opencode, gemini, cursor or vscode, or put
+                        glaze-ctl in every terminal (`terminal`). Alone, says which have it
+  disconnect <AGENT>    Take it away again
+  mcp                   Serve the commands below over the Model Context Protocol
 
 COMMANDS:
-  help                  Emit full CLI contract as JSON
+{tools}
+SETTINGS FILES, STEP BY STEP (previews first; for scripts):
+  help                  Emit the full contract of these as JSON
   capabilities          Emit supported docs, patch ops, catalogs, and safety limits
   schema [DOC]          Emit typed path/value schema (all docs or config|bars|widgets|integrations)
   examples [TOPIC]      Emit runnable JSON examples (theme|appearance|system|displays|widgets|removals|workflow)
@@ -45,12 +53,6 @@ GLOBAL OPTIONS:
   --compact                 Emit compact single-line JSON
   --lock-timeout-ms <N>     Profile lock wait timeout in ms (default 2000, max 10000)
   -h, --help                Show this help text
-
-SAFE WORKFLOW:
-  1. glaze-ctl inspect --effective --displays --themes
-  2. glaze-ctl patch --file patch.json                (preview by default; writes nothing)
-  3. glaze-ctl patch --apply --expected-state <TOKEN> --file patch.json
-  4. glaze-ctl undo --apply --expected-state <TOKEN>  (reverts last patch safely)
 ";
 
 /// Structured JSON help returned by `glaze-ctl help`.

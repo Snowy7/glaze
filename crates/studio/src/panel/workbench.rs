@@ -163,8 +163,7 @@ fn display_chips(app: &App, b: &mut B, area: Rect, show_counts: bool) -> f32 {
 }
 
 /// Draw the wallpaper backdrop inside a rounded viewport frame with a crisp border.
-fn wallpaper_frame(app: &App, b: &mut B, frame: Rect) {
-    let rad = b.px(radius::CARD);
+fn wallpaper_frame(app: &App, b: &mut B, frame: Rect, rad: f32) {
     b.fill(frame, rad, b.p.well);
     if let Some(image) = specimens::wallpaper(app) {
         crate::stage::image_round(b, frame, &image, 1.0, rad);
@@ -172,6 +171,62 @@ fn wallpaper_frame(app: &App, b: &mut B, frame: Rect) {
         b.icon(frame, glyph::WALLPAPERS, 28.0, b.p.ink3);
     }
     b.stroke(frame, rad, b.px(1.0), b.p.line);
+}
+
+/// The chosen display's desktop, drawn with the shell's own code: wallpaper, bars and widgets.
+/// `wide` is how many pixels of a bar go in the frame's width. `each` hears of every widget as
+/// it is drawn, with its name. Returns where the top bar and the dock are.
+pub(crate) fn desktop(
+    app: &App,
+    b: &mut B,
+    frame: Rect,
+    rad: f32,
+    wide: u32,
+    mut each: impl FnMut(&mut B, &glaze_widgets::layout::Instance, &str, Rect),
+) -> (Option<Rect>, Option<Rect>) {
+    wallpaper_frame(app, b, frame, rad);
+    let raw_bars = super::editors::preview_bars(app);
+    let bars = specimens::live_bars(app, b, frame, &raw_bars, None, wide, false);
+
+    // Live widgets placed at their real grid cells.
+    let layout = crate::editing::widgets::layout(app);
+    let Some(monitor) = app.display() else { return (bars.top, bars.dock) };
+    let grid = crate::stage::grid_for(&layout, monitor);
+    let sx = frame.width() / monitor.rect.width.max(1) as f32;
+    let sy = frame.height() / monitor.rect.height.max(1) as f32;
+    let dpi = monitor.dpi as f32 / 96.0;
+    let work_ox = (monitor.work.x - monitor.rect.x) as f32;
+    let work_oy = (monitor.work.y - monitor.rect.y) as f32;
+    let min_y = bars.top.map_or(frame.top + b.px(6.0), |tr| tr.bottom + b.px(5.0));
+    let max_y = bars.dock.map_or(frame.bottom - b.px(6.0), |dr| dr.top - b.px(5.0));
+    // If monitor.work does not yet exclude the top bar, shift grid rows below it.
+    let natural_row0 = frame.top + (work_oy + grid.rect([0, 0], [1, 1]).y as f32 * dpi) * sy;
+    let extra_y = (min_y - natural_row0).max(0.0);
+    let widget_bounds = Rect::new(
+        frame.left + b.px(6.0),
+        min_y,
+        (frame.width() - b.px(12.0)).max(0.0),
+        (max_y - min_y).max(0.0),
+    );
+    for instance in &crate::editing::widgets::here(app, &layout) {
+        let Some(installed) = app.registry.get(&instance.widget) else {
+            continue;
+        };
+        let cell_rect = grid.rect(instance.cell, instance.size);
+        let tile = Rect::new(
+            frame.left + (work_ox + cell_rect.x as f32 * dpi) * sx,
+            frame.top + extra_y + (work_oy + cell_rect.y as f32 * dpi) * sy,
+            (cell_rect.width as f32 * dpi * sx).max(b.px(24.0)),
+            (cell_rect.height as f32 * dpi * sy).max(b.px(20.0)),
+        )
+        .intersect(widget_bounds);
+        if tile.width() <= 4.0 || tile.height() <= 4.0 {
+            continue;
+        }
+        super::editors::widgets::face(app, b, instance, &installed.manifest, "", "", tile);
+        each(b, instance, &installed.manifest.name, tile);
+    }
+    (bars.top, bars.dock)
 }
 
 /// Home stage: interactive desktop overview (wallpaper + live bars + clickable widgets)
@@ -231,70 +286,26 @@ fn home_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
 
     // Clipped interactive desktop composition.
     let start_ops = b.list.ops.len();
-    wallpaper_frame(app, b, frame);
-    let raw_bars = super::editors::preview_bars(app);
-    let bars = specimens::live_bars(app, b, frame, &raw_bars, None, 1440, false);
-    let (top_rect, dock_rect) = (bars.top, bars.dock);
-
-    // Live widgets placed at their real grid cells.
-    let layout = crate::editing::widgets::layout(app);
-    let items = crate::editing::widgets::here(app, &layout);
-    if let Some(monitor) = app.display() {
-        let grid = crate::stage::grid_for(&layout, monitor);
-        let mon_w = monitor.rect.width.max(1) as f32;
-        let mon_h = monitor.rect.height.max(1) as f32;
-        let sx = frame.width() / mon_w;
-        let sy = frame.height() / mon_h;
-        let dpi = monitor.dpi as f32 / 96.0;
-        let work_ox = (monitor.work.x - monitor.rect.x) as f32;
-        let work_oy = (monitor.work.y - monitor.rect.y) as f32;
-        let min_y = top_rect.map_or(frame.top + b.px(6.0), |tr| tr.bottom + b.px(5.0));
-        let max_y = dock_rect.map_or(frame.bottom - b.px(6.0), |dr| dr.top - b.px(5.0));
-        // If monitor.work does not yet exclude the top bar, shift grid rows below it.
-        let natural_row0 = frame.top + (work_oy + grid.rect([0, 0], [1, 1]).y as f32 * dpi) * sy;
-        let extra_y = (min_y - natural_row0).max(0.0);
-        let widget_bounds = Rect::new(
-            frame.left + b.px(6.0),
-            min_y,
-            (frame.width() - b.px(12.0)).max(0.0),
-            (max_y - min_y).max(0.0),
-        );
-        for instance in &items {
-            let Some(installed) = app.registry.get(&instance.widget) else {
-                continue;
-            };
-            let cell_rect = grid.rect(instance.cell, instance.size);
-            let tile = Rect::new(
-                frame.left + (work_ox + cell_rect.x as f32 * dpi) * sx,
-                frame.top + extra_y + (work_oy + cell_rect.y as f32 * dpi) * sy,
-                (cell_rect.width as f32 * dpi * sx).max(b.px(24.0)),
-                (cell_rect.height as f32 * dpi * sy).max(b.px(20.0)),
-            )
-            .intersect(widget_bounds);
-            if tile.width() <= 4.0 || tile.height() <= 4.0 {
-                continue;
-            }
-            let k = key(("home-stage-widget", instance.instance.as_str()));
-            super::editors::widgets::face(app, b, instance, &installed.manifest, "", "", tile);
-            if b.hovered(k) {
-                b.stroke(
-                    tile.inflate(b.px(1.5)),
-                    b.px(radius::MEDIUM),
-                    b.px(1.5),
-                    hex(0xffffff).with_alpha(0.85),
-                );
-            }
-            b.hit(
-                k,
-                tile,
-                Role::Button,
-                &format!("Edit {} widget", installed.manifest.name),
-                Action::SelectWidget(Some(instance.instance.clone())),
-                Behavior::Click,
+    let (top_rect, dock_rect) = desktop(app, b, frame, rad, 1440, |b, instance, name, tile| {
+        let k = key(("home-stage-widget", instance.instance.as_str()));
+        if b.hovered(k) {
+            b.stroke(
+                tile.inflate(b.px(1.5)),
+                b.px(radius::MEDIUM),
+                b.px(1.5),
+                hex(0xffffff).with_alpha(0.85),
             );
-            b.focus_ring(k, tile, b.px(radius::MEDIUM));
         }
-    }
+        b.hit(
+            k,
+            tile,
+            Role::Button,
+            &format!("Edit {name} widget"),
+            Action::SelectWidget(Some(instance.instance.clone())),
+            Behavior::Click,
+        );
+        b.focus_ring(k, tile, b.px(radius::MEDIUM));
+    });
     let ops = b.list.ops.split_off(start_ops);
     b.list.ops.push(glaze_ui::Op::RoundedClipped {
         rect: frame,
@@ -773,7 +784,7 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     let selected_id = app.nav.widget.as_deref();
 
     let start_ops = b.list.ops.len();
-    wallpaper_frame(app, b, frame);
+    wallpaper_frame(app, b, frame, rad);
 
     // Subtle desktop grid lines showing snap columns and rows.
     if let Some(monitor) = app.display() {
@@ -1061,7 +1072,7 @@ fn bars_stage(app: &App, b: &mut B, viewport: Rect, page: Page) -> f32 {
     let rad = b.px(radius::CARD);
 
     let start_ops = b.list.ops.len();
-    wallpaper_frame(app, b, fold);
+    wallpaper_frame(app, b, fold, rad);
 
     let raw_bars = super::editors::preview_bars(app);
     let bars = specimens::live_bars(app, b, fold, &raw_bars, None, 1120, false);

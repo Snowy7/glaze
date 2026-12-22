@@ -128,6 +128,7 @@ pub enum Msg {
     PluginInstalled(Result<String, String>),
     T3Machines(Result<crate::editing::plugins::Machines, String>),
     Assistant(glaze_config::AssistantProvider, crate::panel::assistant::Found),
+    Agents(crate::panel::agents::Done),
     /// What the assistant made of a description, by question.
     Described(u64, Result<crate::describe::Answer, String>),
     Files(Vec<crate::watch::Change>),
@@ -1535,6 +1536,7 @@ impl App {
             }
             Msg::T3Machines(result) => crate::editing::plugins::machines_done(self, result),
             Msg::Assistant(provider, found) => crate::panel::assistant::checked(self, provider, found),
+            Msg::Agents(done) => crate::panel::agents::done(self, done),
             Msg::Described(id, answer) => crate::describe::answered(self, id, answer),
             Msg::PluginInstalled(result) => {
                 self.plugins.busy = None;

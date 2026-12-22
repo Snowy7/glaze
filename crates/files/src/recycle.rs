@@ -22,6 +22,50 @@ pub struct Receipt {
     id: Vec<u8>,
 }
 
+impl Receipt {
+    /// Kept on disk for an agent's `undo_change`, after this process ended.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({"path": self.path, "size": self.size, "id": glaze_agent::base64(&self.id)})
+    }
+
+    pub fn from_json(value: &serde_json::Value) -> Result<Self> {
+        let text = |key: &str| value[key].as_str().context("Unreadable receipt");
+        let id = glaze_agent::from_base64(text("id")?)?;
+        ensure!(whole(&id), "Unreadable receipt");
+        Ok(Self {
+            path: text("path")?.into(),
+            size: value["size"].as_u64().unwrap_or(0),
+            id,
+        })
+    }
+}
+
+/// Whether the bytes are an item list to its end: each part says its length, and a zero ends it.
+fn whole(mut id: &[u8]) -> bool {
+    while let [low, high, ..] = *id {
+        match usize::from(u16::from_le_bytes([low, high])) {
+            0 => return id.len() == 2,
+            1 => return false,
+            length => match id.get(length..) {
+                Some(rest) => id = rest,
+                None => return false,
+            },
+        }
+    }
+    false
+}
+
+/// One of the person's own wallpapers, which the guard keeps with the rest of Glaze's files.
+pub fn own_wallpaper(path: &Path) -> Result<()> {
+    let themes = glaze_config::user_themes_dir()?;
+    ensure!(
+        path.parent() == Some(themes.as_path()) && path.is_dir(),
+        "{} is not one of your wallpapers",
+        path.display()
+    );
+    Ok(())
+}
+
 #[implement(IFileOperationProgressSink)]
 struct Sink {
     path: String,
@@ -150,6 +194,8 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 
 pub enum Work {
     Recycle(Vec<glaze_index::Hit>),
+    /// The same for Studio's wallpapers ([`own_wallpaper`]), and nothing else.
+    Wallpapers(Vec<glaze_index::Hit>),
     Undo(Vec<Receipt>),
     Empty,
 }
@@ -164,13 +210,22 @@ pub fn run(owner: HWND, work: Work, receipts: Arc<Mutex<Vec<Receipt>>>) -> Resul
         op.SetOperationFlags(FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE)?;
         match work {
             Work::Empty => return Ok(SHEmptyRecycleBinW(Some(owner), PCWSTR::null(), 0)?),
-            Work::Recycle(items) => {
-                let guard = data::Guard::current();
+            Work::Recycle(_) | Work::Wallpapers(_) => {
+                let (items, guard) = match work {
+                    Work::Recycle(items) => (items, Some(data::Guard::current())),
+                    Work::Wallpapers(items) => (items, None),
+                    _ => unreachable!(),
+                };
                 for h in items {
                     let path = Path::new(&h.path);
                     data::plain(path)?;
-                    if let Some(reason) = guard.reason(&h.path) {
-                        anyhow::bail!("{reason} · {}", h.name);
+                    match &guard {
+                        Some(guard) => {
+                            if let Some(reason) = guard.reason(&h.path) {
+                                anyhow::bail!("{reason} · {}", h.name);
+                            }
+                        }
+                        None => own_wallpaper(path)?,
                     }
                     let meta = std::fs::symlink_metadata(path)?;
                     ensure!(

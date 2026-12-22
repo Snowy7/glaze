@@ -3,6 +3,7 @@
 
 mod about;
 mod action;
+mod agent;
 mod app;
 mod counters;
 mod fixture;
@@ -17,6 +18,9 @@ mod startup;
 mod view;
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.first().is_some_and(|s| s == "--service") {
         return match services::parse(&args)

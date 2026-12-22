@@ -295,6 +295,24 @@ pub fn overlays<T: Send + 'static>(
     exit(process, || prepared(body))
 }
 
+/// One quiet window of a process that has no other ([`crate::ask`]).
+pub(crate) fn ask<M: Model>(options: Options, start: impl FnOnce(Handle<M::Message>) -> M) -> Result<()> {
+    let flags = Flags { inactive: true, ..Flags::default() };
+    prepared(|handle, inbox| window(options, &flags, start(handle), inbox, None))
+}
+
+/// A model on its first frame without a window, for tests.
+#[cfg(test)]
+pub(crate) fn still<M: Model>(mut model: M, scheme: Scheme, size: (f32, f32)) -> Result<Runtime<M>> {
+    let theme = look::resolve(&Default::default(), &Default::default(), Some(scheme));
+    let size = device(size, 1.0);
+    fit(&mut model, size, 1.0);
+    let mut rt = runtime(model, theme.clone(), size, 1.0, Rc::default())?;
+    rt.set_background(Some(theme.color.surface));
+    rt.frame(Duration::ZERO);
+    Ok(rt)
+}
+
 fn exit(process: glaze_telemetry::Process, body: impl FnOnce() -> Result<()>) -> std::process::ExitCode {
     glaze_desktop::init_logging();
     glaze_telemetry::init(process);

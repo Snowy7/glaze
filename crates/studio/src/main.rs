@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod agent;
 mod app;
 mod builder;
 mod describe;
@@ -75,6 +76,9 @@ pub fn wake(thread: u32) {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
     glaze_desktop::init_logging();
     glaze_telemetry::init(glaze_telemetry::Process::Studio);
     glaze_desktop::enable_dpi_awareness();

@@ -1,4 +1,4 @@
-//! Settings › Assistant: who answers the questions Glaze's apps can ask (`glaze_assist`), off
+//! Settings › AI & agents, below the person's own agents (`agents`): who answers the questions Glaze's apps can ask (`glaze_assist`), off
 //! until someone picks one here. Studio only says whether a key is stored; it never shows it,
 //! and the check itself runs in `glaze-assistant.exe`, not here.
 
@@ -117,9 +117,10 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
 }
 
 pub fn view(app: &App, b: &mut B, c: &mut Col) {
-    page_title(app, b, c, "Assistant", "");
+    page_title(app, b, c, "AI & agents", "");
+    super::agents::view(app, b, c);
     let provider = provider(app);
-    group(b, c, "", |b, c| {
+    group(b, c, "Help inside Glaze's apps", |b, c| {
         setting(app, b, c, "assistant", "Answers come from", "");
         c.y += b.px(6.0);
         notice(b, c, match provider {

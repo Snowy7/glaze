@@ -3,6 +3,7 @@
 //! `--fixture` renders synthetic states headlessly. See Media::apply_fixture for names.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod app;
 mod audio;
 mod chapters;
@@ -24,6 +25,9 @@ mod video;
 mod view;
 
 fn main() -> std::process::ExitCode {
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
     let options = glaze_app::Options {
         single: Some("glaze.media"),
         title: "Media",

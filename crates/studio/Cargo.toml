@@ -10,6 +10,7 @@ name = "glaze-studio"
 path = "src/main.rs"
 
 [dependencies]
+glaze-agent.workspace = true
 glaze-app = { path = "../app" }
 glaze-assist.workspace = true
 glaze-telemetry = { path = "../telemetry" }
