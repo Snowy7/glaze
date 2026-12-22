@@ -444,47 +444,80 @@ fn material_backdrop_from(app: &App, size: (u32, u32), source: Option<Arc<Image>
     image
 }
 
-/// Reuse the owned crop; only one row or column is copied for each separable pass.
+/// Runs `paint` for every row of a picture, on a few threads: a material slider repaints its
+/// plates on each move.
+fn each_row(pixels: &mut [u8], width: usize, paint: impl Fn(usize, &mut [u8]) + Sync) {
+    let row = width * 4;
+    if row == 0 {
+        return;
+    }
+    let height = pixels.len() / row;
+    // Starting a thread costs about as much as painting a small card.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(6));
+    let threads = if width * height < 40_000 { 1 } else { threads };
+    let rows = height.div_ceil(threads).max(1);
+    let part = |first: usize, pixels: &mut [u8]| {
+        for (y, line) in pixels.chunks_exact_mut(row).enumerate() {
+            paint(first + y, line);
+        }
+    };
+    let mut parts = pixels.chunks_mut(rows * row).enumerate();
+    let Some((_, own)) = parts.next() else { return };
+    std::thread::scope(|scope| {
+        for (i, pixels) in parts {
+            let part = &part;
+            scope.spawn(move || part(i * rows, pixels));
+        }
+        part(0, own);
+    });
+}
+
+/// A box blur in two passes. It slides over the picture, so a stronger blur costs the same.
 fn blur_crop(mut source: Image, radius: usize) -> Vec<u8> {
     let (width, height) = (source.width as usize, source.height as usize);
     if radius == 0 || width == 0 || height == 0 {
         return source.pixels;
     }
-    let mut line = vec![0; width.max(height) * 4];
-    for horizontal in [true, false] {
-        let (lines, length) = if horizontal {
-            (height, width)
-        } else {
-            (width, height)
-        };
-        for fixed in 0..lines {
-            let at = |i: usize| {
-                if horizontal {
-                    (fixed * width + i) * 4
-                } else {
-                    (i * width + fixed) * 4
-                }
-            };
-            for i in 0..length {
-                line[i * 4..i * 4 + 4].copy_from_slice(&source.pixels[at(i)..at(i) + 4]);
+    let count = (radius * 2 + 1) as u32;
+    each_row(&mut source.pixels, width, |_, row| {
+        let line = row.to_vec();
+        let mut sum = [0u32; 3];
+        for sample in 0..=radius * 2 {
+            let at = sample.saturating_sub(radius).min(width - 1) * 4;
+            for channel in 0..3 {
+                sum[channel] += line[at + channel] as u32;
             }
-            // Slide the box across the line so stronger blur costs the same per pixel.
-            let mut sum = [0usize; 3];
-            for sample in 0..=radius * 2 {
-                let index = sample.saturating_sub(radius).min(length - 1);
-                for channel in 0..3 {
-                    sum[channel] += line[index * 4 + channel] as usize;
-                }
+        }
+        for x in 0..width {
+            let leave = x.saturating_sub(radius) * 4;
+            let enter = (x + radius + 1).min(width - 1) * 4;
+            for channel in 0..3 {
+                row[x * 4 + channel] = (sum[channel] / count) as u8;
+                sum[channel] += line[enter + channel] as u32;
+                sum[channel] -= line[leave + channel] as u32;
             }
-            for i in 0..length {
-                let leave = i.saturating_sub(radius) * 4;
-                let enter = (i + radius + 1).min(length - 1) * 4;
-                for channel in 0..3 {
-                    source.pixels[at(i) + channel] = (sum[channel] / (radius * 2 + 1)) as u8;
-                    sum[channel] -= line[leave + channel] as usize;
-                    sum[channel] += line[enter + channel] as usize;
-                }
+        }
+    });
+    // Down the columns, a row at a time, which is how the picture lies in memory.
+    let across = source.pixels.clone();
+    let line = |y: usize| &across[y * width * 4..(y + 1) * width * 4];
+    let mut sums = vec![0u32; width * 4];
+    for sample in 0..=radius * 2 {
+        for (sum, value) in sums
+            .iter_mut()
+            .zip(line(sample.saturating_sub(radius).min(height - 1)))
+        {
+            *sum += *value as u32;
+        }
+    }
+    for (y, row) in source.pixels.chunks_exact_mut(width * 4).enumerate() {
+        let leave = line(y.saturating_sub(radius));
+        let enter = line((y + radius + 1).min(height - 1));
+        for x in 0..width * 4 {
+            if x % 4 != 3 {
+                row[x] = (sums[x] / count) as u8;
             }
+            sums[x] = sums[x] + enter[x] as u32 - leave[x] as u32;
         }
     }
     source.pixels
@@ -599,7 +632,7 @@ fn paint_material(
         (surface.left + surface.right) / 2.0,
         (surface.top + surface.bottom) / 2.0,
     );
-    for y in 0..height {
+    each_row(&mut pixels, width, |y, row| {
         for x in 0..width {
             let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
             let (qx, qy) = (
@@ -625,7 +658,7 @@ fn paint_material(
                 .clamp(0.0, height as f32 - 1.0) as usize;
             let from = (sy * width + sx) * 4;
             let edge = if style == Style::Liquid {
-                rim.powf(3.0) * sample.highlight * if dx + dy < 0.0 { 1.15 } else { 0.5 }
+                rim * rim * rim * sample.highlight * if dx + dy < 0.0 { 1.15 } else { 0.5 }
             } else if sample.edge && style == Style::Solid {
                 // A narrow bevel reads as an opaque raised plate at actual card size.
                 let bevel = (1.0 + distance / (2.0 * scale).max(2.0)).clamp(0.0, 1.0);
@@ -645,7 +678,7 @@ fn paint_material(
             } else {
                 0.0
             };
-            let at = (y * width + x) * 4;
+            let at = x * 4;
             for (channel, color) in [sample.tint.b, sample.tint.g, sample.tint.r]
                 .into_iter()
                 .enumerate()
@@ -657,13 +690,12 @@ fn paint_material(
                 } else {
                     body * (1.0 - edge) + 255.0 * edge
                 };
-                pixels[at + channel] = (pixels[at + channel] as f32 * (1.0 - coverage)
-                    + body * coverage)
+                row[at + channel] = (row[at + channel] as f32 * (1.0 - coverage) + body * coverage)
                     .round()
                     .clamp(0.0, 255.0) as u8;
             }
         }
-    }
+    });
     Image {
         width: background.width,
         height: background.height,
@@ -1063,7 +1095,13 @@ pub(crate) fn glass_plate(
         .min(plate.width() / 2.0)
         .min(plate.height() / 2.0);
     let image = cached_image(app, &cache_key).unwrap_or_else(|| {
-        let crop = area_crop(&full, rel, size);
+        // Only the material changes under a slider; the wallpaper behind the plate stays.
+        let crop_key = format!("glass-crop:{rel:?}:{size:?}:{:p}", Arc::as_ptr(&full));
+        let crop = cached_image(app, &crop_key).unwrap_or_else(|| {
+            let crop = Arc::new(area_crop(&full, rel, size));
+            remember(app, crop_key, &crop);
+            crop
+        });
         let local = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
         let painted = Arc::new(paint_material(&crop, sample, local, b.s, radius));
         remember(app, cache_key, &painted);
