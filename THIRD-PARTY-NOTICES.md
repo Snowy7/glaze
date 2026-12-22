@@ -6,7 +6,7 @@ file and the files it points to reproduce. Glaze's own code is under the MIT lic
 
 | What | Licences | Full notices |
 |---|---|---|
-| 313 Rust crates in the programs and bundled plugins | Permissive only: MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CC0-1.0, CDLA-Permissive-2.0 | [THIRD-PARTY-NOTICES-crates.md](THIRD-PARTY-NOTICES-crates.md) |
+| 347 Rust crates in the programs and bundled plugins | Permissive only: MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CC0-1.0, CDLA-Permissive-2.0 | [THIRD-PARTY-NOTICES-crates.md](THIRD-PARTY-NOTICES-crates.md) |
 | Vendored code: liquid-rust (as stillkit-glass), accesskit_windows | MIT OR Apache-2.0 | [below](#vendored-code), and in the crates file |
 | Lucide icons | ISC | [below](#icons-and-fonts) |
 | T3 Code provider marks (`assets/providers/`) | MIT (T3 Tools Inc.) | [below](#icons-and-fonts), [assets/providers/CREDITS.md](assets/providers/CREDITS.md) |
@@ -17,11 +17,10 @@ file and the files it points to reproduce. Glaze's own code is under the MIT lic
 ## Rust crates
 
 [THIRD-PARTY-NOTICES-crates.md](THIRD-PARTY-NOTICES-crates.md) lists every crate compiled into the
-shipped programs (glaze-core, -wallpaper, -shell, -studio, -files, -index, -plugins, -native-host,
--styler and `glaze_app_styler.dll`, and the `weather` and `rss` plugin commands) and into the bundled
-WebAssembly plugins (Discord, Docker, Grok, OBS, T3 Code, Tailscale, Weather). For each crate it gives
-the version and licence, followed by the full licence texts. It was generated with cargo-about 0.9.3
-from the lockfiles; build-only and test-only dependencies are left out.
+shipped programs, `glaze_app_styler.dll` and the bundled plugins. For each crate it gives the version
+and licence, followed by the full licence texts. `bun scripts/release/notices.ts` writes it from the
+lockfiles with cargo-about; run it again after adding a dependency. Build-only and test-only
+dependencies are left out.
 
 Every crate is under a permissive licence. None is GPL, LGPL, AGPL or MPL. Notable ones:
 
@@ -31,6 +30,7 @@ Every crate is under a permissive licence. None is GPL, LGPL, AGPL or MPL. Notab
 - **webpki-roots** (Mozilla's CA list as data): CDLA-Permissive-2.0.
 - **unicode-ident** and the ICU4X crates (`icu_*`, `zerovec` and related): Unicode-3.0. **encoding_rs**: (Apache-2.0 OR MIT) AND BSD-3-Clause.
 - **notify** (file watching): CC0-1.0.
+- **anthropic** (the assistant's client library): Apache-2.0.
 - **stillkit**, Glaze's UI library ([Snowy7/stillkit](https://github.com/Snowy7/stillkit)), is a
   separate public project under MIT.
 
