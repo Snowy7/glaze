@@ -394,7 +394,7 @@ fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
             "Other prompt"
         );
         let root = ui.ElementFromHandle(popup)?;
-        let items = root.FindAll(TreeScope_Descendants, &ui.CreateTrueCondition()?)?;
+        let items = root.FindAll(TreeScope_Descendants, &ui.ControlViewCondition()?)?;
         let mut yes = None;
         let mut no = false;
         let mut question = false;
@@ -404,9 +404,10 @@ fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
                 "ContentText" => {
                     question = item.CurrentName()?.to_string().replace("\r\n", "\n") == expected
                 }
-                "CommandButton_6" => yes = Some(item),
-                "CommandButton_7" => no = true,
+                "CommandButton_6" if item.CurrentName()?.to_string() == "Yes" => yes = Some(item),
+                "CommandButton_7" if item.CurrentName()?.to_string() == "No" => no = true,
                 "MainIcon" | "TitleBar" => {}
+                "" if item.CurrentControlType()? == UIA_TitleBarControlTypeId => {}
                 _ => anyhow::bail!("Unexpected control"),
             }
         }
