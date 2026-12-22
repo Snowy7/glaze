@@ -1,10 +1,10 @@
 # Bundled wallpaper credits and licenses
 
-Verified 4 November 2026. **Fifteen live themes** occupy the curated gallery; there are no standalone still-image wallpapers in this set. Earlier themes and developer demos live in `examples/` and retain their selected IDs. Nothing in this file grants extra rights to Steam Workshop or gallery uploads. The research and exclusions are documented in [wallpaper-sources.md](../docs/research/wallpaper-sources.md).
+Verified 22 December 2026. The curated gallery has **forty-four wallpapers**: fifteen live scenes and twenty-nine pictures, ten of them with a quiet live layer (snow, stars, floating lights, moving water) drawn by Glaze. Earlier themes and developer demos live in `examples/` and retain their selected IDs. Nothing in this file grants extra rights to Steam Workshop or gallery uploads. The research and exclusions are documented in [wallpaper-sources.md](../docs/research/wallpaper-sources.md).
 
 **Commercial distribution:** the **eight** rain, snow and Seascape selections (including variants) form a separate **NON-COMMERCIAL** group. Their effects and adaptations are **CC BY-NC-SA 3.0**. Do not sell or commercially distribute the complete bundle without removing that group or obtaining separate permission. Each name includes “non-commercial”; each catalog record has `noncommercial: true`. A free download is not automatically a non-commercial use. [CC BY-NC-SA](https://creativecommons.org/licenses/by-nc-sa/3.0/), [CC FAQ](https://creativecommons.org/faq/).
 
-**ShareAlike:** the NC shader/web adaptations keep **CC BY-NC-SA 3.0**. Their separately credited CC BY backgrounds retain those grants. This covers the art and adaptations, not the independent Glaze engine. KDE, GNOME and elementary stills were researched but removed from the curated gallery after feedback; they are not shipped as new selections. Keep this credits file, [catalog.json](catalog.json), license links and [vendor notices](licenses/) with distributions; do not add DRM or incompatible restrictions to CC content. [NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/).
+**ShareAlike:** the NC shader/web adaptations keep **CC BY-NC-SA 3.0**. Their separately credited CC BY backgrounds retain those grants. This covers the art and adaptations, not the independent Glaze engine. The KDE and Pop!_OS pictures and their crops keep **CC BY-SA 4.0**, the GNOME pictures keep **CC BY-SA 3.0**; Glaze’s own live layers are drawn over them at run time and are not part of the pictures. Keep this credits file, [catalog.json](catalog.json), license links and [vendor notices](licenses/) with distributions; do not add DRM or incompatible restrictions to CC content. [NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/).
 
 **NASA / observatories:** the preserved legacy NASA media is generally not copyrighted in the US, with item-specific exceptions; no NASA endorsement is implied. The curated ESO sky video is **CC BY 4.0**, not public domain. Its complete credit is burned into the footage above the taskbar area, and `fit=contain` preserves it across aspect ratios. Logos, third-party music and unrelated site content are not included. [NASA usage](https://www.nasa.gov/nasa-brand-center/images-and-media/), [ESO conditions](https://www.eso.org/public/outreach/copyright/).
 
@@ -29,12 +29,331 @@ New video is **H.264, yuv420p, muted, native 24/25 fps, at most 1920×1080**, CR
 | `spring-forest` — Spring — Misty Forest | video / Nature | Blender Foundation; director Andy Goralczyk | [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) | [Source](https://studio.blender.org/films/spring/) | 689,813 |
 | `star-nest` — Star Nest | shader / Space | Pablo Román Andrioli (Kali) | [MIT](https://opensource.org/license/mit/) | [Source](https://defold.com/tutorials/shadertoy/#the-star-nest-shader) | 37,381 |
 | `vanta-waves` — Waves | web / Nature | Teng Bao and Vanta contributors | [MIT](https://opensource.org/license/mit/) | [Source](https://github.com/tengbao/vanta) | 653,166 |
+| `coast-night` — Paper Coast | image / Illustrated | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Coast) | 443,817 |
+| `dark-ridges` — Dark Ridges | image / Abstract | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 778,045 |
+| `desert-outpost` — Desert Outpost | stack / Illustrated | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | 1,399,481 |
+| `ember-stripes` — Ember Stripes | image / Abstract | Jakub Steiner (© 2026) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 1,038,917 |
+| `first-ice` — First Ice | stack / Abstract | Santiago Cézar | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/IceCold) | 380,559 |
+| `flow-night` — Lava Flow | image / Abstract | Sandra Smukaste | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Flow) | 381,288 |
+| `golden-fold` — Golden Fold | image / Abstract | Jakub Steiner (© 2024) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 1,369,312 |
+| `great-wave` — The Great Wave | image / Classic art | Katsushika Hokusai; The Metropolitan Museum of Art, Open Access | [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/) | [Source](https://www.metmuseum.org/art/collection/search/45434) | 2,779,273 |
+| `high-peak-night` — Stars over the Peak | stack / Nature | Andy Betts | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain) | 533,197 |
+| `high-peak-snow` — Snow over the Peak | stack / Nature | Andy Betts | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain) | 544,884 |
+| `honeywave` — Honeywave | image / Abstract | Ken Vermette | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Honeywave) | 906,601 |
+| `ice-cave` — Ice Cave | stack / Illustrated | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | 1,308,960 |
+| `jungle-outpost` — Jungle Outpost | stack / Illustrated | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | 1,802,719 |
+| `lantern-rain` — Falling Lanterns | image / Illustrated | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Orionids) | 389,670 |
+| `light-ridges` — Light Ridges | image / Abstract | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 855,455 |
+| `low-poly-lake` — Low-poly Lake | stack / Illustrated | Alesya Khoteeva | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Altai) | 364,310 |
+| `neon-edges` — Neon Edges | image / Abstract | Jakub Steiner (© 2026) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 1,070,732 |
+| `nexus` — Nexus | image / Abstract | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nexus) | 318,078 |
+| `nuvole-night` — Paper Clouds | image / Abstract | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nuvole) | 320,253 |
+| `paper-pines` — Paper Pines | stack / Illustrated | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic) | 478,687 |
+| `paper-pines-dusk` — Paper Pines at Dusk | stack / Illustrated | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic) | 460,740 |
+| `pearl-petals` — Pearl Petals | image / Abstract | Jakub Steiner (© 2024) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 613,681 |
+| `pixel-fire` — Pixel Fire | image / Abstract | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 3,105,632 |
+| `scarlet-tree-day` — Scarlet Tree | image / Illustrated | axo1otl | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree) | 633,583 |
+| `scarlet-tree-night` — Scarlet Tree and the Comet | stack / Illustrated | axo1otl | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree) | 686,757 |
+| `tide-line` — Tide Line | image / Abstract | Nikita Babin | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Volna) | 1,193,416 |
+| `violet-fans` — Violet Fans | image / Abstract | Lucas Andrade | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Shell) | 1,011,807 |
+| `waterfall-day` — Waterfall by Day | image / Illustrated | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall) | 368,183 |
+| `waterfall-dusk` — Waterfall at Dusk | image / Illustrated | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall) | 356,621 |
 
-**New binary data:** 23,947,981 bytes (22.84 MiB), including the newly added interactive-example preview. **Curated binaries:** 23,945,606 bytes. **All curated files:** 28,053,809 bytes. Existing media moved into `examples/` is not new binary data.
+**New binary data:** 23,947,981 bytes (22.84 MiB), including the newly added interactive-example preview. **Curated binaries:** 49,832,927 bytes. **All curated files:** 50,606,724 bytes. Existing media moved into `examples/` is not new binary data.
 
 
 ## Redistributable commercial-compatible content
 
+
+### Paper Coast
+
+KDE Plasma wallpaper “Coast”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `coast-night/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Coast) | KDE Plasma wallpaper “Coast”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `coast-night/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Coast) | 640×360 JPEG preview of the same crop. |
+| `coast-night/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Dark Ridges
+
+GNOME background “curvy-d”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `dark-ridges/media/art.jpg` | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | GNOME background “curvy-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `dark-ridges/preview.jpg` | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 640×360 JPEG preview of the same crop. |
+| `dark-ridges/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Desert Outpost
+
+Pop!_OS wallpaper “Desert”, with moving water or heat added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `desert-outpost/media/art.jpg` | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | Pop!_OS wallpaper “Desert”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `desert-outpost/preview.jpg` | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | 640×360 JPEG preview of the same crop. |
+| `desert-outpost/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Ember Stripes
+
+GNOME background “glass-stripes-d”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `ember-stripes/media/art.jpg` | Jakub Steiner (© 2026) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | GNOME background “glass-stripes-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `ember-stripes/preview.jpg` | Jakub Steiner (© 2026) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 640×360 JPEG preview of the same crop. |
+| `ember-stripes/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### First Ice
+
+KDE Plasma wallpaper “IceCold”, with falling snow added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `first-ice/media/art.jpg` | Santiago Cézar | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/IceCold) | KDE Plasma wallpaper “IceCold”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `first-ice/preview.jpg` | Santiago Cézar | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/IceCold) | 640×360 JPEG preview of the same crop. |
+| `first-ice/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Lava Flow
+
+KDE Plasma wallpaper “Flow”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `flow-night/media/art.jpg` | Sandra Smukaste | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Flow) | KDE Plasma wallpaper “Flow”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `flow-night/preview.jpg` | Sandra Smukaste | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Flow) | 640×360 JPEG preview of the same crop. |
+| `flow-night/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Golden Fold
+
+GNOME background “fold-l”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `golden-fold/media/art.jpg` | Jakub Steiner (© 2024) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | GNOME background “fold-l”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `golden-fold/preview.jpg` | Jakub Steiner (© 2024) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 640×360 JPEG preview of the same crop. |
+| `golden-fold/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### The Great Wave
+
+“Under the Wave off Kanagawa”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `great-wave/media/art.jpg` | Katsushika Hokusai; The Metropolitan Museum of Art, Open Access | [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/) | [Source](https://www.metmuseum.org/art/collection/search/45434) | “Under the Wave off Kanagawa”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. Cropped inside the print’s margin. |
+| `great-wave/preview.jpg` | Katsushika Hokusai; The Metropolitan Museum of Art, Open Access | [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/) | [Source](https://www.metmuseum.org/art/collection/search/45434) | 640×360 JPEG preview of the same crop. |
+| `great-wave/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Stars over the Peak
+
+KDE Plasma wallpaper “Mountain”, with twinkling stars and drifting mist added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `high-peak-night/media/art.jpg` | Andy Betts | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain) | KDE Plasma wallpaper “Mountain”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `high-peak-night/preview.jpg` | Andy Betts | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain) | 640×360 JPEG preview of the same crop. |
+| `high-peak-night/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Snow over the Peak
+
+KDE Plasma wallpaper “Mountain”, with drifting mist and falling snow added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `high-peak-snow/media/art.jpg` | Andy Betts | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain) | KDE Plasma wallpaper “Mountain”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `high-peak-snow/preview.jpg` | Andy Betts | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain) | 640×360 JPEG preview of the same crop. |
+| `high-peak-snow/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Honeywave
+
+KDE Plasma wallpaper “Honeywave”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `honeywave/media/art.jpg` | Ken Vermette | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Honeywave) | KDE Plasma wallpaper “Honeywave”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `honeywave/preview.jpg` | Ken Vermette | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Honeywave) | 640×360 JPEG preview of the same crop. |
+| `honeywave/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Ice Cave
+
+Pop!_OS wallpaper “Ice Cave”, with drifting mist and floating lights added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `ice-cave/media/art.jpg` | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | Pop!_OS wallpaper “Ice Cave”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `ice-cave/preview.jpg` | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | 640×360 JPEG preview of the same crop. |
+| `ice-cave/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Jungle Outpost
+
+Pop!_OS wallpaper “Jungle”, with floating lights added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `jungle-outpost/media/art.jpg` | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | Pop!_OS wallpaper “Jungle”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `jungle-outpost/preview.jpg` | Nick Nazzaro for System76 | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/pop-os/wallpapers) | 640×360 JPEG preview of the same crop. |
+| `jungle-outpost/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Falling Lanterns
+
+KDE Plasma wallpaper “Orionids”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `lantern-rain/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Orionids) | KDE Plasma wallpaper “Orionids”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `lantern-rain/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Orionids) | 640×360 JPEG preview of the same crop. |
+| `lantern-rain/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Light Ridges
+
+GNOME background “curvy-l”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `light-ridges/media/art.jpg` | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | GNOME background “curvy-l”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `light-ridges/preview.jpg` | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 640×360 JPEG preview of the same crop. |
+| `light-ridges/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Low-poly Lake
+
+KDE Plasma wallpaper “Altai”, with moving water or heat added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `low-poly-lake/media/art.jpg` | Alesya Khoteeva | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Altai) | KDE Plasma wallpaper “Altai”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `low-poly-lake/preview.jpg` | Alesya Khoteeva | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Altai) | 640×360 JPEG preview of the same crop. |
+| `low-poly-lake/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Neon Edges
+
+GNOME background “corner-d”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `neon-edges/media/art.jpg` | Jakub Steiner (© 2026) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | GNOME background “corner-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `neon-edges/preview.jpg` | Jakub Steiner (© 2026) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 640×360 JPEG preview of the same crop. |
+| `neon-edges/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Nexus
+
+KDE Plasma wallpaper “Nexus”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `nexus/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nexus) | KDE Plasma wallpaper “Nexus”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `nexus/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nexus) | 640×360 JPEG preview of the same crop. |
+| `nexus/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Paper Clouds
+
+KDE Plasma wallpaper “Nuvole”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `nuvole-night/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nuvole) | KDE Plasma wallpaper “Nuvole”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `nuvole-night/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nuvole) | 640×360 JPEG preview of the same crop. |
+| `nuvole-night/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Paper Pines
+
+KDE Plasma wallpaper “Sub-Arctic”, with falling snow added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `paper-pines/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic) | KDE Plasma wallpaper “Sub-Arctic”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `paper-pines/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic) | 640×360 JPEG preview of the same crop. |
+| `paper-pines/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Paper Pines at Dusk
+
+KDE Plasma wallpaper “Sub-Arctic”, with floating lights added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `paper-pines-dusk/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic) | KDE Plasma wallpaper “Sub-Arctic”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `paper-pines-dusk/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic) | 640×360 JPEG preview of the same crop. |
+| `paper-pines-dusk/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Pearl Petals
+
+GNOME background “glass-chip-d”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `pearl-petals/media/art.jpg` | Jakub Steiner (© 2024) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | GNOME background “glass-chip-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `pearl-petals/preview.jpg` | Jakub Steiner (© 2024) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 640×360 JPEG preview of the same crop. |
+| `pearl-petals/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Pixel Fire
+
+GNOME background “pixel-pusher-d”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `pixel-fire/media/art.jpg` | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | GNOME background “pixel-pusher-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `pixel-fire/preview.jpg` | Jakub Steiner (© 2025) | [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/) | [Source](https://gitlab.gnome.org/GNOME/gnome-backgrounds) | 640×360 JPEG preview of the same crop. |
+| `pixel-fire/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Scarlet Tree
+
+KDE Plasma wallpaper “ScarletTree”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `scarlet-tree-day/media/art.jpg` | axo1otl | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree) | KDE Plasma wallpaper “ScarletTree”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `scarlet-tree-day/preview.jpg` | axo1otl | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree) | 640×360 JPEG preview of the same crop. |
+| `scarlet-tree-day/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Scarlet Tree and the Comet
+
+KDE Plasma wallpaper “ScarletTree”, with floating lights added by Glaze.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `scarlet-tree-night/media/art.jpg` | axo1otl | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree) | KDE Plasma wallpaper “ScarletTree”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `scarlet-tree-night/preview.jpg` | axo1otl | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree) | 640×360 JPEG preview of the same crop. |
+| `scarlet-tree-night/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; its live layers are Glaze effects. |
+
+### Tide Line
+
+KDE Plasma wallpaper “Volna”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `tide-line/media/art.jpg` | Nikita Babin | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Volna) | KDE Plasma wallpaper “Volna”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `tide-line/preview.jpg` | Nikita Babin | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Volna) | 640×360 JPEG preview of the same crop. |
+| `tide-line/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Violet Fans
+
+KDE Plasma wallpaper “Shell”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `violet-fans/media/art.jpg` | Lucas Andrade | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Shell) | KDE Plasma wallpaper “Shell”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `violet-fans/preview.jpg` | Lucas Andrade | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Shell) | 640×360 JPEG preview of the same crop. |
+| `violet-fans/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Waterfall by Day
+
+KDE Plasma wallpaper “Waterfall”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `waterfall-day/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall) | KDE Plasma wallpaper “Waterfall”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `waterfall-day/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall) | 640×360 JPEG preview of the same crop. |
+| `waterfall-day/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+
+### Waterfall at Dusk
+
+KDE Plasma wallpaper “Waterfall”, a still picture that costs nothing at rest.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `waterfall-dusk/media/art.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall) | KDE Plasma wallpaper “Waterfall”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. |
+| `waterfall-dusk/preview.jpg` | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall) | 640×360 JPEG preview of the same crop. |
+| `waterfall-dusk/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
 
 ### Charge — Rainy Rooftops
 

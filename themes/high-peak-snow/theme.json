@@ -1,0 +1,36 @@
+{
+  "name": "Snow over the Peak",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "mist",
+        "kind": "effect",
+        "effect": "fog",
+        "params": {
+          "amount": 0.35,
+          "height": 0.42,
+          "speed": 0.1,
+          "tint": "#b9ccd2"
+        }
+      },
+      {
+        "id": "snow",
+        "kind": "effect",
+        "effect": "snow",
+        "params": {
+          "amount": 0.45,
+          "size": 1.8,
+          "speed": 0.45,
+          "wind": 0.12
+        }
+      }
+    ]
+  }
+}

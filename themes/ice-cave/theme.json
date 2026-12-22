@@ -1,0 +1,36 @@
+{
+  "name": "Ice Cave",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "mist",
+        "kind": "effect",
+        "effect": "fog",
+        "params": {
+          "amount": 0.3,
+          "height": 0.45,
+          "speed": 0.12,
+          "tint": "#7fb4ff"
+        }
+      },
+      {
+        "id": "dust",
+        "kind": "effect",
+        "effect": "fireflies",
+        "params": {
+          "amount": 0.35,
+          "size": 0.8,
+          "speed": 0.3,
+          "tint": "#bfe6ff"
+        }
+      }
+    ]
+  }
+}

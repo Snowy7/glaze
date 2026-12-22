@@ -1,0 +1,25 @@
+{
+  "name": "Jungle Outpost",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "fireflies",
+        "kind": "effect",
+        "effect": "fireflies",
+        "params": {
+          "amount": 0.55,
+          "size": 1,
+          "speed": 0.35,
+          "tint": "#ffe27a"
+        }
+      }
+    ]
+  }
+}

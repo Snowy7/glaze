@@ -1,0 +1,37 @@
+{
+  "name": "Stars over the Peak",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "stars",
+        "kind": "effect",
+        "effect": "stars",
+        "params": {
+          "amount": 0.4,
+          "sky": 0.6,
+          "brightness": 1.1,
+          "twinkle": 0.45,
+          "size": 0.9
+        }
+      },
+      {
+        "id": "mist",
+        "kind": "effect",
+        "effect": "fog",
+        "params": {
+          "amount": 0.28,
+          "height": 0.36,
+          "speed": 0.08,
+          "tint": "#6d7488"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Golden Fold",
+  "wallpaper": {
+    "kind": "image",
+    "source": "media/art.jpg",
+    "fit": "cover"
+  }
+}

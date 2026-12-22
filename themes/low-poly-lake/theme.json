@@ -1,0 +1,25 @@
+{
+  "name": "Low-poly Lake",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "water",
+        "kind": "effect",
+        "effect": "shimmer",
+        "params": {
+          "amount": 5,
+          "speed": 0.4,
+          "scale": 0.9,
+          "waterline": 0.67
+        }
+      }
+    ]
+  }
+}

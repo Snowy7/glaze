@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "verified_date": "2026-11-04",
+  "verified_date": "2026-12-22",
   "notice": "Eight NC selections block commercial distribution of the complete bundle. Preserve ShareAlike and all notices.",
   "new_binary_bytes": 23947981,
-  "curated_binary_bytes": 23945606,
-  "curated_bytes": 24712066,
+  "curated_binary_bytes": 49832927,
+  "curated_bytes": 50606724,
   "themes": [
     {
       "id": "charge-city",
@@ -163,6 +163,53 @@
       "bytes": 703712
     },
     {
+      "id": "coast-night",
+      "name": "Paper Coast",
+      "kind": "image",
+      "category": "Illustrated",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Coast",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Coast”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "coast-night/media/art.jpg",
+          "title": "Paper Coast",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Coast",
+          "changes": "KDE Plasma wallpaper “Coast”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 418533,
+          "sha256": "42feedbbd3d8fe920152e9af347ecf85aba3c32b74081237a5a14bf66d5cf1a3"
+        },
+        {
+          "path": "coast-night/preview.jpg",
+          "title": "Paper Coast",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Coast",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 25163,
+          "sha256": "e1eb5119e0e0781f9fc5f2755e042979f00740959b8d3b9376eef72359169520"
+        },
+        {
+          "path": "coast-night/theme.json",
+          "title": "Paper Coast",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 121,
+          "sha256": "1b3a7da2da22f9ed3f94cdbbd624eb1a9d808a3850806d76c2820aaeafd8f6a7"
+        }
+      ]
+    },
+    {
       "id": "cozy-fireplace",
       "name": "Charge — Cozy Fireplace",
       "kind": "video",
@@ -319,6 +366,241 @@
       "bytes": 7026143
     },
     {
+      "id": "dark-ridges",
+      "name": "Dark Ridges",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Jakub Steiner (© 2025)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+      "noncommercial": false,
+      "description": "GNOME background “curvy-d”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "dark-ridges/media/art.jpg",
+          "title": "Dark Ridges",
+          "author": "Jakub Steiner (© 2025)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "GNOME background “curvy-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 745758,
+          "sha256": "5f16751392b79aad7ebfa0823aca63907f2257c6d1b7cab2f7fc159b7d37d721"
+        },
+        {
+          "path": "dark-ridges/preview.jpg",
+          "title": "Dark Ridges",
+          "author": "Jakub Steiner (© 2025)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 32166,
+          "sha256": "068aabfa7eadf453fd2e36c84d77bbaba262c1d6130db10e7563b134b179fa45"
+        },
+        {
+          "path": "dark-ridges/theme.json",
+          "title": "Dark Ridges",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 121,
+          "sha256": "e2cc93b56c092336f563198d1e03b4fd77f68cb4f575baa56c7a4fcb4a99ec70"
+        }
+      ]
+    },
+    {
+      "id": "desert-outpost",
+      "name": "Desert Outpost",
+      "kind": "stack",
+      "category": "Illustrated",
+      "author": "Nick Nazzaro for System76",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/pop-os/wallpapers",
+      "noncommercial": false,
+      "description": "Pop!_OS wallpaper “Desert”, with moving water or heat added by Glaze.",
+      "assets": [
+        {
+          "path": "desert-outpost/media/art.jpg",
+          "title": "Desert Outpost",
+          "author": "Nick Nazzaro for System76",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/pop-os/wallpapers",
+          "changes": "Pop!_OS wallpaper “Desert”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 1355005,
+          "sha256": "5a6823d18ee77e600885a84338a6d28865d51a4a239dcdd174e302d70b915e0a"
+        },
+        {
+          "path": "desert-outpost/preview.jpg",
+          "title": "Desert Outpost",
+          "author": "Nick Nazzaro for System76",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/pop-os/wallpapers",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 44046,
+          "sha256": "c8935ccdb7ed2b5bae95de0b76148808cdea856f9d790c0270469e8a6efb4ee2"
+        },
+        {
+          "path": "desert-outpost/theme.json",
+          "title": "Desert Outpost",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 430,
+          "sha256": "be2a7c90816560b6ed512ad55a425fa1f1a98ced1e0881b034cfe36a70b9234f"
+        }
+      ]
+    },
+    {
+      "id": "ember-stripes",
+      "name": "Ember Stripes",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Jakub Steiner (© 2026)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+      "noncommercial": false,
+      "description": "GNOME background “glass-stripes-d”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "ember-stripes/media/art.jpg",
+          "title": "Ember Stripes",
+          "author": "Jakub Steiner (© 2026)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "GNOME background “glass-stripes-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 997147,
+          "sha256": "a5fdac6a04d6dd6fcb3eb2064126aac65f77de1676145874b3ccf197c13ca4f8"
+        },
+        {
+          "path": "ember-stripes/preview.jpg",
+          "title": "Ember Stripes",
+          "author": "Jakub Steiner (© 2026)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 41647,
+          "sha256": "171c5017eef96f56f96f831396bf0ab1875191cb36e2f6a53fa32f41b408df6a"
+        },
+        {
+          "path": "ember-stripes/theme.json",
+          "title": "Ember Stripes",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 123,
+          "sha256": "9500a2c99cdcd14f56d32e2635e1a78999675ef5243509c76d54a8cd746b656f"
+        }
+      ]
+    },
+    {
+      "id": "first-ice",
+      "name": "First Ice",
+      "kind": "stack",
+      "category": "Abstract",
+      "author": "Santiago Cézar",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/IceCold",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “IceCold”, with falling snow added by Glaze.",
+      "assets": [
+        {
+          "path": "first-ice/media/art.jpg",
+          "title": "First Ice",
+          "author": "Santiago Cézar",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/IceCold",
+          "changes": "KDE Plasma wallpaper “IceCold”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 360782,
+          "sha256": "fb1a04a6c15db1fbf7208f914217fd175b54446a4a2e8f6b8e67d14b5cf44ba0"
+        },
+        {
+          "path": "first-ice/preview.jpg",
+          "title": "First Ice",
+          "author": "Santiago Cézar",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/IceCold",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 19358,
+          "sha256": "b1da941dc40238f5e6ea524c0f772b5e871c4f65b5e1c7bafdcbda2d6dd2d53a"
+        },
+        {
+          "path": "first-ice/theme.json",
+          "title": "First Ice",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 419,
+          "sha256": "7ae53909641138d92599defe0c77fc7327f4e6b84d64490293e304071bee7b44"
+        }
+      ]
+    },
+    {
+      "id": "flow-night",
+      "name": "Lava Flow",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Sandra Smukaste",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Flow",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Flow”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "flow-night/media/art.jpg",
+          "title": "Lava Flow",
+          "author": "Sandra Smukaste",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Flow",
+          "changes": "KDE Plasma wallpaper “Flow”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 360316,
+          "sha256": "2daa266779fccafa9e90795ed840d0c015dce6ce6df2ebd36a1e736d8630a230"
+        },
+        {
+          "path": "flow-night/preview.jpg",
+          "title": "Lava Flow",
+          "author": "Sandra Smukaste",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Flow",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 20853,
+          "sha256": "19522fa5beb043ab749d0916e4f4483d4d7c6c6d8e94767c8990c90924de8516"
+        },
+        {
+          "path": "flow-night/theme.json",
+          "title": "Lava Flow",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 119,
+          "sha256": "0e8f13679012e94a8f085ed047bb72ce62de50291a18e91d8acb685eb27112d8"
+        }
+      ]
+    },
+    {
       "id": "fluids",
       "name": "Fluids",
       "kind": "web",
@@ -389,6 +671,476 @@
         }
       ],
       "bytes": 83499
+    },
+    {
+      "id": "golden-fold",
+      "name": "Golden Fold",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Jakub Steiner (© 2024)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+      "noncommercial": false,
+      "description": "GNOME background “fold-l”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "golden-fold/media/art.jpg",
+          "title": "Golden Fold",
+          "author": "Jakub Steiner (© 2024)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "GNOME background “fold-l”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 1357413,
+          "sha256": "d081dd7608ec25dcd09cc1735f33215578d57d5f0ef4bcf28ea88815310791d4"
+        },
+        {
+          "path": "golden-fold/preview.jpg",
+          "title": "Golden Fold",
+          "author": "Jakub Steiner (© 2024)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 11778,
+          "sha256": "839587483e8bdb539f6401bffd69c30c99a9b534321a3239c5d179d44e985f5f"
+        },
+        {
+          "path": "golden-fold/theme.json",
+          "title": "Golden Fold",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 121,
+          "sha256": "08026ffc44d98169dde6d5db6628d17d6fc87c07ad75ccbcdd3f16d813d321b2"
+        }
+      ]
+    },
+    {
+      "id": "great-wave",
+      "name": "The Great Wave",
+      "kind": "image",
+      "category": "Classic art",
+      "author": "Katsushika Hokusai; The Metropolitan Museum of Art, Open Access",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "source": "https://www.metmuseum.org/art/collection/search/45434",
+      "noncommercial": false,
+      "description": "“Under the Wave off Kanagawa”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "great-wave/media/art.jpg",
+          "title": "The Great Wave",
+          "author": "Katsushika Hokusai; The Metropolitan Museum of Art, Open Access",
+          "license": "CC0-1.0",
+          "source": "https://www.metmuseum.org/art/collection/search/45434",
+          "changes": "“Under the Wave off Kanagawa”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG. Cropped inside the print’s margin.",
+          "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+          "bytes": 2698148,
+          "sha256": "3994d6992f73941cf846a68e98c9a0f13120c5b64378516ad6bb636c2a58664e"
+        },
+        {
+          "path": "great-wave/preview.jpg",
+          "title": "The Great Wave",
+          "author": "Katsushika Hokusai; The Metropolitan Museum of Art, Open Access",
+          "license": "CC0-1.0",
+          "source": "https://www.metmuseum.org/art/collection/search/45434",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+          "bytes": 81001,
+          "sha256": "8971ba98783a80d20008bfa560ca6b26fe3fb6d0a267a7e94d9cc7e226bae242"
+        },
+        {
+          "path": "great-wave/theme.json",
+          "title": "The Great Wave",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 124,
+          "sha256": "9225d56fce6344fee88cf7762230c3a0a1dc7119507016d5265546f1a3c20e47"
+        }
+      ]
+    },
+    {
+      "id": "high-peak-night",
+      "name": "Stars over the Peak",
+      "kind": "stack",
+      "category": "Nature",
+      "author": "Andy Betts",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Mountain”, with twinkling stars and drifting mist added by Glaze.",
+      "assets": [
+        {
+          "path": "high-peak-night/media/art.jpg",
+          "title": "Stars over the Peak",
+          "author": "Andy Betts",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain",
+          "changes": "KDE Plasma wallpaper “Mountain”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 520688,
+          "sha256": "c7798f09fe359808cdd5ed1ff8e0e9b91fb02a808bee09dde09d12b6da4add30"
+        },
+        {
+          "path": "high-peak-night/preview.jpg",
+          "title": "Stars over the Peak",
+          "author": "Andy Betts",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 11823,
+          "sha256": "9f83b57c39ee5ecaccc8b2198591b7d90d1fc57c87e25e5643fa669f40fcda2a"
+        },
+        {
+          "path": "high-peak-night/theme.json",
+          "title": "Stars over the Peak",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 686,
+          "sha256": "acd0b872629a41e5017749e346afc6cdf30d4765948ef1203e5170e1f8ab7db5"
+        }
+      ]
+    },
+    {
+      "id": "high-peak-snow",
+      "name": "Snow over the Peak",
+      "kind": "stack",
+      "category": "Nature",
+      "author": "Andy Betts",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Mountain”, with drifting mist and falling snow added by Glaze.",
+      "assets": [
+        {
+          "path": "high-peak-snow/media/art.jpg",
+          "title": "Snow over the Peak",
+          "author": "Andy Betts",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain",
+          "changes": "KDE Plasma wallpaper “Mountain”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 530123,
+          "sha256": "add2813989a2c64d28baf358d1d95e1f531e6e2af784d41b1dad542e29b57711"
+        },
+        {
+          "path": "high-peak-snow/preview.jpg",
+          "title": "Snow over the Peak",
+          "author": "Andy Betts",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Mountain",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 14107,
+          "sha256": "e4d3ebca0f6ef3ae071534151f85f46ce4ebe0b1750a7aff820967be851fd0ac"
+        },
+        {
+          "path": "high-peak-snow/theme.json",
+          "title": "Snow over the Peak",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 654,
+          "sha256": "396893a18ff1a3ccbd1ec7a8bc562a89bed00b9006edbdc80cd00defc74f435b"
+        }
+      ]
+    },
+    {
+      "id": "honeywave",
+      "name": "Honeywave",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Ken Vermette",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Honeywave",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Honeywave”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "honeywave/media/art.jpg",
+          "title": "Honeywave",
+          "author": "Ken Vermette",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Honeywave",
+          "changes": "KDE Plasma wallpaper “Honeywave”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 877843,
+          "sha256": "c171a0b8bc2670606881afde3b3b19b58892c820806411f3713fa9b98e173c22"
+        },
+        {
+          "path": "honeywave/preview.jpg",
+          "title": "Honeywave",
+          "author": "Ken Vermette",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Honeywave",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 28639,
+          "sha256": "a582ba6d7e5177e7b86865559a53d5a4cc65957c808cc53afde5d60e0ac2455d"
+        },
+        {
+          "path": "honeywave/theme.json",
+          "title": "Honeywave",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 119,
+          "sha256": "03a1e79c8e9650c4133d233de8c05cc8c8319790642f2106195e04cc9dec2da4"
+        }
+      ]
+    },
+    {
+      "id": "ice-cave",
+      "name": "Ice Cave",
+      "kind": "stack",
+      "category": "Illustrated",
+      "author": "Nick Nazzaro for System76",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/pop-os/wallpapers",
+      "noncommercial": false,
+      "description": "Pop!_OS wallpaper “Ice Cave”, with drifting mist and floating lights added by Glaze.",
+      "assets": [
+        {
+          "path": "ice-cave/media/art.jpg",
+          "title": "Ice Cave",
+          "author": "Nick Nazzaro for System76",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/pop-os/wallpapers",
+          "changes": "Pop!_OS wallpaper “Ice Cave”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 1268532,
+          "sha256": "d123ada3ca5dbb3dfdbb894bf1876ef6c139432638eaf2ac28ea439b1f57fed3"
+        },
+        {
+          "path": "ice-cave/preview.jpg",
+          "title": "Ice Cave",
+          "author": "Nick Nazzaro for System76",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/pop-os/wallpapers",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 39775,
+          "sha256": "301369e557d0c94ae3628bfef212a697ead20236152af176fe8c2352221e1678"
+        },
+        {
+          "path": "ice-cave/theme.json",
+          "title": "Ice Cave",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 653,
+          "sha256": "b7071a98f2933ddd2eb71cf9cb2cd3a8913b67491073a729ac63cc304ff84a4f"
+        }
+      ]
+    },
+    {
+      "id": "jungle-outpost",
+      "name": "Jungle Outpost",
+      "kind": "stack",
+      "category": "Illustrated",
+      "author": "Nick Nazzaro for System76",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/pop-os/wallpapers",
+      "noncommercial": false,
+      "description": "Pop!_OS wallpaper “Jungle”, with floating lights added by Glaze.",
+      "assets": [
+        {
+          "path": "jungle-outpost/media/art.jpg",
+          "title": "Jungle Outpost",
+          "author": "Nick Nazzaro for System76",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/pop-os/wallpapers",
+          "changes": "Pop!_OS wallpaper “Jungle”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 1746624,
+          "sha256": "41d70cca528924516afc7c5e17c8da7dddb6ebaf8cf769c94f2548b6c5f4e08e"
+        },
+        {
+          "path": "jungle-outpost/preview.jpg",
+          "title": "Jungle Outpost",
+          "author": "Nick Nazzaro for System76",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/pop-os/wallpapers",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 55656,
+          "sha256": "add9317aacdaa59951435619dcd73df53a4b6c57a2d6ef8b3e38e8af3becd995"
+        },
+        {
+          "path": "jungle-outpost/theme.json",
+          "title": "Jungle Outpost",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 439,
+          "sha256": "17793d2876939d63b4135dba17165343824d12ed6c03f88739de62746423d4b4"
+        }
+      ]
+    },
+    {
+      "id": "lantern-rain",
+      "name": "Falling Lanterns",
+      "kind": "image",
+      "category": "Illustrated",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Orionids",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Orionids”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "lantern-rain/media/art.jpg",
+          "title": "Falling Lanterns",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Orionids",
+          "changes": "KDE Plasma wallpaper “Orionids”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 370446,
+          "sha256": "b349a2b5bca25d3fd09351fa0d1d0502ac2f2ef55c4aa9f071d7fd7e80975947"
+        },
+        {
+          "path": "lantern-rain/preview.jpg",
+          "title": "Falling Lanterns",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Orionids",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 19098,
+          "sha256": "a57577a32f09ae6fe68ee6c0f9064eb7ca35bf387ccb1fcbcb7ff47e8c41e0dc"
+        },
+        {
+          "path": "lantern-rain/theme.json",
+          "title": "Falling Lanterns",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 126,
+          "sha256": "d2a70e6bb7dcf298fff252df52d868979609b111fe27a14fd4a7dfe77acdfeb6"
+        }
+      ]
+    },
+    {
+      "id": "light-ridges",
+      "name": "Light Ridges",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Jakub Steiner (© 2025)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+      "noncommercial": false,
+      "description": "GNOME background “curvy-l”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "light-ridges/media/art.jpg",
+          "title": "Light Ridges",
+          "author": "Jakub Steiner (© 2025)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "GNOME background “curvy-l”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 819092,
+          "sha256": "c5fd8ba7e97a39fd57916d1c88147169c764e78744e5894a562040a9113f4f7c"
+        },
+        {
+          "path": "light-ridges/preview.jpg",
+          "title": "Light Ridges",
+          "author": "Jakub Steiner (© 2025)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 36241,
+          "sha256": "4dd1f3e782bfaab8cfbf72d714df069ecf179aa0cacde3aa4cdf38a23c6eb1cd"
+        },
+        {
+          "path": "light-ridges/theme.json",
+          "title": "Light Ridges",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 122,
+          "sha256": "d66ad0b31a08c384149f0cedebca304f525a7ec57280392b2eb680bb8c8ccd30"
+        }
+      ]
+    },
+    {
+      "id": "low-poly-lake",
+      "name": "Low-poly Lake",
+      "kind": "stack",
+      "category": "Illustrated",
+      "author": "Alesya Khoteeva",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Altai",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Altai”, with moving water or heat added by Glaze.",
+      "assets": [
+        {
+          "path": "low-poly-lake/media/art.jpg",
+          "title": "Low-poly Lake",
+          "author": "Alesya Khoteeva",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Altai",
+          "changes": "KDE Plasma wallpaper “Altai”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 343096,
+          "sha256": "6c93d7626cefec00288d5c093e09e3e7658cc2bc8259d7cb93cd913b8f383de0"
+        },
+        {
+          "path": "low-poly-lake/preview.jpg",
+          "title": "Low-poly Lake",
+          "author": "Alesya Khoteeva",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Altai",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 20783,
+          "sha256": "bd3f5d5c38f93a961e5f42a61a7bbd9bb5614aebf5b706891318a2b5fbbbaaa6"
+        },
+        {
+          "path": "low-poly-lake/theme.json",
+          "title": "Low-poly Lake",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 431,
+          "sha256": "5a910bc95d9b540d971ec9a2dfd0bf3e805b65453e91274ae3f386a7212897f2"
+        }
+      ]
     },
     {
       "id": "milky-way",
@@ -545,6 +1297,335 @@
         }
       },
       "bytes": 11524113
+    },
+    {
+      "id": "neon-edges",
+      "name": "Neon Edges",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Jakub Steiner (© 2026)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+      "noncommercial": false,
+      "description": "GNOME background “corner-d”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "neon-edges/media/art.jpg",
+          "title": "Neon Edges",
+          "author": "Jakub Steiner (© 2026)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "GNOME background “corner-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 1052697,
+          "sha256": "fed63de34e57ab1c2b2f11c430309f154546dfd74253b61eace1ec0e81c8d5d2"
+        },
+        {
+          "path": "neon-edges/preview.jpg",
+          "title": "Neon Edges",
+          "author": "Jakub Steiner (© 2026)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 17915,
+          "sha256": "be532cda8b935ec2c49c3c6bd8fc08e7d7a2ff267d45f6bab8f2d64094208cfc"
+        },
+        {
+          "path": "neon-edges/theme.json",
+          "title": "Neon Edges",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 120,
+          "sha256": "e85935137f084c2a33a1927a8ce37c16cdc79d70602034fec8ef16b60961f3a2"
+        }
+      ]
+    },
+    {
+      "id": "nexus",
+      "name": "Nexus",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nexus",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Nexus”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "nexus/media/art.jpg",
+          "title": "Nexus",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nexus",
+          "changes": "KDE Plasma wallpaper “Nexus”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 301127,
+          "sha256": "153f20dbcab0c5994c76cc4abd4e2e1770731b83cc6b50b4fb1ff244598b962e"
+        },
+        {
+          "path": "nexus/preview.jpg",
+          "title": "Nexus",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nexus",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 16836,
+          "sha256": "a15fdb7483e3601e8c99f07bc5ced846669f8cbab72ff9e6dc23a4100473427d"
+        },
+        {
+          "path": "nexus/theme.json",
+          "title": "Nexus",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 115,
+          "sha256": "698bca9ea0f558b5b97a8f69db22e48cb3a07d69896bd89815fdd54c7eb37cd9"
+        }
+      ]
+    },
+    {
+      "id": "nuvole-night",
+      "name": "Paper Clouds",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nuvole",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Nuvole”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "nuvole-night/media/art.jpg",
+          "title": "Paper Clouds",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nuvole",
+          "changes": "KDE Plasma wallpaper “Nuvole”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 305794,
+          "sha256": "bfe840db24694392d57c7e0f18168bd0738696edc74af21fd396084d9afef191"
+        },
+        {
+          "path": "nuvole-night/preview.jpg",
+          "title": "Paper Clouds",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Nuvole",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 14337,
+          "sha256": "d285043571af51a71c70b0b0c002ff8067d435fd2d95249b804b447456d1e310"
+        },
+        {
+          "path": "nuvole-night/theme.json",
+          "title": "Paper Clouds",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 122,
+          "sha256": "03ef8884fc6a2cae71ad8d10de6dbbba3c2cba957b43db4af6ee582af9acc987"
+        }
+      ]
+    },
+    {
+      "id": "paper-pines",
+      "name": "Paper Pines",
+      "kind": "stack",
+      "category": "Illustrated",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Sub-Arctic”, with falling snow added by Glaze.",
+      "assets": [
+        {
+          "path": "paper-pines/media/art.jpg",
+          "title": "Paper Pines",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic",
+          "changes": "KDE Plasma wallpaper “Sub-Arctic”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 449445,
+          "sha256": "b104554d70086e0374c96fd9ea4f6bcebce1aa586e25087687768fe14469b2e9"
+        },
+        {
+          "path": "paper-pines/preview.jpg",
+          "title": "Paper Pines",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 28822,
+          "sha256": "ad113d9a9947564ddf90a7cf1779b51dafbde1481cf0849a94c5510cf9f90da9"
+        },
+        {
+          "path": "paper-pines/theme.json",
+          "title": "Paper Pines",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 420,
+          "sha256": "bae3fd69404517be214c4aedc6301b6464a6cf119f14ab83ffbe880dbb4c4686"
+        }
+      ]
+    },
+    {
+      "id": "paper-pines-dusk",
+      "name": "Paper Pines at Dusk",
+      "kind": "stack",
+      "category": "Illustrated",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Sub-Arctic”, with floating lights added by Glaze.",
+      "assets": [
+        {
+          "path": "paper-pines-dusk/media/art.jpg",
+          "title": "Paper Pines at Dusk",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic",
+          "changes": "KDE Plasma wallpaper “Sub-Arctic”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 434923,
+          "sha256": "00601a1e899710c5896f968ba670fb31174dfaeb3d38e0ff9c9b37f8c2285cd6"
+        },
+        {
+          "path": "paper-pines-dusk/preview.jpg",
+          "title": "Paper Pines at Dusk",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Sub-Arctic",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 25372,
+          "sha256": "a0b8fc512c4d74e32332461db50ac8c2d4ef3df8fba6e085836f300d7815bd92"
+        },
+        {
+          "path": "paper-pines-dusk/theme.json",
+          "title": "Paper Pines at Dusk",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 445,
+          "sha256": "9ea5bff302aac45d2a146f02514b75613c149749e54600cf9a4e39af877b4e7f"
+        }
+      ]
+    },
+    {
+      "id": "pearl-petals",
+      "name": "Pearl Petals",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Jakub Steiner (© 2024)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+      "noncommercial": false,
+      "description": "GNOME background “glass-chip-d”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "pearl-petals/media/art.jpg",
+          "title": "Pearl Petals",
+          "author": "Jakub Steiner (© 2024)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "GNOME background “glass-chip-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 589000,
+          "sha256": "e022269f99ca9a987d69770316d3113abdff9876f3c4b9d5a89eee75586a2248"
+        },
+        {
+          "path": "pearl-petals/preview.jpg",
+          "title": "Pearl Petals",
+          "author": "Jakub Steiner (© 2024)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 24559,
+          "sha256": "f38b65d47a6b7e9eadc86057e11347dd577bb368282d2938963d15e89de74bfa"
+        },
+        {
+          "path": "pearl-petals/theme.json",
+          "title": "Pearl Petals",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 122,
+          "sha256": "c795e889616e08efcb6b6fcae783c5bb046f64ecc9e8b0fe8c9ea5e80290415e"
+        }
+      ]
+    },
+    {
+      "id": "pixel-fire",
+      "name": "Pixel Fire",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Jakub Steiner (© 2025)",
+      "license": "CC-BY-SA-3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+      "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+      "noncommercial": false,
+      "description": "GNOME background “pixel-pusher-d”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "pixel-fire/media/art.jpg",
+          "title": "Pixel Fire",
+          "author": "Jakub Steiner (© 2025)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "GNOME background “pixel-pusher-d”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 3027525,
+          "sha256": "9ae967d043d984bfd3b7f963a08b937f3347e1cb5bededf8a9603db9d4fd589c"
+        },
+        {
+          "path": "pixel-fire/preview.jpg",
+          "title": "Pixel Fire",
+          "author": "Jakub Steiner (© 2025)",
+          "license": "CC-BY-SA-3.0",
+          "source": "https://gitlab.gnome.org/GNOME/gnome-backgrounds",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+          "bytes": 77987,
+          "sha256": "eb5734455e456e017dc1657ef10570582b78454b10a61e873ea81c3285a82b2e"
+        },
+        {
+          "path": "pixel-fire/theme.json",
+          "title": "Pixel Fire",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 120,
+          "sha256": "bbef8af75a92b301b5fc47d6b49cd0b08f6b19b95e35a931352749e5ee0b5a4f"
+        }
+      ]
     },
     {
       "id": "rain-city",
@@ -794,6 +1875,100 @@
         }
       ],
       "bytes": 933746
+    },
+    {
+      "id": "scarlet-tree-day",
+      "name": "Scarlet Tree",
+      "kind": "image",
+      "category": "Illustrated",
+      "author": "axo1otl",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “ScarletTree”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "scarlet-tree-day/media/art.jpg",
+          "title": "Scarlet Tree",
+          "author": "axo1otl",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree",
+          "changes": "KDE Plasma wallpaper “ScarletTree”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 602940,
+          "sha256": "bf52fb83007d89aa3d38777568d381704997a82ae8b3a29d993890a96f11c84b"
+        },
+        {
+          "path": "scarlet-tree-day/preview.jpg",
+          "title": "Scarlet Tree",
+          "author": "axo1otl",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 30521,
+          "sha256": "8a0c2642fd2e946613e09db12d29f6de85f9792f4a8fe82e7b51ba7eabf9a6c6"
+        },
+        {
+          "path": "scarlet-tree-day/theme.json",
+          "title": "Scarlet Tree",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 122,
+          "sha256": "e636eeaed5e9b2afe0e36f2861c038ed19c4d5dc7243e1a73e4c50b447f7bb23"
+        }
+      ]
+    },
+    {
+      "id": "scarlet-tree-night",
+      "name": "Scarlet Tree and the Comet",
+      "kind": "stack",
+      "category": "Illustrated",
+      "author": "axo1otl",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “ScarletTree”, with floating lights added by Glaze.",
+      "assets": [
+        {
+          "path": "scarlet-tree-night/media/art.jpg",
+          "title": "Scarlet Tree and the Comet",
+          "author": "axo1otl",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree",
+          "changes": "KDE Plasma wallpaper “ScarletTree”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 653777,
+          "sha256": "5d2f769ef262d40f620c6873bace21bd2d970c67fe1a0f253c6f6cd2f4160cce"
+        },
+        {
+          "path": "scarlet-tree-night/preview.jpg",
+          "title": "Scarlet Tree and the Comet",
+          "author": "axo1otl",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/ScarletTree",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 32530,
+          "sha256": "4f45242e58a5566d76d8460e546d8a35ed047ab0f8e456a5b9bcb6b11c040c75"
+        },
+        {
+          "path": "scarlet-tree-night/theme.json",
+          "title": "Scarlet Tree and the Comet",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest; its live layers are Glaze effects.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 450,
+          "sha256": "5f67b15e081f949c6a4a865dce3b216b2f27e55c87e39532ef9f8652722b49bc"
+        }
+      ]
     },
     {
       "id": "seascape",
@@ -1337,6 +2512,53 @@
       "bytes": 37381
     },
     {
+      "id": "tide-line",
+      "name": "Tide Line",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Nikita Babin",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Volna",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Volna”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "tide-line/media/art.jpg",
+          "title": "Tide Line",
+          "author": "Nikita Babin",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Volna",
+          "changes": "KDE Plasma wallpaper “Volna”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 1176242,
+          "sha256": "ddbf1281da3552f5186dca814b6a0c7938d87cacda0ce2512ee62cc317d927cf"
+        },
+        {
+          "path": "tide-line/preview.jpg",
+          "title": "Tide Line",
+          "author": "Nikita Babin",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Volna",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 17055,
+          "sha256": "935dde0b830712f5f0f0782eb0e17d8e24f04f5ab3c26256817ead89391919b9"
+        },
+        {
+          "path": "tide-line/theme.json",
+          "title": "Tide Line",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 119,
+          "sha256": "b9c23ef21e69f811a4aefb987a6382f0e955923a012d158b28553dcfacd4e738"
+        }
+      ]
+    },
+    {
       "id": "vanta-waves",
       "name": "Waves",
       "kind": "web",
@@ -1407,6 +2629,147 @@
         }
       ],
       "bytes": 653166
+    },
+    {
+      "id": "violet-fans",
+      "name": "Violet Fans",
+      "kind": "image",
+      "category": "Abstract",
+      "author": "Lucas Andrade",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Shell",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Shell”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "violet-fans/media/art.jpg",
+          "title": "Violet Fans",
+          "author": "Lucas Andrade",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Shell",
+          "changes": "KDE Plasma wallpaper “Shell”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 986635,
+          "sha256": "554d252534d68de111bec25ed3b67270878b1480f964890cde5c27dcea9f0cd8"
+        },
+        {
+          "path": "violet-fans/preview.jpg",
+          "title": "Violet Fans",
+          "author": "Lucas Andrade",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Shell",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 25051,
+          "sha256": "b75a818108169b5709053ecdf249c44d6e0f37679c0a5a833d790babcf2acde2"
+        },
+        {
+          "path": "violet-fans/theme.json",
+          "title": "Violet Fans",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 121,
+          "sha256": "4bdf4bdf4414eebf91f111c4b2a53d3c3331a7b43aea47066229f0d7212cb965"
+        }
+      ]
+    },
+    {
+      "id": "waterfall-day",
+      "name": "Waterfall by Day",
+      "kind": "image",
+      "category": "Illustrated",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Waterfall”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "waterfall-day/media/art.jpg",
+          "title": "Waterfall by Day",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall",
+          "changes": "KDE Plasma wallpaper “Waterfall”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 348638,
+          "sha256": "acc0d9e9d7f7d44f84c28c38d8625899174ecb41a0ea0e703c30b1138c724a5b"
+        },
+        {
+          "path": "waterfall-day/preview.jpg",
+          "title": "Waterfall by Day",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 19419,
+          "sha256": "09c7621d18396f200fb811614aea6d008fe3a9b1803e198601291ece179e5143"
+        },
+        {
+          "path": "waterfall-day/theme.json",
+          "title": "Waterfall by Day",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 126,
+          "sha256": "f9b423536848931351041a108c81e03d964cd9b8c1f641ccc7a61ba2480ffa30"
+        }
+      ]
+    },
+    {
+      "id": "waterfall-dusk",
+      "name": "Waterfall at Dusk",
+      "kind": "image",
+      "category": "Illustrated",
+      "author": "Krystian Zajdel",
+      "license": "CC-BY-SA-4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall",
+      "noncommercial": false,
+      "description": "KDE Plasma wallpaper “Waterfall”, a still picture that costs nothing at rest.",
+      "assets": [
+        {
+          "path": "waterfall-dusk/media/art.jpg",
+          "title": "Waterfall at Dusk",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall",
+          "changes": "KDE Plasma wallpaper “Waterfall”: cropped to 16:9, scaled to at most 3840×2160 and saved as JPEG.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 336046,
+          "sha256": "cd44c6e4892ce3f371fa17890fbc5c3c9a53f41b96beeafb91f34ac5d66a4300"
+        },
+        {
+          "path": "waterfall-dusk/preview.jpg",
+          "title": "Waterfall at Dusk",
+          "author": "Krystian Zajdel",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Waterfall",
+          "changes": "640×360 JPEG preview of the same crop.",
+          "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+          "bytes": 20448,
+          "sha256": "1fe4bfad205eba699782a3534eaea51e8627139177299b1e00579daa635f2542"
+        },
+        {
+          "path": "waterfall-dusk/theme.json",
+          "title": "Waterfall at Dusk",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "license_url": "https://opensource.org/license/mit/",
+          "bytes": 127,
+          "sha256": "d8f0db9f2de309cece79a3076c80cbcde3c1dc18c6c3d8334a1f094c41bbc036"
+        }
+      ]
     }
   ],
   "legacy_assets": [

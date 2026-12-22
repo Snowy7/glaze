@@ -1,0 +1,25 @@
+{
+  "name": "Desert Outpost",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "heat",
+        "kind": "effect",
+        "effect": "shimmer",
+        "params": {
+          "amount": 3,
+          "speed": 0.6,
+          "scale": 1.4,
+          "waterline": 0.6
+        }
+      }
+    ]
+  }
+}

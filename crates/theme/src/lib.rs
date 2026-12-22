@@ -1070,7 +1070,7 @@ mod tests {
             }
         }
         assert!(
-            (15..=25).contains(&visible),
+            (15..=60).contains(&visible),
             "{visible} visible curated themes"
         );
     }

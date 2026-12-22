@@ -1,0 +1,8 @@
+{
+  "name": "Neon Edges",
+  "wallpaper": {
+    "kind": "image",
+    "source": "media/art.jpg",
+    "fit": "cover"
+  }
+}

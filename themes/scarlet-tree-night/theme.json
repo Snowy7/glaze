@@ -1,0 +1,25 @@
+{
+  "name": "Scarlet Tree and the Comet",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "fireflies",
+        "kind": "effect",
+        "effect": "fireflies",
+        "params": {
+          "amount": 0.6,
+          "size": 1,
+          "speed": 0.35,
+          "tint": "#8fe8ff"
+        }
+      }
+    ]
+  }
+}

@@ -153,7 +153,8 @@ impl Wallpaper {
 }
 
 /// The library's sections, in order.
-pub const CATEGORIES: [&str; 7] = ["Yours", "City & rain", "Nature", "Space", "Cozy", "Abstract", "More"];
+pub const CATEGORIES: [&str; 9] =
+    ["Yours", "City & rain", "Illustrated", "Nature", "Abstract", "Classic art", "Space", "Cozy", "More"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Library {

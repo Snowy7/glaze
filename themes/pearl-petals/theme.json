@@ -1,0 +1,8 @@
+{
+  "name": "Pearl Petals",
+  "wallpaper": {
+    "kind": "image",
+    "source": "media/art.jpg",
+    "fit": "cover"
+  }
+}

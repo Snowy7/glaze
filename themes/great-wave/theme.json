@@ -1,0 +1,8 @@
+{
+  "name": "The Great Wave",
+  "wallpaper": {
+    "kind": "image",
+    "source": "media/art.jpg",
+    "fit": "cover"
+  }
+}

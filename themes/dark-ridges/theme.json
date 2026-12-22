@@ -1,0 +1,8 @@
+{
+  "name": "Dark Ridges",
+  "wallpaper": {
+    "kind": "image",
+    "source": "media/art.jpg",
+    "fit": "cover"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "First Ice",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "base": {
+      "kind": "image",
+      "source": "media/art.jpg",
+      "fit": "cover"
+    },
+    "layers": [
+      {
+        "id": "snow",
+        "kind": "effect",
+        "effect": "snow",
+        "params": {
+          "amount": 0.4,
+          "size": 1.6,
+          "speed": 0.4,
+          "wind": 0.08
+        }
+      }
+    ]
+  }
+}
