@@ -1,6 +1,5 @@
-//! The shell owns recovery. Only Files, after checking its lease and the controls,
-//! can make a dialog transparent. There is no interval with a hidden dialog and
-//! a child that has yet to start.
+//! The shell starts Files and registers recovery before masking a file dialog.
+//! Files and the shell can each restore it independently.
 use crate::win_events::Subscription;
 use std::{os::windows::io::AsRawHandle, process::Child, time::Duration};
 use windows::{
@@ -148,8 +147,12 @@ fn guard(dialog: HWND, id: u32, child: Child) {
             drop(Box::from_raw(context));
             return;
         }
-        if pid(dialog) == id && owner(dialog) == 0 {
-            let _ = SetPropW(dialog, MARK, Some(HANDLE(picker as _)));
+        if pid(dialog) == id
+            && owner(dialog) == 0
+            && SetPropW(dialog, MARK, Some(HANDLE(picker as _))).is_ok()
+            && !conceal(dialog, picker)
+        {
+            restore(dialog, picker);
         }
         let _ = send.send(wait.0 as usize);
     }
@@ -191,22 +194,19 @@ pub fn claimed(h: HWND) -> bool {
     owner(h) == std::process::id()
 }
 
-pub fn conceal(h: HWND) -> bool {
-    if !claimed(h) {
-        return false;
-    }
+fn conceal(h: HWND, picker: u32) -> bool {
     // SAFETY: only change a marked, originally non-layered window. Both the
     // picker and the waiting shell know how to undo this exact change.
     unsafe {
         let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        if style & WS_EX_LAYERED.0 != 0 {
+        if style & WS_EX_LAYERED.0 != 0 || IsWindowVisible(h).as_bool() {
             return false;
         }
         if SetPropW(h, w!("glaze.picker.layer"), Some(HANDLE(1usize as _))).is_err() {
             return false;
         }
         SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_LAYERED.0) as i32);
-        SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_ok()
+        owner(h) == picker && SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_ok()
     }
 }
 

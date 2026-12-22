@@ -52,8 +52,9 @@ mod tests {
         );
         let _events = glaze_desktop::win_events::WinEvents::install();
         let mut picker = Picker::new();
-        picker.follow(glaze_config::Replace::default(), false);
-        assert!(picker.active.is_some());
+        let game = std::env::var_os("GLAZE_PICKER_GAME").is_some();
+        picker.follow(glaze_config::Replace::default(), game);
+        assert_eq!(picker.active.is_some(), !game);
         println!("watching");
         std::thread::sleep(std::time::Duration::from_secs(60));
     }

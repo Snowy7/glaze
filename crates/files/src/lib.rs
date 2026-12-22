@@ -4,7 +4,6 @@ mod archive;
 mod backend;
 mod batch_rename;
 mod columns;
-mod dialog;
 mod model;
 mod native;
 mod order;
@@ -21,6 +20,8 @@ mod tabs;
 mod transfer;
 mod trash;
 mod view;
+
+use app::picker::dialog;
 
 pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
@@ -109,11 +110,14 @@ fn run() -> anyhow::Result<()> {
     let mut ui = glaze_ui::Ui::new()?;
     ui.text.grow_to(640);
     let dialog = picking.as_ref().map(|p| p.0);
+    let mut details = None;
     let mut selection_list = None;
     let mut app = if let Some((target, rx)) = picking {
         let app = app::App::create(scheme, (640, 420), || {
             let start = rx.recv_timeout(std::time::Duration::from_secs(4))?;
-            if start.request.mode == app::picker::Mode::Open {
+            if start.path.is_empty() {
+                details = Some(rx);
+            } else if start.request.mode == app::picker::Mode::Open {
                 selection_list = Some(start.list);
             }
             Ok((start.path, Some(start.request)))
@@ -148,10 +152,13 @@ fn run() -> anyhow::Result<()> {
         app.show(no_activate);
     }
     if let Some(list) = selection_list {
+        app.read_selection_mode(list);
+    } else if let Some(rx) = details {
         app.backend.ask_shell(move |_| {
-            Ok(Some(backend::Reply::Picker(app::picker::Update::Several(
-                dialog::several(list).unwrap_or(false),
-            ))))
+            Ok(rx
+                .recv()
+                .ok()
+                .map(|start| backend::Reply::Picker(app::picker::Update::Ready(start))))
         });
     }
     // The first, opaque frame is drawn while hidden. Only request the compositor
@@ -302,7 +309,8 @@ fn run() -> anyhow::Result<()> {
                 announced = tab_drag::announce(source, app.surface.hwnd());
             }
             // SAFETY: a query on a window that may have closed.
-            if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(source)) }.as_bool() {
+            if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(source)) }.as_bool()
+            {
                 break;
             }
             next = Some(next.unwrap_or(std::time::Duration::from_secs(1)));

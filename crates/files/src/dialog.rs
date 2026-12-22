@@ -54,32 +54,25 @@ fn serve(h: HWND, tx: mpsc::Sender<Start>) -> Result<()> {
         thread::sleep(Duration::from_millis(5));
     }
     ensure!(lease::claimed(h), "Not our dialog");
-    let mut hidden = false;
     let (answers, rx) = mpsc::channel();
-    let (dialog, start) = loop {
+    let mut announced = false;
+    loop {
         ensure!(
             lease::claimed(h) && started.elapsed() < Duration::from_secs(3),
             "Dialog unavailable"
         );
         // SAFETY: only testing visibility of an externally owned window.
-        let visible = unsafe { IsWindowVisible(h) }.as_bool();
-        if visible {
-            ensure!(hidden, "Windows is already visible");
-            break Dialog::read(h, answers)?;
+        if unsafe { IsWindowVisible(h) }.as_bool() {
+            break;
         }
-        if !hidden
-            && children(h)
-                .iter()
-                .any(|&c| class(c) == "DUIViewWndClassName")
-        {
-            ensure!(lease::conceal(h), "Can’t hide dialog");
-            hidden = true;
-        }
-        if hidden && let Ok(ready) = Dialog::read(h, answers.clone()) {
-            break ready;
+        if !announced && let Some(header) = header(h, answers.clone()) {
+            tx.send(header)
+                .map_err(|_| anyhow::anyhow!("Picker closed"))?;
+            announced = true;
         }
         thread::sleep(Duration::from_millis(5));
-    };
+    }
+    let (dialog, start) = Dialog::read(h, answers)?;
     tx.send(start)
         .map_err(|_| anyhow::anyhow!("Picker closed"))?;
     let Ok(answer) = rx.recv() else { return Ok(()) };
@@ -97,6 +90,57 @@ fn serve(h: HWND, tx: mpsc::Sender<Start>) -> Result<()> {
         } => dialog.submit(&paths, filter, replace)?,
     }
     wait_for_close(h, None)
+}
+
+// Show the actual title and action while Windows resolves the starting folder.
+// No selection can be made until the complete controls have been validated.
+fn header(h: HWND, answers: mpsc::Sender<Answer>) -> Option<Start> {
+    let mut mode = None;
+    let mut ok = None;
+    let mut view = false;
+    for c in children(h) {
+        // SAFETY: queries on child handles of this candidate only.
+        let (id, style) = unsafe { (GetDlgCtrlID(c), GetWindowLongW(c, GWL_STYLE) as u32) };
+        if style & WS_VISIBLE.0 == 0 {
+            continue;
+        }
+        match (class(c).as_str(), id) {
+            ("DirectUIHWND" | "DUIViewWndClassName", _) => view = true,
+            ("Edit", 1148) => mode = Some(Mode::Open),
+            ("Edit", 1152) => mode = Some(Mode::Folder),
+            ("Edit", 1001) | ("Button", 1028) => mode = Some(Mode::Save),
+            ("Button", 1) => ok = Some(c),
+            _ => {}
+        }
+    }
+    if !view {
+        return None;
+    }
+    // Standard captions are readable while the dialog thread is busy loading.
+    let caption = |window| {
+        let mut buf = [0; 512];
+        // SAFETY: GetWindowTextW receives the length of this local buffer.
+        let n = unsafe { GetWindowTextW(window, &mut buf) };
+        String::from_utf16_lossy(&buf[..n as usize])
+    };
+    let title = caption(h);
+    let button = caption(ok?).replace('&', "");
+    if title.is_empty() || button.is_empty() {
+        return None;
+    }
+    Some(Start {
+        path: String::new(),
+        list: 0,
+        request: Request {
+            mode: mode?,
+            title,
+            button,
+            name: String::new(),
+            filters: vec![],
+            current: 0,
+            answers,
+        },
+    })
 }
 
 fn children(h: HWND) -> Vec<HWND> {
@@ -165,8 +209,8 @@ impl Dialog {
         let mut view = false;
         for c in children(h) {
             // SAFETY: these are queries on enumerated child handles.
-            let (id, style) = unsafe { (GetDlgCtrlID(c), GetWindowLongW(c, GWL_STYLE) as u32) };
-            if style & WS_VISIBLE.0 == 0 {
+            let id = unsafe { GetDlgCtrlID(c) };
+            if !unsafe { IsWindowVisible(c) }.as_bool() {
                 continue;
             }
             match (class(c).as_str(), id) {

@@ -1379,6 +1379,9 @@ pub(crate) fn compose_scaled(
             .hits
             .retain(|h| h.id == SUBMIT || h.id == CANCEL || h.id == EDIT_FIELD);
     }
+    if picking && app.tabs[0].path.is_empty() {
+        f.list.hits.retain(|h| matches!(h.id, picker::DISMISS | MORE | CLOSE | MAXIMIZE));
+    }
     if let Some(path) = app.picker.as_ref().and_then(|p| p.replace.as_ref()) {
         f.list.hits.clear();
         f.fill(bounds, 0., color.shadow.with_alpha(0.36));

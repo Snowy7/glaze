@@ -2,6 +2,8 @@
 use super::*;
 use anyhow::{Context, ensure};
 use std::{path::PathBuf, sync::mpsc::Sender};
+#[path = "dialog.rs"]
+pub(crate) mod dialog;
 
 pub const RECENT: &str = "glaze:recent";
 pub const PICTURE: &str = "glaze:clipboard.png";
@@ -171,6 +173,7 @@ impl Picker {
 }
 
 pub enum Update {
+    Ready(dialog::Start),
     Several(bool),
     Path(String, Option<String>),
     Replace(String),
@@ -179,6 +182,35 @@ pub enum Update {
 }
 
 impl App {
+    pub fn picker_starting_selection(&mut self) -> Result<()> {
+        if let Some(p) = &self.picker {
+            match p.mode {
+                Mode::Save => self.focus(Field::Name)?,
+                Mode::Open if self.tabs[0].path != RECENT => {
+                    let name = p.name.text()?;
+                    if !name.is_empty() {
+                        self.columns.pending_select = Some(
+                            Path::new(&self.tabs[0].path)
+                                .join(name)
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_selection_mode(&self, list: usize) {
+        self.backend.ask_shell(move |_| {
+            Ok(Some(Reply::Picker(Update::Several(
+                dialog::several(list).unwrap_or(false),
+            ))))
+        });
+    }
+
     pub fn multiple(&self) -> bool {
         self.picker.as_ref().is_none_or(|p| p.several)
     }
@@ -188,6 +220,16 @@ impl App {
             return Ok(());
         };
         match update {
+            Update::Ready(start) => {
+                let mode = start.request.mode;
+                p.name.set_text(&start.request.name)?;
+                *p = Picker::new(start.request, p.name.clone());
+                self.navigate(start.path, true)?;
+                self.picker_starting_selection()?;
+                if mode == Mode::Open {
+                    self.read_selection_mode(start.list);
+                }
+            }
             Update::Several(ok) => p.several = ok && p.mode == Mode::Open,
             Update::Path(folder, file) => {
                 self.columns.pending_select = file;
@@ -340,6 +382,9 @@ impl App {
     }
 
     pub fn pick_key(&mut self, ui: &mut Ui, key: u16, m: native::Modifiers) -> Result<bool> {
+        if self.tabs[0].path.is_empty() && key != 0x1b {
+            return Ok(true);
+        }
         if self.quick_look || matches!(self.field, Field::New { .. }) {
             return Ok(false);
         }
@@ -422,6 +467,33 @@ pub fn destination(path: String) -> Update {
     } else {
         Update::Path(path, None)
     }
+}
+
+pub fn recent_folders(entries: &[FileEntry], history: &[String]) -> Arc<Vec<FileEntry>> {
+    let parents = entries.iter().take(256).filter_map(|e| {
+        let parent = Path::new(&e.path).parent()?;
+        Some((parent.to_str()?, e.modified))
+    });
+    let mut seen = std::collections::HashSet::new();
+    let folders = parents
+        .chain(history.iter().map(|s| (s.as_str(), 0)))
+        .filter(|(path, _)| Path::new(path).is_absolute() && seen.insert(path.to_ascii_lowercase()))
+        .map(|(path, modified)| FileEntry {
+            path: path.into(),
+            name: Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(path)
+                .into(),
+            directory: true,
+            size: None,
+            modified,
+            kind: "Folder".into(),
+            hidden: false,
+            from: None,
+        })
+        .collect();
+    Arc::new(folders)
 }
 
 pub fn recent(cancel: impl Fn() -> bool, first: impl FnOnce(Vec<FileEntry>)) -> Vec<FileEntry> {

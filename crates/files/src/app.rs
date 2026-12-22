@@ -332,7 +332,7 @@ impl App {
         } else {
             None
         };
-        let (paths, active_tab) = if path.is_empty() {
+        let (paths, active_tab) = if path.is_empty() && picker.is_none() {
             preferences.session()
         } else {
             (vec![path], 0)
@@ -429,10 +429,13 @@ impl App {
             closing: false,
         };
         app.rebuild_sidebar();
-        app.navigate(path, true)?;
-        if app.picker.as_ref().is_some_and(Picker::save) {
-            app.focus(Field::Name)?
+        if path.is_empty() && let Some(p) = app.picker.as_mut() {
+            p.pending = true;
+            app.set_window_title("");
+            return Ok(app);
         }
+        app.navigate(path, true)?;
+        app.picker_starting_selection()?;
         Ok(app)
     }
 
@@ -1330,7 +1333,11 @@ impl App {
             if entries.first().is_some_and(|e| e.path == PICTURE) {
                 p.picture = sequence();
             }
-            p.visible(entries)
+            if p.mode == Mode::Folder && self.tabs[0].path == RECENT && self.query_text.is_empty() {
+                picker::recent_folders(&entries, &self.preferences.recent)
+            } else {
+                p.visible(entries)
+            }
         } else {
             entries
         };
@@ -2783,6 +2790,7 @@ impl App {
 
     pub fn type_select(&mut self, character: char) {
         if self.picker.is_some()
+            && !self.tabs[0].path.is_empty()
             && matches!(self.field, Field::None | Field::Search)
             && character != ' '
             && !self.quick_look

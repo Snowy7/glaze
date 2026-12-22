@@ -10,6 +10,38 @@ fn patterns_preserve_compound_endings_and_reject_unknown_filters() {
 }
 
 #[test]
+fn a_save_dialog_keeps_one_selection_and_can_cancel_during_validation() -> Result<()> {
+    let _ole = crate::app::tests::OleGuard::init();
+    let (answers, rx) = std::sync::mpsc::channel();
+    let mut app = App::create(None, (640, 420), || {
+        Ok((
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            Some(Request {
+                mode: Mode::Save,
+                title: "Save a copy".into(),
+                button: "Save".into(),
+                name: "notes.2026.txt".into(),
+                filters: vec![
+                    Filter::parse("Text (*.txt)".into()).unwrap(),
+                    Filter::parse("Markdown (*.md)".into()).unwrap(),
+                ],
+                current: 0,
+                answers,
+            }),
+        ))
+    })?;
+    app.pick_update(Update::Several(true))?;
+    assert!(!app.multiple());
+    app.pick_filter(1)?;
+    let picker = app.picker.as_mut().unwrap();
+    assert_eq!(picker.name.text()?, "notes.2026.md");
+    picker.pending = true;
+    app.request_close();
+    assert!(matches!(rx.try_recv(), Ok(Answer::Cancel)));
+    Ok(())
+}
+
+#[test]
 #[ignore = "writes picker fixtures to GLAZE_FILES_RENDER_DIR"]
 fn render_picker() -> Result<()> {
     let _ole = crate::app::tests::OleGuard::init();
