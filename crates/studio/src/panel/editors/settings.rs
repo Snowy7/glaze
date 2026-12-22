@@ -220,8 +220,6 @@ pub fn files(app: &App, b: &mut B, c: &mut Col) {
 }
 
 fn today(app: &App) -> String {
-    use glaze_bars::clock::{hijri_text, time_text};
-    use glaze_config::time::Hijri;
     let time: glaze_config::TimeConfig = app.get(DocId::Config, "/time")
         .and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     // SAFETY: reads the system's local date and time into a returned value.
@@ -229,14 +227,35 @@ fn today(app: &App) -> String {
     let elapsed = u64::from(now.wSecond) * 1000 + u64::from(now.wMilliseconds);
     let next = std::time::Instant::now() + std::time::Duration::from_millis(60_000 - elapsed);
     app.panel.as_ref().unwrap().next_minute.set(Some(next));
-    let clock = time_text(&time, now.wHour.into(), now.wMinute.into(), None);
-    let gregorian = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
-    let date = match hijri_text(&time, now.wYear.into(), now.wMonth.into(), now.wDay.into()) {
-        Some(hijri) if time.hijri == Hijri::Primary => format!("{hijri}  ·  {gregorian}"),
+    today_text(&time, &now)
+}
+
+/// The time and the date in words ("07:42  ·  Tuesday 22 December 2026"), with the Hijri date on
+/// the side the setting asks for.
+fn today_text(time: &glaze_config::TimeConfig, now: &windows::Win32::Foundation::SYSTEMTIME) -> String {
+    use glaze_bars::clock::{format, hijri_text, time_text};
+    let clock = time_text(time, now.wHour.into(), now.wMinute.into(), None);
+    let words = glaze_bars::config::ClockConfig { seconds: false, format: Some("dddd d MMMM yyyy".into()) };
+    let gregorian = format(&words, now);
+    let date = match hijri_text(time, now.wYear.into(), now.wMonth.into(), now.wDay.into()) {
+        Some(hijri) if time.hijri == glaze_config::time::Hijri::Primary => format!("{hijri}  ·  {gregorian}"),
         Some(hijri) => format!("{gregorian}  ·  {hijri}"),
         None => gregorian,
     };
     format!("{clock}  ·  {date}")
+}
+
+#[test]
+fn today_is_written_in_words_with_the_hijri_date_on_its_side() {
+    use glaze_config::time::{Hijri, Hours};
+    let now = windows::Win32::Foundation::SYSTEMTIME {
+        wYear: 2026, wMonth: 12, wDayOfWeek: 2, wDay: 22, wHour: 7, wMinute: 42, ..Default::default()
+    };
+    let text = |hijri| today_text(&glaze_config::TimeConfig { hours: Hours::TwentyFour, hijri, ..Default::default() }, &now);
+    let gregorian = text(Hijri::Off);
+    assert!(gregorian.starts_with("07:42") && gregorian.ends_with("2026") && !gregorian.contains('-'), "{gregorian}");
+    assert!(text(Hijri::Beside).starts_with(&gregorian));
+    assert!(text(Hijri::Primary).ends_with(gregorian.trim_start_matches("07:42")));
 }
 
 pub fn time(app: &App, b: &mut B, c: &mut Col) {
