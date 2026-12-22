@@ -158,9 +158,9 @@ pub fn is_settings(page: Page) -> bool {
 }
 
 /// How wide a page's column may grow: rows stay close to their values, and wide pages
-/// (master-detail, the start of a new wallpaper) take the whole width.
+/// (master-detail, theme cards, the start of a new wallpaper) take the whole width.
 fn reading_width(app: &App, page: Page) -> f32 {
-    if wide(page) || page == Page::Create && crate::builder::starting(app) {
+    if wide(page) || page == Page::Themes || page == Page::Create && crate::builder::starting(app) {
         f32::MAX
     } else if is_settings(page) {
         app.px(760.0)
@@ -441,8 +441,9 @@ fn onboarding(app: &App, ui: &mut glaze_ui::Ui) -> Built {
     }
 }
 
-const PLACES: [Page; 6] = [
+const PLACES: [Page; 7] = [
     Page::Root,
+    Page::Themes,
     Page::Wallpapers,
     Page::Look,
     Page::Widgets,
@@ -486,6 +487,7 @@ fn window_title(page: Page) -> &'static str {
 fn page_glyph(page: Page) -> Glyph {
     match page {
         Page::Root => glyph::MONITOR,
+        Page::Themes => glyph::THEMES,
         Page::Wallpapers => glyph::WALLPAPERS,
         Page::Look | Page::Windows => glyph::LOOK,
         Page::Widgets => glyph::WIDGETS,
@@ -1137,6 +1139,7 @@ mod layout_tests {
                     (Page::Keyboard, "keyboard"),
                     (Page::Troubleshoot, "troubleshoot"),
                     (Page::About, "about"),
+                    (Page::Themes, "themes"),
                     (Page::Look, "look"),
                     (Page::Windows, "windows"),
                     (Page::Wallpapers, "wallpapers"),
@@ -1155,7 +1158,7 @@ mod layout_tests {
                     }
                     let (host, stage) = content_regions(&app);
                     // Reading columns stay readable; wide pages put a details pane beside their grid.
-                    assert!(column(&app, host, page).1 <= 1200.0 || wide(page));
+                    assert!(column(&app, host, page).1 <= 1200.0 || wide(page) || page == Page::Themes);
                     if let Some(stage) = stage {
                         assert!(stage.width() > host.width());
                     }

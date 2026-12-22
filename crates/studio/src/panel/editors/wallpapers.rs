@@ -10,7 +10,8 @@ use crate::docs::token;
 use crate::editing::wallpapers::{is_favourite, is_shown, shown_where};
 use crate::library::Kind;
 
-fn thumbnail(app: &App, b: &mut B, r: Rect, i: usize) {
+/// A wallpaper's picture filling `r`, or a mark while it loads.
+pub(in crate::panel) fn thumbnail(app: &App, b: &mut B, r: Rect, i: usize) {
     let wallpaper = &app.library.items[i];
     b.fill(r, b.px(radius::CONTROL), b.p.fill);
     if wallpaper.error.is_some() {
@@ -85,6 +86,16 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
     let applied = is_shown(app, i) && app.wallpaper_enabled();
     let mut rows = vec![
         MenuItem::new("Use", Action::UseWallpaper(i)).enabled(usable && !applied),
+    ];
+    if app.monitors.len() > 1 {
+        let on = if app.wallpaper_enabled() { crate::editing::wallpapers::displays_of(app, i) } else { Vec::new() };
+        rows.extend(crate::panel::controls::display_order(app).into_iter().map(|d| {
+            MenuItem::choice(&format!("Use on the {} display", crate::panel::controls::display_name(app, d).to_lowercase()), on.contains(&d), Action::UseWallpaperOn(i, d))
+                .enabled(usable)
+        }));
+        rows.push(MenuItem::Separator);
+    }
+    rows.extend([
         MenuItem::new("Edit", Action::Panel(Command::Builder(crate::builder::Command::Edit(i))))
             .enabled(crate::builder::cannot_edit(w).is_none()),
         MenuItem::new("Duplicate", Action::CopyWallpaper(i)).enabled(usable),
@@ -92,7 +103,7 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
         MenuItem::Separator,
         MenuItem::new("Details", Action::Panel(Command::Wallpaper(i))),
         MenuItem::new("Show in folder", Action::Reveal(w.dir.clone())),
-    ];
+    ]);
     if usable && w.editable() {
         rows.push(MenuItem::new("Look it brings\u{2026}", Action::Panel(Command::WallpaperLook(i))));
     }
@@ -192,27 +203,53 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     }
 }
 
-/// With several displays: which one the cards below are for.
+/// With several displays: which one the cards below are for, each with the wallpaper it has now.
 fn show_on(app: &App, b: &mut B, c: &mut Col) {
     if app.monitors.len() < 2 {
         return;
     }
     let order = crate::panel::controls::display_order(app);
-    let labels: Vec<_> = std::iter::once("All displays".to_owned())
-        .chain(order.iter().map(|&i| crate::panel::controls::display_name(app, i)))
-        .collect();
-    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
-    let caption = crate::panel::controls::font(b, 13.0, 500);
-    let label_w = b.measure("Show on", &caption).0 + b.px(12.0);
-    let (y, h) = (c.y + b.px(4.0), height(b, 30.0));
-    text(b, Rect::new(c.x, y, label_w, h), "Show on", 13.0, 500, b.p.ink2, Align::Start);
-    let r = Rect::new(c.x + label_w, y, b.segmented_width(&labels).min(c.w - label_w), h);
-    let on = app.nav.wallpaper_display.and_then(|d| order.iter().position(|&i| i == d)).map_or(0, |i| i + 1);
-    b.segmented(key("panel-wallpaper-display"), r, &labels, Some(on), "Show on", true, |i| {
-        Action::Panel(Command::WallpaperDisplay(i.checked_sub(1).map(|i| order[i])))
+    let on: Vec<_> = order.iter().map(|&d| crate::editing::wallpapers::on_display(app, d).filter(|_| app.wallpaper_enabled())).collect();
+    let same = on.windows(2).all(|pair| pair[0] == pair[1]);
+    let name = |i: Option<usize>| i.map_or("Windows background", |i| app.library.items[i].name.as_str());
+    let tiles = std::iter::once((None, "All displays".to_owned(), on[0].filter(|_| same), if same { name(on[0]) } else { "One on each" }))
+        .chain(order.iter().zip(&on).map(|(&d, &i)| (Some(d), crate::panel::controls::display_name(app, d), i, name(i))));
+    let (gap, h) = (b.px(8.0), height(b, 56.0));
+    let count = order.len() + 1;
+    let fit = ((c.w + gap) / (b.px(168.0) + gap)).floor().clamp(1.0, count as f32) as usize;
+    let w = ((c.w - gap * (fit - 1) as f32) / fit as f32).min(b.px(250.0));
+    c.y += b.px(4.0);
+    b.group(key("panel-wallpaper-display"), |b| {
+        for (n, (display, title, wallpaper, says)) in tiles.enumerate() {
+            let r = Rect::new(c.x + (n % fit) as f32 * (w + gap), c.y + (n / fit) as f32 * (h + gap), w, h);
+            let k = key(("panel-wallpaper-display", n));
+            let chosen = app.nav.wallpaper_display == display;
+            b.fill(r, b.px(radius::CONTROL), if chosen { b.p.selected } else { b.p.panel });
+            if !chosen {
+                b.wash(k, r, b.px(radius::CONTROL));
+            }
+            b.stroke(r, b.px(radius::CONTROL), b.px(if chosen { 1.5 } else { 1.0 }), if chosen { b.p.ink1 } else { b.p.line });
+            let inset = b.px(6.0);
+            let tall = b.px(44.0);
+            let picture = Rect::new(r.left + inset, r.top + (h - tall) / 2.0, tall * 1.6, tall);
+            match wallpaper {
+                Some(i) => thumbnail(app, b, picture, i),
+                None => {
+                    b.fill(picture, b.px(radius::SMALL), b.p.fill);
+                    b.icon(picture, glyph::DESKTOP, 18.0, b.p.ink2);
+                }
+            }
+            let x = picture.right + b.px(10.0);
+            let room = (r.right - inset - x).max(1.0);
+            let top = r.top + (h - height(b, 38.0)) / 2.0;
+            text(b, Rect::new(x, top, room, height(b, 20.0)), &title, 13.0, 600, b.p.ink1, Align::Start);
+            text(b, Rect::new(x, top + height(b, 19.0), room, height(b, 18.0)), says, 12.0, 400, b.p.ink3, Align::Start);
+            b.hit_checked(k, r, Role::RadioButton, &format!("Choose for {title}: {says}"), Some(chosen),
+                Action::Panel(Command::WallpaperDisplay(display)), Behavior::Click);
+            b.focus_ring(k, r, b.px(radius::CONTROL));
+        }
     });
-    b.stroke(r, b.control_radius(r), b.px(1.0), b.p.line);
-    c.y = r.bottom + b.px(12.0);
+    c.y += count.div_ceil(fit) as f32 * (h + gap) + b.px(4.0);
 }
 
 /// The wallpaper that was left before it was saved, with the way back to it.

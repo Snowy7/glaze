@@ -382,6 +382,8 @@ pub enum Action {
     Field(FieldId),
     // Wallpapers
     UseWallpaper(usize),
+    /// Puts a wallpaper on one display.
+    UseWallpaperOn(usize, usize),
     WallpaperFilter(Filter),
     /// Puts the next wallpaper of the rotation on the desktop.
     NextWallpaper,

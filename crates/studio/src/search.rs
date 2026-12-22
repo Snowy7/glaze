@@ -315,6 +315,7 @@ fn setting_glyph(s: &Setting) -> Glyph {
     match s.place {
         crate::settings::Place::Look { windows: true } => glyph::APP,
         crate::settings::Place::Look { .. } => glyph::LOOK,
+        crate::settings::Place::Themes => glyph::THEMES,
         crate::settings::Place::Bars(_) | crate::settings::Place::BarsPanel(_) => glyph::BARS,
         crate::settings::Place::Settings(section) => section.glyph(),
         crate::settings::Place::Page(page) => page.glyph(),

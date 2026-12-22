@@ -175,18 +175,11 @@ pub fn extras(app: &App, b: &mut B, c: &mut Col) {
 
 pub fn backup(app: &App, b: &mut B, c: &mut Col) {
     page_title(app, b, c, "Backup", "");
-    crate::ui::anchor(app, "presets", c.view, c.y);
-    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
-    if !windowed {
-        crate::panel::presets::view(app, b, c);
-    }
     group(b, c, "Your setup", |b, c| {
         crate::ui::anchor(app, "setup_file", c.view, c.y);
         action_row(b, c, "Save it to a file", "Wallpaper, look, bars and widgets", "Export…", true, Action::ExportSetup);
         action_row(b, c, "Load one from a file", "From here or another PC. You can undo it", "Import…", true, Action::ImportSetup);
-        if windowed {
-            row(b, c, Some(glyph::LOOK), "Ready-made desktops", "", "Pick one to start from", None, open(Page::Root));
-        }
+        row(b, c, Some(glyph::LOOK), "Ready-made desktops", "", "Pick one to start from", None, open(Page::Themes));
         c.y += b.px(6.0);
         notice(b, c, "Connections stay on this PC: they can hold sign-ins.");
     });
@@ -378,6 +371,7 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
                 ("Right-click menu", "Ctrl 5"),
                 ("Windows", "Ctrl 6"),
                 ("Connections", "Ctrl 7"),
+                ("Themes", "Ctrl 8"),
                 ("Settings", "Ctrl ,"),
                 ("History", "Ctrl H"),
                 ("Undo", "Ctrl Z"),

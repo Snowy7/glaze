@@ -20,12 +20,14 @@ Studio keeps running.
 | **Your desktop** | Ctrl 0 | "What's on my desktop, and is it OK?" | The live desktop (click anything to edit it), the wallpapers strip, status, quick switches, ready-made desktops |
 | **Wallpapers** | Ctrl 1 | "What's behind everything?" | One grid with chips to narrow it. A click puts a wallpaper on the desktop; its menu or a right-click does the rest. **Show on** picks which display it goes to, **Rotate** changes it by itself. The one in use shows its details beside the grid |
 | **Look** | Ctrl 2, Ctrl 6 | "How does it all look?" | **Desktop** tab: style, material, appearance, accent, text and icons, shape, different for bars, widgets or menus. **Windows** tab: presets, accent, apps, corners, material, pointer, edges, title bars |
+| **Themes** | Ctrl 8 | "Change everything in one click." | Theme cards by dark, light or glass, with or without their wallpaper; complete setups |
 | **Widgets** | Ctrl 4 | "What's on my desktop?" | The canvas, Add widget, a widget's options, size and own look, Always on top |
 | **Bars** | Ctrl 3 | "My top bar and dock." | The stage, presets, a bar, a module, panels, the Windows taskbar |
 | **Connections** | Ctrl 7 | "What does it connect to?" | Connected, Built in, Available; the selected one's details |
 | **Settings** | Ctrl , | "How does Glaze behave?" | General, Desktop, Apps, Performance, Assistant, Privacy & backup, Help |
 
-The UI says **wallpaper**, never "theme" (D1): a wallpaper is a folder that can also bring a look.
+The UI calls a wallpaper a **wallpaper** (D1), a folder that can also bring a look. A **theme** is a
+ready-made look for the whole PC with a wallpaper to match (`panel/themes.rs`).
 
 **First run.** On a fresh install (no settings files yet) Studio opens onboarding full screen in
 its own One UI, dark: a near-black page, large rounded cards, pill buttons. Every display fades to
@@ -129,7 +131,12 @@ Every change is written as you make it, through one document store (`docs.rs`):
   (`{"glaze_setup": 1, "config": …, "bars": …, "widgets": …}`). Import replaces those three
   documents in one undo step, each checked by its own parser first. Connections
   (`integrations.json`) stay out: they can hold tokens and belong to this PC's apps.
-- **Presets** (on Your desktop, and in the docked panel under Backup) are bundled setup files
+- **Themes** (`panel/themes.rs`) set colors, glass, corners, windows and apps in one undo step, with
+  the wallpaper each was made for unless "Keep my wallpaper" is chosen. A theme only writes `look`
+  and the wallpaper, so the bars and widgets, the font and the icons stay. Two more themes come out
+  of the wallpaper on the desktop. Pointing at a card previews it on the real desktop; Look
+  fine-tunes the result. Agents have the same list (`themes`, `theme_use`).
+- **Presets** (Themes › Complete setups) are bundled setup files
   (`crates/studio/presets/*.json`, the same format plus `name` and `summary`). One choice sets
   wallpaper, look, bars and widgets. Selecting a row previews it on the real desktop without
   writing anything, and Esc or leaving the page ends the preview. **Use** applies it as one undo

@@ -362,6 +362,9 @@ fn preview_action_with(app: &App, action: &Action, find_shell: impl FnOnce() -> 
     if let Action::Panel(Command::Preset(index)) = action {
         return super::presets::preview(app, *index);
     }
+    if let Action::Panel(Command::Themes(super::themes::Command::Use(id))) = action {
+        return super::themes::preview(app, id);
+    }
     connect_with(app, find_shell);
     if CLIENT.with(|client| client.borrow().as_ref().is_some_and(|client| {
         client.choice_preview.as_ref().is_some_and(|choice| {

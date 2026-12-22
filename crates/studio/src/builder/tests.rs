@@ -139,7 +139,8 @@ fn wallpaper_card_menu_has_the_same_keyboard_and_pointer_actions() {
     app.input.focus = Some(target.key);
     app.key_with(0x79, (false, true, false));
     let keyboard = app.menu.take().unwrap().1;
-    assert!(matches!(&keyboard[1], crate::actions::MenuItem::Item { label, action: Action::Panel(crate::panel::Command::Builder(Command::Edit(_))), .. } if label == "Edit"));
+    assert!(keyboard.iter().any(|row| matches!(row, crate::actions::MenuItem::Item { label, action: Action::Panel(crate::panel::Command::Builder(Command::Edit(_))), .. } if label == "Edit")));
+    assert!(keyboard.iter().any(|row| matches!(row, crate::actions::MenuItem::Item { action: Action::UseWallpaperOn(_, 1), .. })), "one row for each display");
     let at = Point { x: target.rect.left + 4.0, y: target.rect.top + 4.0 };
     app.event(Event::Press(Pointer { at, screen: (0, 0) }, Button::Right));
     assert_eq!(app.menu.take().unwrap().1, keyboard);

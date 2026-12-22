@@ -4,7 +4,10 @@ Download **GlazeSetup-0.4.0-x64.exe** for Windows x64. Close Studio, Files and t
 
 ## What's new
 
-- **Wallpapers are one grid.** A click puts a wallpaper on the desktop, and its menu does the rest. Drop a picture, a video or a folder on Studio to use it. The wallpaper can change by itself on a schedule, and each display can have its own.
+- **Themes for the whole PC.** One click changes the wallpaper, bars, widgets, windows and apps: Catppuccin, Tokyo Night, Nord, Dracula, Gruvbox, Rosé Pine and more, clear glass ones, and two made from your own wallpaper. Point at one to see it on your desktop first.
+- **29 new wallpapers** from KDE, GNOME, Pop!_OS and The Met, ten of them with snow, stars or moving water.
+- **Colors open in a floating card** with ready colors, your wallpaper's, recent ones, and any color on the screen.
+- **Wallpapers are one grid.** A click puts a wallpaper on the desktop, and its menu does the rest. Drop a picture, a video or a folder on Studio to use it. The wallpaper can change by itself on a schedule, and tiles at the top choose one for each display.
 - **Creating a wallpaper happens on the picture.** Move and resize layers where they are, drag them into order in one list, and keep unsaved work when you leave.
 - **Settings are one list.** Every page is one column, and a setting you search for is its own switch or slider.
 - **Dragging and scrolling are quicker** in Studio, and a widget you carry stays under the pointer.

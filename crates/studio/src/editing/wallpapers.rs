@@ -74,6 +74,10 @@ pub fn run(app: &mut App, action: Action) {
             })
         }
         Action::AddCommit(use_it) => add(app, use_it),
+        Action::UseWallpaperOn(i, display) => {
+            app.nav.wallpaper_display = Some(display);
+            use_wallpaper(app, i);
+        }
         Action::CopyWallpaper(i) => copy(app, i),
         Action::RemoveWallpaper(i) => remove(app, i),
         _ => {}
@@ -144,14 +148,19 @@ pub fn shown_where(app: &App, i: usize) -> Option<String> {
     (!on.is_empty()).then(|| on.join(", "))
 }
 
-/// Puts `name` on the chosen display, or on all of them. `theme` is the main display's, and what
-/// a display without its own shows.
+/// Puts `name` on the display the page is about, or on all of them.
 pub fn placing(app: &App, name: &str) -> Vec<Op> {
+    placing_on(app, name, app.nav.wallpaper_display)
+}
+
+/// Puts `name` on `display`, or on all of them. `theme` is the main display's, and what a display
+/// without its own shows.
+pub fn placing_on(app: &App, name: &str, display: Option<usize>) -> Vec<Op> {
     let op = |path: &str, value| Op { doc: DocId::Config, path: path.into(), value };
     let before = own_themes(app);
     let mut own = before.clone();
     let mut main = crate::app::theme_name(&app.docs).unwrap_or_default();
-    match app.nav.wallpaper_display.filter(|&d| d < app.display_ids.len()) {
+    match display.filter(|&d| d < app.display_ids.len()) {
         None => {
             own.clear();
             main = name.to_owned();

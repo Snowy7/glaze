@@ -1383,6 +1383,7 @@ impl App {
     pub fn reveal(&mut self, s: &'static Setting) {
         match s.place {
             Place::Page(page) => self.go(page),
+            Place::Themes => self.go(Page::Look),
             Place::Look { windows } => {
                 self.go(Page::Look);
                 self.nav.look_windows = windows;

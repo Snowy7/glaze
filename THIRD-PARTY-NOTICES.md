@@ -118,6 +118,9 @@ Keep all three with any copy of the themes.
 | Licence | Themes |
 |---|---|
 | CC BY 4.0 | charge-city, cozy-fireplace, spring-forest (Blender Foundation); milky-way (ESO/C. Malin) |
+| CC BY-SA 4.0 | KDE Plasma wallpapers: waterfall-dusk, waterfall-day, coast-night, nexus, nuvole-night, lantern-rain, paper-pines, paper-pines-dusk (Krystian Zajdel); high-peak-snow, high-peak-night (Andy Betts); violet-fans (Lucas Andrade); honeywave (Ken Vermette); flow-night (Sandra Smukaste); scarlet-tree-day, scarlet-tree-night (axo1otl); tide-line (Nikita Babin); first-ice (Santiago Cézar); low-poly-lake (Alesya Khoteeva). Pop!_OS wallpapers: ice-cave, desert-outpost, jungle-outpost (Nick Nazzaro for System76) |
+| CC BY-SA 3.0 | GNOME backgrounds: pearl-petals, dark-ridges, light-ridges, ember-stripes, pixel-fire, neon-edges, golden-fold (Jakub Steiner) |
+| CC0 1.0 | great-wave (Katsushika Hokusai; The Metropolitan Museum of Art, Open Access) |
 | MIT | fluids (Pavel Dobryakov); star-nest (Pablo Román Andrioli); vanta-waves (Teng Bao, three.js authors) |
 | **CC BY-NC-SA 3.0** | rain-city, rain-city-amber, rain-city-midnight (Dani John; Martijn Steinrucken); seascape, seascape-midnight (Alexander Alekseev); snow-city, snow-forest, snowfall (Andrew Baldwin; Dani John) |
 
@@ -131,6 +134,27 @@ same licence, but not sold or included in a commercial distribution. Their names
 The hidden examples in `themes/examples/` use NASA media (not copyrighted in the US; no NASA
 endorsement implied), Khronos glTF sample models (Fox: model CC0 1.0, rig and animation CC BY 4.0;
 SimpleSkin: CC0 1.0, with credits in each folder's `UPSTREAM.md`), and original Glaze content.
+
+## Color palettes
+
+Studio's ready-made themes use colors these projects publish. No code or artwork of theirs is
+included, and none of them endorses Glaze.
+
+| Palette | Project | Licence |
+|---|---|---|
+| Catppuccin (Latte, Macchiato, Mocha) | [catppuccin/catppuccin](https://github.com/catppuccin/catppuccin), © 2021-present Catppuccin Org | MIT |
+| Dracula | [dracula/dracula-theme](https://github.com/dracula/dracula-theme), © Dracula Theme | MIT |
+| Everforest | [sainnhe/everforest](https://github.com/sainnhe/everforest), © sainnhe | MIT |
+| Flexoki | [Flexoki](https://stephango.com/flexoki) by Steph Ango | MIT |
+| GitHub Light | [Primer](https://primer.style), GitHub | see the project |
+| Gruvbox | [morhetz/gruvbox](https://github.com/morhetz/gruvbox) | MIT/X11 |
+| Kanagawa (Wave, Dragon, Lotus) | [rebelot/kanagawa.nvim](https://github.com/rebelot/kanagawa.nvim) | MIT |
+| Nord | [Nord](https://www.nordtheme.com), © 2016-present Sven Greb | MIT |
+| One Dark | [atom/atom](https://github.com/atom/atom), © 2016 GitHub Inc. | MIT |
+| Oxocarbon | [nyoom-engineering/oxocarbon.nvim](https://github.com/nyoom-engineering/oxocarbon.nvim) | MIT |
+| Rosé Pine (main, Moon, Dawn) | [rose-pine](https://github.com/rose-pine) | MIT |
+| Solarized | [Solarized](https://ethanschoonover.com/solarized/) by Ethan Schoonover | MIT |
+| Tokyo Night (Night, Storm) | [folke/tokyonight.nvim](https://github.com/folke/tokyonight.nvim) | Apache-2.0 |
 
 ## Effects
 

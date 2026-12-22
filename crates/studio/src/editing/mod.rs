@@ -19,6 +19,7 @@ use crate::app::App;
 pub fn run(app: &mut App, action: Action) {
     match &action {
         Action::UseWallpaper(_)
+        | Action::UseWallpaperOn(..)
         | Action::WallpaperFilter(_)
         | Action::NextWallpaper
         | Action::Favourite(_)

@@ -1,5 +1,5 @@
 //! What the person's own agents can ask of Studio (`glaze_agent`, `--agent`): the settings it
-//! shows, and the wallpapers. Settings are read as the pages show them and handed back as
+//! shows, the themes and the wallpapers. Settings are read as the pages show them and handed back as
 //! operations; `glaze-ctl` writes them, checks them once more and keeps the undo.
 
 use std::collections::BTreeMap;
@@ -19,7 +19,7 @@ use crate::describe;
 use crate::docs::{DocId, Op};
 use crate::editing::wallpapers;
 use crate::library::{self, Library, NewWallpaper, Wallpaper};
-use crate::panel::controls;
+use crate::panel::{controls, themes};
 use crate::request::{self, Knob, Takes};
 use crate::settings::Setting;
 
@@ -35,6 +35,8 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
             Ok(find(app, words.as_deref().unwrap_or_default(), limit.unwrap_or(20)).into())
         }
         "settings_change" => change(app, &call.read::<Changes>()?.changes),
+        "themes" => Ok(themes(app)),
+        "theme_use" => theme(app, &call.read()?),
         "wallpapers" => {
             let Find { words, limit } = call.read()?;
             Ok(list(app, words.as_deref().unwrap_or_default(), limit.unwrap_or(60)).into())
@@ -268,6 +270,28 @@ fn settings(app: &App, summary: String, mut ops: Vec<Op>) -> Option<Then> {
         }
     }).collect();
     (!ops.is_empty()).then_some(Then::Settings { summary, ops })
+}
+
+// --- Themes ---------------------------------------------------------------------------------
+
+fn themes(app: &App) -> Answer {
+    let all: Vec<_> = themes::all(app).iter().map(|theme| themes::about(app, theme)).collect();
+    json!({"themes": all, "on": themes::current(app)}).into()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UseTheme {
+    theme: String,
+    #[serde(default)]
+    keep_wallpaper: bool,
+}
+
+fn theme(app: &App, UseTheme { theme, keep_wallpaper }: &UseTheme) -> Result<Answer> {
+    let found = themes::find(app, theme).with_context(|| format!("There is no theme {theme:?}. See `themes`."))?;
+    let mut answer = Answer::from(json!({"using": themes::about(app, &found)}));
+    answer.then.extend(settings(app, format!("Use {}", found.name), themes::ops(app, &found, !keep_wallpaper)));
+    Ok(answer)
 }
 
 // --- Wallpapers -----------------------------------------------------------------------------
@@ -567,6 +591,19 @@ mod tests {
         assert_eq!(answer.value["note"], Value::Null);
         let refused = give(json!([{"setting": "dock_size", "value": "huge"}])).unwrap_err().to_string();
         assert!(refused.contains("Takes"), "{refused}");
+    }
+
+    #[test]
+    fn a_theme_is_used_by_name_with_or_without_its_wallpaper() {
+        let app = app();
+        let give = |asked: Value| theme(&app, &serde_json::from_value(asked).unwrap());
+        let whole = ops(&give(json!({"theme": "Nord"})).unwrap());
+        assert!(whole.iter().any(|(path, _)| path == "config/theme"));
+        let kept = ops(&give(json!({"theme": "nord", "keep_wallpaper": true})).unwrap());
+        assert!(kept.iter().any(|(path, look)| path == "config/look" && look["accent"] == json!("#88c0d0")));
+        assert!(kept.iter().any(|(path, _)| path == "bars/look/style") && !kept.iter().any(|(path, _)| path == "config/theme"));
+        assert!(give(json!({"theme": "Nordic"})).is_err());
+        assert!(themes(&app).value["themes"].as_array().unwrap().len() >= 30);
     }
 
     #[test]

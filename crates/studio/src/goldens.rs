@@ -99,6 +99,7 @@ fn keyboard_reaches_window_pages_search_and_history() {
         (0x35, Page::DesktopMenu),
         (0x36, Page::Windows),
         (0x37, Page::Connections),
+        (0x38, Page::Themes),
         (0xBC, Page::General), // Settings opens on its first tab.
         (0x48, Page::History),
     ] {

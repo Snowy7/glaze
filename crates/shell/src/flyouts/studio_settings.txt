@@ -27,7 +27,8 @@ agents_ask	Ask before agents clear files or end programs	AI & agents	claude code
 assistant	Assistant in Glaze's apps	AI & agents	ai help claude ollama llm model api key
 setup_file	Your setup in a file	Backup	export import backup restore move transfer save
 history_days	Desktop history	Backup	history undo restore earlier keep clear
-presets	Presets	Backup	preset starter template theme setup desktop
+themes	Themes	Themes	theme look color scheme palette skin catppuccin nord dracula gruvbox tokyo night rose pine everforest kanagawa solarized one dark flexoki oxocarbon github dark light
+presets	Complete setups	Themes	preset starter template theme setup desktop
 power_mode	Power mode	Performance	windows battery efficiency balanced
 game_mode	Game Mode	Performance	windows gaming
 idle_fps	After 1 minute idle	Performance	wallpaper frame rate cap limit inactive

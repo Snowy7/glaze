@@ -188,6 +188,28 @@ pub static TOOLS: &[Tool] = &[
             }))},
         })),
     },
+    // --- Themes -----------------------------------------------------------------------------
+    Tool {
+        name: "themes",
+        title: "List themes",
+        about: "Ready-made themes for the whole PC, such as Nord or Catppuccin: colors, glass and corners for the bars, widgets, menus, windows and apps, and the wallpaper each was made for. Says which one is on.",
+        program: Studio,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "theme_use",
+        title: "Use a theme",
+        about: "Puts a theme on the whole PC as one step that undo_change takes back. Which bars and widgets there are, the font and the icons stay. settings_change fine-tunes it after.",
+        program: Studio,
+        effect: Changes,
+        first: "theme",
+        input: || object(&["theme"], json!({
+            "theme": text("A theme's id or name, from `themes`"),
+            "keep_wallpaper": yes("Leave the wallpaper as it is"),
+        })),
+    },
     // --- Wallpapers -------------------------------------------------------------------------
     Tool {
         name: "wallpapers",

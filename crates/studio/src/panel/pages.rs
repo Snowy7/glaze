@@ -727,7 +727,7 @@ fn root(app: &App, b: &mut B, c: &mut Col) {
             setting(app, b, c, "always_on_top", "Widgets on top", "");
             setting(app, b, c, "desktop_menu", "Glaze desktop menu", "");
         });
-        super::presets::view(app, b, c);
+        super::themes::strip(app, b, c);
         return;
     }
     // The window's status card already says when the shell stopped.

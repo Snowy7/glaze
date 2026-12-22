@@ -66,6 +66,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col, page: Page) {
             }
             widgets::add(app, b, c);
         }
+        Page::Themes => super::themes::view(app, b, c),
         Page::Look => look::view(app, b, c),
         Page::Windows => look::windows(app, b, c),
         Page::Wallpapers => wallpapers::list(app, b, c),
@@ -766,6 +767,7 @@ pub fn open_setting(app: &mut App, id: &'static str) {
         crate::settings::Place::BarsPanel(_) => Page::BarPanel,
         crate::settings::Place::Settings(section) => section_page(section),
         crate::settings::Place::Page(page) => legacy_page(page),
+        crate::settings::Place::Themes => Page::Themes,
     };
     app.panel.as_mut().unwrap().page = page;
     let view = key(("studio-panel", page));

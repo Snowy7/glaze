@@ -33,6 +33,7 @@ Any other MCP client takes this:
 | --- | --- |
 | Desktop | `glaze`, `desktop_picture`, `open` |
 | Settings | `settings_find`, `settings_change`, `config_read`, `config_change`, `changes`, `undo_change` |
+| Themes | `themes`, `theme_use` |
 | Wallpapers | `wallpapers`, `wallpaper_show`, `wallpaper_use`, `wallpaper_add`, `wallpaper_guide`, `wallpaper_make`, `wallpaper_remove` |
 | Widgets | `widgets`, `widgets_change` |
 | Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle` |
@@ -46,6 +47,7 @@ Every tool is a command too, for agents without MCP and for scripts. Each prints
 ```powershell
 glaze-ctl settings_find "dock size"
 glaze-ctl settings_change dock_size=52 top_clock_seconds=true
+glaze-ctl theme_use nord --keep_wallpaper
 glaze-ctl wallpaper_use "Snowfall" --display 2
 glaze-ctl desktop_picture                    # a picture is saved, and the answer names its file
 glaze-ctl changes                            # what agents changed, and which agent did

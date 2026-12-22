@@ -371,6 +371,7 @@ pub fn relevant_docs(page: super::Page) -> &'static [crate::docs::DocId] {
         Page::FirstRun => &[DocId::Config, DocId::Bars, DocId::Widgets, DocId::Studio],
         Page::General | Page::Backup => &[DocId::Studio, DocId::Config],
         Page::Root
+        | Page::Themes
         | Page::Look
         | Page::Windows
         | Page::Time

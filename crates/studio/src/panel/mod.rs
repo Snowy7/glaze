@@ -24,6 +24,7 @@ pub(crate) use measure::{idle, optimize_heap, prepare_frame};
 mod options;
 pub(crate) mod pages;
 pub(crate) mod presets;
+pub(crate) mod themes;
 mod peek;
 mod pickers;
 mod saving;
@@ -60,6 +61,7 @@ pub fn enabled() -> bool {
 pub enum Page {
     #[default]
     Root,
+    Themes,
     Wallpapers,
     Create,
     Effects,
@@ -104,6 +106,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Self::Root => "Studio",
+            Self::Themes => "Themes",
             Self::Wallpapers => "Wallpaper",
             Self::Create => "Create wallpaper",
             Self::Effects => "Effect gallery",
@@ -221,7 +224,8 @@ pub struct State {
     pub theme_errors: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, saving::Failure>>,
     reset_version: std::cell::Cell<Option<(crate::docs::DocId, u64)>>,
     auto_left: std::cell::Cell<Option<bool>>,
-    /// The preset whose row offers Use (Settings › General › Presets).
+    pub themes: themes::State,
+    /// The preset whose row offers Use (Themes › Complete setups).
     pub preset: std::cell::Cell<Option<usize>>,
     /// Presets' desktop pictures while their rows are visible, by preset and size.
     pub preset_pictures: std::cell::RefCell<std::collections::HashMap<(usize, (u32, u32)), std::sync::Arc<glaze_ui::Image>>>,
@@ -256,6 +260,7 @@ pub enum Command {
     /// The page of a setting, scrolled to it.
     OpenSetting(&'static str),
     History(usize),
+    Themes(themes::Command),
     /// Selects and previews a preset; `UsePreset` applies it.
     Preset(usize),
     UsePreset(usize),
@@ -325,6 +330,7 @@ pub fn run(app: &mut App, command: Command) {
             | Command::Chooser(..)
             | Command::ApplyChoice(..)
             | Command::Preset(_)
+            | Command::Themes(_)
     );
     if !matches!(command, Command::PickColor(_) | Command::Color(_) | Command::ColorDrag(..)) {
         color_card::close(app);
@@ -380,7 +386,7 @@ pub fn run(app: &mut App, command: Command) {
                 Page::Wallpapers | Page::Wallpaper | Page::AddWallpaper | Page::Create | Page::Effects | Page::Shader => {
                     crate::actions::Page::Wallpapers
                 }
-                Page::Look | Page::Windows => crate::actions::Page::Look,
+                Page::Look | Page::Windows | Page::Themes => crate::actions::Page::Look,
                 Page::Widgets | Page::Widget | Page::AddWidget => crate::actions::Page::Widgets,
                 Page::Bars
                 | Page::Top
@@ -583,6 +589,7 @@ pub fn run(app: &mut App, command: Command) {
         Command::Search(i) => editors::run_search(app, i),
         Command::OpenSetting(id) => editors::open_setting(app, id),
         Command::History(i) => history::select(app, i),
+        Command::Themes(command) => themes::run(app, command),
         Command::Preset(i) => presets::select(app, i),
         Command::UsePreset(i) => presets::apply(app, i),
         Command::Restore => history::restore(app),
@@ -747,7 +754,7 @@ pub fn on_key(app: &mut App, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) ->
             };
             app.focus_field(field);
         }
-        0x31..=0x37 => run(
+        0x31..=0x38 => run(
             app,
             Command::Open(
                 [
@@ -758,6 +765,7 @@ pub fn on_key(app: &mut App, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) ->
                     Page::DesktopMenu,
                     Page::Windows,
                     Page::Connections,
+                    Page::Themes,
                 ][usize::from(vk - 0x31)],
             ),
         ),

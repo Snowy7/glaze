@@ -45,7 +45,7 @@ impl Kind {
             Self::Scene => "3D scene",
             Self::Web => "Web page",
             Self::App => "App",
-            Self::Stack => "Composition",
+            Self::Stack => "Live",
         }
     }
 
@@ -154,7 +154,7 @@ impl Wallpaper {
 
 /// The library's sections, in order.
 pub const CATEGORIES: [&str; 9] =
-    ["Yours", "City & rain", "Illustrated", "Nature", "Abstract", "Classic art", "Space", "Cozy", "More"];
+    ["Yours", "Illustrated", "Nature", "Abstract", "Classic art", "City & rain", "Space", "Cozy", "More"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Library {

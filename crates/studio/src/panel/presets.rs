@@ -1,5 +1,5 @@
 //! Presets: bundled setup files, the same `{"glaze_setup": 1, …}` a person can export, that
-//! set the wallpaper, look, bars and widgets in one choice (Settings › General). Pointing at
+//! set the wallpaper, look, bars and widgets in one choice (Themes). Pointing at
 //! one, or selecting it, previews it on every display without changing files; Use applies it
 //! as one undo step. This PC's taskbar, pinned apps, power settings and connections stay.
 
@@ -91,7 +91,7 @@ pub fn apply(app: &mut App, index: usize) {
     }
 }
 
-/// The Presets group: a row per preset with a picture of its whole desktop. The selected row
+/// The complete setups: a row per preset with a picture of its whole desktop. The selected row
 /// gets Use; pointing at any row previews it on the desktop.
 pub fn view(app: &App, b: &mut B, c: &mut Col) {
     let presets = all(app);
@@ -100,7 +100,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
     }
     let selected = app.panel.as_ref().and_then(|panel| panel.preset.get());
     let mut visible = std::collections::HashSet::new();
-    group(b, c, "Presets", |b, c| {
+    group(b, c, "Complete setups, with their own bars and widgets", |b, c| {
         for (index, preset) in &presets {
             let index = *index;
             let row_h = height(b, 84.0);

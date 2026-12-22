@@ -39,6 +39,7 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Page(Page),
+    Themes,
     /// Look, on its Windows tab or not.
     Look { windows: bool },
     /// Bars with a bar (or a panel) selected; `None` is the overview.
@@ -56,6 +57,7 @@ impl Place {
             Place::Page(Page::Widgets) => "Widgets",
             Place::Page(Page::Integrations) => "Integrations",
             Place::Page(_) => "Studio",
+            Place::Themes => "Themes",
             Place::Look { windows: false } => "Look",
             Place::Look { windows: true } => "Look › Windows",
             Place::Bars(None) => "Bars",
@@ -443,7 +445,9 @@ pub static SETTINGS: &[Setting] = &[
         .words("export import backup restore move transfer save"),
     custom("history_days", "Desktop history", "Earlier desktops you can go back to", BACKUP)
         .words("history undo restore earlier keep clear"),
-    custom("presets", "Presets", "Wallpaper, look, bars and widgets in one choice", BACKUP)
+    custom("themes", "Themes", "Colors, glass, windows and wallpaper in one click", Place::Themes)
+        .words("theme look color scheme palette skin catppuccin nord dracula gruvbox tokyo night rose pine everforest kanagawa solarized one dark flexoki oxocarbon github dark light"),
+    custom("presets", "Complete setups", "Wallpaper, look, bars and widgets in one choice", Place::Themes)
         .words("preset starter template theme setup desktop"),
     // --- Settings › Performance ----------------------------------------------------
     sel("power_mode", "Power mode", "", C, "/system/power_mode",
