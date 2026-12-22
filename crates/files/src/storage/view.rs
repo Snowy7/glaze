@@ -812,10 +812,15 @@ fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut
                 r,
                 Role::ListBoxOption,
                 &format!(
-                    "{}  ·  {}  ·  {}",
+                    "{}  ·  {}  ·  {}{}",
                     h.path,
+                    size_label(h.size),
                     date(h),
-                    suggestion.map_or_else(|| st.blocked(h).unwrap_or(""), |s| s.why.as_str())
+                    suggestion
+                        .map(|s| s.why.as_str())
+                        .or_else(|| st.blocked(h))
+                        .map(|why| format!("  ·  {why}"))
+                        .unwrap_or_default()
                 ),
                 true,
                 Some(on),

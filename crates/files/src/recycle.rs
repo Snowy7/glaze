@@ -217,3 +217,56 @@ pub fn run(owner: HWND, work: Work, receipts: Arc<Mutex<Vec<Receipt>>>) -> Resul
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn hit(path: &Path, size: u64) -> Result<glaze_index::Hit> {
+        let meta = fs::metadata(path)?;
+        Ok(glaze_index::Hit {
+            name: path.file_name().unwrap().to_string_lossy().into(),
+            path: path.to_string_lossy().into(),
+            directory: meta.is_dir(),
+            size,
+            files: 1,
+            modified: data::seconds(meta.modified()?),
+            size_unknown: false,
+            excluded: false,
+        })
+    }
+
+    /// The bin ends as it began: Undo takes the same items out of it again.
+    #[test]
+    #[ignore = "moves its own files through the real Recycle Bin"]
+    fn recycled_items_come_back_as_they_were() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("glaze-recycle-{}", std::process::id()));
+        let (file, folder) = (root.join("old film.mkv"), root.join("cache"));
+        fs::create_dir_all(&folder)?;
+        fs::write(&file, "film")?;
+        fs::write(folder.join("part.tmp"), "part")?;
+        let receipts = Arc::new(Mutex::new(Vec::new()));
+        let recycle = |items| run(HWND::default(), Work::Recycle(items), receipts.clone());
+
+        // One that changed since it was measured stops the lot before anything moves.
+        ensure!(recycle(vec![hit(&folder, 4)?, hit(&file, 5)?]).is_err());
+        ensure!(file.exists() && folder.exists() && receipts.lock().unwrap().is_empty());
+
+        recycle(vec![hit(&file, 4)?, hit(&folder, 4)?])?;
+        ensure!(!file.exists() && !folder.exists());
+        let moved = receipts.lock().unwrap().clone();
+        assert_eq!(moved.len(), 2);
+
+        // Something new under the old name is never replaced.
+        fs::write(&file, "another film")?;
+        ensure!(run(HWND::default(), Work::Undo(moved.clone()), receipts.clone()).is_err());
+        assert_eq!(fs::read_to_string(&file)?, "another film");
+        fs::remove_file(&file)?;
+
+        run(HWND::default(), Work::Undo(moved), receipts)?;
+        assert_eq!(fs::read_to_string(&file)?, "film");
+        assert_eq!(fs::read_to_string(folder.join("part.tmp"))?, "part");
+        Ok(fs::remove_dir_all(&root)?)
+    }
+}
