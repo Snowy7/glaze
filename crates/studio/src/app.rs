@@ -23,8 +23,7 @@ pub struct Nav {
     pub page: Option<Page>,
     pub section: Option<Section>,
     pub wallpaper: Option<usize>,
-    /// Wallpapers filter: 0 all, 1 yours, 2 built in, 3 those with their own performance.
-    pub filter: u8,
+    pub filter: crate::actions::Filter,
     pub look_windows: bool,
     /// Look edits the look the wallpaper brings (its theme file), not the user's.
     pub look_theme: bool,
@@ -80,6 +79,17 @@ pub enum Drag {
         start: f32,
     },
 }
+
+/// A wheel notch still gliding to where the page will rest.
+#[derive(Debug, Clone, Copy)]
+struct Glide {
+    view: Key,
+    to: f32,
+    at: Instant,
+}
+
+/// How fast a glide closes in: 90 % of the way after about 125 ms.
+const GLIDE: f32 = 18.0;
 
 /// The overlay over the page (one at a time).
 #[derive(Debug, Clone, PartialEq)]
@@ -154,6 +164,7 @@ pub struct App {
     /// A drag on a value Studio writes only at the end (a wallpaper's own file).
     pub pending_value: Option<(Edit, Value)>,
     slider_preview_due: Option<Instant>,
+    glide: Option<Glide>,
     /// Where setting rows were drawn this frame (moved into `frame` after it).
     pub anchors: RefCell<HashMap<&'static str, (Key, f32)>>,
     pub field: Option<Field>,
@@ -268,6 +279,7 @@ impl App {
             pending_reveal: None,
             pending_value: None,
             slider_preview_due: None,
+            glide: None,
             anchors: RefCell::new(HashMap::new()),
             field: None,
             texts: HashMap::new(),
@@ -357,20 +369,10 @@ impl App {
             | Action::UseWallpaper(i) => i,
             _ => return false,
         };
-        let Some(wallpaper) = self.library.items.get(index) else { return false };
-        use crate::actions::MenuItem;
-        let mut rows = vec![
-            MenuItem::new("Edit", Action::Panel(crate::panel::Command::Builder(crate::builder::Command::Edit(index))))
-                .enabled(crate::builder::cannot_edit(wallpaper).is_none()),
-            MenuItem::new("Duplicate", Action::CopyWallpaper(index)).enabled(wallpaper.error.is_none()),
-            MenuItem::new("Apply", Action::UseWallpaper(index)).enabled(wallpaper.error.is_none()),
-        ];
-        if wallpaper.editable() {
-            rows.extend([MenuItem::Separator, MenuItem::new("Delete", Action::RemoveWallpaper(index)).enabled(!wallpaper.active)]);
-        }
+        if index >= self.library.items.len() { return false }
+        let rows = crate::panel::editors::wallpapers::card_menu(self, index);
         self.input.focus = Some(target.key);
         self.input.focus_visible = at.is_none();
-        self.nav.wallpaper = Some(index);
         self.menu = Some((at.map_or(target.rect, |p| Rect::new(p.x, p.y, 0.0, 0.0)), rows));
         self.dirty = true;
         true
@@ -404,6 +406,12 @@ impl App {
                 }
             }
             Event::Wheel(p, delta) => self.wheel(p.at, delta),
+            Event::FilesDropped(p) => {
+                let files = glaze_ui::take_dropped_files();
+                if !crate::builder::drop_files(self, &files, p.at) {
+                    crate::editing::wallpapers::add_files(self, files);
+                }
+            }
             Event::Key(vk) => self.key(vk),
             Event::CaptureLost => {
                 if self.drag.is_some() {
@@ -551,7 +559,43 @@ impl App {
             return;
         };
         let step = f32::from(delta) / 120.0 * self.px(56.0);
-        self.scroll_to(area.key, self.nav.scroll(area.key) - step, area);
+        let now = self.nav.scroll(area.key);
+        // A touchpad already sends small steps; a notch glides, and more notches carry it on.
+        if self.fixture || delta % 120 != 0 || glaze_ui::el::reduced_motion() {
+            self.glide = None;
+            self.scroll_to(area.key, now - step, area);
+            return;
+        }
+        let glide = self.glide.filter(|g| g.view == area.key);
+        let max = (area.content - area.viewport.height()).max(0.0);
+        let to = (glide.map_or(now, |g| g.to) - step).clamp(0.0, max);
+        self.glide = Some(Glide { view: area.key, to, at: glide.map_or_else(Instant::now, |g| g.at) });
+    }
+
+    /// Moves a wheel's glide on to this frame.
+    fn glide(&mut self) {
+        let Some(glide) = self.glide else { return };
+        let area = self.frame.scrolls.iter().find(|a| a.key == glide.view).copied();
+        let Some(area) = area.filter(|_| self.drag.is_none()) else {
+            self.glide = None;
+            return;
+        };
+        let now = Instant::now();
+        let from = self.nav.scroll(glide.view);
+        let left = glide.to - from;
+        let step = left * (1.0 - (-GLIDE * (now - glide.at).as_secs_f32()).exp());
+        if left.abs() < 0.5 {
+            self.glide = None;
+            self.scroll_to(glide.view, glide.to, area);
+        } else {
+            self.glide = Some(Glide { at: now, ..glide });
+            self.scroll_to(glide.view, from + step, area);
+        }
+    }
+
+    /// Whether the next display frame differs without any input.
+    pub fn animating(&self) -> bool {
+        self.glide.is_some()
     }
 
     fn scroll_to(&mut self, key: Key, offset: f32, area: ScrollArea) {
@@ -832,6 +876,7 @@ impl App {
     fn focus_target(&mut self, i: usize) {
         let t = &self.frame.targets[i];
         let (key, rect, scroll) = (t.key, t.rect, t.scroll);
+        self.glide = None;
         self.input.focus = Some(key);
         self.input.focus_visible = true;
         if let Some(view) = scroll
@@ -1377,7 +1422,8 @@ impl App {
         };
         let status = self.system.next_poll(self.watching_status());
         let minute = self.panel.as_ref().and_then(|s| s.next_minute.get());
-        [flash, toast, saved, status, minute, self.slider_preview_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
+        let reclaim = self.panel.as_ref().and_then(|s| s.reclaim_at.get());
+        [flash, toast, saved, status, minute, reclaim, self.slider_preview_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
     }
 
     /// Live numbers only while someone can see them: Studio in front, on a page showing them.
@@ -1395,6 +1441,7 @@ impl App {
 
     /// Timers: expire the toast and flash, refresh live status.
     pub fn tick(&mut self) {
+        self.glide();
         crate::builder::tick(self);
         crate::view::tick(self);
         let now = Instant::now();
@@ -1403,6 +1450,9 @@ impl App {
         {
             state.next_minute.set(None);
             self.dirty = true;
+        }
+        if self.panel.as_ref().is_some_and(|s| s.reclaim_at.get().is_some_and(|due| due <= now)) {
+            crate::panel::idle(self);
         }
         if self.slider_preview_due.is_some_and(|due| due <= now) {
             self.slider_preview_due = None;

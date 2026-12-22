@@ -1,6 +1,5 @@
 //! Wallpaper composition. Drafts are ordinary, hidden theme folders; edits use Studio's
 //! document history, while imported assets remain local to the draft until Save.
-mod drop_target;
 mod canvas;
 mod preview;
 mod storage;
@@ -57,7 +56,6 @@ pub struct Editor {
     hover_since: Option<Instant>,
     hover_shown: Option<String>,
     owns_folder: bool,
-    _drop_target: Option<drop_target::Target>,
     pub preview: preview::Preview,
 }
 
@@ -65,7 +63,6 @@ impl Drop for Editor {
     fn drop(&mut self) {
         // Stop our renderer before deleting the files it watches.
         self.preview = preview::Preview::default();
-        self._drop_target.take();
         if self.owns_folder
             && self
                 .dir
@@ -318,7 +315,6 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
             hover_since: None,
             hover_shown: None,
             owns_folder: true,
-            _drop_target: None,
             preview: preview::Preview::default(),
         })
     })();
@@ -328,11 +324,6 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
             // The canvas shows the engine's 1280x720 frame; the gallery a page of thumbnails.
             // Both fit in this budget, so nothing a frame paints is evicted while it paints.
             app.images.borrow_mut().set_budget(EDITOR_IMAGES);
-            if !app.fixture {
-                state(app)._drop_target = app
-                    .window
-                    .and_then(|window| drop_target::Target::new(window, app.thread));
-            }
             app.run(Action::Panel(crate::panel::Command::Open(Page::Create)));
             Ok(())
         }
@@ -956,6 +947,22 @@ pub fn deadline(app: &App) -> Option<Instant> {
     )
 }
 
+/// Files dropped while a wallpaper is open: on the list they become layers, on the canvas the
+/// background. False when nothing is being edited.
+pub fn drop_files(app: &mut App, files: &[PathBuf], at: glaze_ui::Point) -> bool {
+    if active(app).is_none() || !is_page(crate::panel::current_page(app)) {
+        return false;
+    }
+    let layer = crate::view::regions(app).inspector.is_some_and(|r| r.contains(at));
+    for path in files {
+        if let Err(error) = import(app, path, layer) {
+            app.alert(format!("Import: {error:#}"));
+        }
+    }
+    app.dirty = true;
+    true
+}
+
 pub fn tick(app: &mut App) {
     if active(app).is_none() || app.fixture {
         return;
@@ -970,14 +977,6 @@ pub fn tick(app: &mut App) {
         // Reloading the removed transient file also retires its undo/redo steps.
         app.docs.reload(doc);
         return;
-    }
-    for (path, point) in drop_target::take() {
-        let layer = crate::view::regions(app)
-            .inspector
-            .is_some_and(|r| r.contains(point));
-        if let Err(error) = import(app, &path, layer) {
-            app.alert(format!("Import: {error:#}"));
-        }
     }
     let now = Instant::now();
     let due = active(app).unwrap().pending_code.is_some_and(|t| t <= now);

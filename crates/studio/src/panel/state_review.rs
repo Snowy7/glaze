@@ -162,7 +162,7 @@ fn render_panel_states() {
                     app.library.items.push(wallpaper);
                 }
                 "wallpapers-none-own" => {
-                    app.nav.filter = 1;
+                    app.nav.filter = crate::actions::Filter::Yours;
                     app.library.items.retain(|wallpaper| !wallpaper.editable());
                 }
                 "wallpapers-brings-look" => {

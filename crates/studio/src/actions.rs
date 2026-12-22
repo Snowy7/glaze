@@ -183,6 +183,16 @@ pub enum Panel {
     Notifications,
 }
 
+/// Which wallpapers the library shows: one choice at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum Filter {
+    #[default]
+    All,
+    Favourites,
+    Yours,
+    Category(String),
+}
+
 /// Where a wallpaper comes from (Add wallpaper).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -271,6 +281,10 @@ pub mod menu_icon {
     pub const SHADER: char = '\u{E943}';
     pub const SCENE: char = '\u{E81E}';
     pub const INFO: char = '\u{E946}';
+    pub const FOLDER: char = '\u{E8B7}';
+    pub const GLOBE: char = '\u{E774}';
+    pub const APP: char = '\u{E737}';
+    pub const EDIT: char = '\u{E70F}';
 }
 
 /// Text fields Studio keeps (windowless RichEdit), by what they edit.
@@ -334,7 +348,9 @@ pub enum Action {
     Field(FieldId),
     // Wallpapers
     UseWallpaper(usize),
-    WallpaperFilter(u8),
+    WallpaperFilter(Filter),
+    /// Marks or unmarks a favourite.
+    Favourite(usize),
     AddWallpaper,
     AddSource(Source),
     AddChoose(Source),

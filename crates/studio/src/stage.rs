@@ -14,6 +14,9 @@ use crate::ui::B;
 /// The shell's app-icon service (names and icons of pinned apps), started on first use.
 #[derive(Default)]
 pub struct Cache {
+    /// Pictures already found for apps and plugin packages. Asking the disk again for every
+    /// icon of every frame made dragging on the bar pages wait.
+    found: std::collections::HashMap<String, Option<PathBuf>>,
     icons: Option<(glaze_bars::icons::Icons, std::sync::mpsc::Receiver<glaze_bars::wake::Msg>)>,
 }
 
@@ -23,9 +26,13 @@ impl Cache {
         // Studio only needs the picture here, not a shell item's display name or launch
         // metadata. A warm PNG must not load a native shell provider just to rediscover it.
         if let glaze_bars::icons::Source::Path(path) = &source {
+            if let Some(Some(found)) = self.found.get(path) { return Some(found.clone()); }
             let cached = glaze_bars::files::local("icons").ok()?
                 .join(glaze_bars::icons::cache_name(&path.to_lowercase()));
-            if cached.is_file() { return Some(cached); }
+            if cached.is_file() {
+                self.found.insert(path.clone(), Some(cached.clone()));
+                return Some(cached);
+            }
         }
         if self.icons.is_none() && thread != 0 {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -33,6 +40,20 @@ impl Cache {
             self.icons = Some((glaze_bars::icons::Icons::new(glaze_bars::wake::Waker::new(tx, thread), dir), rx));
         }
         self.icons.as_mut()?.0.get(&source)?.icon.as_ref().map(PathBuf::from)
+    }
+
+    /// A plugin package's own picture, looked up once per page.
+    pub(crate) fn plugin_icon(&mut self, plugin: &str) -> Option<PathBuf> {
+        self.found.entry(format!("plugin:{plugin}")).or_insert_with(|| {
+            glaze_widgets::registry::plugin_roots().into_iter()
+                .flat_map(|root| ["icon.png", "assets/icon.png", "logo.png"].map(|file| root.join(plugin).join(file)))
+                .find(|path| path.is_file())
+        }).clone()
+    }
+
+    /// Another page looks its pictures up again, so new installs and icons show.
+    pub fn forget_found(&mut self) {
+        self.found.clear();
     }
 
     /// Takes what the icon service found; returns whether pages showing app icons must redraw.

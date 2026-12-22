@@ -16,7 +16,7 @@ pub use look::windows_summary;
 pub(super) use look::style_name;
 pub use settings::add_menu_item;
 pub use settings::{forget, frame_cap};
-mod wallpapers;
+pub(crate) mod wallpapers;
 pub(crate) mod widgets;
 pub use widgets::{can_add_widget, pick_asset};
 

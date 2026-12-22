@@ -1940,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn superseded_crops_retire_after_the_replacement_frame_is_presented() {
+    fn superseded_crops_retire_once_studio_is_idle() {
         let ui = Ui::new().unwrap();
         let mut app = crate::goldens::app(true, &ui);
         app.panel = Some(super::super::State::default());
@@ -1964,6 +1964,7 @@ mod tests {
             "keep the shown frame until presentation"
         );
         super::super::choosers::presented(&app);
+        super::super::choosers::release_unshown(&app);
         assert_eq!(Arc::strong_count(&old), 1);
         super::super::choosers::begin(&app);
         assert!(cached_image(&app, "material:decoded").is_some());
@@ -1975,6 +1976,7 @@ mod tests {
         );
         super::super::choosers::begin(&app);
         super::super::choosers::presented(&app);
+        super::super::choosers::release_unshown(&app);
         assert_eq!(
             Arc::strong_count(&current),
             1,

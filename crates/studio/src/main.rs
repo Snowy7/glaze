@@ -32,6 +32,8 @@ mod view;
 mod watch;
 
 #[cfg(test)]
+mod frame_costs;
+#[cfg(test)]
 mod goldens;
 #[cfg(test)]
 mod pump_tests;
@@ -57,8 +59,9 @@ use crate::app::{App, Msg, WM_STUDIO};
 use glaze_bars::wake as glaze_bars_wake;
 
 const TITLE: &str = "Glaze Studio";
-/// Decoded pictures the window keeps (RAM counts as much as CPU).
-const IMAGES: usize = 2 << 20;
+/// Decoded pictures the window keeps while it is used. A moment later only the ones on screen
+/// stay (`panel::idle`), so the room is for scrolling and for going back to a page.
+const IMAGES: usize = 12 << 20;
 /// Full-screen onboarding shows a few large pictures every animation frame: under the window's
 /// budget they evict each other and flicker. Raised only while it is on screen.
 const ONBOARDING_IMAGES: usize = 16 << 20;
@@ -104,6 +107,8 @@ struct Studio {
     glass: glaze_app::glass::Glass,
     /// The full-screen first run, while it covers the displays.
     onboarding: Option<onboarding::Session>,
+    /// Display frames wake the loop while the page glides, and when they were asked for.
+    frames: Option<(glaze_ui::AnimationFrames, Instant)>,
 }
 
 /// What the open menu answers to: a select's choices, or an action menu's rows by index.
@@ -188,6 +193,16 @@ impl Studio {
         let resize = matches!(app.drag, Some(crate::app::Drag::Inspector { .. }))
             || app.input.hover == Some(glaze_ui::controls::key("inspector-resize"));
         surface.set_cursor(if resize { glaze_ui::Cursor::ResizeHorizontal } else if over_field { glaze_ui::Cursor::Text } else { glaze_ui::Cursor::Arrow });
+    }
+
+    /// Asks for display frames while something moves on its own, and for none otherwise.
+    fn sync_frames(&mut self) {
+        const FRAMES: std::time::Duration = std::time::Duration::from_secs(10);
+        if !self.app.animating() {
+            self.frames = None;
+        } else if self.frames.as_ref().is_none_or(|(_, since)| since.elapsed() >= FRAMES) {
+            self.frames = Some((self.surface.animation_frames(FRAMES), Instant::now()));
+        }
     }
 
     /// The window's border and caption follow the palette (light/dark, contrast) live. DWM
@@ -435,7 +450,7 @@ fn run() -> Result<()> {
     }
     let mut ui = Ui::new()?;
     // Studio shows a few hundred labels at once: keep them all laid out.
-    ui.text.set_capacity(64);
+    ui.text.set_capacity(320);
     // UI Automation loads on its first request rather than before the first paint.
     let min = if panel_mode { (360, 160) } else { (960, 640) };
     let surface = Surface::new_deferred_accessibility(Kind::App { min }, title, Role::Window)?;
@@ -476,7 +491,7 @@ fn run() -> Result<()> {
     }
     let hwnd = surface.hwnd();
     let glass = glaze_app::glass::Glass::new(&surface)?;
-    let studio = Rc::new(RefCell::new(Studio { app, ui, surface, menu: None, picking: None, edit: None, frame: None, glass, onboarding }));
+    let studio = Rc::new(RefCell::new(Studio { app, ui, surface, menu: None, picking: None, edit: None, frame: None, glass, onboarding, frames: None }));
     {
         let mut s = studio.borrow_mut();
         s.sync_frame();
@@ -641,6 +656,7 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
             return Ok(());
         }
         s.render();
+        s.sync_frames();
         if s.onboarding.is_some() && !matches!(s.app.overlay, Some(app::Overlay::FirstRun { .. })) {
             s.end_onboarding();
         }

@@ -4,9 +4,10 @@ use glaze_ui::{Rect, Role};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::actions::{MenuItem, Source};
+use crate::actions::{Filter, MenuItem, Source, menu_icon};
 use crate::app::Overlay;
 use crate::docs::token;
+use crate::editing::wallpapers::is_favourite;
 use crate::library::Kind;
 
 fn thumbnail(app: &App, b: &mut B, r: Rect, i: usize) {
@@ -36,225 +37,251 @@ fn thumbnail(app: &App, b: &mut B, r: Rect, i: usize) {
     }
 }
 
-fn matches_filter(app: &App, wallpaper: &crate::library::Wallpaper, query: &str) -> bool {
-    !wallpaper.hidden
-        && (app.nav.filter != 1 || wallpaper.editable())
-        && (app.nav.filter != 2 || !wallpaper.editable())
-        && format!(
-            "{} {} {}",
-            wallpaper.name,
-            wallpaper.category(),
-            wallpaper.detail()
-        )
-        .to_lowercase()
-        .contains(query)
+/// Whether the library shows a wallpaper under the chosen chip and the search.
+fn matches_filter(app: &App, w: &crate::library::Wallpaper, query: &str) -> bool {
+    !w.hidden
+        && match &app.nav.filter {
+            Filter::All => true,
+            Filter::Favourites => is_favourite(app, w),
+            Filter::Yours => w.origin != crate::library::Origin::Bundled,
+            Filter::Category(name) => w.category() == name,
+        }
+        && format!("{} {} {}", w.name, w.category(), w.detail()).to_lowercase().contains(query)
+}
+
+/// The chips over the grid: only those with something behind them.
+fn filters(app: &App) -> Vec<(Filter, String)> {
+    let mut all = vec![(Filter::All, "All".to_owned())];
+    if app.library.items.iter().any(|w| !w.hidden && is_favourite(app, w)) {
+        all.push((Filter::Favourites, "Favourites".into()));
+    }
+    if app.library.items.iter().any(|w| !w.hidden && w.origin != crate::library::Origin::Bundled) {
+        all.push((Filter::Yours, "Yours".into()));
+    }
+    for w in app.library.items.iter().filter(|w| !w.hidden && w.origin == crate::library::Origin::Bundled) {
+        if !all.iter().any(|(_, name)| name == w.category()) {
+            all.push((Filter::Category(w.category().into()), w.category().into()));
+        }
+    }
+    all
+}
+
+/// Everything that starts a new wallpaper.
+fn add_menu() -> Vec<MenuItem> {
+    vec![
+        MenuItem::new("Picture or video\u{2026}", Action::AddSource(Source::File)).icon(menu_icon::PHOTO),
+        MenuItem::new("Folder as a slideshow\u{2026}", Action::AddSource(Source::Folder)).icon(menu_icon::FOLDER),
+        MenuItem::new("Web page\u{2026}", Action::AddSource(Source::Web)).icon(menu_icon::GLOBE),
+        MenuItem::new("App\u{2026}", Action::AddSource(Source::App)).icon(menu_icon::APP),
+        MenuItem::Separator,
+        MenuItem::new("Create from scratch", Action::Panel(Command::Builder(crate::builder::Command::New))).icon(menu_icon::EDIT),
+    ]
+}
+
+/// What can be done with one wallpaper: the card's "\u{2026}" and its right-click menu.
+pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
+    let w = &app.library.items[i];
+    let usable = w.error.is_none();
+    let applied = w.active && app.wallpaper_enabled();
+    let mut rows = vec![
+        MenuItem::new("Use", Action::UseWallpaper(i)).enabled(usable && !applied),
+        MenuItem::new("Edit", Action::Panel(Command::Builder(crate::builder::Command::Edit(i))))
+            .enabled(crate::builder::cannot_edit(w).is_none()),
+        MenuItem::new("Duplicate", Action::CopyWallpaper(i)).enabled(usable),
+        MenuItem::new(if is_favourite(app, w) { "Remove from favourites" } else { "Add to favourites" }, Action::Favourite(i)),
+        MenuItem::Separator,
+        MenuItem::new("Details", Action::Panel(Command::Wallpaper(i))),
+        MenuItem::new("Show in folder", Action::Reveal(w.dir.clone())),
+    ];
+    if usable && w.editable() {
+        rows.push(MenuItem::new("Look it brings\u{2026}", Action::Panel(Command::WallpaperLook(i))));
+    }
+    if w.editable() {
+        rows.extend([MenuItem::Separator, MenuItem::new("Delete", Action::RemoveWallpaper(i)).enabled(!w.active)]);
+    }
+    rows
 }
 
 pub fn list(app: &App, b: &mut B, c: &mut Col) {
-    let create = Rect::new(c.right() - b.px(168.0), c.y, b.px(86.0), height(b, 28.0));
-    // One primary per screen: the selected wallpaper's action; Create and Add are secondary.
-    button(b, create, "Create", Some(glyph::ADD), false, true,
-        Action::Panel(Command::Builder(crate::builder::Command::New)));
-    let add_width = b
-        .measure("Add", &crate::panel::controls::font(b, 13.0, 500))
-        .0
-        + b.px(44.0);
-    let add = Rect::new(c.right() - add_width, c.y, add_width, height(b, 28.0));
-    button(
-        b,
-        add,
-        "Add",
-        Some(glyph::ADD),
-        false,
-        true,
-        Action::AddWallpaper,
-    );
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    let h = height(b, 32.0);
+    let add_width = b.measure("Add", &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(48.0);
+    let add = Rect::new(c.right() - add_width, c.y, add_width, h);
+    button(b, add, "Add", Some(glyph::ADD), true, true, Action::Menu(add_menu()));
+    let top = c.y;
     page_title(app, b, c, "Wallpapers", "");
-    super::super::controls::group(b, c, "", |b, c| {
-        super::super::controls::setting(
-            app, b, c, "wallpaper_enabled", "Glaze wallpaper",
-            if app.wallpaper_enabled() { "Turn off to keep only bars and widgets" } else { "Your existing background is in use" },
-        );
-    });
-    c.y += b.px(8.0);
-    let query = app.text(&FieldId::WallpaperSearch).to_lowercase();
-    let category = &app.panel.as_ref().unwrap().category;
-    let mut categories = Vec::new();
-    for wallpaper in &app.library.items {
-        if !categories.contains(&wallpaper.category()) {
-            categories.push(wallpaper.category());
-        }
-    }
-    // Search, then which wallpapers and which category, as dropdowns beside it when they fit.
-    const FILTERS: [&str; 3] = ["All wallpapers", "Yours", "Built in"];
-    let filter = usize::from(app.nav.filter.min(2));
-    let filter_menu = FILTERS.iter().enumerate()
-        .map(|(i, l)| MenuItem::choice(*l, i == filter, Action::WallpaperFilter(i as u8))).collect();
-    let mut category_menu = vec![MenuItem::choice("All categories", category.is_none(), Action::Panel(Command::Category(None))), MenuItem::Separator];
-    category_menu.extend(categories.iter().map(|name| {
-        let n = app.library.items.iter().filter(|w| w.category() == *name && matches_filter(app, w, &query)).count();
-        MenuItem::choice(format!("{name} · {n}"), category.as_deref() == Some(name), Action::Panel(Command::Category(Some((*name).into()))))
-    }));
-    let style = crate::panel::controls::font(b, 13.0, 500);
-    let category_label = category.as_deref().unwrap_or("All categories");
-    let menus_w = b.measure(FILTERS[filter], &style).0 + b.measure(category_label, &style).0 + b.px(42.0 * 2.0 + 8.0);
-    let inline = c.w - menus_w >= b.px(220.0) && b.t.text_scale <= 1.0;
-    let y = c.y + b.px(4.0);
-    let search = Rect::new(c.x, y, if inline { c.w - menus_w - b.px(8.0) } else { c.w }, height(b, 32.0));
+    let inline = c.w >= b.px(520.0) && b.t.text_scale <= 1.0;
+    let search = if inline {
+        let w = b.px(220.0);
+        Rect::new(add.left - b.px(8.0) - w, top, w, h)
+    } else {
+        let r = Rect::new(c.x, c.y.max(add.bottom + b.px(8.0)), c.w, h);
+        c.y = r.bottom + b.px(8.0);
+        r
+    };
     crate::ui::text_field(app, b, search, FieldId::WallpaperSearch, Some(glyph::SEARCH), "Search", "", "Search wallpapers");
     b.stroke(search, b.control_radius(search), b.px(1.0), b.p.edge);
-    let (mut x, menus_y) = if inline { (search.right + b.px(8.0), y) } else { (c.x, search.bottom + b.px(8.0)) };
-    x += dropdown(b, key("panel-wallpaper-filter"), x, menus_y, "Show", FILTERS[filter], Action::Menu(filter_menu)) + b.px(8.0);
-    dropdown(b, key("panel-wallpaper-categories"), x, menus_y, "Category", category_label, Action::Menu(category_menu));
-    c.y = menus_y + height(b, 32.0) + b.px(12.0);
-    let mut count = 0;
-    for category_name in categories {
-        if category
-            .as_deref()
-            .is_some_and(|name| name != category_name)
-        {
-            continue;
-        }
-        let shown: Vec<_> = app
-            .library
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| w.category() == category_name && matches_filter(app, w, &query))
-            .collect();
-        if shown.is_empty() {
-            continue;
-        }
-        c.y += b.px(2.0);
-        text(
-            b,
-            Rect::new(c.x, c.y, c.w, height(b, 24.0)),
-            &format!("{category_name} · {}", shown.len()),
-            13.0,
-            600,
-            b.p.ink1,
-            Align::Start,
-        );
-        c.y += height(b, 28.0);
-        let indices: Vec<_> = shown.iter().map(|(i, _)| *i).collect();
-        count += indices.len();
-        cards(app, b, c, &indices);
+    chips(app, b, c);
+    let query = app.text(&FieldId::WallpaperSearch).to_lowercase();
+    let shown: Vec<_> = app.library.items.iter().enumerate()
+        .filter(|(_, w)| matches_filter(app, w, &query)).map(|(i, _)| i).collect();
+    // Going back to Windows' own background is a choice like any other, so it is a card too.
+    let windows = app.nav.filter == Filter::All && query.is_empty();
+    if shown.is_empty() && !windows {
+        notice(b, c, "Nothing matches. Try All, or another search.");
+        return;
     }
-    if count == 0 {
-        if app.nav.filter == 1 && query.is_empty() && category.is_none() {
-            notice(b, c, "No wallpapers of your own yet.");
-            action_button(b, c, "Add a wallpaper", Action::AddWallpaper);
-        } else {
-            notice(b, c, "No wallpapers match. Try All or another search.");
-        }
+    grid(app, b, c, &shown, windows);
+    if windowed && windows {
+        let h = height(b, 20.0);
+        text(b, Rect::new(c.x, c.y + b.px(4.0), c.w, h), "Drop a picture, a video or a folder here to use it.", 12.0, 400, b.p.ink3, Align::Start);
+        c.y += h + b.px(12.0);
     }
 }
 
-/// Wallpaper results share the library's apply, details, current marker and card artwork.
-/// In the window a click selects (details sit beside the grid); the docked panel applies.
-pub(super) fn cards(app: &App, b: &mut B, c: &mut Col, indices: &[usize]) {
-    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
-    let gap = b.px(10.0);
-    let columns = if windowed { ((c.w + gap) / b.px(210.0)).floor().max(2.0) as usize } else { 2 };
-    let width = (c.w - gap * (columns - 1) as f32) / columns as f32;
-    let selected = app.nav.wallpaper.or_else(|| app.library.active());
-    for chunk in indices.chunks(columns) {
-        let row_height = width * 0.56 + height(b, 66.0);
-        for (column, &i) in chunk.iter().enumerate() {
-            let wallpaper = &app.library.items[i];
-            let x = c.x + column as f32 * (width + gap);
-            let r = Rect::new(x, c.y, width, width * 0.56);
-            let card = Rect::new(x, c.y, width, row_height - b.px(8.0));
-            let k = key(("panel-wallpaper", i));
-            super::super::controls::card_picture(b, r, b.hovered(k), |b, r| thumbnail(app, b, r, i));
-            let (label, apply) = if windowed {
-                (wallpaper.name.clone(), Action::Panel(Command::Wallpaper(i)))
-            } else if wallpaper.error.is_some() {
-                (format!("Apply {}", wallpaper.name), Action::Panel(Command::Wallpaper(i)))
+fn chips(app: &App, b: &mut B, c: &mut Col) {
+    let (h, gap) = (height(b, 28.0), b.px(4.0));
+    let (mut x, mut y) = (c.x, c.y);
+    b.group(key("panel-wallpaper-filters"), |b| {
+        for (filter, label) in filters(app) {
+            let on = app.nav.filter == filter;
+            let style = crate::panel::controls::font(b, 13.0, 500);
+            let w = b.measure(&label, &style).0 + b.px(24.0);
+            if x > c.x && x + w > c.right() {
+                x = c.x;
+                y += h + gap;
+            }
+            let r = Rect::new(x, y, w, h);
+            let k = key(("panel-wallpaper-filter", &label));
+            if on {
+                b.fill(r, h / 2.0, b.p.fill);
             } else {
-                (format!("Apply {}", wallpaper.name), Action::UseWallpaper(i))
-            };
-            b.hit_checked(k, card, Role::RadioButton, &label, windowed.then_some(selected == Some(i)), apply, Behavior::Click);
-            b.focus_ring(k, card, b.px(super::radius::CARD));
-            if windowed && selected == Some(i) || !windowed && wallpaper.active && app.wallpaper_enabled() {
-                super::super::controls::card_selection(b, r);
+                b.wash(k, r, h / 2.0);
             }
-            if wallpaper.active && app.wallpaper_enabled() {
-                super::super::controls::applied_badge(b, r);
-            }
-            text(
-                b,
-                Rect::new(x, super::super::controls::card_label_top(b, r), width, height(b, 22.0)),
-                &wallpaper.name,
-                13.0,
-                500,
-                b.p.ink1,
-                Align::Start,
-            );
-            let details_key = key(("panel-wallpaper-details", i));
-            let detail = Rect::new(
-                r.right - b.px(34.0),
-                r.top + b.px(4.0),
-                b.px(30.0),
-                b.px(28.0),
-            );
-            let edit_key = key(("panel-wallpaper-edit", i));
-            let edit = Rect::new(detail.left - b.px(58.0), detail.top, b.px(54.0), detail.height());
-            let blocked = crate::builder::cannot_edit(wallpaper);
-            if !windowed && (app.input.pointer.is_some_and(|point| card.contains(point))
-                || app.input.focus == Some(k)
-                || app.input.focus == Some(details_key)
-                || app.input.focus == Some(edit_key))
-            {
-                b.fill(detail, b.px(radius::SMALL), b.p.chrome);
-                text(b, detail, "\u{22ef}", 20.0, 600, b.p.ink1, Align::Center);
-                b.fill(edit, b.px(radius::SMALL), if b.hovered(edit_key) && blocked.is_none() { b.p.hover } else { b.p.chrome });
-                text(b, edit, "Edit", 12.0, 600, if blocked.is_some() { b.p.ink3 } else { b.p.ink1 }, Align::Center);
-                // A disabled Edit still says why when pointed at or read aloud.
-                b.hit(
-                    edit_key,
-                    edit,
-                    Role::Button,
-                    &blocked.map_or_else(|| format!("Edit {}", wallpaper.name), |why| format!("Can't edit: {why}")),
-                    if blocked.is_some() { Action::Panel(Command::Wallpaper(i)) } else { Action::Panel(Command::Builder(crate::builder::Command::Edit(i))) },
-                    Behavior::Click,
-                );
-                b.focus_ring(edit_key, edit, b.px(radius::SMALL));
-            }
-            if !windowed {
-                b.hit(
-                    details_key,
-                    detail,
-                    Role::Button,
-                    &format!("{} details", wallpaper.name),
-                    Action::Panel(Command::Wallpaper(i)),
-                    Behavior::Click,
-                );
-                b.focus_ring(details_key, detail, b.px(radius::SMALL));
-            }
-            let caption = if wallpaper.error.is_some() {
-                "Can't load · open for details"
-            } else if wallpaper.active && app.wallpaper_enabled() {
-                "On your desktop"
-            } else {
-                shown_kind(wallpaper).map_or("Wallpaper", Kind::label)
-            };
-            text(
-                b,
-                Rect::new(x, r.bottom + height(b, 30.0), width, height(b, 18.0)),
-                caption,
-                12.0,
-                400,
-                b.p.ink3,
-                Align::Start,
-            );
-            // The license sits in the details (Credit), not on every card.
-            if wallpaper.brings_look {
-                b.badge(x, r.bottom + height(b, 51.0), "Brings a look", None, false);
-            }
+            text(b, r, &label, 13.0, 500, if on { b.p.ink1 } else { b.p.ink2 }, Align::Center);
+            b.hit_checked(k, r, Role::RadioButton, &label, Some(on), Action::WallpaperFilter(filter), Behavior::Click);
+            b.focus_ring(k, r, h / 2.0);
+            x += w + gap;
         }
-        c.y += row_height;
+    });
+    c.y = y + h + b.px(14.0);
+}
+
+/// Wallpaper cards, shared with search: a click puts one on the desktop, "\u{2026}" does the rest.
+pub(super) fn cards(app: &App, b: &mut B, c: &mut Col, indices: &[usize]) {
+    grid(app, b, c, indices, false);
+}
+
+fn grid(app: &App, b: &mut B, c: &mut Col, indices: &[usize], windows: bool) {
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    let gap = b.px(14.0);
+    let columns = if windowed { ((c.w + gap) / b.px(236.0)).floor().max(2.0) as usize } else { 2 };
+    let width = (c.w - gap * (columns - 1) as f32) / columns as f32;
+    let picture = width * 9.0 / 16.0;
+    let row = picture + b.px(8.0) + height(b, 22.0) + b.px(14.0);
+    let start = c.y;
+    let first = usize::from(windows);
+    let place = |n: usize| Rect::new(
+        c.x + (n % columns) as f32 * (width + gap), start + (n / columns) as f32 * row, width, picture,
+    );
+    if windows {
+        windows_card(app, b, place(0));
     }
+    for (n, &i) in indices.iter().enumerate() {
+        card(app, b, place(n + first), i);
+    }
+    c.y = start + (indices.len() + first).div_ceil(columns) as f32 * row;
+}
+
+/// The line under a card's picture: its name, and what it is in quieter ink.
+fn card_label(b: &mut B, picture: Rect, name: &str, kind: &str) {
+    let top = crate::panel::controls::card_label_top(b, picture);
+    let h = height(b, 22.0);
+    let kind_width = if kind.is_empty() { 0.0 } else {
+        b.measure(kind, &crate::panel::controls::font(b, 12.0, 400)).0 + b.px(10.0)
+    };
+    text(b, Rect::new(picture.left, top, (picture.width() - kind_width).max(1.0), h), name, 13.0, 500, b.p.ink1, Align::Start);
+    if !kind.is_empty() {
+        text(b, Rect::new(picture.right - kind_width, top, kind_width, h), kind, 12.0, 400, b.p.ink3, Align::End);
+    }
+}
+
+/// Turns Glaze's wallpaper off, so the picture set in Windows shows.
+fn windows_card(app: &App, b: &mut B, r: Rect) {
+    let on = !app.wallpaper_enabled();
+    let k = key("panel-wallpaper-windows");
+    let hit = Rect::new(r.left, r.top, r.width(), r.height() + b.px(8.0) + height(b, 22.0));
+    crate::panel::controls::card_picture(b, r, b.hovered(k), |b, r| windows_picture(app, b, r));
+    b.hit_checked(k, hit, Role::RadioButton, "Windows background", Some(on),
+        Action::Set(Edit::new(DocId::Config, "/wallpaper_enabled", "Windows background"), json!(false)), Behavior::Click);
+    b.focus_ring(k, hit, b.px(radius::CARD));
+    if on {
+        crate::panel::controls::card_selection(b, r);
+    }
+    card_label(b, r, "Windows background", "Off");
+}
+
+/// The picture set in Windows, or a plain mark when there is none to show.
+fn windows_picture(app: &App, b: &mut B, r: Rect) {
+    let image = (!app.fixture).then(windows_background).flatten()
+        .and_then(|path| app.images.borrow_mut().get(&path, (r.width() as u32, r.height() as u32)));
+    match image {
+        Some(image) => crate::stage::image_round(b, r, &image, 1.0, b.px(8.0)),
+        None => b.icon(r, glyph::DESKTOP, 24.0, b.p.ink3),
+    }
+}
+
+fn windows_background() -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
+    let mut path = [0u16; 260];
+    // SAFETY: `path` holds MAX_PATH characters, which is what this call writes at most.
+    unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr().cast()), Default::default()) }.ok()?;
+    let len = path.iter().position(|&c| c == 0)?;
+    (len > 0).then(|| String::from_utf16_lossy(&path[..len]).into())
+}
+
+fn card(app: &App, b: &mut B, r: Rect, i: usize) {
+    let w = &app.library.items[i];
+    let applied = w.active && app.wallpaper_enabled();
+    let k = key(("panel-wallpaper", i));
+    let (heart_key, more_key) = (key(("panel-wallpaper-heart", i)), key(("panel-wallpaper-more", i)));
+    let hit = Rect::new(r.left, r.top, r.width(), r.height() + b.px(8.0) + height(b, 22.0));
+    crate::panel::controls::card_picture(b, r, b.hovered(k), |b, r| thumbnail(app, b, r, i));
+    let action = if w.error.is_some() { Action::Panel(Command::Wallpaper(i)) } else { Action::UseWallpaper(i) };
+    b.hit_checked(k, hit, Role::RadioButton, &w.name, Some(applied), action, Behavior::Click);
+    b.focus_ring(k, hit, b.px(radius::CARD));
+    if applied {
+        crate::panel::controls::card_selection(b, r);
+    }
+    let kind = if w.error.is_some() { "Can\u{2019}t load" } else { shown_kind(w).map_or("", Kind::label) };
+    card_label(b, r, &w.name, kind);
+    let loved = is_favourite(app, w);
+    let near = app.input.pointer.is_some_and(|point| hit.contains(point))
+        || [k, heart_key, more_key].iter().any(|key| app.input.focus == Some(*key));
+    let size = b.px(28.0);
+    let heart = Rect::new(r.left + b.px(6.0), r.top + b.px(6.0), size, size);
+    if near || loved {
+        corner_button(b, heart_key, heart, glaze_ui::icons::Icon::Heart, loved,
+            &format!("{} {}", if loved { "Remove from favourites:" } else { "Add to favourites:" }, w.name), Action::Favourite(i));
+    }
+    if near {
+        let more = Rect::new(r.right - size - b.px(6.0), heart.top, size, size);
+        corner_button(b, more_key, more, glaze_ui::icons::Icon::More, false, &format!("More for {}", w.name), Action::Menu(card_menu(app, i)));
+    } else if applied {
+        crate::panel::controls::applied_badge(b, r);
+    }
+}
+
+/// A round button over a card's picture. `on` fills it, like the applied mark.
+fn corner_button(b: &mut B, k: glaze_ui::controls::Key, r: Rect, icon: glaze_ui::icons::Icon, on: bool, label: &str, action: Action) {
+    let round = r.height() / 2.0;
+    b.fill(r, round, if on { b.p.solid } else { b.p.chrome });
+    if !on {
+        b.wash(k, r, round);
+    }
+    b.icon(r, glaze_ui::controls::Glyph::from(icon), 14.0, if on { b.p.on_solid } else { b.p.ink1 });
+    b.hit(k, r, Role::Button, label, action, Behavior::Click);
+    b.focus_ring(k, r, round);
 }
 
 fn shown_kind(w: &crate::library::Wallpaper) -> Option<Kind> {
@@ -277,123 +304,77 @@ fn theme_edit(w: &crate::library::Wallpaper, path: &str, label: &str) -> Edit {
 }
 
 pub fn details(app: &App, b: &mut B, c: &mut Col) {
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     let Some(i) = app
         .nav
         .wallpaper
-        .or_else(|| app.library.active())
+        .or_else(|| app.library.active().filter(|_| app.wallpaper_enabled()))
         .filter(|&i| i < app.library.items.len())
     else {
-        page_title(app, b, c, "Wallpaper", "No wallpaper selected");
+        heading(app, b, c, "Windows background", "Glaze isn\u{2019}t drawing a wallpaper", windowed);
+        let r = Rect::new(c.x, c.y + b.px(8.0), c.w, c.w * 9.0 / 16.0);
+        b.fill(r, b.px(radius::CONTROL), b.p.fill);
+        windows_picture(app, b, r);
+        c.y = r.bottom + b.px(12.0);
         return;
     };
     let w = &app.library.items[i];
-    let meta = format!("{} · {}", shown_kind(w).map_or("Can’t load", Kind::label), w.category());
-    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
-    if windowed {
-        // A pane beside the grid: a smaller heading than the page's own.
-        text(b, Rect::new(c.x, c.y, c.w, height(b, 30.0)), &w.name, 22.0, 600, b.p.ink1, Align::Start);
-        c.y += height(b, 30.0);
-        text(b, Rect::new(c.x, c.y, c.w, height(b, 20.0)), &meta, 13.0, 400, b.p.ink3, Align::Start);
-        c.y += height(b, 20.0);
-    } else {
-        page_title(app, b, c, &w.name, &meta);
-    }
-    let pic = Rect::new(c.x, c.y + b.px(8.0), c.w, c.w * 0.56);
+    let applied = w.active && app.wallpaper_enabled();
+    let kind = shown_kind(w).map_or("Can\u{2019}t load", Kind::label);
+    heading(app, b, c, &w.name, &if applied { format!("{kind} \u{b7} On your desktop") } else { format!("{kind} \u{b7} {}", w.category()) }, windowed);
+    let pic = Rect::new(c.x, c.y + b.px(8.0), c.w, c.w * 9.0 / 16.0);
     thumbnail(app, b, pic, i);
     c.y = pic.bottom + b.px(12.0);
-    // Apply, Edit, and everything else in the "…" menu.
+    // Use, Edit, a heart, and everything else in the "\u{2026}" menu.
     let blocked = crate::builder::cannot_edit(w);
-    let h = height(b, 36.0);
+    let h = height(b, 34.0);
     let gap = b.px(8.0);
     let more = Rect::new(c.right() - h, c.y, h, h);
-    let usable = w.error.is_none();
+    let heart = Rect::new(more.left - gap - h, c.y, h, h);
     let edit = Action::Panel(Command::Builder(crate::builder::Command::Edit(i)));
-    if w.active && app.wallpaper_enabled() {
+    let room = heart.left - gap - c.x;
+    if applied {
         // Already on the desktop: that's a state, so Edit is the one action.
-        button(b, Rect::new(c.x, c.y, more.left - gap - c.x, h), "Edit", None, true, blocked.is_none(), edit);
+        button(b, Rect::new(c.x, c.y, room, h), "Edit", None, false, blocked.is_none(), edit);
     } else {
-        let half = (more.left - gap - c.x - gap) / 2.0;
-        button(b, Rect::new(c.x, c.y, half, h), "Apply", None, true, usable, Action::UseWallpaper(i));
+        let half = (room - gap) / 2.0;
+        button(b, Rect::new(c.x, c.y, half, h), "Use", None, true, w.error.is_none(), Action::UseWallpaper(i));
         button(b, Rect::new(c.x + half + gap, c.y, half, h), "Edit", None, false, blocked.is_none(), edit);
     }
-    let mut menu = vec![MenuItem::new("Show in folder", Action::Reveal(w.dir.clone()))];
-    if usable {
-        menu.push(if w.editable() {
-            MenuItem::new("Edit the look it brings", Action::Panel(Command::WallpaperLook(i)))
-        } else {
-            MenuItem::new("Make a copy to edit", Action::CopyWallpaper(i))
-        });
-    }
-    if w.editable() {
-        menu.extend([MenuItem::Separator, MenuItem::new("Remove", Action::RemoveWallpaper(i)).enabled(!w.active)]);
-    }
+    let loved = is_favourite(app, w);
+    b.icon_button(key("panel-wallpaper-favourite"), heart, glaze_ui::controls::Glyph::from(glaze_ui::icons::Icon::Heart),
+        if loved { "Remove from favourites" } else { "Add to favourites" }, loved, true, Action::Favourite(i));
+    let menu = card_menu(app, i).into_iter().filter(|row| !matches!(row, MenuItem::Item { action: Action::UseWallpaper(_) | Action::Favourite(_) | Action::Panel(_), .. })
+        || matches!(row, MenuItem::Item { action: Action::Panel(Command::WallpaperLook(_)), .. })).collect();
     b.icon_button(key("panel-wallpaper-more"), more, glaze_ui::controls::Glyph::from(glaze_ui::icons::Icon::More), "More actions", false, true, Action::Menu(menu));
-    c.y = more.bottom + b.px(10.0);
-    if w.active {
-        b.icon(Rect::new(c.x, c.y, b.px(16.0), height(b, 20.0)), glyph::CHECK, 13.0, b.p.ink2);
-        text(b, Rect::new(c.x + b.px(22.0), c.y, c.w, height(b, 20.0)), "On your desktop", 13.0, 500, b.p.ink2, Align::Start);
-        c.y += height(b, 28.0);
-    }
+    c.y = more.bottom + b.px(6.0);
     if let Some(why) = blocked {
         notice(b, c, why);
     }
     if w.error.is_none() {
         let theme = crate::panel::saving::theme_value(app, w);
-        if w.kind.is_some_and(Kind::uses_fit) {
-            let current = theme
-                .pointer("/wallpaper/fit")
-                .and_then(Value::as_str)
-                .unwrap_or("cover");
-            if w.editable() {
-                group(b, c, "", |b, c| {
+        let mouse = w.interactive.map(|fallback| {
+            theme.pointer("/wallpaper/interactive").and_then(Value::as_bool).unwrap_or(fallback)
+        });
+        // A built-in one is changed through a copy, so its choices only show there.
+        if w.editable() && (w.kind.is_some_and(Kind::uses_fit) || mouse.is_some()) {
+            group(b, c, "", |b, c| {
+                if w.kind.is_some_and(Kind::uses_fit) {
+                    let current = theme.pointer("/wallpaper/fit").and_then(Value::as_str).unwrap_or("cover");
                     select(b, c, "Fit", json!(current), theme_edit(w, "/wallpaper/fit", "Fit"),
                         FITS.iter().map(|(v, l)| (json!(v), (*l).to_owned())).collect());
-                });
-            } else {
-                let fit = FITS
-                    .iter()
-                    .find(|(value, _)| *value == current)
-                    .map_or("Fill", |(_, label)| *label);
-                notice(b, c, &format!("Fit: {fit} · Built in"));
-            }
-        }
-        if let Some(on) = w.interactive.map(|fallback| {
-            theme
-                .pointer("/wallpaper/interactive")
-                .and_then(Value::as_bool)
-                .unwrap_or(fallback)
-        }) {
-            group(b, c, "Mouse", |b, c| {
-                if w.editable() {
-                    toggle(
-                        b,
-                        c,
-                        "React to the mouse",
-                        "Clicks and moves reach the wallpaper",
-                        on,
-                        Action::Toggle(
-                            theme_edit(w, "/wallpaper/interactive", "React to the mouse"),
-                            on,
-                        ),
-                    );
-                } else {
-                    notice(
-                        b,
-                        c,
-                        if on {
-                            "Reacts to the mouse · Built in"
-                        } else {
-                            "Mouse off · Built in"
-                        },
-                    );
+                }
+                if let Some(on) = mouse {
+                    toggle(b, c, "React to the mouse", "", on,
+                        Action::Toggle(theme_edit(w, "/wallpaper/interactive", "React to the mouse"), on));
                 }
             });
         }
-        // A row like every other page's: what decides the look, one click from where it's edited.
+        // What decides the look, one click from where it's edited.
         group(b, c, "", |b, c| {
             let (value, caption, action) = match (w.brings_look, w.editable()) {
-                (true, true) => ("Its own", "Your own choices still win", Action::Panel(Command::WallpaperLook(i))),
-                (true, false) => ("Its own", "Your own choices still win", open(Page::Look)),
+                (true, true) => ("From this wallpaper", "Your own choices still win", Action::Panel(Command::WallpaperLook(i))),
+                (true, false) => ("From this wallpaper", "Your own choices still win", open(Page::Look)),
                 (false, _) => ("Yours", "", open(Page::Look)),
             };
             row(b, c, None, "Look", value, caption, None, action);
@@ -403,39 +384,28 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
                 let args = theme
                     .pointer("/wallpaper/args")
                     .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
+                    .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
                     .unwrap_or_default();
-                field(
-                    app,
-                    b,
-                    c,
-                    FieldId::Text(DocId::Studio, format!("/app_args/{}", token(&w.id)).into()),
-                    "Arguments",
-                    "{hwnd} is the wallpaper window",
-                    &args,
-                );
+                field(app, b, c, FieldId::Text(DocId::Studio, format!("/app_args/{}", token(&w.id)).into()),
+                    "Arguments", "{hwnd} is the wallpaper window", &args);
             });
         }
+    }
+    if let Some(credit) = &w.credit {
+        let who = [credit.author.as_deref(), credit.license.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        let note = if credit.noncommercial { "Free for personal use" } else { "" };
+        group(b, c, "Credit", |b, c| match &credit.source {
+            Some(source) => row(b, c, None, &who, "", note, None, Action::Open(source.clone())),
+            None => notice(b, c, &who),
+        });
+    }
+    if w.error.is_none() {
         crate::ui::anchor(app, "per_wallpaper", c.view, c.y);
         group(b, c, "Performance", |b, c| {
             let base = format!("/engine/wallpapers/{}", token(&w.id));
-            segments(
-                b,
-                c,
-                "Graphics card",
-                app.get(DocId::Config, &format!("{base}/gpu"))
-                    .cloned()
-                    .unwrap_or(Value::Null),
-                Edit::new(
-                    DocId::Config,
-                    format!("{base}/gpu"),
-                    "Wallpaper graphics card",
-                ),
+            segments(b, c, "Graphics card",
+                app.get(DocId::Config, &format!("{base}/gpu")).cloned().unwrap_or(Value::Null),
+                Edit::new(DocId::Config, format!("{base}/gpu"), "Wallpaper graphics card"),
                 vec![
                     (Value::Null, "Same as Settings".into()),
                     (json!("integrated"), "Integrated".into()),
@@ -446,31 +416,17 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
             super::settings::frame_cap(app, b, c, &format!("{base}/fps"), "Same as Settings");
         });
     }
-    if let Some(credit) = &w.credit {
-        group(b, c, "Credit", |b, c| {
-            for line in [credit.author.as_deref(), credit.license.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                notice(b, c, line);
-            }
-            if let Some(source) = &credit.source {
-                row(
-                    b,
-                    c,
-                    None,
-                    "Source",
-                    "",
-                    source,
-                    None,
-                    Action::Open(source.clone()),
-                );
-            }
-            if credit.noncommercial {
-                notice(b, c, "Free for personal use, under the listed license.");
-            }
-        });
+}
+
+/// The details' name: a page title of its own in the docked panel, quieter beside the grid.
+fn heading(app: &App, b: &mut B, c: &mut Col, name: &str, meta: &str, windowed: bool) {
+    if !windowed {
+        return page_title(app, b, c, name, meta);
     }
+    text(b, Rect::new(c.x, c.y, c.w, height(b, 28.0)), name, 18.0, 600, b.p.ink1, Align::Start);
+    c.y += height(b, 28.0);
+    text(b, Rect::new(c.x, c.y, c.w, height(b, 20.0)), meta, 13.0, 400, b.p.ink3, Align::Start);
+    c.y += height(b, 20.0);
 }
 
 pub fn can_add(app: &App) -> bool {
@@ -736,6 +692,38 @@ fn source_preview(app: &App, b: &mut B, r: Rect, source: Source, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_applies_at_once_and_favourites_and_chips_narrow_the_grid() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1440, 960));
+        app.run(Action::Panel(Command::Open(Page::Wallpapers)));
+        let cards = |app: &mut App, ui: &mut glaze_ui::Ui| -> Vec<usize> {
+            crate::goldens::shot(app, ui);
+            app.frame.targets.iter()
+                .filter_map(|t| match t.action { Action::UseWallpaper(i) => Some(i), _ => None }).collect()
+        };
+        let all = cards(&mut app, &mut ui);
+        let next = *all.iter().find(|&&i| !app.library.items[i].active).unwrap();
+        // Looking at another one's details, then using it: the pane goes back to the applied one.
+        app.run(Action::Panel(Command::Wallpaper(all[0])));
+        app.run(Action::UseWallpaper(next));
+        assert_eq!(app.library.active(), Some(next));
+        assert_eq!(app.nav.wallpaper, None);
+        app.run(Action::Undo);
+        assert_ne!(app.library.active(), Some(next));
+
+        assert!(!filters(&app).iter().any(|(f, _)| *f == Filter::Favourites));
+        app.run(Action::Favourite(next));
+        app.run(Action::WallpaperFilter(Filter::Favourites));
+        assert_eq!(cards(&mut app, &mut ui), [next]);
+        let category = app.library.items[next].category().to_owned();
+        app.run(Action::WallpaperFilter(Filter::Category(category.clone())));
+        let shown = cards(&mut app, &mut ui);
+        assert!(shown.len() < all.len() && shown.iter().all(|&i| app.library.items[i].category() == category));
+        app.run(Action::Favourite(next));
+        assert!(!is_favourite(&app, &app.library.items[next]));
+    }
     #[test]
     fn use_now_changes_the_only_creation_primary_without_saving_a_preference() {
         let mut ui = glaze_ui::Ui::new().unwrap();

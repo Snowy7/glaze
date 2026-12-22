@@ -15,7 +15,7 @@ mod lists;
 mod measure;
 #[cfg(test)]
 mod headless_review;
-pub(crate) use measure::{optimize_heap, prepare_frame};
+pub(crate) use measure::{idle, optimize_heap, prepare_frame};
 mod options;
 pub(crate) mod pages;
 pub(crate) mod presets;
@@ -173,6 +173,8 @@ pub struct State {
     pub edit_request: Option<bool>,
     pub chooser: std::cell::RefCell<choosers::State>,
     reclaim_heap: std::cell::Cell<bool>,
+    /// When unused pictures, fonts and heap pages go back to Windows ([`measure::idle`]).
+    pub reclaim_at: std::cell::Cell<Option<std::time::Instant>>,
     raster: measure::Raster,
     pub page: Page,
     reports: Option<Vec<String>>,
@@ -756,7 +758,7 @@ pub(crate) fn save_status(app: &App, page: Page) -> &'static str {
 }
 
 pub fn build(app: &App, text: &mut Text) -> Built {
-    let page = prepare_page(app, text);
+    let page = prepare_page(app);
     let p = palette_for(app);
     let ty = app.theme.ty.clone();
     let mut b = crate::ui::builder(text, &p, &ty, app.scale, &app.input);
@@ -809,7 +811,7 @@ pub(crate) fn current_page(app: &App) -> Page {
     if matches!(page, Page::Top | Page::Dock) && app.nav.module.is_some() { Page::Module } else { page }
 }
 
-pub(crate) fn prepare_page(app: &App, text: &mut Text) -> Page {
+pub(crate) fn prepare_page(app: &App) -> Page {
     pick_client::connect(app);
     choosers::begin(app);
     history::observe(app);
@@ -822,7 +824,7 @@ pub(crate) fn prepare_page(app: &App, text: &mut Text) -> Page {
         // The gallery and editor share one live canvas. Retain its last decoded frame;
         // presented() retires only the thumbnails that actually leave the viewport.
         if !previous.is_some_and(crate::builder::is_page) || !crate::builder::is_page(page) {
-            measure::leave_page(app, text);
+            measure::leave_page(app);
         }
     }
     page
@@ -1147,8 +1149,8 @@ pub fn after_action(app: &mut App) {
             Page::Top
         };
     }
-    if state.page == Page::AddWallpaper && app.overlay.is_none() && app.nav.wallpaper.is_some() {
-        state.page = Page::Wallpaper;
+    if state.page == Page::AddWallpaper && app.overlay.is_none() {
+        state.page = if state.windowed || app.nav.wallpaper.is_none() { Page::Wallpapers } else { Page::Wallpaper };
     }
 }
 

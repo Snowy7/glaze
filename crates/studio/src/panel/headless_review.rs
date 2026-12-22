@@ -79,7 +79,7 @@ fn hidden_window_memory_tour() {
         // Fixtures disable live page reclamation to stabilize other image tests. Apply the
         // same cache retirement here while retaining fixture guards against IPC and writes.
         surface.release();
-        measure::release_page_resources(&app, &mut ui.text);
+        measure::idle(&app);
         let built = crate::view::build(&app, &mut ui);
         surface.set_chrome(&built.chrome);
         surface.set_accessibility_semantics(built.semantics);

@@ -77,6 +77,9 @@ pub fn image(app: &App, path: &str) -> Option<std::sync::Arc<Image>> {
         if let Some(image) = state.specimens.borrow().get(&key) {
             return Some(image.clone());
         }
+        if !std::path::Path::new(path).exists() {
+            return None;
+        }
         let image = std::sync::Arc::new(system_image(path)?);
         state.specimens.borrow_mut().insert(key, image.clone());
         return Some(image);
@@ -107,13 +110,8 @@ pub fn plugin_image(app: &App, id: &str) -> Option<std::sync::Arc<Image>> {
         .map_or(plugin, |p| p.name.as_str())
         .to_lowercase();
     // Prefer package artwork when it exists. Never guess another app's picture.
-    for root in glaze_widgets::registry::plugin_roots() {
-        for file in ["icon.png", "assets/icon.png", "logo.png"] {
-            let path = root.join(plugin).join(file);
-            if path.is_file() {
-                return app.images.borrow_mut().get(&path, (48, 48));
-            }
-        }
+    if let Some(path) = app.stage.borrow_mut().plugin_icon(plugin) {
+        return app.images.borrow_mut().get(&path, (48, 48));
     }
     let exact = shortcuts()
         .get(&name)

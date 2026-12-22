@@ -79,6 +79,7 @@ fn queued_shortcut_keeps_modifiers_until_studio_handles_the_key() {
         picking: None,
         edit: None,
         frame: None,
+        frames: None,
         onboarding: None,
     }));
     // SAFETY: no ShowWindow, focus, SendInput, or desktop keyboard-state changes. The reset

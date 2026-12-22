@@ -60,22 +60,20 @@ pub fn presented(app: &App) {
     }
     let mut state = panel.chooser.borrow_mut();
     state.rasters_left = None;
-    let before = state.drawings.len();
-    let State {
-        drawings,
-        drawing_live,
-        ..
-    } = &mut *state;
-    drawings.retain(|key, _| drawing_live.contains(key));
-    if drawings.len() != before {
+    if state.drawings.len() > state.drawing_live.len()
+        || panel.specimens.borrow().len() > state.image_live.len()
+    {
         panel.reclaim_heap.set(true);
     }
-    let mut images = panel.specimens.borrow_mut();
-    let before = images.len();
-    images.retain(|key, _| state.image_live.contains(key));
-    if images.len() != before {
-        panel.reclaim_heap.set(true);
-    }
+}
+
+/// Drops the pictures the last frame did not use. Until Studio is idle they stay, so a scroll
+/// back or a slider moved back draws at once.
+pub(super) fn release_unshown(app: &App) {
+    let panel = app.panel.as_ref().unwrap();
+    let state = &mut *panel.chooser.borrow_mut();
+    state.drawings.retain(|key, _| state.drawing_live.contains(key));
+    panel.specimens.borrow_mut().retain(|key, _| state.image_live.contains(key));
 }
 
 pub(super) fn drawing(app: &App, key: &str) -> Option<super::specimens::Drawing> {
@@ -95,8 +93,9 @@ pub(super) fn remember_drawing(
     if let Some(identity) = identity {
         state.drawings.retain(|key, _| !key.starts_with(identity));
     }
-    if state.drawings.len() >= 24 {
-        state.drawings.clear();
+    if state.drawings.len() >= 48 {
+        let State { drawings, drawing_live, .. } = &mut *state;
+        drawings.retain(|key, _| drawing_live.contains(key));
     }
     state.drawing_live.insert(key.clone());
     state.drawings.insert(key, drawing);
@@ -863,7 +862,7 @@ mod tests {
     use glaze_ui::{Point, Ui};
 
     #[test]
-    fn gallery_drawings_are_released_when_rows_or_the_page_leave() {
+    fn gallery_drawings_are_released_when_idle_or_the_page_leaves() {
         let ui = Ui::new().unwrap();
         let mut app = crate::goldens::app(true, &ui);
         app.panel = Some(PanelState {
@@ -888,6 +887,7 @@ mod tests {
         );
         begin(&app);
         presented(&app);
+        release_unshown(&app);
         assert!(
             app.panel
                 .as_ref()

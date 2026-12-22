@@ -26,10 +26,10 @@ pub fn raster_ui(app: &crate::app::App) -> Option<std::cell::RefMut<'_, glaze_ui
     }))
 }
 
-/// The bitmap is complete: retain pixels and release temporary native font resources.
+/// The picture is complete. Its fonts stay for the next one (a slider redraws it every
+/// frame) and go with everything else unused once Studio is idle ([`idle`]).
 pub fn finish_raster(app: &crate::app::App) {
-    app.panel.as_ref().unwrap().raster.0.borrow_mut().take();
-    optimize_heap();
+    app.panel.as_ref().unwrap().reclaim_heap.set(true);
 }
 
 /// Lay out at widget size, then paint those operations once at the displayed pixel size.
@@ -42,17 +42,14 @@ pub fn scale_picture(ops: &mut [glaze_ui::Op], scale: f32) {
 }
 
 /// Temporary software canvases can finish after a page's async wallpaper decode.
-/// Reclaim their released allocations after the resulting frame has been presented too.
+/// Their released allocations go back to Windows once Studio is idle.
 pub fn raster_finished(app: &crate::app::App) {
-    if !app.fixture {
-        optimize_heap();
-        app.panel.as_ref().unwrap().reclaim_heap.set(true);
-    }
+    app.panel.as_ref().unwrap().reclaim_heap.set(true);
 }
 
-/// A page owns its decoded thumbnails, preview artwork and shaped text.
-/// Keep the image worker connected while dropping its ready pixels, so the next page stays async.
-pub fn leave_page(app: &crate::app::App, text: &mut glaze_ui::Text) {
+/// Stops a page's queued picture work. What it already decoded lasts until Studio is idle, so
+/// going back and forth between pages never waits for it again.
+pub fn leave_page(app: &crate::app::App) {
     if app.panel.as_ref().unwrap().page != super::Page::History {
         super::history::cancel(app);
     }
@@ -65,20 +62,21 @@ pub fn leave_page(app: &crate::app::App, text: &mut glaze_ui::Text) {
         .pictures
         .borrow_mut()
         .clear();
-    app.panel.as_ref().unwrap().raster.0.borrow_mut().take();
     if app.fixture {
         return;
     }
+    app.images.borrow_mut().leave_page();
+    app.stage.borrow_mut().forget_found();
     app.panel.as_ref().unwrap().reclaim_heap.set(true);
-    release_page_resources(app, text);
 }
 
-/// Shared with the hidden memory review so fixture isolation does not change cache policy.
-pub(super) fn release_page_resources(app: &crate::app::App, text: &mut glaze_ui::Text) {
-    let mut images = app.images.borrow_mut();
-    images.clear_page();
-    drop(images);
-    text.clear_cache();
+/// Nothing has changed for a moment: hand back what the page on screen does not use.
+pub fn idle(app: &crate::app::App) {
+    let state = app.panel.as_ref().unwrap();
+    state.reclaim_at.set(None);
+    state.raster.0.borrow_mut().take();
+    app.images.borrow_mut().release_unshown();
+    super::choosers::release_unshown(app);
     // Native thumbnail/icon providers are page-owned too. COM unloads only libraries
     // whose objects and calls have all been released; active UI factories stay live.
     unsafe { windows::Win32::System::Com::CoFreeUnusedLibrariesEx(0, None); }
@@ -99,53 +97,16 @@ pub fn prepare_frame(app: &crate::app::App, surface: &mut glaze_ui::Surface) {
     }
 }
 
-/// Ask the allocator to decommit freed pages, once per navigation rather than on hover.
+/// Schedules [`idle`] when the presented frame left something to release. Every such frame
+/// moves it later: a drag or a scroll never pays for the clean-up.
 pub fn reclaim(app: &crate::app::App) {
-    if let Some(state) = &app.panel
-        && matches!(state.page, super::Page::AddWidget | super::Page::Widget)
-    {
-        // The surface has retired its previous display list and native image copies.
-        // Face rasters referenced only by this cache have scrolled out of view; retain
-        // shared source/frost intermediates, which are not themselves display-list images.
-        let mut pictures = state.specimens.borrow_mut();
-        let before = pictures.len();
-        pictures.retain(|key, image| !key.starts_with("face:") || std::sync::Arc::strong_count(image) > 1);
-        if pictures.len() != before { state.reclaim_heap.set(true); }
-    }
-    if !app
-        .panel
-        .as_ref()
-        .is_some_and(|state| state.reclaim_heap.replace(false))
-    {
-        return;
-    }
-    optimize_heap();
-    if let Some(window) = app.window {
-        // Resize/paint and retired accessibility providers can release buffers after present.
-        // Coalesce one idle pass per navigation; hover never schedules this timer.
-        unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SetTimer(
-                Some(window),
-                RECLAIM_TIMER,
-                250,
-                Some(reclaim_idle),
-            );
-        }
+    let state = app.panel.as_ref().unwrap();
+    if state.reclaim_heap.replace(false) && !app.fixture {
+        state.reclaim_at.set(Some(std::time::Instant::now() + IDLE));
     }
 }
 
-const RECLAIM_TIMER: usize = 0x6A34;
-
-unsafe extern "system" fn reclaim_idle(
-    window: windows::Win32::Foundation::HWND,
-    _: u32,
-    id: usize,
-    _: u32,
-) {
-    // SAFETY: the callback belongs to this panel's UI thread and is one-shot.
-    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(window), id) };
-    optimize_heap();
-}
+const IDLE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 pub(crate) fn optimize_heap() {
     #[repr(C)]

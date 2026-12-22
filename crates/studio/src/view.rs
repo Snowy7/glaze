@@ -277,7 +277,7 @@ pub struct Built {
 }
 
 pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
-    let page = crate::panel::prepare_page(app, &mut ui.text);
+    let page = crate::panel::prepare_page(app);
     if page == Page::FirstRun && matches!(app.overlay, Some(Overlay::FirstRun { .. })) {
         return onboarding(app, ui);
     }

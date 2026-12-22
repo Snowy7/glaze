@@ -54,17 +54,33 @@ impl Images {
     pub fn fixture_source(&mut self, path: PathBuf, source: PathBuf) {
         self.fixture_sources.insert(path, source);
     }
-    /// Panel pages keep only stills requested by the frame that was actually presented.
+    /// Notes where a frame starts, so [`Self::release_unshown`] knows what it showed.
     pub fn begin_frame(&mut self) {
         self.frame_start = Some(self.clock);
     }
 
+    /// The frame is on screen. Pictures it did not show stay within the budget, so scrolling
+    /// back needs no new decode; returns whether there are any to release once idle.
     pub fn finish_frame(&mut self) -> bool {
         let Some(start) = self.frame_start.take() else { return false };
         self.presented_since = Some(start);
-        let before = self.slots.len();
+        self.slots.values().any(|slot| matches!(slot, Slot::Ready(_, used, _) if *used <= start))
+    }
+
+    /// Lets go of every picture the last presented frame did not show.
+    pub fn release_unshown(&mut self) {
+        let Some(start) = self.presented_since else { return };
         self.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used, _) if *used <= start));
-        before != self.slots.len()
+    }
+
+    /// Skips the page's queued decodes but keeps its finished pictures, so coming straight
+    /// back shows them at once.
+    pub fn leave_page(&mut self) {
+        let page = 1 + self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.slots = self.slots.drain()
+            .filter(|(_, slot)| matches!(slot, Slot::Ready(..)))
+            .filter_map(|(key, slot)| Some((format!("{page}:{}", key.split_once(':')?.1), slot)))
+            .collect();
     }
 
     /// A smaller window can bound its decoded-picture cache independently.
@@ -109,6 +125,7 @@ impl Images {
     }
 
     /// Release a page's decoded pixels and skip its queued work; the decoder stays connected.
+    #[cfg(test)]
     pub fn clear_page(&mut self) {
         self.presented_since = None;
         self.frame_start = None;
@@ -583,17 +600,24 @@ mod tests {
     }
 
     #[test]
-    fn presented_frames_release_hidden_stills_and_keep_visible_source_metadata() {
+    fn hidden_stills_last_until_idle_and_visible_ones_keep_their_source_size() {
         let mut images = Images::default();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon-32.png");
         let hidden = images.get(&path, (32, 32)).unwrap();
         images.begin_frame();
         let visible = images.get(&path, (128, 128)).unwrap();
         assert!(images.finish_frame());
+        assert_eq!(images.source_size(&hidden), Some((32, 32)), "scrolling back needs no decode");
+        images.leave_page();
+        images.begin_frame();
+        assert!(Arc::ptr_eq(&visible, &images.get(&path, (128, 128)).unwrap()), "nor does coming back");
+        assert!(images.finish_frame());
+        images.release_unshown();
         assert_eq!(images.source_size(&hidden), None);
         assert_eq!(images.source_size(&visible), Some((32, 32)));
         images.begin_frame();
         assert!(images.finish_frame());
+        images.release_unshown();
         assert_eq!(images.source_size(&visible), None);
     }
 

@@ -269,7 +269,7 @@ fn render_panel_pages() {
                     wallpaper.error = Some("The file was moved or is no longer available.".into());
                     wallpaper.origin = crate::library::Origin::User;
                     app.library.items.insert(0, wallpaper);
-                    app.nav.filter = 1;
+                    app.nav.filter = crate::actions::Filter::Yours;
                     app.nav.wallpaper = Some(0);
                 }
                 "add-wallpaper" => {

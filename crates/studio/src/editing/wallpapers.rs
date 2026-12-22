@@ -11,7 +11,11 @@ use crate::library::NewWallpaper;
 pub fn run(app: &mut App, action: Action) {
     match action {
         Action::UseWallpaper(i) => use_wallpaper(app, i),
-        Action::WallpaperFilter(f) => app.nav.filter = f,
+        Action::WallpaperFilter(f) => {
+            app.nav.filter = f;
+            app.nav.scroll.clear();
+        }
+        Action::Favourite(i) => favourite(app, i),
         Action::AddWallpaper => {
             app.go(Page::Wallpapers);
             app.overlay = Some(Overlay::AddWallpaper {
@@ -21,10 +25,7 @@ pub fn run(app: &mut App, action: Action) {
         }
         Action::AddSource(source) => {
             if source == Source::Web {
-                app.overlay = Some(Overlay::AddWallpaper {
-                    source: Some(source),
-                    picked: None,
-                });
+                open_add(app, source, None);
                 app.focus_field(FieldId::AddUrl);
                 return;
             }
@@ -39,13 +40,14 @@ pub fn run(app: &mut App, action: Action) {
                 Source::Web => unreachable!(),
             };
             if let Some(path) = crate::dialogs::pick(app.window, title, folder, filters) {
+                // A picture or a folder needs no more answers; an app may take arguments.
+                if source != Source::App {
+                    return add_files(app, vec![path]);
+                }
                 let picked = path.display().to_string();
                 app.texts
                     .insert(FieldId::AddName, crate::library::suggested_name(&picked));
-                app.overlay = Some(Overlay::AddWallpaper {
-                    source: Some(source),
-                    picked: Some(picked),
-                });
+                open_add(app, source, Some(picked));
             }
         }
         Action::AddChoose(_) => {
@@ -77,6 +79,14 @@ pub fn run(app: &mut App, action: Action) {
     }
 }
 
+/// The Add page for what still has a question to answer: a page's address, an app's arguments.
+fn open_add(app: &mut App, source: Source, picked: Option<String>) {
+    app.overlay = Some(Overlay::AddWallpaper { source: Some(source), picked });
+    if let Some(state) = &mut app.panel {
+        state.page = crate::panel::Page::AddWallpaper;
+    }
+}
+
 /// Uses wallpaper `i`: the config's theme, one undoable step, and a toast with Undo.
 pub fn use_wallpaper(app: &mut App, i: usize) {
     let Some(w) = app.library.items.get(i).cloned() else {
@@ -87,6 +97,7 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
         return;
     }
     if w.active && app.wallpaper_enabled() {
+        app.nav.wallpaper = None;
         return;
     }
     let mut edits = vec![Op {
@@ -105,6 +116,8 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
     if !app.wallpaper_enabled() || app.library.active() != Some(i) {
         return;
     }
+    // The details beside the grid follow the desktop, also when this is undone.
+    app.nav.wallpaper = None;
     let mut recent: Vec<Value> = app
         .get(DocId::Studio, "/recent_wallpapers")
         .and_then(Value::as_array)
@@ -181,7 +194,7 @@ fn add(app: &mut App, use_it: bool) {
             }
             if let Some(i) = app.library.by_dir(&dir) {
                 app.nav.wallpaper = Some(i);
-                app.nav.filter = 0;
+                app.nav.filter = Default::default();
                 if use_it {
                     use_wallpaper(app, i);
                 } else {
@@ -191,6 +204,65 @@ fn add(app: &mut App, use_it: bool) {
         }
         Err(e) => app.alert(format!("{e:#}")),
     }
+}
+
+/// Files dropped on Studio or picked with Add: each becomes a wallpaper and the first one goes
+/// on the desktop at once.
+pub fn add_files(app: &mut App, files: Vec<std::path::PathBuf>) {
+    let root = match glaze_config::user_themes_dir() {
+        Ok(root) => root,
+        Err(e) => return app.alert(format!("{e:#}")),
+    };
+    let mut added = Vec::new();
+    let mut failed = None;
+    for file in files {
+        let source = file.display().to_string();
+        let name = crate::library::suggested_name(&source);
+        match crate::library::create_in(&root, &NewWallpaper { source, name, fit: Fit::Cover, args: String::new() }) {
+            Ok(dir) => added.push(dir),
+            Err(e) => failed = Some(format!("{e:#}")),
+        }
+    }
+    if !added.is_empty() {
+        app.library = crate::library::Library::scan(crate::app::theme_name(&app.docs).as_deref());
+        app.nav.filter = Default::default();
+        app.overlay = None;
+        if let Some(i) = app.library.by_dir(&added[0]) {
+            use_wallpaper(app, i);
+        }
+        if added.len() > 1 {
+            app.toast(format!("Added {} wallpapers", added.len()), None);
+        }
+    }
+    if let Some(why) = failed {
+        app.alert(why);
+    }
+}
+
+const FAVOURITES: &str = "/favourite_wallpapers";
+
+/// Whether the wallpaper is a favourite (kept in Studio's settings by what applies it).
+pub fn is_favourite(app: &App, w: &crate::library::Wallpaper) -> bool {
+    app.get(DocId::Studio, FAVOURITES)
+        .and_then(Value::as_array)
+        .is_some_and(|all| all.iter().any(|v| v.as_str() == Some(&w.apply_as)))
+}
+
+fn favourite(app: &mut App, i: usize) {
+    let Some(w) = app.library.items.get(i) else { return };
+    let name = w.apply_as.clone();
+    let on = is_favourite(app, w);
+    let mut all: Vec<Value> = app.get(DocId::Studio, FAVOURITES)
+        .and_then(Value::as_array).cloned().unwrap_or_default();
+    all.retain(|v| v.as_str() != Some(&name));
+    if !on {
+        all.push(json!(name));
+    }
+    app.apply("Favourite", vec![Op {
+        doc: DocId::Studio,
+        path: FAVOURITES.into(),
+        value: (!all.is_empty()).then_some(Value::Array(all)),
+    }]);
 }
 
 fn copy(app: &mut App, i: usize) {
