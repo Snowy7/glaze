@@ -122,21 +122,33 @@ fn start_screen(m: &Media) -> El<Media> {
         parts::empty(
             Icon::Video,
             "Open a video or song",
-            "Drop files anywhere on the window, or choose files to start playing.",
-            Some(
-                Button::new("Open files…")
-                    .key("open-files")
-                    .kind(ButtonKind::Filled)
-                    .icon(Icon::Folder)
-                    .on_press(|m: &mut Media| m.pick_files(false))
-                    .build(),
-            ),
+            "Drop it on the window, choose files or browse your music.",
+            Some(row().gap(8.0).child(open_files()).child(your_music())),
         )
     } else {
         recent_body(m)
     };
 
     parts::page(&m.window, title, body)
+}
+
+fn open_files() -> El<Media> {
+    Button::new("Open files…")
+        .key("open-files")
+        .kind(ButtonKind::Filled)
+        .icon(Icon::Folder)
+        .on_press(|m: &mut Media| m.pick_files(false))
+        .build()
+}
+
+/// The way to the library in words; the title bar has it as an icon.
+fn your_music() -> El<Media> {
+    Button::new("Your music")
+        .key("your-music")
+        .kind(ButtonKind::Gray)
+        .icon(Icon::Music)
+        .on_press(Media::library_toggle)
+        .build()
 }
 
 fn recent_body(m: &Media) -> El<Media> {
@@ -174,14 +186,8 @@ fn recent_body(m: &Media) -> El<Media> {
                 })
                 .build(),
         )
-        .child(
-            Button::new("Open files…")
-                .key("open-files")
-                .kind(ButtonKind::Filled)
-                .icon(Icon::Folder)
-                .on_press(|m: &mut Media| m.pick_files(false))
-                .build(),
-        );
+        .child(your_music())
+        .child(open_files());
 
     let count = m.store.recent.len();
     let list = el::virtual_list("recent-list", count, 62.0, |range| {
