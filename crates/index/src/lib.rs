@@ -26,6 +26,8 @@ pub const PIPE: &str = r"\\.\pipe\glaze-index";
 pub enum Request {
     Search { query: String, limit: usize },
     Sizes { path: String, limit: usize },
+    Tree { path: String, depth: usize, limit: usize },
+    Largest { path: String, limit: usize },
     Status,
     Rescan,
 }
@@ -48,10 +50,21 @@ pub struct Hit {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Response {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<SizeTree>,
     pub hits: Vec<Hit>,
     pub entries: usize,
     pub scanning: bool,
     pub elapsed_us: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// A query result only. Children omitted at the depth boundary are not enumerated.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SizeTree {
+    pub entry: Hit,
+    pub children: Vec<SizeTree>,
+    pub remaining: usize,
+    pub remaining_bytes: u64,
 }

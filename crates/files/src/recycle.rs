@@ -1,0 +1,219 @@
+//! Storage never falls back to permanent deletion. Keep Windows' exact recycled item IDs
+//! in memory for Undo, so an older copy with the same name can never be restored instead.
+use crate::{shell, storage::data};
+use anyhow::{Context, Result, ensure};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use windows::{
+    Win32::{
+        Foundation::{E_ABORT, HWND},
+        System::Com::*,
+        UI::Shell::*,
+    },
+    core::{HRESULT, HSTRING, PCWSTR, Ref, implement},
+};
+
+#[derive(Clone)]
+pub struct Receipt {
+    pub path: String,
+    pub size: u64,
+    id: Vec<u8>,
+}
+
+#[implement(IFileOperationProgressSink)]
+struct Sink {
+    path: String,
+    size: u64,
+    receipts: Arc<Mutex<Vec<Receipt>>>,
+}
+#[allow(non_snake_case)]
+impl IFileOperationProgressSink_Impl for Sink_Impl {
+    fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> windows_core::Result<()> {
+        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            return Err(E_ABORT.into());
+        }
+        Ok(())
+    }
+    fn PostDeleteItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> windows_core::Result<()> {
+        hr.ok()?;
+        let new = new.ok()?;
+        // SAFETY: copy the shell's terminated PIDL before freeing its task allocation.
+        let id = unsafe {
+            let p = SHGetIDListFromObject(new)?;
+            let bytes =
+                std::slice::from_raw_parts(p.cast::<u8>(), ILGetSize(Some(p)) as usize).to_vec();
+            CoTaskMemFree(Some(p.cast()));
+            bytes
+        };
+        self.receipts.lock().unwrap().push(Receipt {
+            path: self.path.clone(),
+            size: self.size,
+            id,
+        });
+        Ok(())
+    }
+    fn StartOperations(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
+pub enum Work {
+    Recycle(Vec<glaze_index::Hit>),
+    Undo(Vec<Receipt>),
+    Empty,
+}
+
+pub fn run(owner: HWND, work: Work, receipts: Arc<Mutex<Vec<Receipt>>>) -> Result<()> {
+    let _apt = shell::Apartment::new()?;
+    // SAFETY: all shell objects are created, used and released in this STA. Windows
+    // owns confirmation and conflict prompts; the bin is never emptied silently.
+    unsafe {
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        op.SetOwnerWindow(owner)?;
+        op.SetOperationFlags(FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE)?;
+        match work {
+            Work::Empty => return Ok(SHEmptyRecycleBinW(Some(owner), PCWSTR::null(), 0)?),
+            Work::Recycle(items) => {
+                let guard = data::Guard::current();
+                for h in items {
+                    let path = Path::new(&h.path);
+                    data::plain(path)?;
+                    if let Some(reason) = guard.reason(&h.path) {
+                        anyhow::bail!("{reason} · {}", h.name);
+                    }
+                    let meta = std::fs::symlink_metadata(path)?;
+                    ensure!(
+                        !h.excluded
+                            && !h.size_unknown
+                            && meta.is_dir() == h.directory
+                            && (h.directory
+                                || (meta.len() == h.size
+                                    && data::seconds(meta.modified()?) == h.modified)),
+                        "{} changed. Measure again before recycling.",
+                        h.name
+                    );
+                    let item = shell::item(&h.path)?;
+                    let sink: IFileOperationProgressSink = Sink {
+                        path: h.path,
+                        size: h.size,
+                        receipts: receipts.clone(),
+                    }
+                    .into();
+                    op.DeleteItem(&item, &sink)?;
+                }
+            }
+            Work::Undo(items) => {
+                for r in items {
+                    let path = Path::new(&r.path);
+                    let parent = path.parent().context("Original folder missing")?;
+                    data::plain(parent)?;
+                    ensure!(!path.try_exists()?, "The original name is already in use");
+                    let recycled: IShellItem = SHCreateItemFromIDList(r.id.as_ptr().cast())?;
+                    op.MoveItem(
+                        &recycled,
+                        &shell::item(parent.to_str().context("Invalid folder")?)?,
+                        &HSTRING::from(path.file_name().context("Missing name")?),
+                        None,
+                    )?;
+                }
+            }
+        }
+        op.PerformOperations()?;
+        ensure!(
+            !op.GetAnyOperationsAborted()?.as_bool(),
+            "Stopped. Check the Recycle Bin for moved items."
+        );
+    }
+    Ok(())
+}

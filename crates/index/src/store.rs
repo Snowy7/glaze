@@ -937,6 +937,81 @@ impl Store {
         }
     }
 
+    /// A small heap per expanded folder, even for a directory with millions of files.
+    /// Reserve siblings before descending so a deep branch cannot starve the root.
+    pub fn size_tree(&self, path: &str, depth: usize, limit: usize) -> Option<crate::SizeTree> {
+        use crate::SizeTree;
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        fn node(entry: Hit) -> SizeTree {
+            SizeTree { entry, children: Vec::new(), remaining: 0, remaining_bytes: 0 }
+        }
+        fn expand(store: &Store, id: u32, tree: &mut SizeTree, depth: usize, limit: usize,
+                  budget: &mut (usize, usize)) {
+            if depth == 0 || !tree.entry.directory || tree.entry.excluded { return; }
+            let mut best = BinaryHeap::new();
+            let mut at = store.record(id).first;
+            while at != NONE {
+                let r = store.record(at);
+                if r.live() {
+                    tree.remaining += 1;
+                    tree.remaining_bytes = tree.remaining_bytes.saturating_add(r.size);
+                    best.push(Reverse((r.size, at)));
+                    if best.len() > limit { best.pop(); }
+                }
+                at = r.next;
+            }
+            let mut ids = Vec::new();
+            for Reverse((size, child)) in best.into_sorted_vec() {
+                if budget.0 == 0 { break; }
+                let hit = store.hit(child);
+                let cost = hit.path.len() + hit.name.len();
+                if cost > budget.1 { break; }
+                budget.0 -= 1;
+                budget.1 -= cost;
+                tree.remaining -= 1;
+                tree.remaining_bytes = tree.remaining_bytes.saturating_sub(size);
+                ids.push(child);
+                tree.children.push(node(hit));
+            }
+            for (child, branch) in ids.into_iter().zip(&mut tree.children) {
+                expand(store, child, branch, depth - 1, limit, budget);
+            }
+        }
+        let id = self.find(path)?;
+        let mut tree = node(self.hit(id));
+        expand(self, id, &mut tree, depth.min(5), limit.clamp(1, 100), &mut (640, 120 * 1024));
+        Some(tree)
+    }
+
+    /// Search ranks names. Here subtree bytes bound the largest possible descendant.
+    pub fn largest(&self, path: &str, limit: usize) -> Vec<Hit> {
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        let Some(root) = self.find(path) else { return Vec::new() };
+        let limit = limit.clamp(1, 100);
+        let mut best = BinaryHeap::new();
+        let mut at = self.record(root).first;
+        let mut parent = root;
+        while at != NONE {
+            let r = self.record(at);
+            if r.live() && !r.directory() {
+                best.push(Reverse((r.size, at)));
+                if best.len() > limit { best.pop(); }
+            } else if r.live() && r.first != NONE
+                && (best.len() < limit || best.peek().is_some_and(|Reverse((size, _))| r.size > *size)) {
+                parent = at;
+                at = r.first;
+                continue;
+            }
+            at = r.next;
+            while at == NONE && parent != root {
+                let up = self.record(parent);
+                at = up.next;
+                parent = up.parent;
+            }
+        }
+        best.into_sorted_vec().into_iter().map(|Reverse((_, id))| self.hit(id)).collect()
+    }
+
     pub fn sizes(&self, path: &str, limit: usize) -> Vec<Hit> {
         let Some(id) = self.find(path) else {
             return Vec::new();
@@ -1744,6 +1819,25 @@ mod tests {
             .unwrap()
             .insert(name_hash(b"fresh.txt"), new);
         assert_eq!(store.child(root, "fresh.txt"), Some(added));
+    }
+
+    #[test]
+    fn bounded_tree_and_largest_follow_changes_without_new_record_fields() {
+        assert_eq!(size_of::<Record>(), 40);
+        let mut s = Store::new();
+        let root = s.insert(0, "D:", DIRECTORY, 0, 0);
+        let photos = s.upsert(root, "Photos", DIRECTORY, 0, 0);
+        for n in 1..=200 {
+            s.upsert(photos, &format!("{n}.png"), 128, n, 4);
+        }
+        s.upsert(root, "movie", 128, 600, 3);
+        let tree = s.size_tree("d:/", 2, 2).unwrap();
+        let branch = &tree.children[0];
+        assert_eq!((branch.remaining, branch.remaining_bytes), (198, 19701));
+        assert_eq!(branch.children[0].entry.size, 200);
+        assert_eq!(s.largest("d:/", 2)[1].size, 200);
+        s.remove(photos);
+        assert_eq!(s.largest("d:/", 2).len(), 1);
     }
 
     #[test]

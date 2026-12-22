@@ -101,6 +101,7 @@ pub enum View {
     #[default]
     Details,
     Icons,
+    Columns,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,7 +222,7 @@ impl History {
 pub struct Selection {
     pub items: BTreeSet<usize>,
     pub focus: Option<usize>,
-    anchor: Option<usize>,
+    pub anchor: Option<usize>,
 }
 impl Selection {
     /// Preserve selection identities when a directory, sort or search replaces its rows.
@@ -289,17 +290,80 @@ pub fn size_label(size: u64) -> String {
     format!("{value:.1} {}", units[unit])
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Density {
+    Compact,
+    #[default]
+    Comfortable,
+}
+
+pub const ICON_SIZES: [u16; 10] = [32, 48, 64, 72, 96, 128, 160, 192, 224, 256];
+
+pub fn step_icon_size(current: u16, delta: i32) -> u16 {
+    let clamped = current.clamp(ICON_SIZES[0], ICON_SIZES[ICON_SIZES.len() - 1]);
+    let idx = ICON_SIZES
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, s)| s.abs_diff(clamped))
+        .map_or(3, |(i, _)| i);
+    let next = (idx as isize + delta as isize).clamp(0, (ICON_SIZES.len() - 1) as isize) as usize;
+    ICON_SIZES[next]
+}
+
+fn default_icon_size() -> u16 {
+    72
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub pins: Vec<String>,
+    pub recent: Vec<String>,
     pub view: View,
+    #[serde(default = "default_icon_size")]
+    pub icon_size: u16,
+    pub density: Density,
     pub widths: Vec<f32>,
     pub tabs: Vec<String>,
     pub active_tab: usize,
     pub preview: bool,
 }
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            pins: Vec::new(),
+            recent: Vec::new(),
+            view: View::default(),
+            icon_size: default_icon_size(),
+            density: Density::default(),
+            widths: Vec::new(),
+            tabs: Vec::new(),
+            active_tab: 0,
+            preview: false,
+        }
+    }
+}
 impl Preferences {
+    pub fn record_recent(&mut self, path: &str) -> bool {
+        if path.trim().is_empty()
+            || path.starts_with("shell:")
+            || path.starts_with("::")
+            || path.starts_with("storage:")
+        {
+            return false;
+        }
+        if self
+            .recent
+            .first()
+            .is_some_and(|p| p.eq_ignore_ascii_case(path))
+        {
+            return false;
+        }
+        self.recent.retain(|p| !p.eq_ignore_ascii_case(path));
+        self.recent.insert(0, path.to_owned());
+        self.recent.truncate(12);
+        true
+    }
     /// Keep old preferences valid and bound restore work from hand-edited files.
     pub fn session(&self) -> (Vec<String>, usize) {
         let paths: Vec<_> = self
@@ -538,6 +602,12 @@ mod tests {
     fn old_preferences_restore_home_and_sessions_are_bounded() {
         let old: Preferences = serde_json::from_str(r#"{"pins":[],"view":"Details"}"#).unwrap();
         assert_eq!(old.session(), (vec!["shell:profile".into()], 0));
+        assert_eq!(old.icon_size, 72);
+        assert_eq!(old.density, Density::Comfortable);
+        assert_eq!(step_icon_size(72, 1), 96);
+        assert_eq!(step_icon_size(72, -1), 64);
+        assert_eq!(step_icon_size(256, 1), 256);
+        assert_eq!(step_icon_size(32, -1), 32);
         let p = Preferences {
             tabs: (0..50).map(|n| format!("folder-{n}")).collect(),
             active_tab: 99,

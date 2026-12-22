@@ -3,10 +3,17 @@
 mod app;
 mod archive;
 mod backend;
+mod batch_rename;
+mod columns;
 mod model;
 mod native;
+mod palette;
+mod pane;
 mod preview;
+mod progress;
+mod recycle;
 mod shell;
+mod storage;
 mod tabs;
 mod transfer;
 mod view;

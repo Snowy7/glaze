@@ -140,7 +140,22 @@ unsafe extern "system" fn subclass(
         let app_shortcut = modifiers.control
             && matches!(
                 w.0,
-                0x31..=0x39 | 0x4c | 0x45 | 0x46 | 0x4e | 0x52 | 0x54 | 0x57 | 0x09
+                0x30..=0x39
+                    | 0x4b
+                    | 0x4c
+                    | 0x45
+                    | 0x46
+                    | 0x4e
+                    | 0x50
+                    | 0x52
+                    | 0x54
+                    | 0x57
+                    | 0x09
+                    | 0xbb
+                    | 0xbd
+                    | 0x6b
+                    | 0x6d
+                    | 0x60
             )
             || matches!(w.0, 0x72..=0x74)
             || w.0 == 0x1b

@@ -327,6 +327,19 @@ recovery and narrower overflow repair depend on that future work.
 
 ## Pipe API
 
+Storage can request `{"method":"tree","path":"D:\\","depth":4,"limit":20}`. The optional
+response field `tree` contains an `entry` with the usual Sizes metadata, nested `children`,
+and `remaining` and `remaining_bytes` for immediate children outside the ranking. At the depth
+boundary the children are unexamined. Directory timestamps are the directory's own last write.
+The helper caps depth at five, fanout at 100, descendants at 640 and descendant path and name
+text at 120 KiB before serialization. Per-folder ranking uses a bounded heap over sibling links.
+No snapshot format, startup pass, watch update, or 40-byte record changes.
+
+`{"method":"largest","path":"D:\\","limit":64}` returns up to 100 files by logical bytes
+in `hits`. A directory smaller than the last qualifying file can be skipped. The walk uses
+existing parent links and a bounded heap. Files can read older helpers one `sizes` level at
+a time. An inaccessible or excluded branch can make totals lower bounds.
+
 `\\.\pipe\glaze-index` is a local, message-mode named pipe with an explicit current-user
 SID DACL and remote clients rejected. First-instance creation rejects an existing pipe.
 Each transaction is one UTF-8 JSON request message and one UTF-8 JSON response message,

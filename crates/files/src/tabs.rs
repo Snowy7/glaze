@@ -27,6 +27,9 @@ pub const COMPUTER: Icon = Icon::Path(&IconPath {
 /// Recognize shell aliases before a tab has loaded. For resolved known folders, use
 /// the sidebar paths (including redirects) instead of guessing from the last component.
 pub fn identity<'a>(path: &str, places: &'a [(String, String, Icon)]) -> (Icon, Option<&'a str>) {
+    if path.starts_with(crate::storage::PREFIX) {
+        return (crate::storage::SYMBOL, Some("Storage"));
+    }
     if crate::shell::is_this_pc(path) {
         return (COMPUTER, Some("This PC"));
     }

@@ -139,6 +139,17 @@ pub fn resolve(path: &str, base: Option<&str>) -> Result<Location> {
     })
 }
 
+/// Changes Windows' "Hidden items" setting, for Explorer too.
+pub fn show_hidden(on: bool) {
+    // The first bit of the first field is `fShowAllObjects`.
+    let mut state = SHELLSTATEA {
+        _bitfield1: on as i32,
+        ..Default::default()
+    };
+    // SAFETY: a complete local structure, of which the mask selects one setting.
+    unsafe { SHGetSetSettings(Some(&mut state), SSF_SHOWALLOBJECTS, true) };
+}
+
 /// Explorer's hidden/protected-file preferences. Query once per enumeration, never per row.
 pub fn hidden_settings() -> (bool, bool) {
     let read = |name: PCWSTR| {
@@ -558,9 +569,13 @@ pub enum Operation {
         path: String,
         name: String,
     },
-    NewFolder {
+    BatchRename(Vec<(String, String)>),
+    MoveGroups(Vec<(String, Vec<String>)>),
+    /// An empty folder or file.
+    New {
         destination: String,
         name: String,
+        folder: bool,
     },
 }
 
@@ -602,6 +617,16 @@ pub fn same_parent(path: &str, destination: &str) -> bool {
 
 /// Windows owns progress, elevation, conflict handling, recycle semantics and the undo record.
 pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
+    operate_with_dialog(operation, owner, None)
+}
+
+/// Like [`operate`], optionally supplying an `IOperationsProgressDialog` so copy/move progress
+/// renders inside Files while Windows still owns I/O, conflicts, elevation and undo.
+pub fn operate_with_dialog(
+    operation: Operation,
+    owner: HWND,
+    dialog: Option<IOperationsProgressDialog>,
+) -> Result<()> {
     let operation = match operation {
         Operation::Archive { paths, extract } => {
             return crate::archive::run(&paths, extract).map(|_| ());
@@ -645,9 +670,39 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
             validate_name(&name)?;
             Operation::Rename { path, name }
         }
-        Operation::NewFolder { destination, name } => {
+        Operation::BatchRename(items) => {
+            ensure!(!items.is_empty(), "Nothing to rename");
+            for (path, name) in &items {
+                ensure!(!drive_root(path), "Cannot rename a drive");
+                validate_name(name)?;
+            }
+            Operation::BatchRename(items)
+        }
+        Operation::MoveGroups(groups) => {
+            ensure!(!groups.is_empty(), "Nothing to move");
+            for (dest, paths) in &groups {
+                ensure!(!drive_root(dest), "Choose a subfolder");
+                for path in paths {
+                    ensure!(!drive_root(path), "Cannot move a drive");
+                    ensure!(
+                        !is_same_or_descendant(path, dest),
+                        "Cannot move a folder into itself"
+                    );
+                }
+            }
+            Operation::MoveGroups(groups)
+        }
+        Operation::New {
+            destination,
+            name,
+            folder,
+        } => {
             validate_name(&name)?;
-            Operation::NewFolder { destination, name }
+            Operation::New {
+                destination,
+                name,
+                folder,
+            }
         }
     };
     let rename_on_collision = matches!(
@@ -680,6 +735,10 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
         }
         file.SetOperationFlags(flags)
             .context("setting operation flags")?;
+        if let Some(dialog) = &dialog {
+            // If Windows declines a custom progress dialog on this operation, keep its native one.
+            let _ = file.SetProgressDialog(dialog);
+        }
         match operation {
             Operation::Copy {
                 paths,
@@ -705,11 +764,33 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
             Operation::Rename { path, name } => {
                 file.RenameItem(&item(&path)?, &HSTRING::from(name), None)?;
             }
+            Operation::BatchRename(items) => {
+                for (path, name) in items {
+                    file.RenameItem(&item(&path)?, &HSTRING::from(name), None)?;
+                }
+            }
+            Operation::MoveGroups(groups) => {
+                for (dest, paths) in groups {
+                    std::fs::create_dir_all(&dest)?;
+                    let to = item(&dest)?;
+                    for path in paths {
+                        file.MoveItem(&item(&path)?, &to, PCWSTR::null(), None)?;
+                    }
+                }
+            }
             Operation::Archive { .. } => unreachable!(),
-            Operation::NewFolder { destination, name } => {
+            Operation::New {
+                destination,
+                name,
+                folder,
+            } => {
                 file.NewItem(
                     &item(&destination)?,
-                    FILE_ATTRIBUTE_DIRECTORY.0,
+                    if folder {
+                        FILE_ATTRIBUTE_DIRECTORY.0
+                    } else {
+                        FILE_ATTRIBUTE_NORMAL.0
+                    },
                     &HSTRING::from(name),
                     PCWSTR::null(),
                     None,
@@ -718,9 +799,13 @@ pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
         }
         file.PerformOperations()
             .context("performing file operation")?;
+        // A copy stopped from our own card does not count as aborted to Windows.
+        let stopped = dialog
+            .and_then(|dialog| dialog.GetOperationStatus().ok())
+            .is_some_and(|status| status == PropertiesSystem::PDOPS_CANCELLED);
         ensure!(
-            !file.GetAnyOperationsAborted()?.as_bool(),
-            "Operation cancelled"
+            !stopped && !file.GetAnyOperationsAborted()?.as_bool(),
+            "Operation canceled"
         );
     }
     Ok(())
@@ -818,14 +903,22 @@ mod tests {
         )
         .unwrap();
         assert!(root.join("destination/renamed.txt").exists());
-        operate(
-            Operation::NewFolder {
-                destination: path("destination"),
-                name: "Nested".into(),
-            },
-            HWND::default(),
-        )
-        .unwrap();
+        for (name, folder) in [("Nested", true), ("Empty.txt", false)] {
+            operate(
+                Operation::New {
+                    destination: path("destination"),
+                    name: name.into(),
+                    folder,
+                },
+                HWND::default(),
+            )
+            .unwrap();
+        }
+        assert!(root.join("destination/Nested").is_dir());
+        assert_eq!(
+            std::fs::read(root.join("destination/Empty.txt")).unwrap(),
+            b""
+        );
         operate(
             Operation::Copy {
                 paths: vec![path("destination/renamed.txt")],
@@ -847,6 +940,7 @@ mod tests {
         .unwrap();
         assert!(!root.join("destination/Nested/renamed.txt").exists());
         // No recursive cleanup of a computed user path: this test owns this exact fixture tree.
+        std::fs::remove_file(root.join("destination/Empty.txt")).unwrap();
         std::fs::remove_dir(root.join("destination/Nested")).unwrap();
         std::fs::remove_dir(root.join("destination")).unwrap();
         std::fs::remove_file(root.join("source.txt")).unwrap();

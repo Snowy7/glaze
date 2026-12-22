@@ -196,7 +196,13 @@ fn serve_one(handle: HANDLE, state: &RwLock<State>) -> Result<()> {
     let mut response = {
         let state = state.read().expect("index state");
         let queried = !matches!(&request, Request::Status);
+        let mut tree = None;
         let hits = match request {
+            Request::Tree { path, depth, limit } => {
+                tree = state.store.size_tree(&path, depth, limit);
+                Vec::new()
+            }
+            Request::Largest { path, limit } => state.store.largest(&path, limit),
             Request::Search { query: text, limit } => query::search(&state.store, &text, limit),
             Request::Sizes { path, limit } => state.store.sizes(&path, limit),
             Request::Status => Vec::new(),
@@ -209,6 +215,7 @@ fn serve_one(handle: HANDLE, state: &RwLock<State>) -> Result<()> {
             state.queried();
         }
         Response {
+            tree,
             hits,
             entries: state.store.len().saturating_sub(1),
             scanning: state.scanning,

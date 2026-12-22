@@ -5,6 +5,7 @@ use crate::{
     model::{Column, Entry as FileEntry, History, Preferences, Selection, Sort, View},
     native,
     shell::{self, Location, Operation},
+    storage,
     transfer::{self, DropTarget},
 };
 use anyhow::Result;
@@ -18,7 +19,7 @@ use std::{
 use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 #[path = "images.rs"]
-mod images;
+pub(crate) mod images;
 
 pub const BACK: u32 = 1;
 pub const FORWARD: u32 = 2;
@@ -31,8 +32,9 @@ pub const COPY: u32 = 8;
 pub const PASTE: u32 = 9;
 pub const RENAME: u32 = 10;
 pub const DELETE: u32 = 11;
-pub const DETAILS: u32 = 12;
-pub const ICONS: u32 = 13;
+pub const DETAILS: u32 = 40;
+pub const ICONS: u32 = 41;
+pub const COLUMNS: u32 = 42;
 pub const REFRESH: u32 = 14;
 pub const MORE: u32 = 15;
 pub const SUBMIT: u32 = 16;
@@ -57,8 +59,10 @@ pub const TAB: u32 = 1000;
 pub const TAB_CLOSE: u32 = 2000;
 pub const ITEM: u32 = 10_000;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Command {
+    Storage,
+    StorageAction(storage::Action),
     Open,
     OpenTab,
     Viewer,
@@ -79,14 +83,23 @@ pub enum Command {
     Rename,
     Delete,
     NewFolder,
+    NewFile,
+    /// Windows' own setting, so Explorer shows the same.
+    HiddenItems,
     Pin,
     Refresh,
     Details,
     Icons,
+    Columns,
+    IconZoom(i8),
+    Density(crate::model::Density),
     Shell,
     Terminal,
     CopyPath,
     Preview,
+    Split,
+    CopyOther,
+    MoveOther,
     SortBy(Column),
 }
 
@@ -96,7 +109,10 @@ pub enum Field {
     Address,
     Search,
     Rename(String),
-    NewFolder,
+    /// The name of a new folder, or of a new empty file.
+    New {
+        folder: bool,
+    },
 }
 
 pub enum Drag {
@@ -136,6 +152,11 @@ pub struct Geometry {
 }
 
 pub struct App {
+    pub storage: storage::Storage,
+    pub batch_rename: Option<crate::batch_rename::BatchRename>,
+    pub palette: Option<crate::palette::Palette>,
+    pub split: Option<crate::pane::Split>,
+    pub columns: crate::columns::ColumnTrail,
     pub quick_look: bool,
     pub preview_content: Option<crate::preview::Content>,
     pub preview_path: String,
@@ -168,6 +189,9 @@ pub struct App {
     pub status: String,
     pub error: Option<String>,
     pub busy: bool,
+    pub transfers: Vec<crate::progress::TransferCard>,
+    pub transfer_actions: Vec<crate::progress::CardAction>,
+    next_transfer_id: u64,
     operation_dirs: Vec<String>,
     pub entries: Arc<Vec<FileEntry>>,
     pub shown: Arc<Vec<FileEntry>>,
@@ -191,16 +215,16 @@ pub struct App {
     pub drive_spaces: HashMap<String, Option<crate::model::DriveSpace>>,
     pub decorations: images::Cache,
     pub backend: Backend,
-    watch: Option<(String, crate::backend::FolderWatch)>,
-    directory_dirty: bool,
-    refreshing: bool,
-    drop_target: DropTarget,
-    menu: Menu<Command>,
+    pub(crate) watch: Option<(String, crate::backend::FolderWatch)>,
+    pub(crate) directory_dirty: bool,
+    pub refreshing: bool,
+    pub(crate) drop_target: DropTarget,
+    pub(crate) menu: Menu<Command>,
     menu_at: (i32, i32),
-    epoch: u64,
+    pub(crate) epoch: u64,
     query: u64,
     pending_history: bool,
-    typeahead: String,
+    pub(crate) typeahead: String,
     typed_at: Instant,
     pub closing: bool,
 }
@@ -221,7 +245,7 @@ pub fn clipboard_has_files() -> bool {
 
 impl App {
     pub fn new(path: String, scheme_override: Option<Scheme>) -> Result<Self> {
-        let surface = Surface::new(Kind::App { min: (900, 560) }, "Glaze Files", Role::Window)?;
+        let surface = Surface::new(Kind::App { min: (760, 540) }, "Glaze Files", Role::Window)?;
         native::install(surface.hwnd())?;
         let layered = glaze_ui::layered_app::LayeredApp::new(&surface)?;
         let backdrop = glaze_app::backdrop::Client::new();
@@ -250,6 +274,11 @@ impl App {
         let saved_session = (preferences.tabs.clone(), preferences.active_tab);
         let path = paths[active_tab].clone();
         let mut app = Self {
+            storage: Default::default(),
+            batch_rename: None,
+            palette: None,
+            split: None,
+            columns: Default::default(),
             quick_look: false,
             preview_content: None,
             preview_path: String::new(),
@@ -283,6 +312,9 @@ impl App {
             status: String::new(),
             error: None,
             busy: false,
+            transfers: Vec::new(),
+            transfer_actions: Vec::new(),
+            next_transfer_id: 1,
             operation_dirs: Vec::new(),
             entries: Arc::default(),
             shown: Arc::default(),
@@ -356,6 +388,12 @@ impl App {
                 .unwrap_or_else(|| path.clone());
             sidebar.push((name, path.clone(), Icon::Pin));
         }
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        sidebar.push((
+            "Storage".into(),
+            storage::address(&format!("{system}\\")),
+            storage::SYMBOL,
+        ));
         sidebar.push((
             "This PC".into(),
             "shell:MyComputerFolder".into(),
@@ -464,7 +502,7 @@ impl App {
         ((width, height), ready)
     }
 
-    fn set_window_title(&self, name: &str) {
+    pub(crate) fn set_window_title(&self, name: &str) {
         // SAFETY: our live HWND and a terminated HSTRING remain valid through this synchronous call.
         let _ = unsafe {
             SetWindowTextW(
@@ -475,7 +513,7 @@ impl App {
     }
 
     fn request_close(&mut self) {
-        if self.busy {
+        if self.busy || !self.transfers.is_empty() {
             self.status =
                 "Finish or cancel the current file operation before closing Files.".into();
         } else {
@@ -520,6 +558,8 @@ impl App {
         record: bool,
     ) -> Result<()> {
         self.quick_look = false;
+        self.batch_rename = None;
+        self.palette = None;
         self.remember_folder();
         let started = Instant::now();
         let cached = self.cache.get(&path, self.sort);
@@ -538,7 +578,14 @@ impl App {
         self.indexed = false;
         self.query = 0;
         self.typeahead.clear();
-        self.epoch = self.backend.folder(path, base, self.sort);
+        let previous = std::mem::take(&mut self.storage.root);
+        self.storage.leave();
+        let root = path.strip_prefix(storage::PREFIX).map(str::to_owned);
+        self.epoch = if root.is_some() {
+            u64::MAX
+        } else {
+            self.backend.folder(path, base, self.sort)
+        };
         self.pending_history = record;
         self.loading = true;
         self.error = None;
@@ -554,7 +601,22 @@ impl App {
             .lock()
             .map(|mut d| *d = None)
             .ok();
-        if let Some(folder) = cached {
+        if let Some(root) = root {
+            let location = storage::location(&root);
+            self.storage.root = root;
+            self.storage.zoom_from(previous);
+            self.storage.provider = glaze_assist::ready();
+            if record {
+                self.history.visit(location.path.clone());
+            }
+            self.tabs[self.active_tab].location = Some(location.clone());
+            self.location = Some(location);
+            self.pending_history = false;
+            self.loading = false;
+            self.set_window_title("Storage");
+            self.measure(storage::Mode::Map)?;
+            self.save_session_best_effort();
+        } else if let Some(folder) = cached {
             self.entries = folder.entries.clone();
             self.replace_shown(folder.entries)?;
             self.sizes = folder.sizes;
@@ -587,6 +649,9 @@ impl App {
     }
 
     fn remember_folder(&mut self) {
+        if self.storage.active() {
+            return;
+        }
         if !self.loading
             && self.error.is_none()
             && let Some(location) = self.location.clone()
@@ -614,7 +679,8 @@ impl App {
             query_text: self.query_text.clone(),
             indexed: self.indexed,
             sizes: self.sizes.clone(),
-            loaded: (!self.loading || self.refreshing)
+            loaded: !self.storage.active()
+                && (!self.loading || self.refreshing)
                 && self.error.is_none()
                 && self.location.is_some(),
         };
@@ -649,6 +715,7 @@ impl App {
         self.loading = true; // the previous snapshot was already cached with its own sort.
         self.sort = tab.sort;
         // Restore loaded tab snapshots directly so large (>120k) folders and LRU entries stay intact.
+        self.storage.leave();
         if tab.loaded
             && let Some(location) = tab.location.clone()
         {
@@ -820,7 +887,12 @@ impl App {
     }
 
     pub fn update_preview(&mut self) -> Result<()> {
-        let target = (self.preferences.preview || self.quick_look)
+        let want_preview = self.preferences.preview
+            || self.quick_look
+            || (self.preferences.view == View::Columns
+                && !self.storage.active()
+                && !self.drive_tiles());
+        let target = want_preview
             .then(|| {
                 self.preview_entry()
                     .filter(|e| !e.directory)
@@ -829,7 +901,7 @@ impl App {
             .flatten();
         let (path, meta) = target.unwrap_or_else(|| (String::new(), (0, None)));
         if path == self.preview_path && meta == self.preview_meta {
-            if !self.preferences.preview && !self.quick_look {
+            if !want_preview {
                 self.preview_service = None;
                 self.preview_ticket = 0;
             }
@@ -846,7 +918,7 @@ impl App {
             wrapped.1.clear();
         }
         self.preview_scroll.reset();
-        if !self.preferences.preview && !self.quick_look {
+        if !want_preview {
             self.preview_service = None;
             self.preview_ticket = 0;
         } else if path.is_empty() {
@@ -864,7 +936,7 @@ impl App {
 
     pub fn place_preview_handler(&mut self) {
         if self.geometry.preview.is_empty()
-            || matches!(self.field, Field::Rename(_) | Field::NewFolder)
+            || matches!(self.field, Field::Rename(_) | Field::New { .. })
         {
             self.preview_handler = None;
             self.handler_attempted.clear();
@@ -908,7 +980,7 @@ impl App {
     }
 
     pub fn focus(&mut self, field: Field) -> Result<()> {
-        if field == Field::None && matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+        if field == Field::None && matches!(self.field, Field::Rename(_) | Field::New { .. }) {
             self.error = None;
         }
         self.address.blur();
@@ -960,13 +1032,18 @@ impl App {
                 self.editor
                     .select_range(0..selected.encode_utf16().count() as u32);
             }
-            Field::NewFolder => {
+            Field::New { folder } => {
                 self.error = None;
-                self.editor.set_text("New folder")?;
+                self.editor.set_text(if *folder {
+                    "New folder"
+                } else {
+                    "New text file.txt"
+                })?;
                 self.surface.set_text_field(Some(self.editor.clone()));
                 self.editor.request_redraw();
                 self.editor.focus();
-                self.editor.select_all();
+                // A file keeps its ending while its name is typed over.
+                self.editor.select_range(0..if *folder { 10 } else { 13 });
             }
             Field::None => {}
         }
@@ -988,6 +1065,9 @@ impl App {
     }
 
     pub fn can_rename_selection(&self) -> bool {
+        if self.selection.items.len() > 1 {
+            return self.can_modify_selection();
+        }
         self.single_item().is_some_and(|entry| {
             !shell::drive_root(&entry.path) && Path::new(&entry.path).file_name().is_some()
         })
@@ -1032,6 +1112,9 @@ impl App {
     }
 
     pub fn refresh(&mut self) -> Result<()> {
+        if self.storage.active() {
+            return self.measure(storage::Mode::Scan);
+        }
         if let Some(location) = &self.location {
             self.epoch = self.backend.folder(location.path.clone(), None, self.sort);
             self.refreshing = true;
@@ -1078,6 +1161,22 @@ impl App {
 
     pub fn command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::StorageAction(a) => self.storage_action(a)?,
+            Command::Storage => {
+                let path = self
+                    .folder_target()
+                    .filter(|p| Path::new(p).is_absolute())
+                    .map(storage::address)
+                    .or_else(|| {
+                        self.sidebar
+                            .iter()
+                            .find(|(_, _, i)| *i == storage::SYMBOL)
+                            .map(|s| s.1.clone())
+                    });
+                if let Some(path) = path {
+                    self.new_tab(path)?;
+                }
+            }
             Command::Open => {
                 // Ctrl+arrows can move focus away from the selected menu target.
                 self.selection.focus = self.selection.items.first().copied();
@@ -1171,19 +1270,31 @@ impl App {
                     self.status = "An operation is already running".into();
                     return Ok(());
                 }
-                if self.can_rename_selection()
+                if self.selection.items.len() > 1 && self.can_modify_selection() {
+                    self.open_batch_rename()?;
+                } else if self.can_rename_selection()
                     && let Some(path) = self.selected_paths().first()
                 {
                     self.focus(Field::Rename(path.clone()))?;
                 }
             }
-            Command::NewFolder => {
+            Command::NewFolder | Command::NewFile => {
                 if self.busy {
                     self.status = "An operation is already running".into();
                     return Ok(());
                 }
                 if self.location.as_ref().is_some_and(|l| l.filesystem) {
-                    self.focus(Field::NewFolder)?;
+                    self.focus(Field::New {
+                        folder: matches!(command, Command::NewFolder),
+                    })?;
+                }
+            }
+            Command::HiddenItems => {
+                shell::show_hidden(!shell::hidden_settings().0);
+                self.columns.forget();
+                self.refresh()?;
+                if self.split.is_some() {
+                    self.refresh_other_pane();
                 }
             }
             Command::Pin => {
@@ -1219,17 +1330,51 @@ impl App {
                 self.preferences.preview = !self.preferences.preview;
                 self.preferences.save()?;
             }
-            Command::Details | Command::Icons => {
+            Command::Split => self.toggle_split()?,
+            Command::CopyOther => self.transfer_to_other_pane(false)?,
+            Command::MoveOther => self.transfer_to_other_pane(true)?,
+            Command::Details | Command::Icons | Command::Columns => {
                 if self.drive_tiles() {
                     return Ok(());
                 }
-                let view = if matches!(command, Command::Details) {
-                    View::Details
-                } else {
-                    View::Icons
+                let view = match command {
+                    Command::Details => View::Details,
+                    Command::Icons => View::Icons,
+                    _ => View::Columns,
                 };
                 if self.preferences.view != view {
                     self.preferences.view = view;
+                    self.preferences.save()?;
+                    self.sync_columns();
+                }
+            }
+            Command::IconZoom(step) => {
+                if self.preferences.view == View::Icons && !self.drive_tiles() {
+                    let next = if step == 0 {
+                        72
+                    } else {
+                        crate::model::step_icon_size(self.preferences.icon_size, step as i32)
+                    };
+                    if next != self.preferences.icon_size {
+                        self.preferences.icon_size = next;
+                        self.preferences.save()?;
+                        self.status = format!("Icon size {next} px");
+                    }
+                } else if self.preferences.view == View::Details && !self.drive_tiles() {
+                    let next = if step < 0 {
+                        crate::model::Density::Compact
+                    } else {
+                        crate::model::Density::Comfortable
+                    };
+                    if next != self.preferences.density {
+                        self.preferences.density = next;
+                        self.preferences.save()?;
+                    }
+                }
+            }
+            Command::Density(density) => {
+                if self.preferences.density != density {
+                    self.preferences.density = density;
                     self.preferences.save()?;
                 }
             }
@@ -1288,12 +1433,82 @@ impl App {
                 }
             }
             Operation::Rename { path, .. } => push_parent(path),
-            Operation::NewFolder { destination, .. } => dirs.push(destination.clone()),
+            Operation::BatchRename(items) => {
+                for (path, _) in items {
+                    push_parent(path);
+                }
+            }
+            Operation::MoveGroups(groups) => {
+                for (_, paths) in groups {
+                    for path in paths {
+                        push_parent(path);
+                    }
+                }
+                for (dest, _) in groups {
+                    dirs.push(dest.clone());
+                }
+            }
+            Operation::New { destination, .. } => dirs.push(destination.clone()),
         }
         dirs
     }
 
+    pub(crate) fn run_operation(&mut self, operation: Operation) -> Result<()> {
+        self.operation(operation)
+    }
+
     fn operation(&mut self, operation: Operation) -> Result<()> {
+        // Copy and move operations stack independently with live progress cards.
+        if let Operation::Copy {
+            ref paths,
+            ref destination,
+            moving,
+        } = operation
+        {
+            let dirs = Self::operation_directories(&operation);
+            let id = self.next_transfer_id;
+            self.next_transfer_id += 1;
+            let verb = if moving { "Moving" } else { "Copying" };
+            let from = paths
+                .first()
+                .and_then(|p| Path::new(p).parent().and_then(|d| d.to_str()))
+                .map(crate::progress::folder_label)
+                .unwrap_or_default();
+            let to = crate::progress::folder_label(destination);
+            let first_item = paths
+                .first()
+                .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+                .unwrap_or_default()
+                .to_owned();
+            let total_items = paths.len() as u64;
+            let state = Arc::new(std::sync::atomic::AtomicU8::new(
+                crate::progress::STATE_RUNNING,
+            ));
+            self.backend.transfer_operation(
+                id,
+                verb,
+                from.clone(),
+                to.clone(),
+                state.clone(),
+                operation,
+            )?;
+            self.transfers.push(crate::progress::TransferCard {
+                id,
+                verb,
+                item: first_item,
+                from,
+                to,
+                done_bytes: 0,
+                total_bytes: 0,
+                done_items: 0,
+                total_items,
+                speed_bps: 0.0,
+                state,
+                dirs,
+                started: std::time::Instant::now(),
+            });
+            return Ok(());
+        }
         if self.busy {
             self.status = "An operation is already running".into();
             return Ok(());
@@ -1344,6 +1559,9 @@ impl App {
         } else {
             self.refresh()?;
         }
+        if self.split.is_some() {
+            self.refresh_other_pane();
+        }
         match result {
             Ok(()) => self.status = "Operation complete".into(),
             Err(error) => self.status = error,
@@ -1373,7 +1591,7 @@ impl App {
                     self.operation(Operation::Rename { path, name })?;
                 }
             }
-            Field::NewFolder => {
+            Field::New { folder } => {
                 if self.busy {
                     self.status = "An operation is already running".into();
                     return Ok(());
@@ -1383,12 +1601,20 @@ impl App {
                     let name = self.editor.text()?;
                     shell::validate_name(&name)?;
                     self.focus(Field::None)?;
-                    self.operation(Operation::NewFolder { destination, name })?;
+                    self.operation(Operation::New {
+                        destination,
+                        name,
+                        folder,
+                    })?;
                 }
             }
             Field::None => self.open_selection()?,
         }
         Ok(())
+    }
+
+    pub(crate) fn run_search_now(&mut self) {
+        self.run_search();
     }
 
     fn run_search(&mut self) {
@@ -1421,6 +1647,20 @@ impl App {
             }
             .with_icon(MenuIcon::Glyph(glyph))
         };
+        if folder
+            || selection == 0
+                && self
+                    .location
+                    .as_ref()
+                    .is_some_and(|l| l.filesystem || l.is_this_pc())
+        {
+            items.push(action(
+                "Show what takes space",
+                Command::Storage,
+                Icon::Folder.glyph(),
+                true,
+            ));
+        }
         if selection == 1 {
             items.push(action("Open", Command::Open, '\u{E8E5}', true));
             if !folder
@@ -1468,7 +1708,11 @@ impl App {
                 action("Cut", Command::Cut, '\u{E8C6}', modifiable),
                 action("Copy", Command::Copy, Icon::Copy.glyph(), !self.busy),
                 action(
-                    "Rename…",
+                    if selection > 1 {
+                        "Batch rename…"
+                    } else {
+                        "Rename…"
+                    },
                     Command::Rename,
                     Icon::Edit.glyph(),
                     self.can_rename_selection() && !self.busy,
@@ -1480,9 +1724,26 @@ impl App {
                     modifiable,
                 ),
             ]);
+            if self.other_pane_destination().is_some() {
+                items.extend([
+                    action(
+                        "Copy to other pane (Shift+F5)",
+                        Command::CopyOther,
+                        Icon::Copy.glyph(),
+                        !self.busy,
+                    ),
+                    action(
+                        "Move to other pane (Shift+F6)",
+                        Command::MoveOther,
+                        Icon::Move.glyph(),
+                        modifiable,
+                    ),
+                ]);
+            }
         } else {
             items.extend([
                 action("New folder…", Command::NewFolder, '\u{E8F4}', writable),
+                action("New text file…", Command::NewFile, '\u{E8A5}', writable),
                 action(
                     "Paste",
                     Command::Paste,
@@ -1535,11 +1796,35 @@ impl App {
                             Command::Icons,
                             self.preferences.view == View::Icons,
                         ),
+                        Entry::radio(
+                            "Columns",
+                            Command::Columns,
+                            self.preferences.view == View::Columns,
+                        ),
+                        Entry::Separator,
+                        Entry::radio(
+                            "Compact rows",
+                            Command::Density(crate::model::Density::Compact),
+                            self.preferences.density == crate::model::Density::Compact,
+                        ),
+                        Entry::radio(
+                            "Comfortable rows",
+                            Command::Density(crate::model::Density::Comfortable),
+                            self.preferences.density == crate::model::Density::Comfortable,
+                        ),
+                        Entry::Separator,
+                        Entry::action("Larger icons (Ctrl++)", Command::IconZoom(1)),
+                        Entry::action("Smaller icons (Ctrl+-)", Command::IconZoom(-1)),
                         Entry::Separator,
                         Entry::check(
                             "Preview pane (Alt+P)",
                             Command::Preview,
                             self.preferences.preview,
+                        ),
+                        Entry::check(
+                            "Hidden items (Ctrl+H)",
+                            Command::HiddenItems,
+                            shell::hidden_settings().0,
                         ),
                     ],
                 }
@@ -1620,6 +1905,44 @@ impl App {
     }
 
     fn activate(&mut self, ui: &mut Ui, id: u32) -> Result<()> {
+        if let Some(action) = self.palette.as_ref().and_then(|p| p.action(id)) {
+            return self.palette_action(action);
+        }
+        if let Some(action) = self.batch_rename.as_ref().and_then(|b| b.action(id)) {
+            return self.batch_rename_action(action);
+        }
+        if let Some(action) = id
+            .checked_sub(crate::progress::HIT_BASE)
+            .and_then(|i| self.transfer_actions.get(i as usize).copied())
+        {
+            match action {
+                crate::progress::CardAction::TogglePause(tid) => {
+                    if let Some(card) = self.transfers.iter().find(|c| c.id == tid) {
+                        use std::sync::atomic::Ordering;
+                        let cur = card.state.load(Ordering::Relaxed);
+                        if cur == crate::progress::STATE_RUNNING {
+                            card.state
+                                .store(crate::progress::STATE_PAUSED, Ordering::Relaxed);
+                        } else if cur == crate::progress::STATE_PAUSED {
+                            card.state
+                                .store(crate::progress::STATE_RUNNING, Ordering::Relaxed);
+                        }
+                    }
+                }
+                crate::progress::CardAction::Cancel(tid) => {
+                    if let Some(card) = self.transfers.iter().find(|c| c.id == tid) {
+                        card.state.store(
+                            crate::progress::STATE_CANCELLED,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if (storage::BASE..ITEM).contains(&id) {
+            return self.storage_hit(id);
+        }
         match id {
             LOOK_OPEN => {
                 if let Some(index) = self.selection.items.first().copied() {
@@ -1635,6 +1958,7 @@ impl App {
                     .map_or_else(|| "shell:profile".into(), |l| l.path.clone()),
             )?,
             PREVIEW | PREVIEW_CLOSE => self.command(Command::Preview)?,
+            crate::pane::SPLIT_BUTTON => self.command(Command::Split)?,
             id if (TAB..TAB + 32).contains(&id) => self.switch_tab((id - TAB) as usize)?,
             id if (TAB_CLOSE..TAB_CLOSE + 32).contains(&id) => {
                 self.close_tab((id - TAB_CLOSE) as usize)?
@@ -1661,6 +1985,7 @@ impl App {
             DELETE => self.command(Command::Delete)?,
             DETAILS => self.command(Command::Details)?,
             ICONS => self.command(Command::Icons)?,
+            COLUMNS => self.command(Command::Columns)?,
             REFRESH => self.refresh()?,
             MORE | TAB_LIST => {
                 let rect = self
@@ -1704,6 +2029,12 @@ impl App {
                     [(id - HEADER) as usize];
                 self.command(Command::SortBy(column))?;
             }
+            id if (crate::pane::OTHER_HEADER..crate::pane::OTHER_HEADER + 4).contains(&id) => {
+                let column = [Column::Name, Column::Modified, Column::Type, Column::Size]
+                    [(id - crate::pane::OTHER_HEADER) as usize];
+                self.swap_active_pane()?;
+                self.command(Command::SortBy(column))?;
+            }
             id if (SIDEBAR..CRUMB).contains(&id) => {
                 if let Some((_, path, _)) = self.sidebar.get((id - SIDEBAR) as usize) {
                     if control() {
@@ -1718,6 +2049,15 @@ impl App {
                     self.navigate(path.clone(), true)?;
                 }
             }
+            id if id >= crate::columns::HIT_BASE => {
+                let _ = self.column_hit(id)?;
+            }
+            id if id >= crate::pane::OTHER_ITEM => {
+                let index = (id - crate::pane::OTHER_ITEM) as usize;
+                self.swap_active_pane()?;
+                self.selection.choose(index, false, false);
+                self.open_selection()?;
+            }
             id if id >= ITEM => {
                 self.selection.choose((id - ITEM) as usize, false, false);
                 self.open_selection()?;
@@ -1727,7 +2067,7 @@ impl App {
         Ok(())
     }
 
-    fn keyboard_menu_point(&self) -> (i32, i32) {
+    pub(crate) fn keyboard_menu_point(&self) -> (i32, i32) {
         let origin = native::origin(self.surface.hwnd());
         let row = self
             .geometry
@@ -1743,6 +2083,30 @@ impl App {
     }
 
     pub fn key(&mut self, ui: &mut Ui, key: u16, modifiers: native::Modifiers) -> Result<()> {
+        if modifiers.control
+            && ((key == 0x50 && modifiers.shift) || (key == 0x4b && !modifiers.shift))
+        {
+            if self.palette.is_some() {
+                self.close_palette()?;
+            } else {
+                self.open_palette()?;
+            }
+            return Ok(());
+        }
+        if self.palette.is_some() {
+            let _ = self.palette_key(key)?;
+            return Ok(());
+        }
+        if self.batch_rename.is_some() {
+            let _ = self.batch_rename_key(key, modifiers)?;
+            return Ok(());
+        }
+        if self.storage.active()
+            && self.field == Field::None
+            && self.storage_key(ui, key, modifiers)?
+        {
+            return Ok(());
+        }
         if self.quick_look {
             match key {
                 0x1b | 0x20 => self.quick_look = false,
@@ -1753,7 +2117,7 @@ impl App {
             return Ok(());
         }
         // Keep Rename/NewFolder modal focused until cancelled or submitted.
-        if matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+        if matches!(self.field, Field::Rename(_) | Field::New { .. }) {
             match key {
                 0x1b => self.focus(Field::None)?,
                 0x0d => self.submit()?,
@@ -1782,7 +2146,11 @@ impl App {
                     self.interaction.focus = Some(ITEM + index as u32);
                     self.interaction.focus_visible = true;
                 }
+                0xbb | 0x6b => self.command(Command::IconZoom(1))?,
+                0xbd | 0x6d => self.command(Command::IconZoom(-1))?,
+                0x30 | 0x60 => self.command(Command::IconZoom(0))?,
                 0x32 if modifiers.shift => self.command(Command::Icons)?,
+                0x33 if modifiers.shift => self.command(Command::Columns)?,
                 0x36 if modifiers.shift => self.command(Command::Details)?,
                 0x31..=0x39 if !modifiers.shift => {
                     let tab = if key == 0x39 {
@@ -1828,6 +2196,7 @@ impl App {
                 0x58 if self.field == Field::None => self.command(Command::Cut)?,
                 0x56 if self.field == Field::None => self.command(Command::Paste)?,
                 0x4e if modifiers.shift => self.command(Command::NewFolder)?,
+                0x48 if self.field == Field::None => self.command(Command::HiddenItems)?,
                 0x4e => {
                     if let Some(location) = &self.location {
                         Self::new_window(&location.path)?;
@@ -1855,7 +2224,14 @@ impl App {
                 self.search.select_all();
             }
             0x73 => self.focus(Field::Address)?,
+            0x74 if modifiers.shift && self.split.is_some() && self.field == Field::None => {
+                self.command(Command::CopyOther)?
+            }
             0x74 => self.refresh()?,
+            0x75 if modifiers.shift && self.split.is_some() && self.field == Field::None => {
+                self.command(Command::MoveOther)?
+            }
+            0x75 if self.field == Field::None => self.command(Command::Split)?,
             0x2e if self.field == Field::None => {
                 if self.can_modify_selection() {
                     let paths = self.selected_paths();
@@ -1871,11 +2247,15 @@ impl App {
             }
             0x5d => self.context(ui, self.keyboard_menu_point())?,
             0x09 => {
-                self.focus(match (&self.field, modifiers.shift) {
-                    (Field::None, false) | (Field::Search, true) => Field::Address,
-                    (Field::None, true) | (Field::Address, false) => Field::Search,
-                    _ => Field::None,
-                })?;
+                if self.field == Field::None && self.split.is_some() {
+                    self.swap_active_pane()?;
+                } else {
+                    self.focus(match (&self.field, modifiers.shift) {
+                        (Field::None, false) | (Field::Search, true) => Field::Address,
+                        (Field::None, true) | (Field::Address, false) => Field::Search,
+                        _ => Field::None,
+                    })?;
+                }
             }
             0x20 if self.field == Field::None => {
                 self.quick_look = self
@@ -1889,6 +2269,9 @@ impl App {
             {
                 if self.field == Field::Search {
                     self.focus(Field::None)?;
+                }
+                if matches!(key, 0x25 | 0x27) && self.column_arrow(key)? {
+                    return Ok(());
                 }
                 let columns = self.geometry.grid_columns.max(1);
                 let current = self.selection.focus.unwrap_or(0);
@@ -1989,9 +2372,28 @@ impl App {
             Event::Activated => return Ok(true),
             Event::SettingChanged | Event::DpiChanged(_) => self.reload_look()?,
             Event::Key(key) => self.key(ui, key, native::Modifiers::read())?,
-            Event::TextSubmit => self.submit()?,
+            Event::TextSubmit => {
+                if self.palette.is_some() {
+                    self.palette_key(0x0d)?;
+                } else if self.batch_rename.is_some() {
+                    self.batch_rename_key(
+                        0x0d,
+                        native::Modifiers {
+                            control: false,
+                            shift: false,
+                            alt: false,
+                        },
+                    )?;
+                } else {
+                    self.submit()?;
+                }
+            }
             Event::TextChanged => {
-                if self.field == Field::Search {
+                if self.palette.is_some() {
+                    self.palette_sync_text()?;
+                } else if self.batch_rename.is_some() {
+                    self.batch_rename_sync_text()?;
+                } else if self.field == Field::Search {
                     let text = self.search.text()?;
                     if text != self.query_text {
                         self.run_search();
@@ -2014,8 +2416,41 @@ impl App {
                 }
             }
             Event::Wheel(pointer, delta) => {
-                if self.quick_look || self.geometry.preview_pane.contains(pointer.at) {
+                if let Some(pal) = &mut self.palette {
+                    pal.scroll
+                        .wheel(delta, self.surface.scale(), Instant::now());
+                } else if let Some(br) = &mut self.batch_rename {
+                    br.scroll.wheel(delta, self.surface.scale(), Instant::now());
+                } else if self.storage.active() && self.storage.area.contains(pointer.at) {
+                    if !self.storage.measuring && !self.storage.animating() {
+                        if delta > 0 {
+                            if let Some(id) = hit(self, pointer.at) {
+                                self.storage_point(id, true)?;
+                            }
+                        } else {
+                            self.storage_action(storage::Action::Up)?;
+                        }
+                    }
+                } else if self.quick_look || self.geometry.preview_pane.contains(pointer.at) {
                     self.preview_scroll
+                        .wheel(delta, self.surface.scale(), Instant::now());
+                } else if control()
+                    && !self.storage.active()
+                    && !self.drive_tiles()
+                    && self.preferences.view == View::Icons
+                {
+                    self.command(Command::IconZoom(if delta > 0 { 1 } else { -1 }))?;
+                } else if self.preferences.view == View::Columns
+                    && self
+                        .columns
+                        .scroll_at(pointer.at, delta, self.surface.scale())
+                {
+                } else if let Some(split) = &mut self.split
+                    && split.other.rect.contains(pointer.at)
+                {
+                    split
+                        .other
+                        .scroll
                         .wheel(delta, self.surface.scale(), Instant::now());
                 } else if pointer.at.x < self.geometry.viewport.left {
                     self.sidebar_scroll
@@ -2030,7 +2465,14 @@ impl App {
                 let target = hit(self, pointer.at);
                 self.interaction.pressed = target;
                 self.interaction.focus_visible = false;
-                if self.quick_look || matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+                if self.palette.is_some()
+                    || self.batch_rename.is_some()
+                    || self.quick_look
+                    || matches!(self.field, Field::Rename(_) | Field::New { .. })
+                {
+                    if self.palette.is_some() && target.is_none() {
+                        self.close_palette()?;
+                    }
                     // Only the modal's own hits remain in the display list.
                     return Ok(true);
                 } else if let Some(index) = self
@@ -2062,6 +2504,25 @@ impl App {
                         index: (id - TAB) as usize,
                         start: pointer.at,
                     });
+                } else if let Some(id) = target.filter(|id| *id >= crate::columns::HIT_BASE) {
+                    let _ = self.column_hit(id)?;
+                } else if let Some(id) = target.filter(|id| *id >= crate::pane::OTHER_ITEM) {
+                    let index = (id - crate::pane::OTHER_ITEM) as usize;
+                    self.swap_active_pane()?;
+                    if !self.selection.items.contains(&index) || control() || shift() {
+                        self.selection.choose(index, control(), shift());
+                    } else {
+                        self.selection.focus = Some(index);
+                    }
+                    self.drag = Some(Drag::Item { start: pointer.at });
+                } else if self
+                    .split
+                    .as_ref()
+                    .is_some_and(|s| s.other.rect.contains(pointer.at))
+                    && target.is_none()
+                {
+                    self.swap_active_pane()?;
+                    self.selection.clear();
                 } else if let Some(id) = target.filter(|id| *id >= ITEM) {
                     self.focus(Field::None)?;
                     let index = (id - ITEM) as usize;
@@ -2071,7 +2532,10 @@ impl App {
                         self.selection.focus = Some(index);
                     }
                     self.drag = Some(Drag::Item { start: pointer.at });
-                } else if self.geometry.viewport.contains(pointer.at) {
+                } else if self.geometry.viewport.contains(pointer.at)
+                    && !self.storage.active()
+                    && target.is_none()
+                {
                     self.focus(Field::None)?;
                     let initial = if control() {
                         self.selection.items.clone()
@@ -2086,7 +2550,7 @@ impl App {
                     });
                 } else if target != Some(SEARCH)
                     && target != Some(ADDRESS)
-                    && !matches!(self.field, Field::Rename(_) | Field::NewFolder)
+                    && !matches!(self.field, Field::Rename(_) | Field::New { .. })
                 {
                     self.focus(Field::None)?;
                 }
@@ -2167,7 +2631,22 @@ impl App {
                     let _ = unsafe { ReleaseCapture() };
                     self.preferences.save()?;
                 } else if matches!(drag, Some(Drag::Item { .. })) && !control() && !shift() {
-                    if let Some(id) = target.filter(|id| *id >= ITEM) {
+                    if let Some(id) = target.filter(|id| *id >= crate::pane::OTHER_ITEM) {
+                        let index = (id - crate::pane::OTHER_ITEM) as usize;
+                        self.swap_active_pane()?;
+                        if !self.selection.items.contains(&index) {
+                            self.selection.choose(index, false, false);
+                        } else {
+                            self.selection.focus = Some(index);
+                        }
+                    } else if self
+                        .split
+                        .as_ref()
+                        .is_some_and(|s| s.other.rect.contains(pointer.at))
+                    {
+                        self.swap_active_pane()?;
+                        self.selection.clear();
+                    } else if let Some(id) = target.filter(|id| *id >= ITEM) {
                         self.selection.choose((id - ITEM) as usize, false, false);
                     }
                 } else if drag.is_none()
@@ -2179,10 +2658,28 @@ impl App {
                 self.interaction.pressed = None;
             }
             Event::Release(pointer, Button::Right) => {
-                if self.quick_look || matches!(self.field, Field::Rename(_) | Field::NewFolder) {
+                if self.palette.is_some()
+                    || self.batch_rename.is_some()
+                    || self.quick_look
+                    || matches!(self.field, Field::Rename(_) | Field::New { .. })
+                {
                     return Ok(false);
                 }
                 let target = hit(self, pointer.at);
+                if self.storage.active() && self.geometry.viewport.contains(pointer.at) {
+                    if let Some(id) = target {
+                        self.storage_point(id, false)?;
+                    }
+                    let origin = native::origin(self.surface.hwnd());
+                    self.storage_menu(
+                        ui,
+                        (
+                            origin.0 + pointer.at.x as i32,
+                            origin.1 + pointer.at.y as i32,
+                        ),
+                    )?;
+                    return Ok(true);
+                }
                 if let Some(id) = target.filter(|id| (TAB..TAB + 32).contains(id) || *id == NEW_TAB)
                 {
                     let i = if id == NEW_TAB {
@@ -2217,7 +2714,22 @@ impl App {
                         .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
                     return Ok(true);
                 }
-                if let Some(id) = target.filter(|id| *id >= ITEM) {
+                if let Some(id) = target.filter(|id| *id >= crate::pane::OTHER_ITEM) {
+                    let index = (id - crate::pane::OTHER_ITEM) as usize;
+                    self.swap_active_pane()?;
+                    if !self.selection.items.contains(&index) {
+                        self.selection.choose(index, false, false);
+                    } else {
+                        self.selection.focus = Some(index);
+                    }
+                } else if self
+                    .split
+                    .as_ref()
+                    .is_some_and(|s| s.other.rect.contains(pointer.at))
+                {
+                    self.swap_active_pane()?;
+                    self.selection.clear();
+                } else if let Some(id) = target.filter(|id| *id >= ITEM) {
                     let index = (id - ITEM) as usize;
                     if !self.selection.items.contains(&index) {
                         self.selection.choose(index, false, false);
@@ -2259,7 +2771,19 @@ impl App {
                 }
             }
             Event::DoubleClick(pointer, Button::Left) => {
-                if let Some(id) = hit(self, pointer.at).filter(|id| *id >= ITEM) {
+                if self.storage.active()
+                    && let Some(id) = hit(self, pointer.at)
+                {
+                    self.storage_point(id, true)?;
+                    return Ok(true);
+                }
+                if let Some(id) = hit(self, pointer.at).filter(|id| *id >= crate::pane::OTHER_ITEM)
+                {
+                    let index = (id - crate::pane::OTHER_ITEM) as usize;
+                    self.swap_active_pane()?;
+                    self.selection.choose(index, false, false);
+                    self.open_selection()?;
+                } else if let Some(id) = hit(self, pointer.at).filter(|id| *id >= ITEM) {
                     self.selection.choose((id - ITEM) as usize, false, false);
                     self.open_selection()?;
                 }
@@ -2288,10 +2812,10 @@ impl App {
         let address_text = (field == Field::Address)
             .then(|| self.address.text().ok())
             .flatten();
-        let editor_text = matches!(field, Field::Rename(_) | Field::NewFolder)
+        let editor_text = matches!(field, Field::Rename(_) | Field::New { .. })
             .then(|| self.editor.text().ok())
             .flatten();
-        let previous_error = matches!(field, Field::Rename(_) | Field::NewFolder)
+        let previous_error = matches!(field, Field::Rename(_) | Field::New { .. })
             .then(|| self.error.clone())
             .flatten();
         self.focus(Field::None)?;
@@ -2318,6 +2842,17 @@ impl App {
         if let Some(error) = previous_error {
             self.error = Some(error);
         }
+        if let Some(br) = &self.batch_rename {
+            let active = br.active;
+            self.focus_batch_field(active)?;
+        } else if let Some(pal) = &self.palette {
+            self.editor.set_text(&pal.query)?;
+            if pal.proposal.is_none() {
+                self.surface.set_text_field(Some(self.editor.clone()));
+                native::field(true);
+                self.editor.focus();
+            }
+        }
         self.rebuild_sidebar();
         Ok(())
     }
@@ -2337,6 +2872,36 @@ impl App {
         }
         while let Ok(reply) = self.backend.replies.try_recv() {
             match reply {
+                Reply::Storage(stop, update)
+                    if Arc::ptr_eq(&stop, &self.storage.stop)
+                        && !stop.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    self.storage.receive(update);
+                    changed = true;
+                }
+                Reply::Bin(action, moved, result) => {
+                    self.busy = false;
+                    self.storage.bin_done(action, moved, result);
+                    self.cache = Default::default();
+                    if !self.storage.active() {
+                        self.refresh()?;
+                    }
+                    changed = true;
+                }
+                Reply::BatchRename(update) => {
+                    if let Some(br) = &mut self.batch_rename {
+                        br.receive(update);
+                        let active = br.active;
+                        let _ = self.focus_batch_field(active);
+                        changed = true;
+                    }
+                }
+                Reply::Palette(update) => {
+                    if self.palette.is_some() {
+                        self.palette_receive(update)?;
+                        changed = true;
+                    }
+                }
                 Reply::DriveSpace { path, space } => {
                     self.drive_spaces.insert(path, space);
                     changed = true;
@@ -2354,6 +2919,29 @@ impl App {
                         .is_some_and(|location| location.path.eq_ignore_ascii_case(&path))
                     {
                         self.directory_dirty = true;
+                        changed = true;
+                    }
+                }
+                Reply::ColumnFolder { path, entries } => {
+                    self.columns.store(&path, entries, &self.theme.motion);
+                    changed = true;
+                }
+                Reply::OtherFolder {
+                    epoch,
+                    sort,
+                    location,
+                    entries,
+                } => {
+                    if let Some(split) = &mut self.split
+                        && split.other_epoch == epoch
+                    {
+                        split.other.selection.remap(&split.other.shown, &entries);
+                        split.other.location = Some(location);
+                        split.other.sort = sort;
+                        split.other.entries = entries.clone();
+                        split.other.shown = entries;
+                        split.other.loading = false;
+                        split.other.error = None;
                         changed = true;
                     }
                 }
@@ -2412,6 +3000,12 @@ impl App {
                     }
                     self.loading = !complete;
                     if complete {
+                        if let Some(location) = &self.location
+                            && location.filesystem
+                            && self.preferences.record_recent(&location.path)
+                        {
+                            let _ = self.preferences.save();
+                        }
                         self.save_session_best_effort();
                         self.refreshing = false;
                     }
@@ -2439,6 +3033,15 @@ impl App {
                         if self.query_text.is_empty() {
                             self.query = self.backend.cancel_query();
                             self.replace_shown(entries)?;
+                            if let Some(want) = self.columns.pending_select.take()
+                                && let Some(idx) = self
+                                    .shown
+                                    .iter()
+                                    .position(|e| e.path.eq_ignore_ascii_case(&want))
+                            {
+                                self.selection.choose(idx, false, false);
+                            }
+                            self.sync_columns();
                         } else {
                             self.query = self.backend.search(
                                 self.query_text.clone(),
@@ -2491,6 +3094,50 @@ impl App {
                         }
                     } else {
                         self.remember_folder();
+                    }
+                }
+                Reply::TransferProgress(snap) => {
+                    if let Some(card) = self.transfers.iter_mut().find(|c| c.id == snap.id) {
+                        card.verb = snap.verb;
+                        if !snap.item.is_empty() {
+                            card.item = snap.item;
+                        }
+                        if !snap.from.is_empty() {
+                            card.from = snap.from;
+                        }
+                        if !snap.to.is_empty() {
+                            card.to = snap.to;
+                        }
+                        card.done_bytes = snap.done_bytes;
+                        card.total_bytes = snap.total_bytes;
+                        card.done_items = snap.done_items;
+                        card.total_items = snap.total_items;
+                        card.speed_bps = snap.speed_bps;
+                        changed = true;
+                    }
+                }
+                Reply::TransferDone(id, result) => {
+                    changed = true;
+                    if let Some(pos) = self.transfers.iter().position(|c| c.id == id) {
+                        let card = self.transfers.remove(pos);
+                        for dir in card.dirs {
+                            self.cache.invalidate(&dir);
+                        }
+                    }
+                    if let Some(location) = &self.location {
+                        self.cache.invalidate(&location.path);
+                    }
+                    if self.loading {
+                        self.directory_dirty = true;
+                    } else {
+                        self.refresh()?;
+                    }
+                    if self.split.is_some() {
+                        self.refresh_other_pane();
+                    }
+                    match result {
+                        Ok(()) => self.status = "Operation complete".into(),
+                        Err(error) => self.status = error,
                     }
                 }
                 Reply::Operation(result) => {
@@ -2547,11 +3194,13 @@ impl App {
         let dip = if self.drive_tiles() {
             32.0
         } else if self.preferences.view == View::Icons {
-            72.0
+            self.preferences.icon_size.clamp(32, 256) as f32
+        } else if self.preferences.density == crate::model::Density::Compact {
+            16.0
         } else {
             20.0
         };
-        (dip * self.surface.scale()).round() as i32
+        (dip * self.surface.scale()).round().min(384.0) as i32
     }
 
     pub fn request_images(&mut self) {
@@ -2581,6 +3230,23 @@ impl App {
                 regions.push(region(hit.rect, path.clone()));
             }
         }
+        if let Some(split) = &self.split {
+            for (index, rect) in &split.other.rows {
+                if let Some(e) = split
+                    .other
+                    .shown
+                    .get(*index)
+                    .filter(|e| e.directory && Path::new(&e.path).is_absolute())
+                {
+                    regions.push(region(*rect, e.path.clone()));
+                }
+            }
+            if let Some(loc) = split.other.location.as_ref().filter(|l| l.filesystem)
+                && !split.other.rect.is_empty()
+            {
+                regions.push(region(split.other.rect, loc.path.clone()));
+            }
+        }
         if let Ok(mut targets) = self.drop_target.regions.lock() {
             *targets = regions;
         }
@@ -2593,19 +3259,64 @@ impl App {
             .filter_map(|(index, _)| self.shown.get(*index));
         self.decorations
             .request(rows, size, |path| self.backend.image(path, size, thumbnail));
+        if let Some(split) = &self.split {
+            let other_size = (if split.other.drive_tiles() {
+                32.0
+            } else if split.other.view == View::Icons {
+                self.preferences.icon_size.clamp(32, 256) as f32
+            } else if self.preferences.density == crate::model::Density::Compact {
+                16.0
+            } else {
+                20.0
+            } * self.surface.scale())
+            .round()
+            .min(384.0) as i32;
+            let other_thumb = split.other.view == View::Icons && !split.other.drive_tiles();
+            let other_rows = split
+                .other
+                .rows
+                .iter()
+                .filter_map(|(index, _)| split.other.shown.get(*index));
+            self.decorations.request(other_rows, other_size, |path| {
+                self.backend.image(path, other_size, other_thumb)
+            });
+        }
     }
 
     pub fn tick(&mut self) -> (bool, Option<Duration>) {
         let a = self.scroll.tick(Instant::now());
         let b = self.sidebar_scroll.tick(Instant::now());
         let c = self.preview_scroll.tick(Instant::now());
+        let d = self
+            .batch_rename
+            .as_mut()
+            .map_or((false, None), |b| b.scroll.tick(Instant::now()));
+        let e = self
+            .palette
+            .as_mut()
+            .map_or((false, None), |p| p.scroll.tick(Instant::now()));
+        let f_tick = self
+            .split
+            .as_mut()
+            .map_or((false, None), |s| s.other.scroll.tick(Instant::now()));
+        let g_tick = self.columns.tick();
         let next = match (a.1, b.1) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let next = next.into_iter().chain(c.1).min();
+        if self.storage.animating() {
+            return (true, Some(Duration::from_millis(16)));
+        }
+        let next = next
+            .into_iter()
+            .chain(c.1)
+            .chain(d.1)
+            .chain(e.1)
+            .chain(f_tick.1)
+            .chain(g_tick.1)
+            .min();
         (
-            a.0 || b.0 || c.0,
+            a.0 || b.0 || c.0 || d.0 || e.0 || f_tick.0 || g_tick.0,
             next.map(|at| at.saturating_duration_since(Instant::now())),
         )
     }
@@ -2638,6 +3349,23 @@ mod tests {
                 windows::Win32::System::Ole::OleUninitialize();
             }
         }
+    }
+
+    #[test]
+    fn storage_recycle_requires_review() -> Result<()> {
+        let _ole = OleGuard::init();
+        let mut app = App::new(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            Some(Scheme::Dark),
+        )?;
+        app.storage = storage::fixture(8, 0);
+        assert!(!app.storage.working);
+        assert!(!app.busy);
+        // Without opening Review, Action::Recycle must be ignored.
+        app.storage_action(storage::Action::Recycle)?;
+        assert!(!app.storage.working);
+        assert!(!app.busy);
+        Ok(())
     }
 
     #[test]
@@ -2674,7 +3402,417 @@ mod tests {
         assert_eq!(app.preview_entry().unwrap().name, "budget.csv");
     }
 
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_batch_rename() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        let root = r"C:\Users\Alex\Photos";
+        app.tabs = vec![crate::tabs::Tab::new(root.into())];
+        app.active_tab = 0;
+        app.location = Some(Location {
+            path: root.into(),
+            name: "Photos".into(),
+            parent: Some(r"C:\Users\Alex".into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        let entries: Vec<FileEntry> = [
+            "IMG_0041.JPG",
+            "IMG_0042.JPG",
+            "IMG_0043.JPG",
+            "IMG_0044.JPG",
+            "IMG_0045.JPG",
+            "Notes.txt",
+        ]
+        .into_iter()
+        .map(|name| FileEntry {
+            path: format!(r"{root}\{name}"),
+            name: name.into(),
+            directory: false,
+            size: Some(crate::model::Size::Exact(2_400_000)),
+            modified: 134100000000000000,
+            kind: "JPEG image".into(),
+            hidden: false,
+        })
+        .collect();
+        app.entries = Arc::new(entries.clone());
+        app.shown = app.entries.clone();
+        for i in 0..5 {
+            app.selection.items.insert(i);
+        }
+        app.open_batch_rename()?;
+        if let Some(br) = &mut app.batch_rename {
+            br.rules.find = "IMG_".into();
+            br.rules.replace = "Coast_".into();
+            br.rules.number = true;
+            br.rules.start = 1;
+            br.rules.pad = 2;
+            br.rules.date = crate::batch_rename::DateMode::Prefix;
+            br.rules.case = crate::batch_rename::CaseMode::Lower;
+            br.provider = Some("Claude");
+        }
+        for (file, scheme, width, height, s, conflict) in [
+            ("batch-rename-dark", Scheme::Dark, 1280., 800., 1., false),
+            (
+                "batch-rename-light-conflict",
+                Scheme::Light,
+                1280.,
+                800.,
+                1.,
+                true,
+            ),
+            ("batch-rename-narrow", Scheme::Dark, 820., 720., 1., false),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.editor = TextField::new(
+                app.surface.hwnd(),
+                Rect::new(0.0, 0.0, 200.0, 24.0),
+                false,
+                app.theme.font.font(TextRole::Body).size * s,
+                app.theme.color.label,
+            )?;
+            if let Some(br) = &mut app.batch_rename {
+                if conflict {
+                    br.rules.find = "IMG_0041".into();
+                    br.rules.replace = "Notes".into();
+                    br.rules.number = false;
+                    br.rules.date = crate::batch_rename::DateMode::None;
+                    br.rules.extension = "txt".into();
+                } else {
+                    br.rules.find = "IMG_".into();
+                    br.rules.replace = "Coast_".into();
+                    br.rules.number = true;
+                    br.rules.date = crate::batch_rename::DateMode::Prefix;
+                    br.rules.extension.clear();
+                }
+                let text = br.rules.find.clone();
+                app.editor.set_text(&text)?;
+            }
+            let (w, h) = ((width * s) as u32, (height * s) as u32);
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12. * s, false, s);
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_palette() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        let root = r"C:\Users\Alex\Photos";
+        app.tabs = vec![
+            crate::tabs::Tab::new(root.into()),
+            crate::tabs::Tab::new(r"D:\Projects\Studio".into()),
+            crate::tabs::Tab::new(r"storage:C:\".into()),
+        ];
+        app.active_tab = 0;
+        app.preferences.pins = vec![r"D:\Projects\Studio".into()];
+        app.preferences.recent = vec![r"C:\Users\Alex\Downloads".into(), r"D:\Archive".into()];
+        app.location = Some(Location {
+            path: root.into(),
+            name: "Photos".into(),
+            parent: Some(r"C:\Users\Alex".into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        app.open_palette()?;
+        for (file, scheme, mode) in [
+            ("palette-dark", Scheme::Dark, 0),
+            ("palette-ask-light", Scheme::Light, 1),
+            ("palette-move-preview-dark", Scheme::Dark, 2),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.editor = TextField::new(
+                app.surface.hwnd(),
+                Rect::new(0.0, 0.0, 200.0, 24.0),
+                false,
+                app.theme.font.font(TextRole::Body).size,
+                app.theme.color.label,
+            )?;
+            if let Some(pal) = &mut app.palette {
+                pal.provider = Some("Claude");
+                pal.proposal = None;
+                match mode {
+                    0 => {
+                        pal.query.clear();
+                        pal.highlighted = 0;
+                        app.editor.set_text("")?;
+                    }
+                    1 => {
+                        pal.query = "sort these photos by month".into();
+                        app.editor.set_text(&pal.query)?;
+                    }
+                    _ => {
+                        pal.proposal = Some(crate::palette::Proposal::Move {
+                            summary: "Group 4 photos into monthly folders".into(),
+                            folder: root.into(),
+                            moves: vec![
+                                (
+                                    format!(r"{root}\IMG_001.JPG"),
+                                    "IMG_001.JPG".into(),
+                                    "2026-05".into(),
+                                ),
+                                (
+                                    format!(r"{root}\IMG_002.JPG"),
+                                    "IMG_002.JPG".into(),
+                                    "2026-05".into(),
+                                ),
+                                (
+                                    format!(r"{root}\IMG_003.JPG"),
+                                    "IMG_003.JPG".into(),
+                                    "2026-06".into(),
+                                ),
+                                (
+                                    format!(r"{root}\IMG_004.JPG"),
+                                    "IMG_004.JPG".into(),
+                                    "2026-06".into(),
+                                ),
+                            ],
+                            skipped: 0,
+                        });
+                    }
+                }
+            }
+            let (w, h) = (1280u32, 800u32);
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12.0, false, 1.0);
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_split_pane() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        let left_root = r"C:\Users\Alex\Projects";
+        let right_root = r"D:\Archive\Exports";
+        app.tabs = vec![crate::tabs::Tab::new(left_root.into())];
+        app.active_tab = 0;
+        app.location = Some(Location {
+            path: left_root.into(),
+            name: "Projects".into(),
+            parent: Some(r"C:\Users\Alex".into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        app.preferences.preview = false;
+        let mk = |root: &str, items: &[(&str, bool, u64)]| -> Arc<Vec<FileEntry>> {
+            Arc::new(
+                items
+                    .iter()
+                    .map(|(n, dir, sz)| FileEntry {
+                        path: format!(r"{root}\{n}"),
+                        name: (*n).into(),
+                        directory: *dir,
+                        size: (!dir).then_some(crate::model::Size::Exact(*sz)),
+                        modified: 134100000000000000,
+                        kind: if *dir { "Folder" } else { "File" }.into(),
+                        hidden: false,
+                    })
+                    .collect(),
+            )
+        };
+        app.shown = mk(
+            left_root,
+            &[
+                ("Design", true, 0),
+                ("Notes", true, 0),
+                ("Roadmap.md", false, 18_400),
+                ("Spec.pdf", false, 420_000),
+                ("Budget.xlsx", false, 95_000),
+            ],
+        );
+        app.entries = app.shown.clone();
+        app.selection.choose(2, false, false);
+        app.toggle_split()?;
+        if let Some(split) = &mut app.split {
+            split.other.path = right_root.into();
+            split.other.location = Some(Location {
+                path: right_root.into(),
+                name: "Exports".into(),
+                parent: Some(r"D:\Archive".into()),
+                filesystem: true,
+            });
+            split.other.view = View::Icons;
+            split.other.shown = mk(
+                right_root,
+                &[
+                    ("2026-Q1", true, 0),
+                    ("2026-Q2", true, 0),
+                    ("North coast.mov", false, 780_000_000),
+                    ("Cover.png", false, 4_200_000),
+                    ("Release.zip", false, 64_000_000),
+                ],
+            );
+            split.other.entries = split.other.shown.clone();
+        }
+        for (file, scheme, width, height) in [
+            ("split-pane-dark", Scheme::Dark, 1280., 800.),
+            ("split-pane-light", Scheme::Light, 1280., 800.),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            let (w, h) = (width as u32, height as u32);
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12.0, false, 1.0);
+            assert!(list.hits.iter().any(|h| h.id >= crate::pane::OTHER_ITEM));
+            assert!(
+                list.hits
+                    .iter()
+                    .any(|h| (ITEM..crate::pane::OTHER_ITEM).contains(&h.id))
+            );
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
     /// Exercise the production layout without presenting a window or saving a session.
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_storage() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        app.sidebar = [
+            ("Home", "shell:profile", Icon::Home),
+            ("Desktop", "shell:Desktop", Icon::Desktop),
+            ("Downloads", "shell:Downloads", Icon::Download),
+            ("Documents", "shell:Personal", Icon::File),
+            ("Pictures", "shell:My Pictures", Icon::Photo),
+            ("Music", "shell:My Music", Icon::Music),
+            ("Videos", "shell:My Video", Icon::Video),
+            ("Storage", r"storage:C:\", storage::SYMBOL),
+            ("This PC", "shell:MyComputerFolder", crate::tabs::COMPUTER),
+            ("Studio (C:)", r"C:\", crate::tabs::DRIVE),
+        ]
+        .map(|(n, p, i)| (n.into(), p.into(), i))
+        .into();
+        app.tabs = vec![
+            crate::tabs::Tab::new("shell:MyComputerFolder".into()),
+            crate::tabs::Tab::new(r"storage:C:\".into()),
+        ];
+        app.active_tab = 1;
+        app.location = Some(storage::location(r"C:\"));
+        app.loading = false;
+        for (file, scheme, width, height, s, count, page, show_list) in [
+            (
+                "storage-dark-1280x800",
+                Scheme::Dark,
+                1280.,
+                800.,
+                1.,
+                8,
+                0,
+                false,
+            ),
+            (
+                "storage-light-1280x800",
+                Scheme::Light,
+                1280.,
+                800.,
+                1.,
+                8,
+                1,
+                false,
+            ),
+            (
+                "storage-dark-1600x1000",
+                Scheme::Dark,
+                1600.,
+                1000.,
+                1.5,
+                8,
+                4,
+                false,
+            ),
+            (
+                "storage-light-1600x1000",
+                Scheme::Light,
+                1600.,
+                1000.,
+                1.5,
+                8,
+                2,
+                false,
+            ),
+            (
+                "storage-narrow-820-dark",
+                Scheme::Dark,
+                820.,
+                720.,
+                1.,
+                8,
+                0,
+                false,
+            ),
+            (
+                "storage-narrow-820-light",
+                Scheme::Light,
+                820.,
+                720.,
+                1.,
+                8,
+                1,
+                true,
+            ),
+            (
+                "storage-review-dark",
+                Scheme::Dark,
+                1280.,
+                800.,
+                1.,
+                8,
+                3,
+                false,
+            ),
+            (
+                "storage-empty-dark",
+                Scheme::Dark,
+                820.,
+                720.,
+                1.5,
+                0,
+                0,
+                false,
+            ),
+            (
+                "storage-single-light",
+                Scheme::Light,
+                1120.,
+                720.,
+                1.,
+                1,
+                2,
+                false,
+            ),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.storage = storage::fixture(count, page);
+            app.storage.show_list = show_list;
+            let (w, h) = ((width * s) as u32, (height * s) as u32);
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12. * s, false, s);
+            assert!(list.hits.iter().any(|h| h.id >= storage::BASE));
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
     fn render_files_views() -> Result<()> {
@@ -2790,6 +3928,275 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_columns() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        let user = r"C:\Users\Alex";
+        let proj = r"C:\Users\Alex\Projects";
+        let studio = r"C:\Users\Alex\Projects\Studio";
+        app.tabs = vec![crate::tabs::Tab::new(studio.into())];
+        app.active_tab = 0;
+        app.location = Some(Location {
+            path: studio.into(),
+            name: "Studio".into(),
+            parent: Some(proj.into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        app.preferences.preview = false;
+        app.preferences.view = View::Columns;
+        let mk = |root: &str, items: &[(&str, bool, u64, &str)]| -> Arc<Vec<FileEntry>> {
+            Arc::new(
+                items
+                    .iter()
+                    .map(|(n, dir, sz, kind)| FileEntry {
+                        path: format!(r"{root}\{n}"),
+                        name: (*n).into(),
+                        directory: *dir,
+                        size: (!dir).then_some(crate::model::Size::Exact(*sz)),
+                        modified: 134100000000000000,
+                        kind: (*kind).into(),
+                        hidden: false,
+                    })
+                    .collect(),
+            )
+        };
+        app.columns.store(
+            user,
+            mk(
+                user,
+                &[
+                    ("Desktop", true, 0, "Folder"),
+                    ("Documents", true, 0, "Folder"),
+                    ("Downloads", true, 0, "Folder"),
+                    ("Projects", true, 0, "Folder"),
+                ],
+            ),
+            &app.theme.motion,
+        );
+        app.columns.store(
+            proj,
+            mk(
+                proj,
+                &[
+                    ("Archive", true, 0, "Folder"),
+                    ("Notes", true, 0, "Folder"),
+                    ("Studio", true, 0, "Folder"),
+                    ("README.md", false, 2400, "Markdown"),
+                ],
+            ),
+            &app.theme.motion,
+        );
+        app.shown = mk(
+            studio,
+            &[
+                ("Assets", true, 0, "Folder"),
+                ("Clips", true, 0, "Folder"),
+                ("Release notes.md", false, 4820, "Markdown"),
+                ("Storyboard.pdf", false, 2_450_000, "PDF document"),
+                ("Mix.wav", false, 18_200_000, "WAV audio"),
+            ],
+        );
+        app.entries = app.shown.clone();
+        app.selection.choose(2, false, false);
+        app.preview_content = Some(crate::preview::Content::Text {
+            lines: [
+                "# Studio Release Notes",
+                "",
+                "- Updated color grade for North coast",
+                "- Final stereo master exported",
+                "- Checked subtitle timings",
+            ]
+            .map(str::to_owned)
+            .into(),
+            truncated: false,
+        });
+        for (file, scheme) in [
+            ("columns-dark", Scheme::Dark),
+            ("columns-light", Scheme::Light),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            let (w, h) = (1280u32, 800u32);
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12.0, false, 1.0);
+            assert!(list.hits.iter().any(|h| h.id >= crate::columns::HIT_BASE));
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_icon_sizes() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        let root = r"C:\Users\Alex\Pictures";
+        app.tabs = vec![crate::tabs::Tab::new(root.into())];
+        app.active_tab = 0;
+        app.location = Some(Location {
+            path: root.into(),
+            name: "Pictures".into(),
+            parent: Some(r"C:\Users\Alex".into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        app.preferences.preview = false;
+        app.shown = Arc::new(
+            [
+                ("Albums", true, 0),
+                ("Raw", true, 0),
+                ("Coastline.jpg", false, 4_200_000),
+                ("Harbor.png", false, 6_100_000),
+                ("Studio.psd", false, 38_000_000),
+                ("Sunset.webp", false, 1_900_000),
+                ("Portrait.heic", false, 3_400_000),
+                ("Notes.txt", false, 840),
+            ]
+            .into_iter()
+            .map(|(n, dir, sz)| FileEntry {
+                path: format!(r"{root}\{n}"),
+                name: n.into(),
+                directory: dir,
+                size: (!dir).then_some(crate::model::Size::Exact(sz)),
+                modified: 134100000000000000,
+                kind: if dir { "Folder" } else { "Image" }.into(),
+                hidden: false,
+            })
+            .collect(),
+        );
+        app.entries = app.shown.clone();
+        app.selection.choose(2, false, false);
+        for (file, view, icon_size, density, scheme) in [
+            (
+                "icons-large-dark",
+                View::Icons,
+                192u16,
+                crate::model::Density::Comfortable,
+                Scheme::Dark,
+            ),
+            (
+                "icons-small-light",
+                View::Icons,
+                48u16,
+                crate::model::Density::Comfortable,
+                Scheme::Light,
+            ),
+            (
+                "details-compact-dark",
+                View::Details,
+                72u16,
+                crate::model::Density::Compact,
+                Scheme::Dark,
+            ),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.preferences.view = view;
+            app.preferences.icon_size = icon_size;
+            app.preferences.density = density;
+            let (w, h) = (1280u32, 800u32);
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12.0, false, 1.0);
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_copy_progress() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        let root = r"C:\Users\Alex\Projects";
+        app.tabs = vec![crate::tabs::Tab::new(root.into())];
+        app.active_tab = 0;
+        app.location = Some(Location {
+            path: root.into(),
+            name: "Projects".into(),
+            parent: Some(r"C:\Users\Alex".into()),
+            filesystem: true,
+        });
+        app.loading = false;
+        app.shown = Arc::new(
+            [
+                ("Design", true, 0),
+                ("North coast.mov", false, 2_400_000_000),
+                ("Archive.zip", false, 640_000_000),
+                ("Spec.pdf", false, 420_000),
+            ]
+            .into_iter()
+            .map(|(n, dir, sz)| FileEntry {
+                path: format!(r"{root}\{n}"),
+                name: n.into(),
+                directory: dir,
+                size: (!dir).then_some(crate::model::Size::Exact(sz)),
+                modified: 134100000000000000,
+                kind: if dir { "Folder" } else { "File" }.into(),
+                hidden: false,
+            })
+            .collect(),
+        );
+        app.entries = app.shown.clone();
+        app.transfers = vec![
+            crate::progress::TransferCard {
+                id: 1,
+                verb: "Copying",
+                item: "North coast.mov".into(),
+                from: "Projects".into(),
+                to: "Archive".into(),
+                done_bytes: 1_450_000_000,
+                total_bytes: 2_400_000_000,
+                done_items: 1,
+                total_items: 3,
+                speed_bps: 148_000_000.0,
+                state: Arc::new(std::sync::atomic::AtomicU8::new(
+                    crate::progress::STATE_RUNNING,
+                )),
+                dirs: Vec::new(),
+                started: std::time::Instant::now() - std::time::Duration::from_secs(9),
+            },
+            crate::progress::TransferCard {
+                id: 2,
+                verb: "Moving",
+                item: "Archive.zip".into(),
+                from: "Downloads".into(),
+                to: "Backup".into(),
+                done_bytes: 210_000_000,
+                total_bytes: 640_000_000,
+                done_items: 1,
+                total_items: 1,
+                speed_bps: 0.0,
+                state: Arc::new(std::sync::atomic::AtomicU8::new(
+                    crate::progress::STATE_PAUSED,
+                )),
+                dirs: Vec::new(),
+                started: std::time::Instant::now() - std::time::Duration::from_secs(9),
+            },
+        ];
+        for (file, scheme) in [
+            ("copy-progress-dark", Scheme::Dark),
+            ("copy-progress-light", Scheme::Light),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            let (w, h) = (1280u32, 800u32);
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12.0, false, 1.0);
+            assert!(list.hits.iter().any(|h| h.id >= crate::progress::HIT_BASE));
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_finishing_operation_does_not_cancel_a_new_navigation() {
         let _ole = OleGuard::init();
         let path = std::path::Path::new(r"C:\glaze-targets\files\scratch")
@@ -2896,7 +4303,7 @@ mod tests {
         assert_eq!(app.selection.focus, Some(0));
         assert!(app.refreshing);
 
-        app.focus(Field::NewFolder).unwrap();
+        app.focus(Field::New { folder: true }).unwrap();
         app.error = Some("Choose a valid file name".into());
         app.focus(Field::None).unwrap();
         assert!(app.error.is_none());

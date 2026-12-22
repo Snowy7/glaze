@@ -1,0 +1,869 @@
+use super::*;
+use Action::*;
+const KINDS: [&str; 9] = [
+    "Pictures", "Video", "Music", "Docs", "Code", "Archives", "Apps", "System", "Other",
+];
+const AGES: [&str; 5] = ["This week", "Month", "Year", "Over a year", "Unknown"];
+
+fn tint(f: &Frame<'_>, k: usize, age: bool) -> Rgba {
+    let c = f.theme.color;
+    let mix = |x: Rgba, y: Rgba, t: f32| {
+        Rgba::new(
+            x.r + (y.r - x.r) * t,
+            x.g + (y.g - x.g) * t,
+            x.b + (y.b - x.b) * t,
+            1.,
+        )
+    };
+    if age {
+        return match k {
+            0 => c.accent,
+            1 => mix(c.accent, c.secondary, 0.45),
+            2 => c.warning,
+            3 => mix(c.destructive, c.warning, 0.32),
+            _ => c.tertiary,
+        };
+    }
+    match k {
+        0 => c.accent,
+        1 => mix(c.accent, c.destructive, 0.52),
+        2 => c.warning,
+        3 => c.success,
+        4 => mix(c.accent, c.success, 0.54),
+        5 => mix(c.warning, c.destructive, 0.5),
+        6 => mix(c.accent, c.label, 0.42),
+        7 => c.secondary,
+        _ => mix(c.tertiary, c.accent, 0.14),
+    }
+}
+fn date(h: &Hit) -> String {
+    if h.modified == 0 {
+        return "Date unknown".into();
+    }
+    let time = glaze_app::when::local(
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(h.modified.into()),
+    );
+    glaze_app::when::date(&time)
+}
+fn id(actions: &mut Vec<Action>, a: Action) -> u32 {
+    let i = actions.len();
+    actions.push(a);
+    BASE + i as u32
+}
+fn button(
+    f: &mut Frame<'_>,
+    actions: &mut Vec<Action>,
+    r: Rect,
+    a: Action,
+    title: &str,
+    style: ButtonKind,
+) {
+    f.button(id(actions, a), r, title, None, style, true);
+}
+fn text(f: &mut Frame<'_>, r: Rect, t: &str, role: TextRole, c: Rgba) {
+    f.text_in(r, t, role, c, Align::Start);
+}
+
+pub fn draw(
+    f: &mut Frame<'_>,
+    st: &mut Storage,
+    scroll: &Scroll,
+    area: Rect,
+    nav: Rect,
+    status: Rect,
+    bounds: Rect,
+    error: Option<&str>,
+) {
+    let s = f.s;
+    let px = |n: f32| (n * s).round();
+    let c = f.theme.color;
+    let narrow = bounds.width() < px(915.);
+    let mut actions = Vec::new();
+    st.boxes.clear();
+    st.area = Rect::default();
+    let mut inner = area.inset(Insets::xy(px(18.), px(12.)));
+    if st.review || st.explanation.is_some() {
+        f.list.hits.clear();
+        let (head, body) = inner.take_top(px(36.), px(12.));
+        let (close, title) = head.take_right(px(36.), px(8.));
+        f.quiet_icon_button(
+            id(&mut actions, Cancel),
+            close,
+            Icon::Close,
+            "Close (Esc)",
+            true,
+            false,
+        );
+        if let Some(answer) = &st.explanation {
+            text(f, title, "What is this?", TextRole::Title2, c.label);
+            let mut line = String::new();
+            let mut y = body.top;
+            for word in answer.split_whitespace() {
+                if f.text
+                    .measure(&format!("{line} {word}"), &f.font(TextRole::Body))
+                    .0
+                    > body.width()
+                {
+                    text(
+                        f,
+                        Rect::new(body.left, y, body.width(), px(26.)),
+                        &line,
+                        TextRole::Body,
+                        c.label,
+                    );
+                    y += px(26.);
+                    line.clear();
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+            text(
+                f,
+                Rect::new(body.left, y, body.width(), px(26.)),
+                &line,
+                TextRole::Body,
+                c.label,
+            );
+        } else {
+            text(
+                f,
+                title,
+                "Review before recycling",
+                TextRole::Title2,
+                c.label,
+            );
+            let (subtitle, body) = body.take_top(px(24.), px(8.));
+            text(
+                f,
+                subtitle,
+                "Items go to the Recycle Bin. Remove anything you want to keep.",
+                TextRole::Callout,
+                c.secondary,
+            );
+            let (footer, body) = body.take_bottom(px(40.), px(8.));
+            let apply_w = f.button_size("Move to Recycle Bin", false).0.max(px(194.));
+            let (apply, info) = footer.take_right(apply_w, px(10.));
+            button(
+                f,
+                &mut actions,
+                apply,
+                Recycle,
+                "Move to Recycle Bin",
+                ButtonKind::Filled,
+            );
+            text(f, info, &basket(st), TextRole::Headline, c.label);
+            let row = px(66.);
+            f.scroll(body, scroll, Instant::now(), |f, o| {
+                for (i, h) in st.basket.iter().enumerate() {
+                    let r = Rect::new(o.x, o.y + i as f32 * row, body.width(), row);
+                    if !r.intersects(&body) {
+                        continue;
+                    }
+                    if i > 0 {
+                        f.separator(r.left, r.right, r.top);
+                    }
+                    let (sym, r) = r.take_left(px(28.), px(8.));
+                    let color = if h.directory {
+                        c.secondary
+                    } else {
+                        tint(f, data::kind(&h.name), false)
+                    };
+                    f.icon(
+                        sym,
+                        if h.directory {
+                            Icon::Folder
+                        } else {
+                            Icon::File
+                        },
+                        16.,
+                        color,
+                    );
+                    let (remove, r) = r.take_right(px(34.), px(12.));
+                    let (bytes, r) = r.take_right(px(90.), px(8.));
+                    f.quiet_icon_button(
+                        id(&mut actions, Remove(i)),
+                        remove.place(px(34.), px(34.), Align::Center, Align::Center),
+                        Icon::Close,
+                        &format!("Remove {}", h.path),
+                        true,
+                        false,
+                    );
+                    f.text_in(
+                        bytes,
+                        &size_label(h.size),
+                        TextRole::Body,
+                        c.secondary,
+                        Align::End,
+                    );
+                    let (name, warning) = r.take_top(px(34.), 0.);
+                    text(f, name, &h.path, TextRole::Body, c.label);
+                    text(
+                        f,
+                        warning,
+                        if h.directory {
+                            "Includes everything inside, even hidden files"
+                        } else {
+                            "Check that you have another copy"
+                        },
+                        TextRole::Callout,
+                        c.secondary,
+                    );
+                }
+                st.basket.len() as f32 * row
+            });
+        }
+    } else {
+        let nav = nav.inset(Insets::xy(0., px(3.)));
+        let nav = if narrow {
+            let (switch, rest) = nav.take_right(px(57.), px(6.));
+            button(
+                f,
+                &mut actions,
+                switch,
+                Toggle,
+                if st.show_list { "Map" } else { "List" },
+                ButtonKind::Gray,
+            );
+            rest
+        } else {
+            nav
+        };
+        let base = id(&mut actions, Age(false));
+        id(&mut actions, Age(true));
+        f.segmented(base, nav, &["Kind", "Age"], st.age as usize);
+        if !st.basket.is_empty() || !st.receipts.is_empty() {
+            let (foot, rest) = inner.take_bottom(px(36.), px(10.));
+            inner = rest;
+            if !st.basket.is_empty() {
+                let recycle_w = f.button_size("Move to Recycle Bin…", false).0.max(px(184.));
+                let review_w = f.button_size("Review", false).0.max(px(82.));
+                let (recycle, rest) = foot.take_right(recycle_w, px(8.));
+                let (review, rest) = rest.take_right(review_w, px(12.));
+                button(f, &mut actions, review, Review, "Review", ButtonKind::Gray);
+                // Opening Review is mandatory before recycling anything.
+                button(
+                    f,
+                    &mut actions,
+                    recycle,
+                    Review,
+                    "Move to Recycle Bin…",
+                    ButtonKind::Filled,
+                );
+                text(f, rest, &basket(st), TextRole::Headline, c.label);
+            } else {
+                let (empty, rest) = foot.take_right(px(94.), px(6.));
+                let (undo, rest) = rest.take_right(px(78.), px(8.));
+                button(f, &mut actions, empty, Empty, "Empty…", ButtonKind::Gray);
+                button(f, &mut actions, undo, Undo, "Undo", ButtonKind::Plain);
+                text(
+                    f,
+                    rest,
+                    &format!(
+                        "{} moved · {} is in the Recycle Bin",
+                        st.receipts.len(),
+                        size_label(st.receipts.iter().map(|r| r.size).sum())
+                    ),
+                    TextRole::Body,
+                    c.label,
+                );
+            }
+        }
+        let (header, body) = inner.take_top(px(48.), px(12.));
+        let (tools, header) = if st.measuring || !st.excluded.is_empty() {
+            header.take_right(px(94.), px(12.))
+        } else {
+            (Rect::default(), header)
+        };
+        if st.measuring {
+            button(f, &mut actions, tools, Cancel, "Stop", ButtonKind::Gray);
+        } else if !st.excluded.is_empty() {
+            button(f, &mut actions, tools, Reset, "Show all", ButtonKind::Gray);
+        }
+        let (line, bar) = header.take_top(px(32.), px(6.));
+        let total = st.report.tree.as_ref().map_or(0, |t| t.entry.size);
+        let mut summary = st.report.space.map(|d| d.label()).unwrap_or_default();
+        if let Some(d) = st.report.space {
+            let missing = d.total.saturating_sub(d.free).saturating_sub(total);
+            if shell::drive_root(&st.root) && missing > 0 {
+                summary.push_str(&format!("  ·  Can’t see {}", size_label(missing)));
+            }
+            f.progress(bar.take_top(px(5.), 0.).0, d.used(), None);
+        }
+        let (info, name) = line.take_right(
+            (f.text.measure(&summary, &f.font(TextRole::Callout)).0 + px(3.))
+                .min(line.width() * 0.69),
+            px(10.),
+        );
+        f.text_in(info, &summary, TextRole::Callout, c.secondary, Align::End);
+        let title = if st.report.tree.is_none() {
+            st.notice.clone()
+        } else {
+            format!("{} measured", size_label(total))
+        };
+        text(f, name, &title, TextRole::Title3, c.label);
+        let (list, map) = if narrow {
+            if st.show_list {
+                (body, Rect::default())
+            } else {
+                (Rect::default(), body)
+            }
+        } else {
+            body.take_right(px(277.), px(20.))
+        };
+        if !map.is_empty() {
+            let labels = if st.age { &AGES[..] } else { &KINDS[..] };
+            let widths: Vec<_> = labels
+                .iter()
+                .map(|l| f.text.measure(l, &f.font(TextRole::Footnote)).0 + px(19.))
+                .collect();
+            let total_w: f32 =
+                widths.iter().sum::<f32>() + px(10.) * (labels.len().saturating_sub(1)) as f32;
+            let rows = if total_w <= map.width() {
+                1
+            } else if map.width() < px(360.) && labels.len() > 6 {
+                3
+            } else {
+                2
+            };
+            let (legend, canvas) = map.take_bottom(px(26.) * rows as f32, px(9.));
+            st.area = canvas;
+            let cols = labels.len().div_ceil(rows);
+            for (row, chunk) in labels.chunks(cols).enumerate() {
+                let row_widths = &widths[row * cols..row * cols + chunk.len()];
+                let sum: f32 = row_widths.iter().sum();
+                let denom = chunk.len().saturating_sub(1).max(1) as f32;
+                let gap = ((legend.width() - sum) / denom).clamp(px(4.), px(22.));
+                let mut x = legend.left;
+                for (j, label) in chunk.iter().enumerate() {
+                    let k = row * cols + j;
+                    let w = row_widths[j].min((legend.right - x).max(px(24.)));
+                    let r = Rect::new(x, legend.top + row as f32 * px(26.), w, px(26.));
+                    let hit = id(&mut actions, Filter(k));
+                    f.wash(hit, r, px(5.), true);
+                    let (dot, name) = r.take_left(px(10.), px(5.));
+                    let on = st.filter.is_none_or(|v| v == k);
+                    f.fill(
+                        dot.place(px(9.), px(9.), Align::Center, Align::Center),
+                        px(3.),
+                        tint(f, k, st.age).with_alpha(if on { 0.86 } else { 0.2 }),
+                    );
+                    text(
+                        f,
+                        name,
+                        label,
+                        TextRole::Footnote,
+                        if on { c.label } else { c.tertiary },
+                    );
+                    f.hit(
+                        hit,
+                        r,
+                        Role::Button,
+                        label,
+                        true,
+                        Some(st.filter == Some(k)),
+                    );
+                    x += w + gap;
+                }
+            }
+            if let Some(tree) = &st.report.tree
+                && total > 0
+            {
+                if st
+                    .tiles
+                    .as_ref()
+                    .is_none_or(|(r, scale, _)| *r != canvas || *scale != s)
+                {
+                    st.tiles = Some((canvas, s, map::layout(st, tree, canvas, s)));
+                }
+                let tiles = &st.tiles.as_ref().unwrap().2;
+                if let Some(path) = &st.zoom_out
+                    && st.zoom.is_none()
+                    && let Some(tile) = tiles.iter().find(|t| {
+                        t.index
+                            .is_some_and(|i| st.items[i].path.eq_ignore_ascii_case(path))
+                    })
+                {
+                    st.zoom = Some((tile.rect, Instant::now()));
+                }
+                if tiles.is_empty() {
+                    let center =
+                        canvas.place(canvas.width(), px(112.), Align::Center, Align::Center);
+                    f.empty(
+                        center,
+                        Some(SYMBOL),
+                        "Everything is excluded",
+                        Some("Choose Show all to bring items back."),
+                    );
+                }
+                let now = data::seconds(std::time::SystemTime::now());
+                for tile in tiles {
+                    let mut r = tile.rect;
+                    if st.animating()
+                        && let Some((from, t)) = st.zoom
+                    {
+                        let p = (1. - t.elapsed().as_secs_f32() / 0.18).max(0.).powi(3);
+                        let (from, canvas) = if st.zoom_out.is_some() {
+                            (canvas, from)
+                        } else {
+                            (from, canvas)
+                        };
+                        let x = |v: f32| {
+                            v * (1. - p)
+                                + (from.left + (v - canvas.left) * from.width() / canvas.width())
+                                    * p
+                        };
+                        let y = |v: f32| {
+                            v * (1. - p)
+                                + (from.top + (v - canvas.top) * from.height() / canvas.height())
+                                    * p
+                        };
+                        r = Rect {
+                            left: x(r.left),
+                            right: x(r.right),
+                            top: y(r.top),
+                            bottom: y(r.bottom),
+                        }
+                        .intersect(st.area);
+                        if r.is_empty() {
+                            continue;
+                        }
+                    }
+                    let Some(i) = tile.index else {
+                        f.fill(r, px(5.), c.fill);
+                        let t = format!("{} smaller items", tile.count.max(1));
+                        if r.height() > px(20.)
+                            && r.width()
+                                > f.text.measure(&t, &f.font(TextRole::Footnote)).0 + px(10.)
+                        {
+                            f.text_in(r, &t, TextRole::Footnote, c.secondary, Align::Center);
+                        }
+                        continue;
+                    };
+                    let h = &st.items[i];
+                    let blocked = st.blocked(h);
+                    let k = if st.age {
+                        st.report.accessed.get(&h.path).map_or(4, |t| {
+                            match now.saturating_sub(*t) / data::DAY {
+                                0..=7 => 0,
+                                8..=30 => 1,
+                                31..=365 => 2,
+                                _ => 3,
+                            }
+                        })
+                    } else if blocked.is_some() {
+                        7
+                    } else if h.directory {
+                        8
+                    } else {
+                        data::kind(&h.name)
+                    };
+                    let hit = id(&mut actions, Select(i));
+                    let add = id(&mut actions, Add(i));
+                    let hover = f.input.hover.is_some_and(|v| v == hit || v == add);
+                    let on = st.selected.items.contains(&i);
+                    let dim = !tile.header && st.filter.is_some_and(|v| v != k);
+                    let shade = if tile.header {
+                        0.085
+                    } else if dim {
+                        0.045
+                    } else if f.theme.dark() {
+                        0.34
+                    } else {
+                        0.24
+                    };
+                    let color = if tile.header {
+                        c.tertiary
+                    } else {
+                        tint(f, k, st.age)
+                    };
+                    if on {
+                        f.fill(r, px(6.), c.accent);
+                        f.fill(r.inflate(-px(2.)), px(4.), c.surface.with_alpha(1.));
+                    }
+                    f.fill(
+                        r,
+                        px(5.),
+                        color.with_alpha(shade + if hover { 0.13 } else { 0. }),
+                    );
+                    let mut label = if tile.header {
+                        r.take_top(px(25.), 0.).0
+                    } else {
+                        r
+                    };
+                    st.boxes.push((i, label));
+                    let tip = if hover {
+                        format!(
+                            "{}  ·  {}  ·  {:.1}% of parent  ·  {}{}",
+                            h.path,
+                            size_label(tile.size),
+                            tile.size as f64 * 100. / tile.parent.max(1) as f64,
+                            date(h),
+                            blocked.map(|t| format!("  ·  {t}")).unwrap_or_default()
+                        )
+                    } else {
+                        h.name.clone()
+                    };
+                    f.hit(hit, r, Role::ListBoxOption, &tip, true, Some(on));
+                    if hover
+                        && blocked.is_none()
+                        && label.width() > px(55.)
+                        && label.height() >= px(24.)
+                    {
+                        let (plus, rest) = label.take_right(px(26.), 0.);
+                        if tile.header {
+                            label = rest;
+                        }
+                        f.quiet_icon_button(
+                            add,
+                            plus.take_top(px(25.), 0.).0,
+                            Icon::Add,
+                            "Add to basket (Space)",
+                            true,
+                            false,
+                        );
+                    }
+                    let inner = label.inset(Insets::xy(px(7.), 0.));
+                    let role = if tile.header {
+                        TextRole::Subheadline
+                    } else {
+                        TextRole::Callout
+                    };
+                    if inner.height() < f.line(role) || inner.width() < px(48.) {
+                        continue;
+                    }
+                    let bytes = if blocked.is_some() {
+                        format!("System · {}", size_label(tile.size))
+                    } else {
+                        size_label(tile.size)
+                    };
+                    let name = &h.name;
+                    let ink = if dim { c.tertiary } else { c.label };
+                    let width = f.text.measure(&bytes, &f.font(TextRole::Footnote)).0;
+                    if tile.header && inner.width() > width + px(60.) {
+                        let (size, left) = inner.take_right(width + px(2.), px(6.));
+                        text(f, left, name, role, ink);
+                        f.text_in(size, &bytes, TextRole::Footnote, c.secondary, Align::End);
+                    } else if !tile.header && inner.height() > px(48.) {
+                        let sub = if inner.width() >= width {
+                            bytes.as_str()
+                        } else if blocked.is_some() {
+                            "System"
+                        } else {
+                            ""
+                        };
+                        if !sub.is_empty() {
+                            let (top, bottom) = inner.take_top(inner.height() / 2., 0.);
+                            f.text_in(
+                                top.take_bottom(px(21.), 0.).0,
+                                name,
+                                role,
+                                ink,
+                                Align::Center,
+                            );
+                            f.text_in(
+                                bottom.take_top(px(19.), 0.).0,
+                                sub,
+                                TextRole::Footnote,
+                                if dim { c.tertiary } else { c.secondary },
+                                Align::Center,
+                            );
+                        } else {
+                            f.text_in(inner, name, role, ink, Align::Center);
+                        }
+                    } else {
+                        f.text_in(inner, name, role, ink, Align::Center);
+                    }
+                }
+            } else if st.measuring {
+                let center = canvas.place(canvas.width(), px(112.), Align::Center, Align::Center);
+                f.empty(
+                    center,
+                    Some(SYMBOL),
+                    "Measuring space…",
+                    Some("You can stop at any time."),
+                );
+            } else {
+                let center = canvas.place(canvas.width(), px(112.), Align::Center, Align::Center);
+                f.empty(
+                    center,
+                    Some(SYMBOL),
+                    "No measured files",
+                    Some("Try another folder or refresh."),
+                );
+            }
+        }
+        if !list.is_empty() {
+            side(f, st, scroll, list, &mut actions);
+        }
+    }
+    let focus = st.selected.focus.and_then(|i| st.items.get(i));
+    let message = error
+        .map(str::to_owned)
+        .or_else(|| (!st.notice.is_empty()).then(|| st.notice.clone()))
+        .or_else(|| {
+            focus.map(|h| {
+                st.blocked(h).map(str::to_owned).unwrap_or_else(|| {
+                    format!(
+                        "{} selected · Space to add to basket",
+                        st.selected.items.len()
+                    )
+                })
+            })
+        })
+        .unwrap_or_else(|| {
+            if st.age {
+                "Age uses last access when recorded by Windows".into()
+            } else {
+                "Double-click a folder to zoom in   ·   Space to add to basket".into()
+            }
+        });
+    text(
+        f,
+        status.inset(Insets::xy(px(18.), 0.)),
+        &message,
+        TextRole::Footnote,
+        c.secondary,
+    );
+    st.actions = actions;
+    if st.working {
+        f.list.hits.retain(|h| h.id < BASE);
+    }
+    if let Some(h) = f
+        .input
+        .hover
+        .and_then(|id| f.list.hits.iter().find(|h| h.id == id))
+        .cloned()
+    {
+        let tip = f.text.fit(
+            &h.label,
+            &f.font(TextRole::Footnote),
+            bounds.width() - px(52.),
+        );
+        f.tooltip(h.rect, &tip, bounds.inflate(-px(6.)));
+    }
+    if f.input.focus_visible
+        && let Some(h) = f
+            .input
+            .focus
+            .and_then(|id| f.list.hits.iter().find(|h| h.id == id))
+            .cloned()
+    {
+        f.focus_ring(h.id, h.rect, px(5.));
+        f.list.focus = Some(h.id);
+    }
+}
+
+fn basket(st: &Storage) -> String {
+    let n = st.basket.len();
+    format!(
+        "{} item{} · {} in basket",
+        n,
+        if n == 1 { "" } else { "s" },
+        size_label(st.basket.iter().map(|h| h.size).sum())
+    )
+}
+
+fn side(f: &mut Frame<'_>, st: &Storage, scroll: &Scroll, r: Rect, actions: &mut Vec<Action>) {
+    let c = f.theme.color;
+    let s = f.s;
+    let px = |n: f32| (n * s).round();
+    let (control, mut body) = r.take_top(px(33.), px(9.));
+    let base = id(actions, List(0));
+    id(actions, List(1));
+    id(actions, List(2));
+    f.segmented(base, control, &["Largest", "Suggested", "Kinds"], st.list);
+    if st.list == 1 {
+        let (dup, rest) = body.take_bottom(px(32.), px(8.));
+        body = rest;
+        if !st.measuring {
+            button(
+                f,
+                actions,
+                dup,
+                Duplicates,
+                "Find duplicates",
+                ButtonKind::Gray,
+            );
+        }
+        if st.report.bin > 0 {
+            let (bin, rest) = body.take_top(px(36.), px(6.));
+            body = rest;
+            let (clear, title) = bin.take_right(px(82.), 0.);
+            button(f, actions, clear, Empty, "Empty…", ButtonKind::Plain);
+            text(
+                f,
+                title,
+                &format!("Recycle Bin · {}", size_label(st.report.bin)),
+                TextRole::Callout,
+                c.label,
+            );
+        }
+    }
+    if st.list == 2 {
+        let mut totals: Vec<_> = st.report.kinds.iter().copied().enumerate().collect();
+        totals.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
+        f.scroll(body, scroll, Instant::now(), |f, o| {
+            let mut y = o.y;
+            for (k, bytes) in totals {
+                let r = Rect::new(o.x, y, body.width(), px(42.));
+                let hit = id(actions, Filter(k));
+                f.wash(hit, r, px(6.), true);
+                let (dot, label) = r.take_left(px(15.), px(6.));
+                f.fill(
+                    dot.place(px(10.), px(10.), Align::Center, Align::Center),
+                    px(3.),
+                    tint(f, k, false),
+                );
+                text(f, label, KINDS[k], TextRole::Body, c.label);
+                f.text_in(
+                    label,
+                    &size_label(bytes),
+                    TextRole::Callout,
+                    c.secondary,
+                    Align::End,
+                );
+                f.hit(
+                    hit,
+                    r,
+                    Role::Button,
+                    KINDS[k],
+                    true,
+                    Some(st.filter == Some(k)),
+                );
+                y += r.height();
+            }
+            y - o.y
+        });
+        return;
+    }
+    let suggested = st.list == 1;
+    let rows = if suggested {
+        &st.suggestions
+    } else {
+        &st.largest
+    };
+    if rows.is_empty() {
+        let center = body.place(body.width(), px(96.), Align::Center, Align::Center);
+        f.empty(
+            center,
+            None,
+            if st.measuring {
+                "Measuring…"
+            } else {
+                "Nothing here"
+            },
+            Some("Choose another folder or refresh."),
+        );
+        return;
+    }
+    let max = rows.first().map_or(1, |i| st.items[*i].size.max(1));
+    f.scroll(body, scroll, Instant::now(), |f, o| {
+        let mut y = o.y;
+        let mut group = None;
+        for (j, &i) in rows.iter().enumerate() {
+            let h = &st.items[i];
+            if st.hidden(&h.path) {
+                continue;
+            }
+            let suggestion = suggested.then(|| &st.report.suggestions[j]);
+            if let Some(g) = suggestion
+                && group != Some(g.safe)
+            {
+                group = Some(g.safe);
+                text(
+                    f,
+                    Rect::new(o.x, y, body.width(), px(31.)),
+                    if g.safe {
+                        "Safe to clear"
+                    } else {
+                        "Check first"
+                    },
+                    TextRole::Headline,
+                    c.label,
+                );
+                y += px(31.);
+            }
+            let r = Rect::new(o.x, y, body.width(), px(if suggested { 74. } else { 46. }));
+            y += r.height();
+            if !r.intersects(&body) {
+                continue;
+            }
+            let hit = id(actions, ListItem(i));
+            let add = id(actions, Add(i));
+            let on = st.selected.items.contains(&i);
+            if on {
+                f.fill(r, px(6.), c.accent_wash);
+            }
+            f.wash(hit, r, px(6.), true);
+            f.hit(
+                hit,
+                r,
+                Role::ListBoxOption,
+                &format!(
+                    "{}  ·  {}  ·  {}",
+                    h.path,
+                    date(h),
+                    suggestion.map_or_else(|| st.blocked(h).unwrap_or(""), |s| s.why.as_str())
+                ),
+                true,
+                Some(on),
+            );
+            let mut inner = r.inset(Insets::xy(px(7.), 0.));
+            if f.input.hover.is_some_and(|v| v == hit || v == add) && st.blocked(h).is_none() {
+                let (plus, rest) = inner.take_right(px(26.), px(3.));
+                inner = rest;
+                f.quiet_icon_button(
+                    add,
+                    plus.place(px(25.), px(25.), Align::Center, Align::Center),
+                    Icon::Add,
+                    "Add to basket (Space)",
+                    true,
+                    false,
+                );
+            }
+            let (name, rest) = inner.take_top(px(30.), 0.);
+            let (bytes, name) = name.take_right(px(74.), px(4.));
+            let (sym, name) = name.take_left(px(17.), px(6.));
+            let color = if h.directory {
+                c.secondary
+            } else {
+                tint(f, data::kind(&h.name), false)
+            };
+            f.icon(
+                sym,
+                if h.directory {
+                    Icon::Folder
+                } else {
+                    Icon::File
+                },
+                15.,
+                color,
+            );
+            text(f, name, &h.name, TextRole::Callout, c.label);
+            f.text_in(
+                bytes,
+                &size_label(h.size),
+                TextRole::Footnote,
+                c.secondary,
+                Align::End,
+            );
+            if let Some(g) = suggestion {
+                let (reason, changed) = rest.take_top(px(18.), 0.);
+                text(f, reason, &g.why, TextRole::Footnote, c.secondary);
+                text(f, changed, &date(h), TextRole::Footnote, c.tertiary);
+            } else {
+                let bar = rest.take_top(px(4.), 0.).0;
+                f.fill(bar, px(2.), c.fill);
+                f.fill(
+                    bar.take_left(bar.width() * (h.size as f64 / max as f64) as f32, 0.)
+                        .0,
+                    px(2.),
+                    color.with_alpha(0.64),
+                );
+            }
+        }
+        y - o.y
+    });
+}

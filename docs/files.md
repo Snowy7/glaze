@@ -67,8 +67,17 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   Middle-click a breadcrumb or place to open it in a new tab. Ctrl-click also works in Places.
   Refresh sits beside Up. A failed path stays in the address bar for correction or retry.
   Back returns to the last visited folder after a failed address or while a new path loads.
-- The toolbar groups **Details** and **Icons** in one segmented control. Switching layouts
-  keeps the visible focus or the first visible item in view.
+- The toolbar groups **Details**, **Icons** and **Columns** in one segmented control. Switching
+  layouts keeps the visible focus or the first visible item in view. **View** also sets the
+  size of icons (`Ctrl++`, `Ctrl+-`, `Ctrl+0`), compact or comfortable rows, and hidden items.
+- Columns (`Ctrl+Shift+3`) shows the way to the open folder, one column per folder, with the
+  contents of a selected folder or a preview of a selected file on the right.
+- `F6` opens a second folder beside the first. Click a pane or press Tab to work in it.
+  `Shift+F5` copies the selection to the other pane and `Shift+F6` moves it.
+- `Ctrl+K` or `Ctrl+Shift+P` opens the command palette: every command with its shortcut, plus
+  the folders you opened lately. With an [assistant](assistant.md) on, a sentence that matches
+  nothing offers **Ask**. The answer is a search, new names or moves into subfolders of the open
+  folder, shown for you to check first.
 - Details (`Ctrl+Shift+6`) has Name, Date modified, Type and Size columns. Click a heading to sort
   or drag a heading boundary to resize. The **Sort by** menu works in both views. Choose
   the current column again to reverse the order. Folders stay together and names sort naturally.
@@ -89,6 +98,7 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   extraction run off the drawing thread. Both views build paint operations only for visible
   rows, with one extra row at each edge.
 - Hidden and protected files follow Explorer's current `Hidden` and `ShowSuperHidden` settings.
+  `Ctrl+H` turns hidden items on or off. It is the same Windows setting, so Explorer follows.
 - Native directory notifications refresh the open folder after external changes. The watch
   sleeps on kernel events and closes on navigation; there is no polling timer.
 - Every row replacement remaps selected items, keyboard focus and the Shift-selection anchor
@@ -122,7 +132,17 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 
 `Ctrl+C/X/V`, `F2`, `Delete`, `Shift+Delete` and `Ctrl+Shift+N` use Windows' `IFileOperation`.
 Rename selects the filename stem and preserves its extension unless the user edits it.
-Windows owns progress, conflicts, elevation, recycle behavior and undo records. The clipboard
+Windows owns conflicts, elevation, recycle behavior and undo records.
+
+Copies and moves run side by side, each with a card in the corner that shows the current item,
+speed and time left, with Pause and Cancel. A copy that takes less than 0.4 seconds shows none.
+Windows still does the copying: the card is its progress dialog in our look.
+
+`F2` with several items selected opens **Rename**: find and replace (with regular expressions),
+text before or after, numbers, dates, letter case and a new extension. The list shows every new
+name and marks the ones that clash or are not allowed. Apply is one step for Undo.
+
+**New** makes a folder or an empty text file, ready to be named. The clipboard
 uses the shell's `IDataObject`, including its standard file-drop formats and preferred drop
 effect. Dragging uses OLE `DoDragDrop` and an `IDropTarget` on our window. Hold a drag
 inside the top or bottom edge of the file list to scroll. Drop targets track the window
@@ -189,6 +209,39 @@ both sorting directions, metadata precedence and mixed selection totals. The man
 of the live helper's current generation; run it only under the desktop lock. The inspected
 [capture](../crates/files/evidence/size-flags/exact-lower-excluded.png) shows all three states,
 the excluded tooltip, and a lower-bound selection total.
+
+## Storage
+
+Open Storage in Places to measure the system drive. On This PC, use the map button on
+a drive. Choose **Show what takes space** on a folder to open a new Storage tab.
+The address bar, breadcrumbs, Back and Forward work in these tabs too.
+
+Area represents logical bytes. Click a folder strip or file, use Ctrl or Shift to
+extend the selection, and press Space to add it to the basket. Double-click, press
+Enter or wheel up over a folder to zoom. Backspace, Alt+Up and wheel down move up.
+Use the arrow keys to move between boxes. Click a legend label to dim other kinds.
+Age uses the last access time recorded by Windows, which can be delayed or disabled.
+Largest includes files and folders, so adding all the displayed sizes double counts
+nested files. The basket counts each subtree once. Exclude hides an item in this
+window until Show all. Narrow windows put the side panels behind List.
+
+The map prefers the index. F5, Suggested and Kinds request a fresh local measurement
+when needed. Stop cancels background work. The scan skips junctions and symbolic
+links. Logical sizes may differ from allocated storage due to compression, sparse
+files or shared data. On a drive, Can’t see shows a positive difference between
+used and measured space. Suggestions are limited to 256 entries. Find duplicates
+reads up to 150,000 local files, comparing equal sizes, the first 64 KiB and finally
+the full contents. It skips offline files. A matching file can still be important.
+
+Review the paths and remove anything you want to keep. Moving items to the Recycle
+Bin requires a separate click in Review. System and running application locations
+are protected. Undo uses the last set of recycled items Windows returned in this
+window. Empty opens Windows’ confirmation for the **whole** Recycle Bin. Recycling
+alone does not reclaim space.
+
+With an assistant enabled, **What is this?** on a folder sends its redacted path
+and up to 32 child names and file sizes. No file contents are sent. Its explanation
+cannot change the basket.
 
 ## Previews and toolbar
 

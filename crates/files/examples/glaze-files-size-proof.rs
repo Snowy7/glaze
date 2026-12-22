@@ -9,16 +9,30 @@
 mod app;
 #[path = "../src/backend.rs"]
 mod backend;
+#[path = "../src/batch_rename.rs"]
+mod batch_rename;
+#[path = "../src/columns.rs"]
+mod columns;
 #[path = "../src/model.rs"]
 mod model;
 #[path = "../src/native.rs"]
 mod native;
+#[path = "../src/palette.rs"]
+mod palette;
+#[path = "../src/pane.rs"]
+mod pane;
 #[path = "../src/preview.rs"]
 mod preview;
+#[path = "../src/progress.rs"]
+mod progress;
 #[path = "../src/archive.rs"]
 mod archive;
+#[path = "../src/recycle.rs"]
+mod recycle;
 #[path = "../src/shell.rs"]
 mod shell;
+#[path = "../src/storage/mod.rs"]
+mod storage;
 #[path = "../src/tabs.rs"]
 mod tabs;
 #[path = "../src/transfer.rs"]
