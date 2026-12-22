@@ -43,6 +43,8 @@ function Assert-FreshBinary([string]$Name) {
       (Get-FileHash -LiteralPath $newest.FullName).Hash -ne (Get-FileHash -LiteralPath $binary.FullName).Hash) {
     throw "Stale build: $($binary.FullName) predates $($newest.FullName). Rebuild $Name before deploying."
   }
+  # Cargo writes local inputs relative to their workspace; the assistant has one of its own.
+  $base = if ($Name -eq 'glaze-assistant') { "$repo\crates\assistant" } else { $repo }
   $depInfo = "$From\$Name.d"
   if (-not (Test-Path -LiteralPath $depInfo)) { throw "Missing dep-info: $depInfo; rebuild $Name before deploying." }
   # Cargo's top-level dep-info includes local transitive dependencies. Also check the newest
@@ -55,7 +57,7 @@ function Assert-FreshBinary([string]$Name) {
     foreach ($inputPath in [regex]::Split($inputs, '(?<!\\)\s+')) {
       if (-not $inputPath) { continue }
       $source = $inputPath.Replace('\ ', ' ')
-      if (-not [IO.Path]::IsPathRooted($source)) { $source = Join-Path $repo $source }
+      if (-not [IO.Path]::IsPathRooted($source)) { $source = Join-Path $base $source }
       if (-not (Test-Path -LiteralPath $source) -or (Get-Item -LiteralPath $source).LastWriteTimeUtc -gt $binary.LastWriteTimeUtc) {
         throw "Stale build: $($binary.FullName) is older than, or missing, input $source. Rebuild $Name before deploying."
       }
