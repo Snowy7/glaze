@@ -798,7 +798,7 @@ impl Capture {
             }
             Reply::Pinned(id, result) => {
                 if let Some(pin) = self.pins.iter_mut().find(|p| p.id == id) {
-                    pin.say(result.unwrap_or_else(|e| format!("{e:#}")));
+                    pin.say(result.unwrap_or_else(|e| glaze_app::explain(&e)));
                 }
                 return;
             }
@@ -809,7 +809,7 @@ impl Capture {
                     shot.card.update(|c| match result {
                         Ok(Some(line)) => c.say(line),
                         Ok(None) => c.leave(),
-                        Err(e) => c.say(format!("{e:#}")),
+                        Err(e) => c.say(glaze_app::explain(&e)),
                     });
                 }
                 return;
@@ -824,7 +824,7 @@ impl Capture {
         let line = match (&kept.copied, &kept.saved) {
             (Some(Err(why)), _) | (_, Some(Err(why))) => {
                 log::warn!("keeping a capture: {why:#}");
-                format!("{why:#}")
+                glaze_app::explain(why)
             }
             (Some(Ok(())), Some(Ok(_))) => "Copied and saved".into(),
             (Some(Ok(())), None) => "Copied".into(),

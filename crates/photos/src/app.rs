@@ -728,7 +728,7 @@ impl Photos {
 
 fn problem(why: &anyhow::Error) -> Message {
     log::warn!("{why:#}");
-    Message::Say(Icon::Warning, format!("{why:#}"), None)
+    Message::Say(Icon::Warning, glaze_app::explain(why), None)
 }
 
 /// Where a copy goes: beside the original, or among the screenshots.
@@ -1053,7 +1053,7 @@ impl Model for Photos {
                 Err(error) => {
                     if let Some(e) = &mut self.export {
                         e.saving = false;
-                        e.estimate = format!("{error:#}");
+                        e.estimate = glaze_app::explain(&error);
                     }
                 }
             },

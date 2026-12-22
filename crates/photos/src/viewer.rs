@@ -91,7 +91,7 @@ fn open(job: &Job) -> Result<Opened> {
 
 pub fn pool(handle: &Handle<Message>) -> Pool<Job> {
     Pool::new(handle, "glaze-open", 2, |job: Job, handle| {
-        let result = open(&job).map_err(|e| format!("{e:#}"));
+        let result = open(&job).map_err(|e| glaze_app::explain(&e));
         handle.send(Message::Opened {
             path: job.path,
             whole: job.whole,

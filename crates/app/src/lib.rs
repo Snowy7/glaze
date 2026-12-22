@@ -44,3 +44,30 @@ pub use overlay::{Overlay, Place};
 pub use pool::Pool;
 pub use stillkit_kit as kit;
 pub use underlay::Underlay;
+
+/// An error in the words an app shows. A message that is a whole sentence already says what to
+/// do, so the cause behind it is left out; a shorter one is followed by its cause.
+pub fn explain(error: &anyhow::Error) -> String {
+    let mut shown = String::new();
+    for cause in error.chain() {
+        let message = cause.to_string();
+        if !shown.is_empty() {
+            shown.push_str(": ");
+        }
+        shown.push_str(&message);
+        if message.ends_with(['.', '!', '?']) {
+            break;
+        }
+    }
+    shown
+}
+
+#[cfg(test)]
+#[test]
+fn an_error_ends_where_its_sentence_does() {
+    let cause = || anyhow::anyhow!("Access is denied. (0x80070005)");
+    let sentence = cause().context("Turn the microphone off or allow it.");
+    assert_eq!(explain(&sentence), "Turn the microphone off or allow it.");
+    assert_eq!(explain(&sentence.context("Recording")), "Recording: Turn the microphone off or allow it.");
+    assert_eq!(explain(&cause().context("Could not open a.png")), "Could not open a.png: Access is denied. (0x80070005)");
+}

@@ -746,7 +746,7 @@ impl Media {
                     log::error!("initializing Media Foundation: {err:#}");
                     self.error = Some(PlaybackError {
                         title: "Couldn't start Windows media playback".into(),
-                        detail: format!("{err:#}"),
+                        detail: glaze_app::explain(&err),
                     });
                     return;
                 }
@@ -1052,7 +1052,7 @@ impl Media {
         let handle = self.handle.clone();
         self.window.modal(move |_| {
             if let Err(why) = files::reveal(&path) {
-                handle.send(Message::Toast(Icon::Warning, format!("{why:#}")));
+                handle.send(Message::Toast(Icon::Warning, glaze_app::explain(&why)));
             }
         });
     }

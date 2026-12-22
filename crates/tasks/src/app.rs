@@ -778,7 +778,7 @@ impl Model for App {
     }
     fn message(&mut self, message: Message) {
         if let Err(e) = self.receive(message) {
-            self.notice = format!("{e:#}");
+            self.notice = glaze_app::explain(&e);
         }
     }
     fn resized(&mut self) {
