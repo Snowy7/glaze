@@ -52,19 +52,20 @@ Sync-GlazeAppShortcuts $install $testMenu
 $links = @(Get-ChildItem -LiteralPath "$testMenu\Glaze" -Filter '*.lnk')
 $ws = New-Object -ComObject WScript.Shell
 $targets = @($links | ForEach-Object { $ws.CreateShortcut($_.FullName).TargetPath } | Sort-Object -Unique)
-if ($targets.Count -ne 7) { throw "App shortcuts must point at seven distinct executables." }
-# The two former apps' shortcuts: Performance goes, Settings now opens Studio's settings.
-foreach ($former in 'Performance','Settings') {
-    $legacy = $ws.CreateShortcut("$testMenu\Glaze\Glaze $former.lnk")
-    $legacy.TargetPath = "$install\glaze-$($former.ToLower()).exe"
-    $legacy.Arguments = ''
-    $legacy.Description = "Glaze $former"
+# Studio's own shortcut is made at installation, not here.
+if ($targets.Count -ne $GlazeApps.Count - 1) { throw "Every app must have a shortcut of its own." }
+# Two shortcuts of earlier versions: Performance goes, and Settings no longer opens Studio.
+foreach ($former in @('Performance','performance',''), @('Settings','studio','--settings')) {
+    $legacy = $ws.CreateShortcut("$testMenu\Glaze\Glaze $($former[0]).lnk")
+    $legacy.TargetPath = "$install\glaze-$($former[1]).exe"
+    $legacy.Arguments = $former[2]
+    $legacy.Description = "Glaze $($former[0])"
     $legacy.Save()
 }
 Sync-GlazeAppShortcuts $install $testMenu
 if (Test-Path -LiteralPath "$testMenu\Glaze\Glaze Performance.lnk") { throw 'Upgrade left the old Performance shortcut.' }
 $settings = $ws.CreateShortcut("$testMenu\Glaze\Glaze Settings.lnk")
-if ($settings.TargetPath -ne "$install\glaze-studio.exe" -or $settings.Arguments -ne '--settings') { throw 'The Settings shortcut does not open Studio.' }
+if ($settings.TargetPath -ne "$install\glaze-settings.exe" -or $settings.Arguments) { throw 'The Settings shortcut does not open Settings.' }
 Sync-GlazeAppShortcuts $install $testMenu -Remove
 if (Test-Path -LiteralPath "$testMenu\Glaze") { throw 'Shortcut cleanup failed.' }
 if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {

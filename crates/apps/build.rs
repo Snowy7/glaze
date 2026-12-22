@@ -4,18 +4,22 @@ include!("resource.rs");
 /// process as small, as when each app had a program of its own.
 const LATER: &[&str] = &[
     "bcrypt", "credui", "d3d11", "dbghelp", "dcomp", "dxva2", "iphlpapi", "mfplat", "mfreadwrite", "pdh", "powrprof",
-    "propsys", "rstrtmgr", "shlwapi", "userenv", "version", "winhttp", "winmm", "wintrust", "wlanapi", "ws2_32", "wtsapi32",
+    "propsys", "rstrtmgr", "setupapi", "shlwapi", "userenv", "version", "winhttp", "winmm", "wintrust", "wevtapi", "wlanapi", "ws2_32", "wtsapi32",
 ];
 
 fn main() {
     for (exe, title, icon) in [
+        ("glaze-calculator", "Glaze Calculator", "glaze-calculator.ico"),
         ("glaze-capture", "Glaze Capture", "glaze-capture.ico"),
         ("glaze-desktop", "Glaze Desktop Preview", "glaze-desktop.ico"),
         ("glaze-files", "Glaze Files", "glaze-files.ico"),
         ("glaze-media", "Glaze Media", "glaze-media.ico"),
+        ("glaze-notepad", "Glaze Notepad", "glaze-notepad.ico"),
         ("glaze-photos", "Glaze Photos", "glaze-photos.ico"),
+        ("glaze-settings", "Glaze Settings", "glaze-settings.ico"),
         ("glaze-studio", "Glaze Studio", "glaze.ico"),
         ("glaze-tasks", "Glaze Task Manager", "glaze-tasks.ico"),
+        ("glaze-tools", "Glaze System Tools", "glaze-tools.ico"),
     ] {
         embed(exe, title, icon);
     }

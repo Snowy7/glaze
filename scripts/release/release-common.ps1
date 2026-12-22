@@ -3,9 +3,10 @@ Set-StrictMode -Version 3
 $GlazeVersion = '0.5.0'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
 # The apps people open. Each program only starts its app from glaze_apps.dll (crates/apps).
-$GlazeApps = 'glaze-studio', 'glaze-files', 'glaze-photos', 'glaze-media', 'glaze-capture', 'glaze-tasks', 'glaze-desktop'
-# Programs of older versions that this one replaced: Studio has the settings, Task Manager the graphs.
-$GlazeFormerApps = 'glaze-settings.exe', 'glaze-performance.exe'
+$GlazeApps = 'glaze-studio', 'glaze-files', 'glaze-photos', 'glaze-media', 'glaze-capture', 'glaze-tasks', 'glaze-desktop',
+    'glaze-settings', 'glaze-notepad', 'glaze-calculator', 'glaze-tools'
+# Programs of older versions that this one replaced: Task Manager has the graphs.
+$GlazeFormerApps = , 'glaze-performance.exe'
 
 function Get-FullPath([string]$Path) {
     [IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -30,22 +31,23 @@ function Assert-ChildPath([string]$Path, [string]$Parent) {
 }
 
 function Sync-GlazeAppShortcuts([string]$Directory, [string]$Menu, [switch]$Remove) {
-    # Settings live in Studio.
     $apps = [ordered]@{
         'Desktop Preview'='desktop'; 'Files'='files'; 'Photos'='photos'; 'Media'='media'; 'Capture'='capture'
-        'Task Manager'='tasks'; 'Settings'='studio --settings'
+        'Task Manager'='tasks'; 'Settings'='settings'; 'Notepad'='notepad'; 'Calculator'='calculator'; 'System Tools'='tools'
     }
     $group = Assert-ChildPath (Join-Path $Menu 'Glaze') $Menu
     if (-not $Remove) { [void][IO.Directory]::CreateDirectory($group) }
     if (-not (Test-Path -LiteralPath $group -PathType Container)) { return }
     $shell = New-Object -ComObject WScript.Shell
     # Retire a former app's shortcut only if it is still the one setup wrote.
-    foreach ($former in 'Performance','Settings') {
-        $retired = Assert-ChildPath (Join-Path $group "Glaze $former.lnk") $group
+    # In 0.4.0 Settings opened Studio.
+    foreach ($former in @('Performance','performance',''), @('Settings','studio','--settings')) {
+        $name, $exe, $arguments = $former
+        $retired = Assert-ChildPath (Join-Path $group "Glaze $name.lnk") $group
         if (Test-Path -LiteralPath $retired -PathType Leaf) {
             $legacy = $shell.CreateShortcut($retired)
-            if ($legacy.TargetPath -and (Get-FullPath $legacy.TargetPath) -eq (Join-Path $Directory "glaze-$former.exe") -and
-                -not $legacy.Arguments -and $legacy.Description -eq "Glaze $former") {
+            if ($legacy.TargetPath -and (Get-FullPath $legacy.TargetPath) -eq (Join-Path $Directory "glaze-$exe.exe") -and
+                $legacy.Arguments -eq $arguments -and $legacy.Description -eq "Glaze $name") {
                 Remove-Item -LiteralPath $retired
             }
         }
@@ -53,18 +55,16 @@ function Sync-GlazeAppShortcuts([string]$Directory, [string]$Menu, [switch]$Remo
     foreach ($app in $apps.GetEnumerator()) {
         $label = 'Glaze ' + $app.Key
         $path = Assert-ChildPath (Join-Path $group "$label.lnk") $group
-        $exe, $arguments = $app.Value -split ' ', 2
-        $target = Join-Path $Directory "glaze-$exe.exe"
+        $target = Join-Path $Directory "glaze-$($app.Value).exe"
         $link = $shell.CreateShortcut($path)
         if (Test-Path -LiteralPath $path) {
             # Keep unrelated shortcuts and user customizations.
             if ($Remove -and $link.TargetPath -and (Get-FullPath $link.TargetPath) -eq $target -and
-                $link.Arguments -eq "$arguments" -and $link.Description -eq $label) {
+                -not $link.Arguments -and $link.Description -eq $label) {
                 Remove-Item -LiteralPath $path -Force
             }
         } elseif (-not $Remove -and (Test-Path -LiteralPath $target -PathType Leaf)) {
             $link.TargetPath = $target
-            $link.Arguments = "$arguments"
             $link.WorkingDirectory = $Directory
             $link.Description = $label
             $link.Save()

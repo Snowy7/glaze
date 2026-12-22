@@ -13,13 +13,17 @@ test = false
 doctest = false
 
 [dependencies]
+glaze-calculator = { path = "../calculator" }
 glaze-capture = { path = "../capture" }
 glaze-files = { path = "../files" }
 glaze-media = { path = "../media" }
+glaze-notepad = { path = "../notepad" }
 glaze-photos = { path = "../photos" }
 glaze-session = { path = "../session" }
+glaze-settings = { path = "../settings" }
 glaze-studio = { path = "../studio" }
 glaze-tasks = { path = "../tasks" }
+glaze-tools = { path = "../tools" }
 
 [dependencies.windows]
 workspace = true

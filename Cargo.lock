@@ -1577,13 +1577,17 @@ dependencies = [
 name = "glaze-apps"
 version = "0.5.0"
 dependencies = [
+ "glaze-calculator",
  "glaze-capture",
  "glaze-files",
  "glaze-media",
+ "glaze-notepad",
  "glaze-photos",
  "glaze-session",
+ "glaze-settings",
  "glaze-studio",
  "glaze-tasks",
+ "glaze-tools",
  "windows",
 ]
 
@@ -1613,6 +1617,19 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-numerics",
+]
+
+[[package]]
+name = "glaze-calculator"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "glaze-agent",
+ "glaze-app",
+ "glaze-config",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -1787,6 +1804,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-notepad"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "glaze-agent",
+ "glaze-app",
+ "glaze-config",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "glaze-perf"
 version = "0.5.0"
 dependencies = [
@@ -1882,6 +1912,19 @@ dependencies = [
  "glaze-desktop",
  "glaze-index",
  "glaze-theme",
+ "windows",
+]
+
+[[package]]
+name = "glaze-settings"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "glaze-agent",
+ "glaze-app",
+ "glaze-config",
+ "serde",
+ "serde_json",
  "windows",
 ]
 
@@ -1988,6 +2031,19 @@ dependencies = [
  "naga",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "glaze-tools"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "glaze-agent",
+ "glaze-app",
+ "glaze-config",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>Glaze Calculator (small)</title>
+  <!-- Hand-tuned for 16-24 px like mark-small.svg: no tilt or shadow, edges on even units. -->
+  <rect width="32" height="32" rx="7.5" fill="#121212"/>
+  <rect x="7" y="5" width="18" height="22" rx="3" fill="#f4f4f4"/>
+  <rect x="10" y="8" width="12" height="5" rx="1" fill="#121212"/>
+  <g fill="#121212"><rect x="10" y="16" width="3" height="3"/><rect x="14.500" y="16" width="3" height="3"/><rect x="19" y="16" width="3" height="3"/><rect x="10" y="21" width="3" height="3"/><rect x="14.500" y="21" width="3" height="3"/><rect x="19" y="21" width="3" height="3"/></g>
+</svg>

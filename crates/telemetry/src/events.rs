@@ -17,6 +17,10 @@ closed!(Process {
     Capture,
     Media,
     Tasks,
+    Settings,
+    Notepad,
+    Calculator,
+    Tools,
     Session,
     Plugins,
     Index,
@@ -32,7 +36,11 @@ closed!(App {
     Capture,
     Media,
     Tasks,
-    Studio
+    Studio,
+    Settings,
+    Notepad,
+    Calculator,
+    Tools
 });
 closed!(Feature {
     Bars,

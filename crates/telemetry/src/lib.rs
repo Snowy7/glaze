@@ -249,6 +249,10 @@ pub fn init(process: Process) {
         Process::Capture => App::Capture,
         Process::Media => App::Media,
         Process::Tasks => App::Tasks,
+        Process::Settings => App::Settings,
+        Process::Notepad => App::Notepad,
+        Process::Calculator => App::Calculator,
+        Process::Tools => App::Tools,
         _ => return,
     };
     report(Event::AppOpened { app });
