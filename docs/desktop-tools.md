@@ -132,7 +132,7 @@ Type a sum or use the keys. Decimal sums stay exact, so 0.1 + 0.2 gives 0.3. Use
 
 Choose **Sheet** (Alt+7) to calculate a line at a time. Try `rent = 1200`, then `rent * 12`, `20% off 80`, `5 ft 11 in in cm`, `3 h 20 min + 45 min` or `2 weeks from today`. Enter adds a line. Click an answer to copy it. Use `above` for the last number. `sum` and `average` use the plain numbers since a blank line or a `#` heading, excluding earlier totals. Write notes after `//`. Each sheet is saved in Glaze’s sheets folder. The arrows switch sheets and Sheet reopens the last one. Money conversions such as `$40 in EUR` use cached exchange rates or fetch them from Exchange Rate API.
 
-Choose **Graph** (Alt+8) for up to four equations. Try `y = x^2 - 3` and `a*sin(b*x)`. Sliders change the letters. Drag or use the arrows to move, and scroll to zoom. Point at a curve to read it. Click a coordinate below the graph to copy it. Markers estimate zeros, crossings and turning points in view. Zoom in to separate nearby points.
+Choose **Graph** (Alt+8) for up to four equations. Try `y = x^2 - 3` and `a*sin(b*x)`. Sliders change the letters. Drag or use the arrow keys to move. Scroll to zoom around the pointer. Point at a curve to read it, or use the arrows below the graph to step through marked points. Click a coordinate to copy it. Markers estimate zeros, crossings and turning points in view. Zoom in to separate nearby points.
 
 Agents can use `calculate` with a sum, multiple sheet lines, or equations beginning with `y =`. Graph answers cover −10 to 10 on both axes with sliders set to one.
 
@@ -146,7 +146,7 @@ Agents can use `calculate` with a sum, multiple sheet lines, or equations beginn
 - **Hosts** maps names to addresses. Switch entries on or off, or edit a name and address. A dated copy stays beside the hosts file before each change.
 - **Scheduled tasks** shows what runs, when it runs and how the last run ended. You can run or stop a task, or switch its schedule off.
 - **Connections** shows programs, addresses and listening ports. The list updates every five seconds while open. Choose Look up name to request a name for a remote address.
-- **Start-up** shows recent Windows start times and reported delays. Switches control programs registered in the user and PC Run keys. Some delays have no matching switch.
+- **Start-up** shows recent Windows start times and reported delays. If Windows blocks access to full timings, the chart shows how long it took for event logging to start when those records are available. Switches control programs registered in the user and PC Run keys. Some delays have no matching switch.
 - **Fonts** previews your sentence in installed families. Drop a TrueType or OpenType file to install it for your account. You can remove personal fonts. Windows fonts stay in place.
 
 Use Ctrl+1 through Ctrl+0 to choose a page in order, Ctrl+F to search, arrows to select a row and F5 to refresh. Review each change before applying it. Changes that need administrator access use Windows’ own prompt.
