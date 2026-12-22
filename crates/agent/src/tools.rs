@@ -10,6 +10,7 @@ pub enum Program {
     Studio,
     Files,
     Tasks,
+    Tools,
     Media,
     Photos,
 }
@@ -21,6 +22,7 @@ impl Program {
             Self::Studio => "glaze-studio",
             Self::Files => "glaze-files",
             Self::Tasks => "glaze-tasks",
+            Self::Tools => "glaze-tools",
             Self::Media => "glaze-media",
             Self::Photos => "glaze-photos",
         }
@@ -442,6 +444,47 @@ pub static TOOLS: &[Tool] = &[
         first: "name",
         input: || object(&["name", "on"], json!({"name": text("As startup_programs names it"), "on": yes("Whether it starts with Windows")})),
     },
+    // --- System Tools -----------------------------------------------------------------------
+    Tool {
+        name: "registry_read",
+        title: "Read a registry key",
+        about: "Lists child keys and typed values. Give a value name to see just that value.",
+        program: Program::Tools,
+        effect: Reads,
+        first: "path",
+        input: || object(&["path"], json!({"path": text(r"A registry path such as HKCU\Software"), "name": text("Empty for the default value")})),
+    },
+    Tool {
+        name: "events_find",
+        title: "Find Windows events",
+        about: "Recent events grouped by message, newest first. Usually errors and warnings in System and Application over the last day.",
+        program: Program::Tools,
+        effect: Reads,
+        first: "words",
+        input: || object(&[], json!({
+            "words": text("Words in the message, source or number"), "source": text("Part of the provider name"),
+            "log": text("Windows log name"), "hours": limit(8760, 24), "limit": limit(500, 50),
+            "level": {"type":"string","enum":["problems","all","critical","error","warning","information","verbose"]}
+        })),
+    },
+    Tool {
+        name: "devices",
+        title: "List devices",
+        about: "Hardware, drivers and how to fix reported problems.",
+        program: Program::Tools,
+        effect: Reads,
+        first: "",
+        input: || object(&[], json!({"hidden": yes("Include disconnected devices"), "problems": yes("Only devices with a problem")})),
+    },
+    Tool {
+        name: "disks",
+        title: "List disks and volumes",
+        about: "Physical disks, partition layout, file systems, health and space in bytes.",
+        program: Program::Tools,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
     // --- Music, video and pictures ----------------------------------------------------------
     Tool {
         name: "playing",
@@ -548,6 +591,7 @@ mod tests {
                 Studio => include_str!("../../studio/src/agent.rs"),
                 Files => include_str!("../../files/src/agent.rs"),
                 Tasks => include_str!("../../tasks/src/agent.rs"),
+                Program::Tools => include_str!("../../tools/src/agent.rs"),
                 Media => include_str!("../../media/src/agent.rs"),
                 Photos => include_str!("../../photos/src/agent.rs"),
             };
