@@ -4336,6 +4336,7 @@ mod tests {
             filesystem: true,
         });
         app.loading = false;
+        app.preferences.view = View::Details;
         app.sort.group = Some(Column::Modified);
         let kinds = ["PDF", "PNG", "ZIP", "DOCX"];
         let mut entries: Vec<_> = (0..count)
@@ -4436,6 +4437,7 @@ mod tests {
     fn list_costs() -> Result<()> {
         let _ole = OleGuard::init();
         let mut ui = Ui::new()?;
+        ui.text.grow_to(640);
         for count in [500, 5_000, 50_000] {
             let mut app = grouped(count)?;
             for group in [None, Some(Column::Modified), Some(Column::Type)] {

@@ -80,6 +80,7 @@ fn run() -> anyhow::Result<()> {
         }
     }
     let mut ui = glaze_ui::Ui::new()?;
+    ui.text.grow_to(640);
     let mut app = app::App::new(path, scheme)?;
     set_window_icons(app.surface.hwnd(), app.surface.scale())?;
     let hwnd = app.surface.hwnd().0 as usize;
