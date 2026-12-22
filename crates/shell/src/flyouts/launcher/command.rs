@@ -136,6 +136,12 @@ impl Command {
         window != 0 || !matches!(self, Place(_) | Minimize | NextDisplay)
     }
 
+    /// Carries it out for a click on the bar, unless it has something to show or to ask: then it
+    /// does nothing yet and says `false`.
+    pub fn runs_alone(self, window: isize, cx: &mut Cx) -> bool {
+        !self.applies(window) || matches!(self.run(window, false, cx), Done::Close | Done::Say(_))
+    }
+
     /// Carries it out. `window` was in front before the launcher; `sure` is the answer to
     /// [`Done::Confirm`].
     pub fn run(self, window: isize, sure: bool, cx: &mut Cx) -> Done {
@@ -169,10 +175,7 @@ impl Command {
             Brightness(level) => cx.lanes.quick(move |lane| said(lane.set_brightness(level.into()))),
             DoNotDisturb => cx.lanes.quick(|_| said(Toggle::Dnd.set(!dnd::read().unwrap_or(false)))),
             NightLight => cx.lanes.quick(|_| said(Toggle::NightLight.set(!night_light::read().unwrap_or(false)))),
-            Dark(dark) => {
-                let tone = if dark { "dark" } else { "light" };
-                launch("ctl", &["settings_change", &format!("appearance={tone}"), &format!("windows_apps={tone}"), "--as", "The launcher"]);
-            }
+            Dark(dark) => set_dark(dark, "The launcher"),
             StayAwake => {
                 return Done::Say(if crate::awake::toggle() { "The PC stays awake until you run this again" } else { "The PC may sleep again" }.into());
             }
@@ -190,6 +193,12 @@ impl Command {
         }
         Done::Close
     }
+}
+
+/// Light or dark for Glaze and the apps, noted as `who`'s doing.
+pub fn set_dark(dark: bool, who: &str) {
+    let tone = if dark { "dark" } else { "light" };
+    launch("ctl", &["settings_change", &format!("appearance={tone}"), &format!("windows_apps={tone}"), "--as", who]);
 }
 
 fn said(result: Result<(), String>) -> Reply {

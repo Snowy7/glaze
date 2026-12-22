@@ -1,4 +1,5 @@
 //! Bar subscriptions and their deadlines. Providers start only for visible modules.
+use super::readings::{Past, Readings, Sources};
 use crate::integrations::media::BarMedia as Media;
 use glaze_bars::{
     self as services, BarsConfig, ModuleRef,
@@ -16,7 +17,7 @@ use glaze_bars::{
     icons::{Icons, Source},
     media::MediaInfo,
     network::{self, NetworkInfo, NetworkSpeed, NetworkWatch, SpeedSampler},
-    system::{self, Battery, Sampler, Stats},
+    system::{self, Battery, Memory, Sampler, Stats},
     tray::{Tray, TrayItem},
     tray_host::TrayHost,
     wake::{Msg, Waker},
@@ -56,6 +57,7 @@ pub struct Model {
     pub clock: windows::Win32::Foundation::SYSTEMTIME,
     pub custom: Custom,
     pub trash_full: bool,
+    pub more: Readings,
 }
 
 pub struct Services {
@@ -68,6 +70,7 @@ pub struct Services {
     pub tray: Tray,
     pub tray_host: TrayHost,
     pub waker: Waker,
+    pub sources: Sources,
     pub attention: HashSet<isize>,
     rx: Receiver<Msg>,
     hooks: Option<Hooks>,
@@ -133,6 +136,7 @@ impl Services {
                 clock: unsafe { GetLocalTime() },
                 custom: Custom::new(waker.clone()),
                 trash_full: false,
+                more: Readings::default(),
             },
             apps: Apps::default(),
             icons: Icons::new(waker.clone(), dir.clone()),
@@ -140,6 +144,7 @@ impl Services {
             media: Media::new(waker.clone()),
             tray: Tray::new(waker.clone(), dir),
             tray_host: TrayHost::new(waker.clone()),
+            sources: Sources::new(waker.clone()),
             waker,
             rx,
             hooks: None,
@@ -176,6 +181,7 @@ impl Services {
         host: bool,
     ) {
         let now = Instant::now();
+        self.sources.subscribe(&topics, configs, now, &mut self.model.more);
         let on = |t| topics.contains(&t);
         if topics != self.topics {
             self.model.battery = on(Topic::Battery).then(system::battery).flatten();
@@ -248,7 +254,7 @@ impl Services {
     }
 
     pub fn handles(&self) -> impl Iterator<Item = HANDLE> + '_ {
-        self.desktops.iter().map(Desktops::event)
+        self.desktops.iter().map(Desktops::event).chain(self.sources.handle())
     }
     pub fn deadline(&self) -> Option<Instant> {
         [
@@ -258,6 +264,7 @@ impl Services {
             self.notifications_due,
             self.custom_due,
             self.windows_due,
+            self.sources.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -266,7 +273,8 @@ impl Services {
 
     /// Drains typed worker messages; returns config/appearance changes separately.
     pub fn tick(&mut self, now: Instant) -> Changes {
-        let (mut topics, mut apps, mut config, mut theme) = (BTreeSet::new(), false, false, false);
+        let (mut apps, mut config, mut theme) = (false, false, false);
+        let mut topics = self.sources.tick(now, &mut self.model.more);
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Config => config = true,
@@ -287,6 +295,13 @@ impl Services {
                         self.model.volume = a.read();
                     }
                     topics.insert(Topic::Volume);
+                }
+                Msg::Microphone => {
+                    if let Some(microphone) = &mut self.sources.microphone {
+                        microphone.follow_default();
+                        self.model.more.microphone = microphone.read();
+                    }
+                    topics.insert(Topic::Microphone);
                 }
                 Msg::Network => {
                     self.model.network = self.network.as_ref().map(|n| network::read(n.wlan()));
@@ -350,11 +365,14 @@ impl Services {
             let stats = s.sample();
             self.stats_costs.0 += 1;
             self.stats_costs.2 += started.elapsed().as_micros() as u64;
-            let changed = self
-                .model
-                .stats
-                .as_ref()
-                .is_none_or(|old| displayed_stats(old) != displayed_stats(&stats));
+            Past::push(&mut self.model.more.past.cpu, stats.cpu);
+            Past::push(&mut self.model.more.past.memory, percent(stats.memory));
+            let changed = self.sources.graphs
+                || self
+                    .model
+                    .stats
+                    .as_ref()
+                    .is_none_or(|old| displayed_stats(old) != displayed_stats(&stats));
             self.model.stats = Some(stats);
             self.stats_costs.1 += u64::from(changed);
             if changed {
@@ -492,6 +510,20 @@ impl Services {
         all
     }
 
+    /// The apps `bar` shows: a dock's, or only the running ones for a top bar that lists them.
+    pub fn bar_items(&mut self, bar: &super::bar::Bar) -> Vec<Item> {
+        let monitor = apps::monitor_handle(bar.monitor.rect);
+        if bar.kind == BarKind::Dock {
+            return self.dock_items(&bar.config, monitor);
+        }
+        if !bar.lists_windows() {
+            return Vec::new();
+        }
+        let mut config = bar.config.clone();
+        config.dock.pinned = Some(Vec::new());
+        self.dock_items(&config, monitor)
+    }
+
     pub fn dock_items(&mut self, config: &BarsConfig, monitor: isize) -> Vec<Item> {
         let pins: Vec<_> = config
             .dock
@@ -614,8 +646,11 @@ pub(crate) fn apps_folder_aumid(path: &str) -> Option<String> {
 
 /// Match the integer percentages in the stats item, including formatting's rounding.
 fn displayed_stats(stats: &Stats) -> String {
-    let memory = 100.0 * stats.memory.used as f64 / stats.memory.total.max(1) as f64;
-    format!("CPU {:.0}%  RAM {memory:.0}%", stats.cpu)
+    format!("CPU {:.0}%  RAM {:.0}%", stats.cpu, percent(stats.memory))
+}
+
+pub fn percent(memory: Memory) -> f64 {
+    100.0 * memory.used as f64 / memory.total.max(1) as f64
 }
 
 
@@ -637,7 +672,7 @@ pub fn next_tick(seconds: bool) -> Duration {
 
 /// The wait until the next whole multiple of `unit` ms of the wall clock, plus the clocks'
 /// slack: the widgets' clocks wake at the same moments, so one wake does both.
-fn aligned(unit: u64) -> Duration {
+pub fn aligned(unit: u64) -> Duration {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -673,7 +708,6 @@ pub fn default_pins() -> Vec<services::config::Pinned> {
 #[cfg(test)]
 mod stats_tests {
     use super::*;
-    use glaze_bars::system::Memory;
 
     #[test]
     fn stats_invalidation_follows_the_rendered_integer_percentages() {

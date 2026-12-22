@@ -4,10 +4,14 @@ pub mod jump_menu;
 pub(crate) mod icons;
 pub(crate) mod look;
 mod maximized;
+#[cfg(test)]
+mod module_tests;
+pub(crate) mod modules;
 pub(crate) mod motion;
 pub mod plugin_modules;
 pub mod plugin_style;
 mod preview;
+pub(crate) mod readings;
 pub(crate) mod services;
 mod sprites;
 mod styling;
@@ -24,7 +28,7 @@ use bar::Bar;
 use glaze_bars::{
     self as providers, BarsConfig, Module, ModuleRef, TaskbarMode,
     actions::{BarKind, Button as TrayButton, Direction, MediaAction, PowerAction},
-    config::{self, Action, BuiltinAction, Extra, Pinned, Trigger},
+    config::{self, Action, AppClick, AppMiddle, BuiltinAction, Clicks, Extra, Filled, Pinned, Trigger},
     events::{self, Broadcast},
     style::Family,
     system,
@@ -38,6 +42,7 @@ use glaze_theme::{Appearance, LoadedTheme};
 use glaze_ui::{
     Button, Entry, Event, Menu, Outcome, Point, Rect, SurfaceId, Ticker, Ui, screen_at,
 };
+pub use modules::NAMED as BUTTON_ICONS;
 pub use services::OpenWindow;
 use services::Services;
 use std::{
@@ -128,6 +133,46 @@ enum Command {
     Unpin(String),
     UnpinTray(providers::tray_data::TrayItem),
     EmptyTrash,
+    Timer(TimerDo),
+    ShowDesktop,
+    /// Studio at one of its settings.
+    Setting(&'static str),
+}
+
+/// What the timer's menu does.
+#[derive(Clone, Copy)]
+enum TimerDo {
+    Start(u64),
+    Add(u64),
+    Pause,
+    Stop,
+}
+
+impl TimerDo {
+    fn entries(timer: Option<&readings::Timer>) -> Vec<Entry<Command>> {
+        let entry = |name: &str, what| Entry::action(name, Command::Timer(what));
+        let mut entries = Vec::new();
+        if let Some(timer) = timer {
+            if !timer.over() {
+                entries.push(entry(if timer.paused() { "Go on" } else { "Pause" }, Self::Pause));
+                entries.push(entry("5 more minutes", Self::Add(5)));
+            }
+            entries.push(entry("Stop", Self::Stop));
+            entries.push(Entry::Separator);
+        }
+        for (minutes, name) in [
+            (1, "1 minute"),
+            (5, "5 minutes"),
+            (10, "10 minutes"),
+            (15, "15 minutes"),
+            (25, "25 minutes"),
+            (45, "45 minutes"),
+            (60, "1 hour"),
+        ] {
+            entries.push(entry(name, Self::Start(minutes)));
+        }
+        entries
+    }
 }
 struct JumpPending {
     rx: std::sync::mpsc::Receiver<JumpUpdate>,
@@ -203,6 +248,10 @@ pub struct Bars {
     locked: bool,
     fullscreen: Option<String>,
     last_wheel: Option<Instant>,
+    /// A click that waits to see whether a second one makes it a double click.
+    single_due: Option<Single>,
+    /// The second click of a double click is still held down.
+    doubled: bool,
     preview: Option<preview::Preview>,
     preview_due: Option<(Instant, usize, String)>,
     preview_close: Option<Instant>,
@@ -212,6 +261,13 @@ pub struct Bars {
     tooltip_fade: Option<Instant>,
     warm_due: Option<(Instant, usize, u32)>,
     game_active: bool,
+}
+
+struct Single {
+    at: Instant,
+    bar: usize,
+    target: Option<Target>,
+    point: (i32, i32),
 }
 
 /// Keeps startup failures reversible before `Bars` owns the journal.
@@ -248,6 +304,26 @@ struct BarAppearance<'a> {
 
 impl BarAppearance<'_> {
     fn tokens(&self, kind: BarKind, config: &BarsConfig, monitor: &Monitor, preview: Option<&look::Tokens>) -> look::Tokens {
+        self.tokens_as(kind, config, monitor, preview, None)
+    }
+
+    /// The bar's look while a window fills its display, where the user gave it one of its own.
+    fn filled(&self, kind: BarKind, config: &BarsConfig, monitor: &Monitor) -> Option<look::Tokens> {
+        let filled = match kind {
+            BarKind::Top => config.top.maximized,
+            BarKind::Dock => config.dock.maximized,
+        };
+        filled.map(|filled| self.tokens_as(kind, config, monitor, None, Some(filled)))
+    }
+
+    fn tokens_as(
+        &self,
+        kind: BarKind,
+        config: &BarsConfig,
+        monitor: &Monitor,
+        preview: Option<&look::Tokens>,
+        filled: Option<Filled>,
+    ) -> look::Tokens {
         let (surface, bar_key, mut look, animation, band) = match kind {
             BarKind::Top => ("top-bar", "top", config.top.look.clone(), &config.top.animation, config.top.band()),
             BarKind::Dock => ("dock", "dock", config.dock.look.clone(), &config.dock.animation, config.dock.band()),
@@ -259,8 +335,18 @@ impl BarAppearance<'_> {
         crate::look::settings::bar(self.desktop, glass::Family::Bars, config, bar_key,
             &mut look, &mut appearance, self.system, self.text);
         let colors = plugin_style::patch_look(surface, bar_key, config.raw(), &mut look, &mut appearance);
+        if let Some(filled) = filled {
+            look.transparent = Some(filled == Filled::Transparent);
+            if filled != Filled::Transparent {
+                look.background = None;
+            }
+        }
         let mut tokens = look::Tokens::resolve_settings(&look, &appearance, self.system, self.desktop, self.text);
-        if performance {
+        if filled == Some(Filled::Solid) {
+            let surface = tokens.fill.unwrap_or(tokens.theme.color.surface);
+            tokens.fill = Some(surface.with_alpha(1.0));
+        }
+        if performance || filled == Some(Filled::Solid) {
             tokens.material = None;
             tokens.theme.glass = None;
         }
@@ -377,6 +463,8 @@ impl Bars {
             locked: false,
             fullscreen: None,
             last_wheel: None,
+            single_due: None,
+            doubled: false,
             preview: None,
             preview_due: None,
             preview_close: None,
@@ -454,6 +542,10 @@ impl Bars {
     pub fn open_windows(&mut self) -> Vec<OpenWindow> {
         self.services.open_windows()
     }
+    /// What the weather module last read; none while no bar shows it.
+    pub fn weather(&self) -> Option<&readings::Weather> {
+        self.services.model.more.weather.as_ref()
+    }
     pub fn can_open_flyouts(&self) -> bool {
         !self.asleep && self.bars.iter().any(Bar::shows_content)
     }
@@ -498,6 +590,7 @@ impl Bars {
             (self.preview_close, "bars.preview_close"),
             (self.tooltip_due.map(|t| t.0), "bars.tooltip"),
             (self.warm_due.map(|t| t.0), "bars.warm"),
+            (self.single_due.as_ref().map(|c| c.at), "bars.single_click"),
             (self.bars.iter().filter_map(Bar::hide_deadline).min(), "bars.hide"),
             (self.bars.iter().filter_map(Bar::maximized_deadline).min(), "bars.maximized"),
         ]
@@ -626,6 +719,11 @@ impl Bars {
         }
         at = tick_spent("tray_menu", at);
         let now = Instant::now();
+        if self.single_due.as_ref().is_some_and(|c| c.at <= now)
+            && let Some(click) = self.single_due.take()
+        {
+            self.act(ui, click.bar, click.target, Trigger::Left, click.point);
+        }
         self.hover_tick(ui, now);
         at = tick_spent("hover", at);
         let changes = self.services.tick(now);
@@ -869,7 +967,7 @@ impl Bars {
             let monitors: Vec<_> = self
                 .bars
                 .iter()
-                .filter(|b| b.hide_when_maximized())
+                .filter(|b| b.hide_when_maximized() || b.follows_filled())
                 .map(|b| b.monitor.rect)
                 .collect();
             let windows = maximized::ZOrder::read(&monitors);
@@ -878,6 +976,7 @@ impl Bars {
                     || (b.kind == BarKind::Dock
                         && self.fullscreen.as_deref() == Some(&b.monitor.device));
                 b.maximized.observe(hide, now);
+                b.filled.observe(b.follows_filled() && windows.hides(b.monitor.rect), now);
             }
         }
         for b in &mut self.bars {
@@ -943,7 +1042,7 @@ impl Bars {
         let Some(b) = self
             .bars
             .get(index)
-            .filter(|b| !b.hidden && b.config.dock.preview.enabled)
+            .filter(|b| !b.hidden && (b.config.dock.preview.enabled || b.config.dock.app_click == AppClick::Previews))
         else {
             return;
         };
@@ -973,6 +1072,7 @@ impl Bars {
             &app,
             ink,
             (16.0 * scale).round() as u32,
+            config::AppIcons::Color,
         );
         let shown = if let Some(preview) = &mut self.preview {
             preview.switch(ui, app, anchor, icon)
@@ -1137,6 +1237,7 @@ impl Bars {
                         tokens.popup = bar.tokens.popup.take();
                     }
                     bar.studio_appearance(config.clone(), tokens, transient);
+                    bar.set_filled_look(if transient { None } else { context.filled(kind, &config, monitor) });
                 }
             }
             // No reservation or config file changes during preview; only shell-owned pixels.
@@ -1152,6 +1253,11 @@ impl Bars {
             .collect();
         let mut moving = self.studio_dock_pending;
         for b in &mut self.bars {
+            if b.lists_windows() {
+                // Each bar has its own display's apps.
+                let running = b.items.iter().filter(|i| !i.windows.is_empty()).cloned();
+                self.services.model.more.running = running.collect();
+            }
             moving |= b.paint(
                 ui,
                 &self.services.model,
@@ -1561,10 +1667,16 @@ impl Bars {
             Event::Release(p, b) => Event::Release(map(p), b),
             Event::DoubleClick(p, b) => {
                 let p = map(p);
-                let tray_icon = matches!(
-                    self.bars[index].frame.target(p.at),
-                    Some((_, Target::Tray(tray))) if tray != providers::tray::OVERFLOW
-                );
+                let target = self.bars[index].frame.target(p.at).map(|(_, t)| t);
+                if b == Button::Left
+                    && clicks(&self.bars[index], target.as_ref()).is_some_and(|c| c.double.is_some())
+                {
+                    self.single_due = None;
+                    self.doubled = true;
+                    self.act(ui, index, target, Trigger::Double, p.screen);
+                    return;
+                }
+                let tray_icon = matches!(target, Some(Target::Tray(tray)) if tray != providers::tray::OVERFLOW);
                 double_click(p, b, tray_icon)
             }
             Event::Wheel(p, d) => Event::Wheel(map(p), d),
@@ -1665,10 +1777,12 @@ impl Bars {
             Event::Leave => {
                 // Only dock drags hold capture; any other press dragged off the bar ends here
                 // (its release goes to another window).
+                let drags = self.bars[index].kind == BarKind::Dock;
+                self.doubled = false;
                 if self
                     .press
                     .as_ref()
-                    .is_some_and(|p| !matches!(p.target, Target::Dock(_)))
+                    .is_some_and(|p| !(drags && matches!(p.target, Target::Dock(_))))
                 {
                     self.press = None;
                 }
@@ -1680,8 +1794,7 @@ impl Bars {
             }
             Event::Move(p) => {
                 let b = &mut self.bars[index];
-                b.pointer = Some(p.at);
-                b.hide_at = None;
+                b.enter(p.at);
                 let hit = b.frame.list.hit_at(p.at).map(|h| h.id);
                 if hit != b.hover {
                     b.hover = hit;
@@ -1752,6 +1865,7 @@ impl Bars {
                         (press.at.x - p.at.x).hypot(press.at.y - p.at.y) > drag_threshold;
                     if press.dragging
                         && press.bar == index
+                        && self.bars[index].kind == BarKind::Dock
                         && let Target::Dock(item) = &press.target
                         && !item.key.contains('#')
                     {
@@ -1787,7 +1901,7 @@ impl Bars {
                     self.press = None;
                 }
             }
-            Event::Press(p, Button::Right) if self.bars[index].kind == BarKind::Dock => {
+            Event::Press(p, Button::Right) => {
                 let b = &mut self.bars[index];
                 if let Some(hit) = b.frame.list.hit_at(p.at) {
                     b.pressed = Some(hit.id);
@@ -1806,7 +1920,7 @@ impl Bars {
                     self.bars[index].focus = None;
                     self.bars[index].dirty = true;
                     self.bars[index].jiggle(true, now);
-                    if matches!(target, Target::Dock(_)) {
+                    if self.bars[index].kind == BarKind::Dock && matches!(target, Target::Dock(_)) {
                         // SAFETY: capture belongs to this UI thread and is released on up/loss.
                         unsafe {
                             SetCapture(self.bars[index].surface.hwnd());
@@ -1824,14 +1938,20 @@ impl Bars {
                 for b in &mut self.bars {
                     b.clear_press();
                 }
+                if *button == Button::Left && std::mem::take(&mut self.doubled) {
+                    return;
+                }
+                let over = self.bars[index].frame.target(p.at).map(|(_, t)| t);
+                let empty = over.is_none() && bar_contains_point(&self.bars[index], p.at);
                 let target = if *button == Button::Left {
                     let press = self.press.take();
+                    let dock = self.bars[index].kind == BarKind::Dock;
                     // SAFETY: releasing capture on the same UI thread.
                     unsafe {
                         let _ = ReleaseCapture();
                     }
                     if let Some(press) = press.filter(|p| p.bar == index) {
-                        if press.dragging {
+                        if press.dragging && dock && matches!(press.target, Target::Dock(_)) {
                             self.drop_item(index, press.target, p.at);
                             None
                         } else {
@@ -1841,10 +1961,10 @@ impl Bars {
                         None
                     }
                 } else {
-                    self.bars[index].frame.target(p.at).map(|(_, t)| t)
+                    over
                 };
-                if let Some(target) = target {
-                    self.activate(ui, index, target, trigger(*button), p.screen);
+                if target.is_some() || empty {
+                    self.click(ui, index, target, trigger(*button), p.screen);
                 }
                 // Dock drags hold mouse capture across Event::Leave; releasing outside the bar
                 // must leave cleanly so magnification and auto-hide do not stay pinned open.
@@ -1871,19 +1991,9 @@ impl Bars {
                         .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(120))
                 {
                     self.last_wheel = Some(now);
-                    if let Some((_, t)) = self.bars[index].frame.target(p.at) {
-                        self.activate(
-                            ui,
-                            index,
-                            t,
-                            if *delta > 0 {
-                                Trigger::WheelUp
-                            } else {
-                                Trigger::WheelDown
-                            },
-                            p.screen,
-                        );
-                    }
+                    let target = self.bars[index].frame.target(p.at).map(|(_, t)| t);
+                    let input = if *delta > 0 { Trigger::WheelUp } else { Trigger::WheelDown };
+                    self.act(ui, index, target, input, p.screen);
                 }
             }
             Event::Invoke(hit) => {
@@ -1914,6 +2024,144 @@ impl Bars {
         }
     }
 
+    /// A click with the mouse on `target`, or on the bar between its items.
+    fn click(&mut self, ui: &mut Ui, index: usize, target: Option<Target>, input: Trigger, point: (i32, i32)) {
+        let waits = input == Trigger::Left
+            && clicks(&self.bars[index], target.as_ref()).is_some_and(|c| c.double.is_some());
+        if waits {
+            // SAFETY: a plain query.
+            let time = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+            let at = Instant::now() + Duration::from_millis(time.into());
+            self.single_due = Some(Single { at, bar: index, target, point });
+            return;
+        }
+        self.act(ui, index, target, input, point);
+    }
+
+    fn act(&mut self, ui: &mut Ui, index: usize, target: Option<Target>, input: Trigger, point: (i32, i32)) {
+        if let Some(target) = target {
+            return self.activate(ui, index, target, input, point);
+        }
+        let Some(bar) = self.bars.get(index) else { return };
+        let action = clicks(bar, None)
+            .and_then(|c| c.get(input))
+            .filter(|a| **a != Action::Builtin(BuiltinAction::Default))
+            .cloned();
+        match action {
+            Some(action) => {
+                let monitor = bar.monitor.clone();
+                self.action(action, Rect::new(point.0 as f32, point.1 as f32, 1.0, 1.0), &monitor);
+            }
+            None if input == Trigger::Right => self.bar_menu(ui, index, point),
+            None => {}
+        }
+    }
+
+    /// The bar's own menu, where nothing else answers a right click.
+    fn bar_menu(&mut self, ui: &mut Ui, index: usize, point: (i32, i32)) {
+        let top = self.bars[index].kind == BarKind::Top;
+        let entries = vec![
+            Entry::action("Task Manager", Command::Launch("taskmgr.exe".into())),
+            Entry::action("Show desktop", Command::ShowDesktop).with_icon(glaze_ui::MenuIcon::Glyph('\u{E7F4}')),
+            Entry::Separator,
+            Entry::action("Choose what it shows", Command::Setting(if top { "top_modules" } else { "dock_modules" })),
+            Entry::action("Change its design", Command::Setting(if top { "top_design" } else { "dock_design" }))
+                .with_icon(glaze_ui::MenuIcon::Glyph('\u{E713}')),
+        ];
+        let tokens = self.bars[index].tokens.menu(&ui.text);
+        self.open_menu(ui, entries, point, &tokens);
+    }
+
+    /// The bar's newer modules' own clicks; `false` leaves it to the rest.
+    fn module_click(&mut self, ui: &mut Ui, index: usize, module: Module, input: Trigger, point: (i32, i32)) -> bool {
+        let model = &mut self.services.model.more;
+        let sources = &mut self.services.sources;
+        let step = match input {
+            Trigger::WheelUp => 1,
+            Trigger::WheelDown => -1,
+            _ => 0,
+        };
+        match (module, input) {
+            (Module::Cpu | Module::Memory | Module::Gpu | Module::Uptime, Trigger::Left) => {
+                system::open("taskmgr.exe".into());
+            }
+            (Module::Disk, Trigger::Left) => {
+                let drive = self.bars[index]
+                    .config
+                    .modules
+                    .get(&ModuleRef::Builtin(Module::Disk))
+                    .and_then(|o| o.drive)
+                    .unwrap_or_else(readings::system_drive);
+                flyouts::open_storage(drive);
+            }
+            (Module::Timer, Trigger::Left) if model.timer.is_some() => {
+                let over = model.timer.as_ref().is_some_and(|t| t.over());
+                self.time(if over { TimerDo::Stop } else { TimerDo::Pause });
+            }
+            (Module::Timer, Trigger::Left | Trigger::Right) => {
+                let entries = TimerDo::entries(model.timer.as_ref());
+                let tokens = self.bars[index].tokens.menu(&ui.text);
+                self.open_menu(ui, entries, point, &tokens);
+            }
+            (Module::Timer, Trigger::WheelUp) if model.timer.is_some() => self.time(TimerDo::Add(1)),
+            (Module::Microphone, Trigger::Left | Trigger::Middle) => sources.change_microphone(None, true, model),
+            (Module::Microphone, _) if step != 0 => sources.change_microphone(Some(0.04 * step as f32), false, model),
+            (Module::Brightness, _) if step != 0 => sources.brighten(5 * step, model),
+            (Module::Bluetooth, Trigger::Left) => sources.toggle_bluetooth(model),
+            (Module::Bluetooth, Trigger::Middle) => system::open("ms-settings:bluetooth".into()),
+            (Module::Dnd, Trigger::Left) => sources.toggle_dnd(model),
+            (Module::Awake, Trigger::Left) => model.awake = crate::awake::toggle(),
+            (Module::Theme, Trigger::Left) => self.switch_theme(),
+            (Module::Privacy, Trigger::Left) => {
+                let camera = model.in_use.iter().any(|u| u.camera);
+                system::open(if camera { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }.into());
+            }
+            (Module::Visualizer, Trigger::Left) => self.services.media.control(MediaAction::Toggle),
+            (Module::Visualizer, _) if step != 0 => {
+                self.services.media.control(if step > 0 { MediaAction::Previous } else { MediaAction::Next });
+            }
+            (Module::Trash, Trigger::Left) => system::open("shell:RecycleBinFolder".into()),
+            (Module::Trash, Trigger::Right) => self.trash_menu(ui, index, point),
+            (Module::Desktop, Trigger::Left) => system::show_desktop(),
+            (Module::Fold, Trigger::Left) => self.bars[index].toggle_fold(),
+            _ => return false,
+        }
+        self.dirty();
+        true
+    }
+
+    fn time(&mut self, what: TimerDo) {
+        let now = Instant::now();
+        let more = &mut self.services.model.more;
+        let minutes = |m: u64| Duration::from_secs(60 * m);
+        match (what, &mut more.timer) {
+            (TimerDo::Start(m), timer) => *timer = Some(readings::Timer::start(minutes(m), now)),
+            (TimerDo::Stop, timer) => *timer = None,
+            (TimerDo::Add(m), Some(timer)) => timer.add(minutes(m), now),
+            (TimerDo::Pause, Some(timer)) => timer.pause(now),
+            _ => {}
+        }
+        self.services.sources.count(now, more);
+        self.dirty();
+    }
+
+    /// Light to dark and back, for Glaze and the apps.
+    fn switch_theme(&mut self) {
+        let more = &mut self.services.model.more;
+        crate::flyouts::set_dark(!more.dark);
+        more.dark = !more.dark;
+        self.dirty();
+    }
+
+    fn trash_menu(&mut self, ui: &mut Ui, index: usize, point: (i32, i32)) {
+        let entries = vec![
+            Entry::action("Open Recycle Bin", Command::Launch("shell:RecycleBinFolder".into())),
+            Entry::action("Empty Recycle Bin", Command::EmptyTrash),
+        ];
+        let tokens = self.bars[index].tokens.menu(&ui.text);
+        self.open_menu(ui, entries, point, &tokens);
+    }
+
     fn activate(
         &mut self,
         ui: &mut Ui,
@@ -1922,7 +2170,7 @@ impl Bars {
         input: Trigger,
         point: (i32, i32),
     ) {
-        let b = &self.bars[index];
+        let Some(b) = self.bars.get(index) else { return };
         let anchor = b
             .frame
             .list
@@ -1938,15 +2186,8 @@ impl Bars {
                 h.rect.offset(b.origin().0 as f32, b.origin().1 as f32)
             });
         let monitor = b.monitor.clone();
-        let module = match &target {
-            Target::Module(m) => Some(m.clone()),
-            Target::Tray(_) => Some(ModuleRef::Builtin(Module::Tray)),
-            Target::Workspace(_) => Some(ModuleRef::Builtin(Module::Workspaces)),
-            _ => None,
-        };
-        if let Some(action) = module
-            .as_ref()
-            .and_then(|m| b.config.modules.get(m))
+        if let Some(action) = module_of(&target)
+            .and_then(|m| b.config.modules.get(&m))
             .and_then(|o| o.click.get(input))
             .filter(|a| **a != Action::Builtin(BuiltinAction::Default))
             .cloned()
@@ -1986,6 +2227,12 @@ impl Bars {
                     ModuleRef::Break => return,
                 };
                 let grouped = b.tokens.family == Family::Fluent;
+                if self.module_click(ui, index, module, input, point) {
+                    return;
+                }
+                if input == Trigger::Right {
+                    return self.bar_menu(ui, index, point);
+                }
                 if input == Trigger::Left
                     && crate::integrations::module_click(
                         &ModuleRef::Builtin(module),
@@ -2007,6 +2254,8 @@ impl Bars {
                     } else {
                         flyouts::Kind::Wifi
                     }),
+                    (Module::Brightness, Trigger::Left) => Some(flyouts::Kind::Quick),
+                    (Module::Weather, Trigger::Left) => Some(flyouts::Kind::Weather),
                     (Module::Volume, Trigger::Left) => Some(if grouped {
                         flyouts::Kind::Quick
                     } else {
@@ -2119,22 +2368,40 @@ impl Bars {
                 }
             }
             Target::Dock(item) => {
-                if (input == Trigger::Left && item.windows.is_empty()) || input == Trigger::Middle {
+                let opens = self.bars[index].config.dock.app_middle == AppMiddle::New;
+                if (input == Trigger::Left && item.windows.is_empty()) || (input == Trigger::Middle && opens) {
                     self.bars[index].animate_item(item.key.clone(), true, Instant::now());
                 }
                 self.preview = None;
                 self.preview_due = None;
+                let (click, middle) = {
+                    let dock = &self.bars[index].config.dock;
+                    (dock.app_click, dock.app_middle)
+                };
                 match input {
                     Trigger::Left => {
                         if let Some(w) = item.windows.first() {
                             // SAFETY: read-only query on an enumerated window (a stale handle fails).
-                            if w.active && !unsafe { IsIconic(system::hwnd(w.hwnd)) }.as_bool() {
-                                system::minimize(system::hwnd(w.hwnd));
-                                if let Some(next) = providers::apps::front_window(Some(w.hwnd)) {
-                                    system::activate(system::hwnd(next));
+                            let front = w.active && !unsafe { IsIconic(system::hwnd(w.hwnd)) }.as_bool();
+                            match click {
+                                AppClick::Previews if item.windows.len() > 1 => {
+                                    return self.show_preview(ui, index, &item.key);
                                 }
-                            } else {
-                                system::activate(system::hwnd(w.hwnd));
+                                _ if !front => {
+                                    system::activate(system::hwnd(w.hwnd));
+                                }
+                                AppClick::Keep => {}
+                                AppClick::Cycle if item.windows.len() > 1 => {
+                                    if let Some(next) = cycle_window_hwnd(&item.windows, true) {
+                                        system::activate(system::hwnd(next));
+                                    }
+                                }
+                                _ => {
+                                    system::minimize(system::hwnd(w.hwnd));
+                                    if let Some(next) = providers::apps::front_window(Some(w.hwnd)) {
+                                        system::activate(system::hwnd(next));
+                                    }
+                                }
                             }
                         } else {
                             system::open(item.path);
@@ -2142,7 +2409,17 @@ impl Bars {
                         self.services.refresh_apps();
                         self.update_items();
                     }
-                    Trigger::Middle => system::open(item.path),
+                    Trigger::Middle => match middle {
+                        AppMiddle::New => system::open(item.path),
+                        AppMiddle::Close => {
+                            let front = item.windows.iter().find(|w| w.active).or(item.windows.first());
+                            if let Some(w) = front {
+                                system::close(system::hwnd(w.hwnd));
+                            }
+                        }
+                        AppMiddle::None => {}
+                    },
+                    Trigger::Double => {}
                     Trigger::WheelUp | Trigger::WheelDown => {
                         if let Some(hwnd) =
                             cycle_window_hwnd(&item.windows, input == Trigger::WheelDown)
@@ -2231,18 +2508,7 @@ impl Bars {
             Target::Extra(Extra::Trash) if input == Trigger::Left => {
                 system::open("shell:RecycleBinFolder".into())
             }
-            Target::Extra(Extra::Trash) if input == Trigger::Right => self.open_menu(
-                ui,
-                vec![
-                    Entry::action(
-                        "Open Recycle Bin",
-                        Command::Launch("shell:RecycleBinFolder".into()),
-                    ),
-                    Entry::action("Empty Recycle Bin", Command::EmptyTrash),
-                ],
-                point,
-                &self.bars[index].tokens.menu(&ui.text),
-            ),
+            Target::Extra(Extra::Trash) if input == Trigger::Right => self.trash_menu(ui, index, point),
             _ => {}
         }
     }
@@ -2251,6 +2517,11 @@ impl Bars {
         match action {
             Action::Exec { exec, args } => providers::custom::exec(&exec, &args),
             Action::Open { open } => system::open(open),
+            Action::Run { run } => {
+                if !flyouts::run(&run, anchor, monitor) {
+                    log::warn!("bars.json: the launcher has no command {run:?}");
+                }
+            }
             Action::Builtin(action) => {
                 use BuiltinAction::*;
                 let kind = builtin_flyout(action);
@@ -2278,6 +2549,16 @@ impl Bars {
                     WorkspacePrevious => system::switch_desktop(Direction::Left),
                     Lock => system::power(PowerAction::Lock),
                     Explorer => system::open("explorer.exe".into()),
+                    MicrophoneMute => {
+                        self.services.sources.change_microphone(Option::None, true, &mut self.services.model.more);
+                        self.dirty();
+                    }
+                    BrightnessUp | BrightnessDown => {
+                        let by = if action == BrightnessUp { 5 } else { -5 };
+                        self.services.sources.brighten(by, &mut self.services.model.more);
+                        self.dirty();
+                    }
+                    ThemeToggle => self.switch_theme(),
                     _ => {}
                 }
             }
@@ -2375,6 +2656,9 @@ impl Bars {
             Command::Launch(path) => system::open(path),
             Command::Jump(launch) => launch.open(),
             Command::EmptyTrash => trash::empty(),
+            Command::Timer(what) => self.time(what),
+            Command::ShowDesktop => system::show_desktop(),
+            Command::Setting(id) => crate::apps::open_studio_setting(id),
             Command::Pin(pin) => self.edit_pins(|pins| {
                 if !pins.iter().any(|p| p.path.eq_ignore_ascii_case(&pin.path)) {
                     pins.push(pin);
@@ -2436,6 +2720,7 @@ impl Bars {
         self.bars.retain(|bar| !bar.studio_only);
         plugin_modules::place(&self.config);
         self.press = None;
+        self.single_due = None;
         self.preview = None;
         self.preview_due = None;
         self.preview_close = None;
@@ -2472,8 +2757,9 @@ impl Bars {
             for kind in [BarKind::Top, BarKind::Dock] {
                 if bar::included(kind, &config, &monitor) {
                     let tokens = context.tokens(kind, &config, &monitor, None);
+                    let filled = context.filled(kind, &config, &monitor);
                     let animate = self.system.animations;
-                    wanted.push((kind, config.clone(), monitor.clone(), tokens, animate));
+                    wanted.push((kind, config.clone(), monitor.clone(), tokens, animate, filled));
                 }
             }
         }
@@ -2510,7 +2796,7 @@ impl Bars {
                 self.apply_taskbar_wanted(wanted_taskbar);
             }
         }
-        for ((kind, config, monitor, tokens, animate), kept) in wanted.into_iter().zip(kept) {
+        for ((kind, config, monitor, tokens, animate, filled), kept) in wanted.into_iter().zip(kept) {
             let mut bar = match kept {
                 Some(mut bar) => {
                     let resize = bar.band_changed(&config);
@@ -2525,12 +2811,7 @@ impl Bars {
                     let mut bar = Bar::new(kind, config, monitor, tokens, animate)?;
                     bar.hidden = hidden_for_fullscreen(kind, self.asleep,
                         self.fullscreen.as_deref() == Some(&bar.monitor.device), self.game_active);
-                    if kind == BarKind::Dock {
-                        bar.items = self.services.dock_items(
-                            &bar.config,
-                            providers::apps::monitor_handle(bar.monitor.rect),
-                        );
-                    }
+                    bar.items = self.services.bar_items(&bar);
                     // A rebuild can spend time presenting several monitors. Re-establish each
                     // band before its new surface appears, so maximized apps cannot enter it.
                     if self.journal.is_some() {
@@ -2539,6 +2820,7 @@ impl Bars {
                     bar
                 }
             };
+            bar.set_filled_look(filled);
             // Present immediately: creating the remaining windows is not part of this
             // surface's first-frame dependency chain.
             bar.paint(
@@ -2575,9 +2857,8 @@ impl Bars {
     }
     fn update_items(&mut self) {
         for b in &mut self.bars {
-            if b.kind == BarKind::Dock {
-                let monitor = providers::apps::monitor_handle(b.monitor.rect);
-                let items = self.services.dock_items(&b.config, monitor);
+            if b.kind == BarKind::Dock || b.lists_windows() {
+                let items = self.services.bar_items(b);
                 b.update_items(items);
             }
         }
@@ -2641,11 +2922,10 @@ impl Bars {
                 .iter()
                 .any(|b| !self.game_active && b.shows_content() && b.kind == BarKind::Dock),
         );
-        let trash = self.bars.iter().any(|b| {
-            b.shows_content()
-                && b.kind == BarKind::Dock
-                && b.config.dock.extras.contains(&Extra::Trash)
-        });
+        let trash = self
+            .bars
+            .iter()
+            .any(|b| b.shows_content() && b.topics().contains(&providers::actions::Topic::Trash));
         if trash != self.trash.is_some() {
             self.trash = trash
                 .then(|| {
@@ -2696,6 +2976,8 @@ impl Bars {
         if self.studio_image_root.is_some() {
             self.studio_image_root = Some((self.images.pack_name.clone(), self.images.theme.clone()));
         }
+        self.services.model.more.dark = crate::look::settings::scheme(&desktop, glass::Family::Bars)
+            .map_or(self.system.scheme == providers::accent::Scheme::Dark, |s| s == glaze_config::look::Scheme::Dark);
         self.appearance = look::theme_appearance(loaded.as_ref());
         self.theme_glass = loaded
             .as_ref()
@@ -2781,16 +3063,29 @@ pub(crate) fn double_click(p: glaze_ui::Pointer, button: Button, tray_icon: bool
     }
 }
 
-/// Only flyout modules speculate a capture, never ordinary app/volume-wheel clicks.
-fn opens_flyout(target: &Target, config: &BarsConfig) -> bool {
-    let module = match target {
+/// The module whose options `target` follows.
+fn module_of(target: &Target) -> Option<ModuleRef> {
+    match target {
         Target::Module(module) => Some(module.clone()),
         Target::Tray(_) => Some(ModuleRef::Builtin(Module::Tray)),
+        Target::Workspace(_) => Some(ModuleRef::Builtin(Module::Workspaces)),
         _ => None,
-    };
-    if let Some(action) = module
-        .as_ref()
-        .and_then(|m| config.modules.get(m))
+    }
+}
+
+/// The user's own clicks for `target`, or for the bar between its items.
+fn clicks<'a>(bar: &'a Bar, target: Option<&Target>) -> Option<&'a Clicks> {
+    match target {
+        Some(target) => bar.config.modules.get(&module_of(target)?).map(|o| &o.click),
+        None if bar.kind == BarKind::Top => Some(&bar.config.top.click),
+        None => Some(&bar.config.dock.click),
+    }
+}
+
+/// Only flyout modules speculate a capture, never ordinary app/volume-wheel clicks.
+fn opens_flyout(target: &Target, config: &BarsConfig) -> bool {
+    if let Some(action) = module_of(target)
+        .and_then(|m| config.modules.get(&m))
         .and_then(|m| m.click.left.as_ref())
     {
         match action {
@@ -2808,6 +3103,7 @@ fn opens_flyout(target: &Target, config: &BarsConfig) -> bool {
                 | Module::Network
                 | Module::NetworkSpeed
                 | Module::Volume
+                | Module::Brightness
                 | Module::Power
                 | Module::Language
                 | Module::Notifications

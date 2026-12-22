@@ -13,6 +13,10 @@ use windows::core::PWSTR;
 /// The open request's handle.
 static REQUEST: Mutex<Option<isize>> = Mutex::new(None);
 
+pub fn on() -> bool {
+    REQUEST.lock().is_ok_and(|request| request.is_some())
+}
+
 /// Turns it on or off; whether it is on now.
 pub fn toggle() -> bool {
     let Ok(mut request) = REQUEST.lock() else { return false };

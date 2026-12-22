@@ -488,7 +488,7 @@ fn fixed_disks() -> Vec<Disk> {
 
 #[path = "stats_gpu.rs"]
 mod gpu;
-use gpu::GpuCounters;
+pub use gpu::GpuCounters;
 
 /// Expensive fields requested by visible consumers. CPU and memory are always cheap snapshots.
 #[derive(Debug, Clone, Copy)]

@@ -1,0 +1,66 @@
+{
+  "layout": "strip",
+  "height": 40,
+  "margin": 0,
+  "padding": 6,
+  "spacing": 2,
+  "left": [
+    "start",
+    "windows"
+  ],
+  "center": [],
+  "right": [
+    "media",
+    "tray",
+    "network",
+    "volume",
+    "battery",
+    "clock",
+    "notifications"
+  ],
+  "clock": {
+    "format": "ddd d MMM  HH:mm"
+  },
+  "modules": {
+    "windows": {
+      "show": "both",
+      "max": 120
+    },
+    "media": {
+      "max": 180,
+      "quiet": true
+    }
+  },
+  "look": {
+    "family": "fluent",
+    "glyphs": "fluent",
+    "background": {
+      "type": "blur"
+    },
+    "glass": {
+      "highlight": 0.2
+    },
+    "radius": 0,
+    "items": {
+      "radius": 5,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.97
+      }
+    }
+  },
+  "animation": {
+    "duration": 160,
+    "curve": "smooth",
+    "bar": {
+      "style": "slide"
+    },
+    "open": {
+      "style": "slide",
+      "duration": 160
+    }
+  }
+}

@@ -29,7 +29,7 @@ mod system;
 mod timer;
 mod todo;
 mod toggles;
-mod weather;
+pub(crate) mod weather;
 mod integrations;
 pub(crate) mod plugin;
 #[cfg(test)]

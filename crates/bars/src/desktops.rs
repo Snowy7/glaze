@@ -6,15 +6,13 @@
 //! With a single desktop Windows doesn't write the values at all: that reads as 1 desktop.
 
 use serde::Serialize;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET,
-    REG_NOTIFY_CHANGE_NAME, RRF_RT_REG_BINARY, RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue,
-    RegOpenKeyExW,
-};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, ResetEvent};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::key_watch::KeyWatch;
 
 const KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops");
 
@@ -38,88 +36,33 @@ pub fn workspaces(ids: &[u8], current: &[u8]) -> Workspaces {
 }
 
 /// The watched key.
-pub struct Desktops {
-    key: HKEY,
-    event: HANDLE,
-}
+pub struct Desktops(KeyWatch);
 
 impl Desktops {
     pub fn watch() -> Option<Self> {
-        // SAFETY: plain registry and event calls; both handles are closed on drop.
-        unsafe {
-            let mut key = HKEY::default();
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                KEY,
-                None,
-                KEY_READ | KEY_NOTIFY,
-                &mut key,
-            )
-            .ok()
+        KeyWatch::open(KEY)
             .inspect_err(|e| log::info!("not watching virtual desktops: {e}"))
-            .ok()?;
-            Self::from_key(key)
-        }
-    }
-
-    /// Takes ownership of an open notification key.
-    fn from_key(key: HKEY) -> Option<Self> {
-        // SAFETY: the owned handles are closed together on drop.
-        unsafe {
-            let Ok(event) = CreateEventW(None, true, false, PCWSTR::null()) else {
-                let _ = RegCloseKey(key);
-                return None;
-            };
-            let desktops = Self { key, event };
-            desktops.arm();
-            Some(desktops)
-        }
+            .ok()
+            .map(Self)
     }
 
     /// Signaled when the values change; call [`changed`](Self::changed) then.
     pub fn event(&self) -> HANDLE {
-        self.event
-    }
-
-    fn arm(&self) {
-        // SAFETY: our open key and event; asynchronous, so it returns at once.
-        let _ = unsafe {
-            RegNotifyChangeKeyValue(
-                self.key,
-                true,
-                REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME,
-                Some(self.event),
-                true,
-            )
-        };
+        self.0.event()
     }
 
     /// The event fired: watch again and read.
     pub fn changed(&self) -> Workspaces {
-        // The outer message wait must not consume the notification before the service reads it.
-        // Reset before rearming, so a change during the read remains signalled for the next pass.
-        // SAFETY: the event belongs to this service and remains open through the read.
-        let _ = unsafe { ResetEvent(self.event) };
-        self.arm();
+        self.0.rearm();
         self.read()
     }
 
     pub fn read(&self) -> Workspaces {
-        let ids = binary(self.key, PCWSTR::null(), w!("VirtualDesktopIDs")).unwrap_or_default();
-        let current = binary(self.key, PCWSTR::null(), w!("CurrentVirtualDesktop"))
+        let ids = binary(self.0.key(), PCWSTR::null(), w!("VirtualDesktopIDs")).unwrap_or_default();
+        let current = binary(self.0.key(), PCWSTR::null(), w!("CurrentVirtualDesktop"))
             .or_else(session_current)
             .unwrap_or_default();
         workspaces(&ids, &current)
-    }
-}
-
-impl Drop for Desktops {
-    fn drop(&mut self) {
-        // SAFETY: handles we opened.
-        unsafe {
-            let _ = RegCloseKey(self.key);
-            let _ = CloseHandle(self.event);
-        }
     }
 }
 
@@ -211,7 +154,7 @@ mod tests {
             )
             .ok()
             .unwrap();
-            let desktops = Desktops::from_key(key).unwrap();
+            let desktops = Desktops(KeyWatch::from_key(key).unwrap());
             let event = desktops.event();
             SetEvent(event).unwrap();
             assert_eq!(

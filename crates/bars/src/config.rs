@@ -173,6 +173,28 @@ pub enum TopPosition {
     Bottom,
 }
 
+/// Where a top bar that isn't as wide as its display sits along the edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarAlign {
+    Start,
+    #[default]
+    Center,
+    End,
+}
+
+/// A bar's own look while a window fills its display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Filled {
+    /// An opaque bar, in its own shape.
+    Solid,
+    /// The style's glass, also where the bar is otherwise transparent.
+    Glass,
+    /// No bar behind the items.
+    Transparent,
+}
+
 /// A bar's width: the whole edge, hugging its content, DIPs, or a share of the monitor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Dimension {
@@ -231,6 +253,17 @@ pub struct TopConfig {
     pub position: TopPosition,
     /// Slide away while the foreground app is maximized on this monitor.
     pub hide_when_maximized: bool,
+    /// Slide away until the pointer reaches the edge.
+    pub autohide: bool,
+    /// Keep windows clear of the bar. Off: they go under it.
+    pub reserve: bool,
+    /// Its look while a window fills the display. Missing: the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximized: Option<Filled>,
+    /// Where it sits when `width` isn't the whole edge.
+    pub align: BarAlign,
+    /// Clicks and scrolling on the empty parts of the bar. Without `right`, a small menu.
+    pub click: Clicks,
     /// The bar's own thickness, DIPs.
     pub height: f64,
     /// From the screen edges (and the gap between islands), DIPs. Missing: by layout.
@@ -266,6 +299,11 @@ impl Default for TopConfig {
             layout: TopLayout::Strip,
             position: TopPosition::Top,
             hide_when_maximized: false,
+            autohide: false,
+            reserve: true,
+            maximized: None,
+            align: BarAlign::Center,
+            click: Clicks::default(),
             height: 32.0,
             margin: None,
             padding: None,
@@ -283,6 +321,10 @@ impl Default for TopConfig {
 }
 
 impl TopConfig {
+    pub const fn hide_mode(&self) -> DockHide {
+        DockHide::from_flags(self.autohide, self.hide_when_maximized)
+    }
+
     /// Every module and break, left to right.
     pub fn modules(&self) -> impl Iterator<Item = &ModuleRef> + '_ {
         self.left.iter().chain(&self.center).chain(&self.right)
@@ -508,7 +550,50 @@ pub enum IndicatorStyle {
     Bar,
     Glow,
     Pill,
+    /// One dot for each window, up to four.
+    Dots,
+    /// A line as long as the icon.
+    Line,
+    /// A tinted tile behind the icon.
+    Tile,
     None,
+}
+
+/// What a click on a running app in the dock does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppClick {
+    /// Brings it to the front; again minimizes it.
+    #[default]
+    Minimize,
+    /// Brings it to the front; again goes to its next window.
+    Cycle,
+    /// Shows its windows to pick from when there are several.
+    Previews,
+    /// Only ever brings it to the front.
+    Keep,
+}
+
+/// What a middle click on an app in the dock does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppMiddle {
+    /// Another window of it.
+    #[default]
+    New,
+    Close,
+    None,
+}
+
+/// How the dock draws the apps' icons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppIcons {
+    #[default]
+    Color,
+    Gray,
+    /// One color, the bar's text color.
+    Mono,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -538,7 +623,7 @@ pub enum ItemsAlign {
     Center,
 }
 
-/// A UI choice over the two legacy dock flags; never a new field in bars.json.
+/// A UI choice over a bar's two hiding flags; never a new field in bars.json.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DockHide {
@@ -587,6 +672,18 @@ pub struct DockConfig {
     pub autohide: bool,
     /// Release the dock band while the foreground app is maximized on this monitor.
     pub hide_when_maximized: bool,
+    /// Keep windows clear of the dock. Off: they go under it.
+    pub reserve: bool,
+    /// Its look while a window fills the display. Missing: the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximized: Option<Filled>,
+    /// Clicks and scrolling on the empty parts of the dock. Without `right`, a small menu.
+    pub click: Clicks,
+    pub app_click: AppClick,
+    pub app_middle: AppMiddle,
+    pub app_icons: AppIcons,
+    /// Fade the apps that aren't in front.
+    pub dim: bool,
     pub magnify: Magnify,
     pub running: Running,
     /// One item per window instead of per app.
@@ -644,6 +741,13 @@ impl Default for DockConfig {
             spacing: None,
             autohide: false,
             hide_when_maximized: true,
+            reserve: true,
+            maximized: None,
+            click: Clicks::default(),
+            app_click: AppClick::Minimize,
+            app_middle: AppMiddle::New,
+            app_icons: AppIcons::Color,
+            dim: false,
             magnify: Magnify::default(),
             running: Running::All,
             split: false,
@@ -756,6 +860,38 @@ pub enum Module {
     /// Live network download/upload throughput, sampled only while shown.
     #[serde(rename = "network-speed")]
     NetworkSpeed,
+    Cpu,
+    Memory,
+    Gpu,
+    /// Free space on one drive.
+    Disk,
+    Uptime,
+    Weather,
+    /// Counts down; a click picks how long.
+    Timer,
+    Microphone,
+    Brightness,
+    /// The sound's spectrum.
+    Visualizer,
+    Bluetooth,
+    /// Do not disturb.
+    Dnd,
+    /// Keeps the PC from sleeping.
+    Awake,
+    /// Light or dark.
+    Theme,
+    /// Shows while an app uses the camera or the microphone.
+    Privacy,
+    /// Whether Caps Lock is on.
+    Keys,
+    /// The Recycle Bin.
+    Trash,
+    /// Show desktop.
+    Desktop,
+    /// The open apps, as the dock shows them.
+    Windows,
+    /// Hides the modules between it and the bar's middle until it is clicked.
+    Fold,
 }
 
 /// An entry of a module list: a built-in module, `custom:<id>`, or `|` (a break between islands,
@@ -823,13 +959,14 @@ impl<'de> Deserialize<'de> for ModuleRef {
 }
 
 /// What a click or a wheel notch does: a built-in action, `{ "exec", "args" }` (a program, run
-/// as the user) or `{ "open" }` (a path or URI).
+/// as the user), `{ "open" }` (a path or URI) or `{ "run" }` (a launcher command, by its id).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Action {
     Builtin(BuiltinAction),
     Exec { exec: String, args: Vec<String> },
     Open { open: String },
+    Run { run: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -862,6 +999,11 @@ pub enum BuiltinAction {
     VolumeUp,
     VolumeDown,
     VolumeMute,
+    MicrophoneMute,
+    BrightnessUp,
+    BrightnessDown,
+    /// Light to dark and back.
+    ThemeToggle,
     WorkspaceNext,
     WorkspacePrevious,
     Lock,
@@ -883,6 +1025,11 @@ impl<'de> Deserialize<'de> for Action {
         struct Open {
             open: String,
         }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Run {
+            run: String,
+        }
         let value = Value::deserialize(deserializer)?;
         let action = match &value {
             Value::String(_) => {
@@ -896,16 +1043,20 @@ impl<'de> Deserialize<'de> for Action {
                 let Open { open } = Open::deserialize(value).map_err(D::Error::custom)?;
                 Self::Open { open }
             }
+            Value::Object(map) if map.contains_key("run") => {
+                let Run { run } = Run::deserialize(value).map_err(D::Error::custom)?;
+                Self::Run { run }
+            }
             other => {
                 return Err(D::Error::custom(format!(
-                    "an action is a name, {{ \"exec\": … }} or {{ \"open\": … }}, got {other}"
+                    "an action is a name, {{ \"exec\": … }}, {{ \"open\": … }} or {{ \"run\": … }}, got {other}"
                 )));
             }
         };
-        if let Self::Exec { exec: target, .. } | Self::Open { open: target } = &action
+        if let Self::Exec { exec: target, .. } | Self::Open { open: target } | Self::Run { run: target } = &action
             && target.trim().is_empty()
         {
-            return Err(D::Error::custom("an action's exec/open target is empty"));
+            return Err(D::Error::custom("an action's exec/open/run target is empty"));
         }
         Ok(action)
     }
@@ -917,6 +1068,9 @@ impl<'de> Deserialize<'de> for Action {
 pub struct Clicks {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<Action>,
+    /// With one, a single click waits for the double click's time to pass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub double: Option<Action>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub middle: Option<Action>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -932,6 +1086,7 @@ pub struct Clicks {
 #[serde(rename_all = "camelCase")]
 pub enum Trigger {
     Left,
+    Double,
     Middle,
     Right,
     WheelUp,
@@ -942,6 +1097,7 @@ impl Clicks {
     pub fn get(&self, trigger: Trigger) -> Option<&Action> {
         match trigger {
             Trigger::Left => self.left.as_ref(),
+            Trigger::Double => self.double.as_ref(),
             Trigger::Middle => self.middle.as_ref(),
             Trigger::Right => self.right.as_ref(),
             Trigger::WheelUp => self.wheel_up.as_ref(),
@@ -974,11 +1130,75 @@ pub struct ModuleStyle {
     pub weight: Option<u16>,
 }
 
+/// Which parts of a module show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Show {
+    Icon,
+    Text,
+    Both,
+}
+
+/// A picture of a module's measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Graph {
+    /// The past minute as a line.
+    Line,
+    /// The past minute as columns.
+    Bars,
+    /// A ring around the edge of the icon's place.
+    Ring,
+    /// A small column that fills up.
+    Level,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Units {
+    Metric,
+    Imperial,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModuleOptions {
     pub click: Clicks,
     pub style: ModuleStyle,
+    /// Missing: as the module is designed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show: Option<Show>,
+    /// Its text, with `{…}` for what `modules::About::fields` lists (`"CPU {percent}"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// What pointing at it says, with the same `{…}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<Graph>,
+    /// The widest its text gets, DIPs 40..600.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f32>,
+    /// Only show it when it has something to say (`modules::About::quiet`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// Where its color turns to a warning and to an alarm, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warn: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alert: Option<f64>,
+    /// `disk`: the drive's letter. Missing: the one Windows is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drive: Option<char>,
+    /// `weather`: a city. Missing: where the PC is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// `weather`. Missing: the region's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<Units>,
+    /// A custom module without a command is a button: this is its label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// An icon-pack key, or an image file (svg, png, ico; absolute or theme-relative).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -999,8 +1219,40 @@ impl ModuleOptions {
         if matches!(name, ModuleRef::Break) {
             bail!("modules: \"|\" isn't a module");
         }
-        if custom && self.command.as_deref().is_none_or(|c| c.trim().is_empty()) {
-            bail!("modules.{label}: a custom module needs a command");
+        let empty = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+        // A plugin's module (`custom:<plugin>--<face>`) brings its own content.
+        let plugin = matches!(name, ModuleRef::Custom(id) if id.contains("--"));
+        if custom && !plugin && empty(&self.command) && empty(&self.text) && empty(&self.icon) {
+            bail!("modules.{label}: a custom module needs a command, a text or an icon");
+        }
+        if let ModuleRef::Builtin(module) = name {
+            let about = crate::modules::about(*module);
+            if self.format.is_some() && about.fields.is_empty() {
+                bail!("modules.{label}.format: this module's text can't be changed");
+            }
+            if self.graph.is_some() && about.level.is_none() {
+                bail!("modules.{label}.graph: this module has nothing to draw");
+            }
+            if self.text.is_some() {
+                bail!("modules.{label}.text: only custom modules take a text; use format");
+            }
+        }
+        for (field, text, longest) in [
+            ("format", &self.format, 160),
+            ("tooltip", &self.tooltip, 240),
+            ("place", &self.place, 80),
+            ("text", &self.text, 64),
+        ] {
+            if text.as_ref().is_some_and(|t| t.chars().count() > longest) {
+                bail!("modules.{label}.{field} is longer than {longest} characters");
+            }
+        }
+        check(&format!("modules.{label}.max"), self.max, 40.0..=600.0)?;
+        for (field, value) in [("warn", self.warn), ("alert", self.alert)] {
+            check(&format!("modules.{label}.{field}"), value.map(|v| v as f32), 0.0..=100.0)?;
+        }
+        if self.drive.is_some_and(|d| !d.is_ascii_alphabetic()) {
+            bail!("modules.{label}.drive must be a drive's letter");
         }
         if !custom && (self.command.is_some() || !self.args.is_empty() || self.interval.is_some()) {
             bail!("modules.{label}: only custom modules take command, args and interval");
@@ -1432,6 +1684,31 @@ mod tests {
 
     use super::*;
     use crate::style::Family;
+
+    #[test]
+    fn a_module_only_takes_the_options_it_can_follow() {
+        let module = |id: &str, options: &str| BarsConfig::parse(&format!(r#"{{"modules":{{"{id}":{options}}}}}"#));
+        for (id, options) in [
+            ("cpu", r#"{"graph":"line","format":"CPU {percent}","warn":50,"alert":90,"quiet":true}"#),
+            ("disk", r#"{"drive":"D","show":"text","max":200}"#),
+            ("weather", r#"{"place":"Lisbon","units":"metric"}"#),
+            ("clock", r#"{"click":{"double":{"run":"lock"},"left":"calendar"}}"#),
+            ("custom:mail", r#"{"text":"Mail","icon":"message"}"#),
+        ] {
+            module(id, options).unwrap_or_else(|e| panic!("{id} {options}: {e:#}"));
+        }
+        for (id, options) in [
+            ("power", r#"{"graph":"line"}"#),
+            ("workspaces", r#"{"format":"{name}"}"#),
+            ("cpu", r#"{"text":"CPU"}"#),
+            ("cpu", r#"{"warn":120}"#),
+            ("cpu", r#"{"max":20}"#),
+            ("disk", r#"{"drive":"7"}"#),
+            ("custom:mail", "{}"),
+        ] {
+            assert!(module(id, options).is_err(), "{id} {options}");
+        }
+    }
 
     #[test]
     fn an_enabled_dock_hides_an_auto_hiding_native_taskbar() {

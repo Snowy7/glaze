@@ -81,10 +81,13 @@ overrides. Theme `bars.appearance` supplies the appearance under `bars.json`'s a
 
 - `preset` selects a pair. The built-in identifiers are `monochrome`, `macos`, `windows11`,
   `windows10`, `chromeos`, `islands`, `neon-glass`, `floating`, `pill`, `edge`, `graphite`,
-  `paper`, `midnight`, `nord`, `mocha`, `terminal`, `ember` and `porcelain`.
+  `paper`, `midnight`, `nord`, `mocha`, `terminal`, `ember`, `porcelain`, `monitor`, `now` and `quiet`.
 - Studio's paired picker turns on the dock and applies the preset's top-bar visibility.
   Choosing a design releases stale layout overrides on that bar, including the dock's style,
-  titles, islands and indicator. Pins, monitor assignments and custom modules stay in place.
+  titles, islands, indicator and icon colors. Pins, monitor assignments and module lists stay in
+  place, except for the designs that are mainly their modules (`monitor`, `tasks`, `now` and
+  `quiet`): those bring their own lists. **Use the design's modules** on a bar's page does the same
+  for any other design.
   Undo reverses the pick. In a hand-written configuration, set `dock.enabled` explicitly.
 - `top.design` and `dock.design` can be mixed independently. Run `glaze-ctl capabilities`
   to list every available design.
@@ -398,11 +401,56 @@ serialized command envelope.
 | battery | Percent/charging with low-battery warning/destructive tints; absent on desktops; power settings or Fluent quick settings |
 | quick | Quick settings |
 | power | Windows power menu |
-| stats | CPU/RAM with icon and semantic load tints, sampled every two seconds while shown; click Task Manager |
 | language | Current keyboard language/layout; opens Windows' layout switcher |
 | notifications | Kit bell icon with retained Windows toast count in a compact monochrome pill; opens the notification center |
+| windows | An icon, or an icon and title, for each open app; clicks follow the dock's `app_click` and `app_middle` |
+| cpu, memory, gpu, disk, stats | Load or free space, as text and an optional graph; click opens Task Manager, or Storage for the disk |
+| uptime | Time since the PC started; click opens Task Manager |
+| weather | Temperature and sky from Open-Meteo; click opens the next hours and days |
+| timer | Counts down; click picks a time or stops it, and the wheel adds or takes a minute |
+| visualizer | Bars that move with whatever is playing |
+| microphone, brightness, bluetooth, dnd, awake, theme | A switch each; the wheel changes a level |
+| privacy, keys | Only there while an app uses the camera or microphone, or Caps Lock is on |
+| trash, desktop | The Recycle Bin, and show desktop |
+| fold | An arrow that hides the items between it and the middle of the bar until it is clicked |
 | t3, obs, docker, tailscale | Optional shared native integration providers; [settings and qualification gates](integrations.md) |
-| custom:<id> | Bounded command output, with configured click actions |
+| custom:<id> | A button with a `text` and/or an `icon`, or a command's bounded output, with configured click actions |
+
+The catalog in [`modules.rs`](../crates/bars/src/modules.rs) holds every module's name, the fields
+its text can use, whether it can draw a graph and when it counts as quiet. Studio lists it by
+section, and `glaze-ctl schema` prints it for agents. A provider runs only while a module that needs
+it is on a bar: graphics load, the drive, the weather, the microphone, the sound spectrum and key
+states cost nothing otherwise.
+
+### What a module says and draws
+
+Options live in `modules.<id>`, for every bar that shows the module:
+
+| Option | Meaning |
+|---|---|
+| `show` | `icon`, `text` or `both` |
+| `format` | Its text, with `{field}` for the module's fields: `CPU {percent}`, `{drive} {free} free`, `{temp} {sky} in {place}`. Unknown names stay as typed |
+| `tooltip` | The same, for what appears on hover |
+| `graph` | `line` and `bars` draw the past minute, `ring` and `level` the reading now |
+| `max` | The longest its text may get, 40 to 600 DIPs |
+| `quiet` | Leaves it out while it has nothing to say: a calm processor, silence, a full battery |
+| `warn`, `alert` | Where it turns orange and red, 0 to 100. For the battery, low is what counts |
+| `drive` | The disk module's drive letter |
+| `place`, `units` | The weather's city (otherwise where you are) and `metric` or `imperial` |
+| `text`, `icon` | A button's text and its icon: a name, an emoji or a picture file |
+| `style` | Color, flat background, padding, radius, size and weight |
+
+```json
+{
+  "top": { "left": ["start", "windows", "fold", "app"], "right": ["cpu", "disk", "custom:mail", "clock"] },
+  "modules": {
+    "cpu": { "graph": "line", "quiet": true, "warn": 60 },
+    "disk": { "drive": "D", "format": "{drive} {free} free" },
+    "windows": { "show": "both", "max": 140 },
+    "custom:mail": { "text": "Mail", "icon": "message", "click": { "left": { "open": "https://mail.example.com" } } }
+  }
+}
+```
 
 ### Hours and calendars
 
@@ -426,18 +474,33 @@ preset's `HH:mm`) by inserting `:ss` after `mm` (leaving date-only formats uncha
 timer deadline to the next second. There is no sub-minute timer for a minute clock. Time always
 renders in bold primary ink; an accompanying date segment renders in secondary ink.
 
-`modules.<name>.click` binds left, middle, right, wheelUp or wheelDown to an action. `default` uses
-the module's behavior; `none` consumes the input. Supported built-ins remain start, search,
-notifications, quick-settings, calendar, network, mixer, native-start, native-notifications,
-native-quick-settings, task-manager, settings, show-desktop, media-toggle/next/previous,
-volume-up/down/mute, workspace-next/previous, lock and explorer. `{ "exec": program, "args": [] }`
-and `{ "open": pathOrUri }` execute the host's own configuration. Wheel bindings are throttled to
-120 ms. Module style overrides retain color, flat background, padding, radius, size and weight.
+`modules.<name>.click` binds left, double, middle, right, wheelUp or wheelDown to an action.
+`default` uses the module's behavior; `none` consumes the input. An action is one of:
+
+- a built-in by name, such as `calendar`, `quick-settings`, `mixer`, `task-manager`, `show-desktop`,
+  `media-toggle`, `volume-up`, `workspace-next`, `lock` or `explorer`. Studio lists them all;
+- `{ "run": "<command>" }`, any command of the [launcher](launcher.md), such as `lock` or tiling the
+  window in front;
+- `{ "open": pathOrUri }` or `{ "exec": program, "args": [] }`, which run from the host's own configuration.
+
+With a `double` action, a single click waits until Windows' double-click time has passed. Wheel
+bindings are throttled to 120 ms. `top.click` and `dock.click` take the same actions for the parts of
+a bar without an item.
 
 Custom modules keep their command/args/interval, first-line or typed JSON output, ten-second timeout
 and error state. Only displayed custom modules run. Stats and custom work stop while a fullscreen
 app is in front elsewhere; that monitor's bars hide. Lock/display-off suspend every bar and its
 subscriptions. User pause does not remove the user's taskbar.
+
+## Hiding, space and full windows
+
+Both bars take the same fields:
+
+- `autohide` slides the bar away until the pointer reaches its edge. `hide_when_maximized` does so
+  only while a window fills that display.
+- `reserve: false` keeps the bar on screen but lets windows use the space behind it.
+- `maximized` changes its look while a window fills the display: `solid`, `glass` or `transparent`.
+- A top bar with a `width` below full sits at `align`: `start`, `center` or `end`.
 
 ## Dock behavior
 
@@ -460,6 +523,10 @@ pinned shortcuts. The icon worker resolves shortcuts, app names and icons.
   when pulled past the unpin threshold), pins a running item and unpins an item pulled well off the
   dock. Split-off windows do not edit pins. Edits preserve the rest of `bars.json`.
 - Running/active/attention indicators, count badges and optional taskbar titles are drawn natively.
+  `indicator` is `dot`, `dots` (one for each window, up to four), `bar`, `line`, `pill`, `tile`, `glow` or `none`.
+- `app_click` chooses what a click on the app already in front does: `minimize`, `cycle` through its
+  windows, open its `previews`, or `keep` it. `app_middle` is `new`, `close` or `none`.
+- `app_icons` draws icons in `color`, `gray` or `mono`, and `dim` fades the apps that aren't in front.
 - Magnification moves icon edges continuously with a cosine falloff. Icons and dividers outside
   the magnified region stay still as the pointer crosses a gap. Springs
   settle with an exact final frame. The shell's high-resolution ticker is armed only during motion.

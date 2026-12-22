@@ -1,0 +1,76 @@
+{
+  "layout": "floating",
+  "height": 38,
+  "margin": 8,
+  "padding": 10,
+  "spacing": 4,
+  "width": "auto",
+  "left": [
+    "start"
+  ],
+  "center": [
+    "visualizer",
+    "media",
+    "clock",
+    "weather"
+  ],
+  "right": [
+    "quick"
+  ],
+  "clock": {
+    "format": "ddd d MMM  HH:mm"
+  },
+  "modules": {
+    "media": {
+      "quiet": true,
+      "max": 200
+    },
+    "visualizer": {
+      "quiet": true
+    }
+  },
+  "look": {
+    "family": "macos",
+    "glyphs": "symbols",
+    "font": {
+      "size": 13,
+      "weight": 500
+    },
+    "background": {
+      "type": "blur"
+    },
+    "glass": {
+      "highlight": 0.2
+    },
+    "radius": 19,
+    "shadow": {
+      "rest": {
+        "y": 1,
+        "blur": 6,
+        "color": "#00000026"
+      }
+    },
+    "items": {
+      "radius": 14,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.97
+      }
+    }
+  },
+  "animation": {
+    "duration": 300,
+    "curve": "spring-soft",
+    "bar": {
+      "style": "pop"
+    },
+    "open": {
+      "style": "morph",
+      "curve": "spring",
+      "duration": 280
+    }
+  }
+}

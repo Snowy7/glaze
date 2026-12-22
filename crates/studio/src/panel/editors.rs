@@ -1,4 +1,5 @@
 mod bars;
+mod modules;
 pub(crate) use bars::{BarValues, bar_design_ops, design_gallery, display_preset_ops, preview_bars};
 mod connections;
 use crate::panel::tokens::radius;
@@ -928,6 +929,8 @@ pub fn number(
             value,
             if matches!(label, "Corners" | "Padding" | "Text size") {
                 "px"
+            } else if label.starts_with("Orange") || label.starts_with("Red") {
+                "%"
             } else {
                 ""
             },

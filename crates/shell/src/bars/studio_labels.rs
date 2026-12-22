@@ -37,6 +37,7 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
     let action = match own {
         Some(Action::Exec { exec, .. }) => format!("Run {}", target(exec)),
         Some(Action::Open { open }) => format!("Open {}", target(open)),
+        Some(Action::Run { run }) => title(run),
         Some(Action::Builtin(action)) if *action != BuiltinAction::Default => {
             serde_json::to_value(action)
                 .ok()
@@ -62,7 +63,21 @@ pub(super) fn label(module: &ModuleRef, config: &BarsConfig, fluent: bool) -> St
                 Module::Media => "Play or pause",
                 Module::Workspaces => "Switch workspace",
                 Module::Tray => "Tray icon's action",
-                Module::App | Module::Window => "No action",
+                Module::Cpu | Module::Memory | Module::Gpu | Module::Uptime => "Task Manager",
+                Module::Disk => "Storage",
+                Module::Weather => "Forecast",
+                Module::Timer => "Start or pause a timer",
+                Module::Microphone => "Mute or unmute",
+                Module::Brightness if fluent => "Quick settings",
+                Module::Brightness => "Control Center",
+                Module::Bluetooth | Module::Dnd | Module::Awake | Module::Theme => "Turn on or off",
+                Module::Privacy => "Privacy settings",
+                Module::Trash => "Open the Recycle Bin",
+                Module::Desktop => "Show desktop",
+                Module::Windows => "Switch to the app",
+                Module::Fold => "Show or hide items",
+                Module::Visualizer => "Play or pause",
+                Module::App | Module::Window | Module::Keys => "No action",
             }
             .into(),
             ModuleRef::Custom(id) => super::plugin_modules::panel_of(id)

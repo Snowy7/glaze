@@ -113,14 +113,15 @@ impl Values {
     }
 }
 
-pub(super) struct GpuCounters {
+/// How busy the graphics card is: the busiest of its engines, in percent.
+pub struct GpuCounters {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
     buffer: Vec<PDH_RAW_COUNTER_ITEM_W>,
     values: Values,
 }
 impl GpuCounters {
-    pub(super) fn open() -> Option<Self> {
+    pub fn open() -> Option<Self> {
         let (mut query, mut counter) = (PDH_HQUERY::default(), PDH_HCOUNTER::default());
         // SAFETY: valid out-pointers; the query is closed on failure or in Drop.
         unsafe {
@@ -148,7 +149,8 @@ impl GpuCounters {
         let _ = counters.raw();
         Some(counters)
     }
-    pub(super) fn read(&mut self) -> Option<f64> {
+    /// The load since the last call.
+    pub fn read(&mut self) -> Option<f64> {
         // SAFETY: this object owns the query throughout collection and reading.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return None;

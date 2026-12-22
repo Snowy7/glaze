@@ -315,6 +315,14 @@ pub fn module(id: &str) -> Glyph {
         "stats" => g::CHIP,
         "language" => g::KEYBOARD,
         "notifications" => g::BELL,
-        _ => g::APP,
+        _ => {
+            use glaze_shell::preview::bars::{module_icon, sample_model};
+            static ICONS: OnceLock<BTreeMap<&str, glaze_ui::icons::Icon>> = OnceLock::new();
+            let icons = ICONS.get_or_init(|| {
+                let model = sample_model(Default::default(), "");
+                glaze_bars::modules::MODULES.iter().map(|m| (m.id, module_icon(m.module, &model))).collect()
+            });
+            icons.get(id).map_or(g::APP, |icon| (*icon).into())
+        }
     }
 }

@@ -1614,19 +1614,20 @@ fn bars_at(
             // Keep the design's native geometry with a small, plausible set of modules.
             // A monitor's entire status area cannot fit in a 200-DIP choice card.
             use glaze_bars::config::{Module, ModuleRef};
-            config.top.left.retain(|module| {
-                matches!(
-                    module,
-                    ModuleRef::Builtin(Module::Start | Module::App) | ModuleRef::Break
-                )
-            });
-            config.top.right.retain(|module| {
-                matches!(
-                    module,
-                    ModuleRef::Builtin(Module::Volume | Module::Quick | Module::Power)
-                        | ModuleRef::Break
-                )
-            });
+            let top = &mut config.top;
+            if top.design.brings_modules() {
+                // This design is its modules: show the ones it is about.
+                top.left.retain(|m| matches!(m, ModuleRef::Builtin(Module::Start | Module::Window | Module::Windows)));
+                top.right.retain(|m| matches!(m, ModuleRef::Builtin(Module::Cpu | Module::Memory | Module::Quick | Module::Clock)));
+                if top.right.contains(&ModuleRef::Builtin(Module::Cpu)) {
+                    top.center.clear();
+                }
+            } else {
+                top.left.retain(|m| matches!(m, ModuleRef::Builtin(Module::Start | Module::App) | ModuleRef::Break));
+                top.right.retain(|m| {
+                    matches!(m, ModuleRef::Builtin(Module::Volume | Module::Quick | Module::Power) | ModuleRef::Break)
+                });
+            }
             config.top.clock.format = Some("HH:mm".into());
             config
                 .dock
@@ -1659,7 +1660,7 @@ fn bars_at(
         } else {
             glaze_bars::accent::Scheme::Light
         };
-        let model = shell::sample_model(
+        let mut model = shell::sample_model(
             windows::Win32::Foundation::SYSTEMTIME {
                 wHour: 10,
                 wMinute: 42,
@@ -1670,6 +1671,7 @@ fn bars_at(
             },
             "Explorer",
         );
+        model.window_title = "Downloads".into();
         // Keep desktop proportions without allocating a monitor-sized software bitmap.
         let raster_width = rect.width().round().max(1.0) as u32;
         let mut scale = raster_width as f32 / size.0.max(1) as f32;

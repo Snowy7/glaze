@@ -21,6 +21,24 @@ use crate::agent::store::{
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Each built-in bar module: what it shows, and what its text can say and draw.
+fn bar_modules() -> Value {
+    let about = |about: &glaze_bars::modules::About| {
+        let mut entry = json!({ "name": about.name, "shows": about.says });
+        if !about.fields.is_empty() {
+            entry["format_fields"] = about.fields.iter().map(|(field, _)| *field).collect();
+        }
+        if about.level.is_some() {
+            entry["graph"] = json!(true);
+        }
+        if !about.quiet.is_empty() {
+            entry["quiet_when"] = json!(about.quiet);
+        }
+        (about.id.to_owned(), entry)
+    };
+    Value::Object(glaze_bars::modules::MODULES.iter().map(about).collect())
+}
+
 /// Concise plain-text usage for `-h` / `--help`.
 pub const PLAIN_HELP: &str = "\
 glaze-ctl - the Glaze desktop from a terminal, for people and their agents
@@ -338,6 +356,11 @@ fn doc_schema(doc: DocId) -> Value {
                 "/top/layout": { "type": "enum", "values": ["strip", "floating", "islands"] },
                 "/top/position": { "type": "enum", "values": ["top", "bottom"] },
                 "/top/hide_when_maximized": { "type": "boolean" },
+                "/top/autohide": { "type": "boolean", "description": "Slide away until the pointer reaches the edge." },
+                "/top/reserve": { "type": "boolean", "description": "Keep windows clear of the bar; also /dock/reserve." },
+                "/top/maximized": { "type": "enum", "values": ["solid", "glass", "transparent", null], "description": "Its look while a window fills the display; also /dock/maximized." },
+                "/top/align": { "type": "enum", "values": ["start", "center", "end"], "description": "Where a bar narrower than its display sits." },
+                "/top/click/<trigger>": { "type": "action", "triggers": ["left", "double", "middle", "right", "wheelUp", "wheelDown"], "description": "On the empty parts of the bar; also /dock/click." },
                 "/top/height": { "type": "number", "range": [20.0, 80.0] },
                 "/top/margin": { "type": "number", "range": [0.0, 64.0] },
                 "/top/padding": { "type": "number", "range": [0.0, 48.0] },
@@ -359,10 +382,36 @@ fn doc_schema(doc: DocId) -> Value {
                 "/dock/hide_when_maximized": { "type": "boolean" },
                 "/dock/magnify": { "type": "boolean | { enabled, scale(1..3), range(1..8) }" },
                 "/dock/running": { "type": "boolean | 'monitor'" },
-                "/dock/indicator": { "type": "enum", "values": ["dot", "bar", "glow", "pill", "none"] },
+                "/dock/indicator": { "type": "enum", "values": ["dot", "dots", "bar", "line", "pill", "tile", "glow", "none"] },
+                "/dock/app_click": { "type": "enum", "values": ["minimize", "cycle", "previews", "keep"], "description": "A click on the app that is already in front." },
+                "/dock/app_middle": { "type": "enum", "values": ["new", "close", "none"] },
+                "/dock/app_icons": { "type": "enum", "values": ["color", "gray", "mono"] },
+                "/dock/dim": { "type": "boolean", "description": "Fade the apps that aren't in front." },
                 "/dock/extras": { "type": "array<'desktop'|'trash'>" },
                 "/dock/align": { "type": "enum", "values": ["start", "center"] },
                 "/dock/islands": { "type": "boolean" },
+                "/modules/<id>": {
+                    "type": "object",
+                    "ids": bar_modules(),
+                    "custom": "custom:<id> with text and/or icon is a button; with command it shows a program's output",
+                    "fields": {
+                        "show": ["icon", "text", "both"],
+                        "format": "its text, with {field} for the module's fields",
+                        "tooltip": "the same, when pointed at",
+                        "graph": ["line", "bars", "ring", "level"],
+                        "max": "longest text, 40..600",
+                        "quiet": "boolean: only show it when it has something to say",
+                        "warn": "0..100, where it turns orange",
+                        "alert": "0..100, where it turns red",
+                        "drive": "disk: a letter",
+                        "place": "weather: a city",
+                        "units": ["metric", "imperial"],
+                        "icon": "an icon's name, an emoji or a picture file",
+                        "icons": glaze_bars::modules::ICONS,
+                        "text": "a button's text",
+                        "click": "{ left, double, middle, right, wheelUp, wheelDown }: a built-in action's name, { open }, or { run } with a launcher command"
+                    }
+                },
                 "/appearance": { "type": "glaze_theme::Appearance", "fields": ["surface", "tint", "opacity", "blur", "radius", "border", "text", "accent", "font", "scale", "shadow"] },
                 "/look": { "type": "glaze_bars::style::Look", "note": "Shared look; also valid under /top/look and /dock/look." },
                 "/animation": { "type": "glaze_bars::style::Motion", "note": "Shared motion; also valid under /top/animation and /dock/animation." },

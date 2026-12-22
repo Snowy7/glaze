@@ -6,7 +6,7 @@
 use super::{Ctx, PRIMARY, PRIVACY, RETRY};
 use glaze_ui::calendar::{Date, WEEKDAYS};
 use glaze_ui::icons::Icon;
-use glaze_ui::{Align, ButtonKind, Op, Point, Rect, Rgba, Role, TextRole, TextStyle};
+use glaze_ui::{Align, ButtonKind, Frame, Op, Point, Rect, Rgba, Role, TextRole, TextStyle};
 use serde_json::Value;
 use std::f32::consts::TAU;
 
@@ -113,7 +113,7 @@ fn mini(c: &mut Ctx, r: Rect) {
     let style = temperature_style(c, size);
     let art = r.height().min(r.width() * 0.4).min(c.px(64.0)).floor();
     let (art_box, text) = r.take_right(art, c.px(8.0));
-    symbol(c, art_box.place(art, art, Align::End, Align::Center), &c.m.data["current"].clone());
+    symbol(&mut c.f, art_box.place(art, art, Align::End, Align::Center), &c.m.data["current"].clone());
     let place_h = c.f.line(TextRole::Subheadline);
     let temp_h = (style.size * 1.08).round();
     let detail_h = c.f.line(TextRole::Footnote);
@@ -141,7 +141,7 @@ fn strip(c: &mut Ctx, r: Rect) {
     let h = c.rect.height() / s;
     let art = r.height().min(r.width() * 0.3).floor();
     let (art_box, rest) = r.take_left(art, c.px(12.0));
-    symbol(c, art_box.place(art, art, Align::Start, Align::Center), &c.m.data["current"].clone());
+    symbol(&mut c.f, art_box.place(art, art, Align::Start, Align::Center), &c.m.data["current"].clone());
     let style = temperature_style(c, (h * 0.42).clamp(32.0, 50.0));
     let tw = c.f.text.measure(&n.temperature, &style).0;
     let (temp, rest) = rest.take_left(tw + 2.0, c.px(14.0));
@@ -194,7 +194,7 @@ fn stack(c: &mut Ctx, r: Rect, tall: bool) -> f32 {
     };
     let art = (temp_h + place_h).min(r.width() * 0.4).min(c.px(130.0)).floor();
     let art_rect = Rect::new(r.right - art, top, art, art);
-    symbol(c, art_rect, &c.m.data["current"].clone());
+    symbol(&mut c.f, art_rect, &c.m.data["current"].clone());
     let text_w = r.width() - art - c.px(6.0);
     let mut y = top;
     c.text(Rect::new(r.left, y, text_w, place_h), &n.place, TextRole::Headline, color.label, Align::Start);
@@ -241,7 +241,8 @@ fn below(c: &mut Ctx, r: Rect) {
             };
             c.text(Rect::new(x, row.top, w, cap), &label, TextRole::Caption, color.secondary, Align::Center);
             let icon = c.px(26.0);
-            symbol(c, Rect::new((x + (w - icon) / 2.0).round(), row.top + cap + c.px(4.0), icon, icon), hour);
+            let at = Rect::new((x + (w - icon) / 2.0).round(), row.top + cap + c.px(4.0), icon, icon);
+            symbol(&mut c.f, at, hour);
             let t = format!("{:.0}°", hour["temperature"].as_f64().unwrap_or(0.0));
             c.text(Rect::new(x, row.top + cap + icon + c.px(8.0), w, value), &t, TextRole::Headline, color.label, Align::Center);
         }
@@ -279,7 +280,7 @@ fn days(c: &mut Ctx, r: Rect, below: bool) {
         c.text(name_box, &name, TextRole::Headline, color.label, Align::Start);
         let icon = c.px(22.0);
         let (icon_box, rest) = rest.take_left(icon, c.px(8.0));
-        symbol(c, icon_box.place(icon, icon, Align::Center, Align::Center), day);
+        symbol(&mut c.f, icon_box.place(icon, icon, Align::Center, Align::Center), day);
         let min = day["min"].as_f64().unwrap_or(0.0);
         let max = day["max"].as_f64().unwrap_or(0.0);
         let value_w = c.px(34.0);
@@ -317,7 +318,7 @@ fn day_columns(c: &mut Ctx, r: Rect, n: usize) {
             .map(|d| WEEKDAYS[d.weekday() as usize].to_uppercase())
             .unwrap_or_default();
         c.text(Rect::new(x, top, w, cap), &name, TextRole::Caption, color.secondary, Align::Center);
-        symbol(c, Rect::new((x + (w - icon) / 2.0).round(), top + cap, icon, icon), day);
+        symbol(&mut c.f, Rect::new((x + (w - icon) / 2.0).round(), top + cap, icon, icon), day);
         let t = format!(
             "{:.0}° {:.0}°",
             day["max"].as_f64().unwrap_or(0.0),
@@ -403,10 +404,10 @@ fn sky(v: &Value) -> (Sky, bool) {
 
 /// A filled weather symbol in `rect` (square), in 24-unit space: a sun with rays or the moon,
 /// layered clouds, rain, snow, fog and a bolt. Flat shapes stay crisp at every size.
-fn symbol(c: &mut Ctx, rect: Rect, v: &Value) {
+pub(crate) fn symbol(f: &mut Frame<'_>, rect: Rect, v: &Value) {
     let (sky, night) = sky(v);
     // White clouds vanish on light glass: there they take the darker greys.
-    let (cloud, grey, moon) = if c.f.theme.dark() {
+    let (cloud, grey, moon) = if f.theme.dark() {
         (CLOUD, GREY_CLOUD, MOON)
     } else {
         (GREY_CLOUD_ON_LIGHT, DARK_CLOUD, MOON_ON_LIGHT)
@@ -414,21 +415,21 @@ fn symbol(c: &mut Ctx, rect: Rect, v: &Value) {
     let u = rect.width() / 24.0;
     let at = |x: f32, y: f32| Point::new(rect.left + x * u, rect.top + y * u);
     let rgb = |c: [u8; 3]| Rgba::rgb8(c, 1.0);
-    let body = |c: &mut Ctx, cx: f32, cy: f32, r: f32| {
+    let body = |f: &mut Frame<'_>, cx: f32, cy: f32, r: f32| {
         let p = at(cx, cy);
         if night {
-            c.icon(
+            f.icon(
                 Rect::new(p.x - r * 1.3 * u, p.y - r * 1.3 * u, 2.6 * r * u, 2.6 * r * u),
                 Icon::Moon,
-                2.6 * r * u / c.s(),
+                2.6 * r * u / f.s,
                 rgb(moon),
             );
             return;
         }
-        c.f.fill(Rect::new(p.x - r * u, p.y - r * u, 2.0 * r * u, 2.0 * r * u), r * u, rgb(SUN));
+        f.fill(Rect::new(p.x - r * u, p.y - r * u, 2.0 * r * u, 2.0 * r * u), r * u, rgb(SUN));
         for i in 0..8 {
             let (sin, cos) = (i as f32 * TAU / 8.0).sin_cos();
-            c.f.push(Op::Line {
+            f.push(Op::Line {
                 from: Point::new(p.x + cos * (r + 2.0) * u, p.y + sin * (r + 2.0) * u),
                 to: Point::new(p.x + cos * (r + 4.0) * u, p.y + sin * (r + 4.0) * u),
                 width: (1.8 * u).max(1.0),
@@ -437,40 +438,40 @@ fn symbol(c: &mut Ctx, rect: Rect, v: &Value) {
         }
     };
     // A cloud: a base capsule and two puffs, its left edge at x.
-    let puff = |c: &mut Ctx, x: f32, y: f32, k: f32, color: [u8; 3]| {
+    let puff = |f: &mut Frame<'_>, x: f32, y: f32, k: f32, color: [u8; 3]| {
         let k = k * u;
         let o = at(x, y);
         let ink = rgb(color);
-        c.f.fill(Rect::new(o.x, o.y + 6.0 * k, 18.0 * k, 7.0 * k), 3.5 * k, ink);
-        c.f.fill(Rect::new(o.x + 2.5 * k, o.y + 2.5 * k, 8.0 * k, 8.0 * k), 4.0 * k, ink);
-        c.f.fill(Rect::new(o.x + 7.0 * k, o.y, 9.5 * k, 9.5 * k), 4.75 * k, ink);
+        f.fill(Rect::new(o.x, o.y + 6.0 * k, 18.0 * k, 7.0 * k), 3.5 * k, ink);
+        f.fill(Rect::new(o.x + 2.5 * k, o.y + 2.5 * k, 8.0 * k, 8.0 * k), 4.0 * k, ink);
+        f.fill(Rect::new(o.x + 7.0 * k, o.y, 9.5 * k, 9.5 * k), 4.75 * k, ink);
     };
     match sky {
-        Sky::Clear => body(c, 12.0, 12.0, if night { 6.0 } else { 5.0 }),
+        Sky::Clear => body(f, 12.0, 12.0, if night { 6.0 } else { 5.0 }),
         Sky::PartlyCloudy => {
-            body(c, 9.0, 8.5, if night { 4.5 } else { 4.0 });
-            puff(c, 5.0, 8.5, 1.0, cloud);
+            body(f, 9.0, 8.5, if night { 4.5 } else { 4.0 });
+            puff(f, 5.0, 8.5, 1.0, cloud);
         }
         Sky::Cloudy => {
-            puff(c, 7.0, 3.5, 0.8, grey);
-            puff(c, 2.0, 8.0, 1.1, cloud);
+            puff(f, 7.0, 3.5, 0.8, grey);
+            puff(f, 2.0, 8.0, 1.1, cloud);
         }
         Sky::Fog => {
-            puff(c, 3.0, 2.0, 1.0, grey);
+            puff(f, 3.0, 2.0, 1.0, grey);
             for (i, w) in [16.0, 12.0, 16.0].into_iter().enumerate() {
                 let p = at(4.0, 17.0 + i as f32 * 3.0);
-                c.f.fill(Rect::new(p.x, p.y, w * u, 1.6 * u), 0.8 * u, rgb(grey));
+                f.fill(Rect::new(p.x, p.y, w * u, 1.6 * u), 0.8 * u, rgb(grey));
             }
         }
         Sky::Rain | Sky::Snow | Sky::Storm => {
-            puff(c, 3.0, 1.5, 1.0, if sky == Sky::Storm { DARK_CLOUD } else { cloud });
+            puff(f, 3.0, 1.5, 1.0, if sky == Sky::Storm { DARK_CLOUD } else { cloud });
             for i in 0..3 {
                 let x = 7.0 + i as f32 * 4.5;
                 if sky == Sky::Snow {
                     let p = at(x, 19.5);
-                    c.f.fill(Rect::new(p.x - 1.4 * u, p.y - 1.4 * u, 2.8 * u, 2.8 * u), 1.4 * u, rgb(cloud));
+                    f.fill(Rect::new(p.x - 1.4 * u, p.y - 1.4 * u, 2.8 * u, 2.8 * u), 1.4 * u, rgb(cloud));
                 } else {
-                    c.f.push(Op::Line {
+                    f.push(Op::Line {
                         from: at(x + 0.8, 16.5),
                         to: at(x - 0.8, 21.0),
                         width: (1.8 * u).max(1.0),
@@ -480,7 +481,7 @@ fn symbol(c: &mut Ctx, rect: Rect, v: &Value) {
             }
             if sky == Sky::Storm {
                 let r = Rect::new(at(8.0, 13.0).x, at(8.0, 13.0).y, 9.0 * u, 10.0 * u);
-                c.icon(r, Icon::Charging, 9.0 * u / c.s(), rgb(BOLT));
+                f.icon(r, Icon::Charging, 9.0 * u / f.s, rgb(BOLT));
             }
         }
     }

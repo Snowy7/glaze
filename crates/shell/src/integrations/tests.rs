@@ -162,6 +162,7 @@ fn bar_model() -> crate::bars::services::Model {
         clock: Default::default(),
         custom: Custom::new(Waker::new(tx, 0)),
         trash_full: false,
+        more: Default::default(),
     }
 }
 

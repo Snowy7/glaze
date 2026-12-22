@@ -272,6 +272,8 @@ const WINDOWS_SWITCH: &[(&str, &str)] = &[
 
 const EDGES: &[(&str, &str)] = &[(r#""top""#, "Top"), (r#""bottom""#, "Bottom")];
 /// A bar's own style over Look's: the same five the shell draws.
+/// A bar's look while a window fills its display.
+const FILLED: &[(&str, &str)] = &[("null", "Stays the same"), (r#""solid""#, "Turns solid"), (r#""glass""#, "Turns to glass"), (r#""transparent""#, "Loses its background")];
 const ON_OFF_STYLE: &[(&str, &str)] = &[
     (r#""liquid""#, "Liquid"),
     (r#""oneui""#, "One UI"),
@@ -823,7 +825,11 @@ pub static SETTINGS: &[Setting] = &[
         .words("transparent glass solid body plate see-through clear"),
     custom("dock_background", "Background", "Transparent, glass or solid", DOCK)
         .words("transparent glass solid body plate see-through clear"),
-    sw("top_hide_maximized", "Hide when a window is maximized", "The top bar slides away and comes back when you point at its edge", B, "/top/hide_when_maximized", false, TOP),
+    custom("top_hide", "Visibility", "A hidden bar comes back when you point at its edge", TOP)
+        .words("auto hide autohide maximized"),
+    sw("top_reserve", "Keep windows clear of it", "Off: windows go under the bar", B, "/top/reserve", true, TOP).more("Layout").words("reserve space overlap"),
+    ch("top_align", "Position", "Where a narrower bar sits", B, "/top/align", &[(r#""start""#, "Left"), (r#""center""#, "Middle"), (r#""end""#, "Right")], r#""center""#, TOP).more("Layout"),
+    sel("top_maximized", "While a window fills the screen", "", B, "/top/maximized", FILLED, "null", TOP).more("Look").words("maximized transparent solid"),
     ch(
         "top_edge",
         "Edge",
@@ -1298,6 +1304,9 @@ pub static SETTINGS: &[Setting] = &[
             (r#""dot""#, "Dot"),
             (r#""bar""#, "Bar"),
             (r#""pill""#, "Pill"),
+            (r#""dots""#, "A dot for each window"),
+            (r#""line""#, "Line"),
+            (r#""tile""#, "Tile behind the icon"),
             (r#""glow""#, "Glow"),
             (r#""none""#, "None"),
         ],
@@ -1305,6 +1314,12 @@ pub static SETTINGS: &[Setting] = &[
         DOCK,
     )
     .more("Apps"),
+    sel("dock_app_click", "Click on the app in front", "", B, "/dock/app_click", &[(r#""minimize""#, "Minimizes it"), (r#""cycle""#, "Goes to its next window"), (r#""previews""#, "Shows its windows"), (r#""keep""#, "Does nothing")], r#""minimize""#, DOCK).more("Apps"),
+    sel("dock_app_middle", "Middle click on an app", "", B, "/dock/app_middle", &[(r#""new""#, "Opens another window"), (r#""close""#, "Closes its window"), (r#""none""#, "Does nothing")], r#""new""#, DOCK).more("Apps"),
+    sel("dock_app_icons", "Icon colors", "", B, "/dock/app_icons", &[(r#""color""#, "Their own"), (r#""gray""#, "Gray"), (r#""mono""#, "The text color")], r#""color""#, DOCK).more("Apps").words("monochrome grayscale"),
+    sw("dock_dim", "Fade the apps behind", "Only the app in front stays bright", B, "/dock/dim", false, DOCK).more("Apps"),
+    sw("dock_reserve", "Keep windows clear of it", "Off: windows go under the dock", B, "/dock/reserve", true, DOCK).more("Layout").words("reserve space overlap"),
+    sel("dock_maximized", "While a window fills the screen", "", B, "/dock/maximized", FILLED, "null", DOCK).more("Look").words("maximized transparent solid"),
     custom("dock_extras", "After the apps", "Show desktop, Recycle Bin", DOCK).more("Apps"),
     ch(
         "dock_displays",

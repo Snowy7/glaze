@@ -7,15 +7,20 @@
 //! and keyboard focus come from the kit's [`Interaction`]. The native backdrop provides frost
 //! and tint. The shell supplies the rim there, while engine glass has its own optics.
 //! Items sit on whole device pixels, so text, icons and tray bitmaps stay crisp at every DPI.
-use super::{look::Tokens, services::Model};
+use super::{
+    look::Tokens,
+    modules::{self as readouts, Drawing, Facts},
+    services::Model,
+};
 use glaze_bars::{
     BarsConfig, Module, ModuleRef,
     actions::BarKind,
     apps::Item,
     config::{
-        Dimension, DockPosition, DockStyle, Extra, IndicatorStyle, ItemsAlign, TopLayout,
-        TopPosition,
+        AppIcons, BarAlign, Dimension, DockPosition, DockStyle, Extra, Graph, IndicatorStyle,
+        ItemsAlign, ModuleOptions, Show, TopLayout, TopPosition,
     },
+    modules::{about, parts},
     network,
     presets::TopDesign,
     style::{Family, Paint},
@@ -381,8 +386,101 @@ struct Content {
     color: Rgba,
     /// Device px.
     font: TextStyle,
-    /// The current desktop's workspace dot.
+    /// The current desktop's workspace dot, or the app in front among the running ones.
     current: bool,
+    /// A picture of the module's measure, between the glyph and the text.
+    graph: Option<Drawing>,
+}
+
+impl Content {
+    /// The room the glyph and the graph take ahead of the text, `gap` after each.
+    fn lead(&self, gap: f32) -> f32 {
+        let glyph = if matches!(self.glyph, Glyph::None) { 0.0 } else { self.icon };
+        let graph = self.graph.as_ref().map_or(0.0, |g| g.width);
+        let mut lead = glyph + graph;
+        if glyph > 0.0 && graph > 0.0 {
+            lead += gap;
+        }
+        if lead > 0.0 && !self.text.is_empty() {
+            lead += gap;
+        }
+        lead
+    }
+}
+
+/// The user's own choices for a module's item: which parts show, its text and hint, its graph
+/// and the limits that turn its color. `values` fill the templates.
+#[allow(clippy::too_many_arguments)]
+fn present(
+    c: &mut Content,
+    module: Module,
+    facts: &Facts,
+    options: &ModuleOptions,
+    model: &Model,
+    theme: &glaze_ui::Theme,
+    color: Rgba,
+    scale: f32,
+) {
+    let about = about(module);
+    let icon = c.icon;
+    let plain = options.style.color.is_some();
+    // A text only where the user asks for one: its first value.
+    let first = about.fields.first().map(|(name, _)| format!("{{{name}}}"));
+    let format = options.format.clone().or_else(|| {
+        let wanted = matches!(options.show, Some(Show::Text | Show::Both));
+        first.filter(|_| wanted && c.text.is_empty())
+    });
+    if let Some(format) = format {
+        c.text = facts.say(&format);
+        c.spans = if plain { vec![] } else { template_spans(&format, facts, theme, color) };
+    }
+    if options.show == Some(Show::Text) && !c.text.is_empty() {
+        c.glyph = Glyph::None;
+    }
+    if matches!(options.show, Some(Show::Icon | Show::Both))
+        && matches!(c.glyph, Glyph::None)
+        && let Some(icon) = readouts::own_icon(module)
+    {
+        c.glyph = Glyph::Icon(icon);
+    }
+    if options.show == Some(Show::Icon) && !matches!(c.glyph, Glyph::None) {
+        c.text.clear();
+        c.spans.clear();
+    }
+    if let (Some(graph), Some(level)) = (options.graph, facts.level) {
+        // A ring takes the icon's place, as round as it.
+        if graph == Graph::Ring {
+            c.glyph = Glyph::None;
+        }
+        c.graph = Some(Drawing::new(module, graph, model, level, icon, scale));
+    }
+    if let Some(tooltip) = &options.tooltip {
+        c.tooltip = Some(facts.say(tooltip));
+    }
+}
+
+/// `format` filled in: what the user typed stays quiet beside the values, as `CPU 42%` does.
+fn template_spans(format: &str, facts: &Facts, theme: &glaze_ui::Theme, color: Rgba) -> Vec<Span> {
+    let parts = parts(format, &facts.values);
+    let values = parts.iter().any(|(_, value)| *value);
+    if !values || facts.say(format).is_empty() {
+        return vec![];
+    }
+    parts
+        .into_iter()
+        .map(|(text, value)| Span::text(text, if value { color } else { theme.color.secondary }, None))
+        .collect()
+}
+
+/// Paints an item in the color of its limit, keeping its quiet parts quiet.
+fn tint(c: &mut Content, from: Rgba, to: Rgba) {
+    c.color = to;
+    c.glyph_color = Some(to);
+    for span in &mut c.spans {
+        if span.color == from {
+            span.color = to;
+        }
+    }
 }
 
 /// The theme's icon for a built-in module, from the live model.
@@ -427,7 +525,7 @@ fn module_icon(module: Module, model: &Model) -> Option<Icon> {
                 Icon::Play
             }
         }
-        _ => return None,
+        _ => return readouts::icon(module, model),
     })
 }
 
@@ -570,45 +668,49 @@ fn contents(
                 DockPosition::Top | DockPosition::Bottom
             ));
     let mut output = Vec::new();
+    let gap = px(theme.metrics.item);
+    let widest = options.and_then(|o| o.max).unwrap_or(240.0);
+    // As wide as what it shows, its text up to `widest`.
+    let fitted = |c: &Content, widest: f32, ui: &mut Ui| {
+        let text = if c.text.is_empty() {
+            0.0
+        } else if c.spans.is_empty() {
+            ui.text.measure(&c.text, &c.font).0
+        } else {
+            measure_spans(&mut ui.text, &c.spans, &c.font, c.icon, scale).0
+        };
+        (text.min(px(widest)).ceil() + c.lead(gap) + 2.0 * item_pad).max(min_hit)
+    };
     // An item's glyph from the module's own `icon` option, else `glyph`.
     let mut add = |text: String, glyph: Glyph, target: Target, ui: &mut Ui, images: &mut Images| {
-        let glyph = match options.and_then(|o| o.icon.as_deref()) {
-            Some(source) => images
-                .sized(ui, source, svg(source).then_some(color), icon_px)
-                .map_or(glyph, Glyph::Image),
-            None => glyph,
-        };
-        let text_w = if text.is_empty() {
-            0.0
-        } else {
-            ui.text.measure(&text, &font).0.min(px(240.0)).ceil()
-        };
-        let lead = match glyph {
-            Glyph::None => 0.0,
-            _ if text.is_empty() => icon_px as f32,
-            _ => icon_px as f32 + px(theme.metrics.item),
-        };
-        let width = if fluent_search {
-            px(if kind == BarKind::Top { 116.0 } else { 160.0 })
-        } else {
-            (text_w + lead + 2.0 * item_pad).max(min_hit)
-        };
-        output.push(Content {
+        let glyph = options
+            .and_then(|o| o.icon.as_deref())
+            .and_then(|source| own_glyph(source, color, icon_px, ui, images))
+            .unwrap_or(glyph);
+        let mut item = Content {
             kind,
             text,
             spans: vec![],
             glyph,
             glyph_color: None,
             target,
-            width,
-            min_width: width,
+            width: 0.0,
+            min_width: 0.0,
             flexible: false,
             icon: icon_px as f32,
             tooltip: None,
             color,
             font: font.clone(),
             current: false,
-        });
+            graph: None,
+        };
+        item.width = if fluent_search {
+            px(if kind == BarKind::Top { 116.0 } else { 160.0 })
+        } else {
+            fitted(&item, widest, ui)
+        };
+        item.min_width = item.width;
+        output.push(item);
     };
     let explicit_color = options.is_some_and(|o| o.style.color.is_some());
     let explicit_weight = options.is_some_and(|o| o.style.weight.is_some());
@@ -616,21 +718,23 @@ fn contents(
         if let ModuleRef::Custom(id) = module
             && let Some(out) = model.custom.outputs.get(id)
         {
-            let label = if out.error {
-                "—".into()
-            } else {
-                out.text.clone()
-            };
-            let glyph = match out.icon.as_deref() {
-                Some(icon) if icon.chars().count() <= 4 => Glyph::Emoji(icon.into()),
-                Some(source) => images
-                    .sized(ui, source, svg(source).then_some(color), icon_px)
-                    .map_or(Glyph::None, Glyph::Image),
-                None => Glyph::None,
-            };
+            let facts = Facts { values: vec![("text", out.text.clone())], ..Facts::default() };
+            let format = options.and_then(|o| o.format.as_deref()).unwrap_or("{text}");
+            let label = if out.error { "—".into() } else { facts.say(format) };
+            let glyph = out
+                .icon
+                .as_deref()
+                .and_then(|source| own_glyph(source, color, icon_px, ui, images))
+                .unwrap_or(Glyph::None);
+            if options.is_some_and(|o| o.quiet) && out.text.trim().is_empty() && !out.error {
+                return output;
+            }
             add(label, glyph, target, ui, images);
             if let Some(c) = output.last_mut() {
-                c.tooltip = out.tooltip.clone();
+                c.tooltip = match options.and_then(|o| o.tooltip.as_deref()) {
+                    Some(tooltip) => Some(facts.say(tooltip)),
+                    None => out.tooltip.clone(),
+                };
                 c.flexible = !c.text.is_empty();
                 c.min_width = px(64.0).min(c.width);
                 if out.error {
@@ -662,21 +766,28 @@ fn contents(
                 });
                 c.spans = spans;
                 if !c.spans.is_empty() {
-                    let (sw, _) = measure_spans(&mut ui.text, &c.spans, &c.font, c.icon, scale);
-                    let lead = if matches!(c.glyph, Glyph::None) {
-                        0.0
-                    } else {
-                        c.icon + px(theme.metrics.item)
-                    };
-                    c.width = (sw.min(px(240.0)).ceil() + lead + 2.0 * item_pad).max(min_hit);
+                    c.width = fitted(c, widest, ui);
                 }
                 c.tooltip = bv.tooltip;
                 c.flexible = true;
                 c.min_width = px(72.0).min(c.width);
             }
+        } else if let ModuleRef::Custom(_) = module
+            && let Some(o) = options.filter(|o| o.command.is_none())
+            && (o.text.is_some() || o.icon.is_some())
+        {
+            // A button: a label, an icon, or both.
+            add(o.text.clone().unwrap_or_default(), Glyph::None, target, ui, images);
+            if let Some(c) = output.last_mut() {
+                c.tooltip = o.tooltip.clone().or_else(|| o.text.clone());
+            }
         }
         return output;
     };
+    let facts = readouts::facts(*builtin, model, options);
+    if options.is_some_and(|o| o.quiet) && facts.as_ref().is_none_or(|f| f.quiet) {
+        return output;
+    }
     // The bell and its tooltip should describe the same snapshot.
     let notif_count = if *builtin == Module::Notifications {
         crate::integrations::notification_count().or(model.notifications)
@@ -935,11 +1046,9 @@ fn contents(
                 if let Some(c) = output.last_mut()
                     && !explicit_color
                 {
-                    let state_color = if !b.charging && b.percent <= 10 {
-                        Some(theme.color.destructive)
-                    } else if !b.charging && b.percent <= 20 {
-                        Some(theme.color.warning)
-                    } else if b.charging && b.percent >= 95 {
+                    let state_color = if !b.charging {
+                        limit(Module::Battery, f64::from(b.percent), options, theme)
+                    } else if b.percent >= 95 {
                         Some(theme.color.success)
                     } else {
                         None
@@ -958,20 +1067,10 @@ fn contents(
                 let mem_text = format!("{memory:.0}%");
                 let text = format!("CPU {cpu_text} · RAM {mem_text}");
                 let glyph = icon(ui, images);
-                let cpu_color = if s.cpu >= 95.0 {
-                    theme.color.destructive
-                } else if s.cpu >= 85.0 {
-                    theme.color.warning
-                } else {
-                    color
-                };
-                let mem_color = if memory >= 95.0 {
-                    theme.color.destructive
-                } else if memory >= 90.0 {
-                    theme.color.warning
-                } else {
-                    color
-                };
+                let cpu_limit = limit(Module::Cpu, s.cpu, options, theme);
+                let mem_limit = limit(Module::Memory, memory, options, theme);
+                let cpu_color = cpu_limit.unwrap_or(color);
+                let mem_color = mem_limit.unwrap_or(color);
                 let spans = if !explicit_color {
                     vec![
                         Span::scaled(
@@ -997,13 +1096,11 @@ fn contents(
                 if let Some(c) = output.last_mut() {
                     c.spans = spans;
                     if !explicit_color {
-                        c.glyph_color = Some(if s.cpu >= 95.0 || memory >= 95.0 {
-                            theme.color.destructive
-                        } else if s.cpu >= 85.0 || memory >= 90.0 {
-                            theme.color.warning
-                        } else {
-                            theme.color.secondary
-                        });
+                        let alarm = [cpu_limit, mem_limit]
+                            .into_iter()
+                            .flatten()
+                            .max_by_key(|tone| *tone == theme.color.destructive);
+                        c.glyph_color = Some(alarm.unwrap_or(theme.color.secondary));
                     }
                 }
             }
@@ -1035,22 +1132,114 @@ fn contents(
                 c.spans = vec![Span::pill(c.text.clone(), color, theme.color.fill)];
             }
         }
+        // The open apps, as a taskbar shows them; with titles when text is asked for.
+        Module::Windows => {
+            let titled = matches!(options.and_then(|o| o.show), Some(Show::Text | Show::Both));
+            let running = &model.more.running;
+            let title = |app: &Item| {
+                let shown = app.windows.iter().find(|w| w.active).or(app.windows.first());
+                shown.map_or(app.name.clone(), |w| w.title.clone())
+            };
+            for app in running {
+                let glyph = app_icon(ui, images, app, color, icon_px, AppIcons::Color)
+                    .map_or(Glyph::Icon(Icon::Window), Glyph::Image);
+                let text = if titled { title(app) } else { String::new() };
+                add(text, glyph, Target::Dock(app.clone()), ui, images);
+            }
+            for (c, app) in output.iter_mut().zip(running) {
+                c.current = app.windows.iter().any(|w| w.active);
+                c.tooltip = Some(if app.windows.len() > 1 {
+                    format!("{} · {} windows", app.name, app.windows.len())
+                } else {
+                    title(app)
+                });
+                if titled {
+                    c.width = fitted(c, options.and_then(|o| o.max).unwrap_or(120.0), ui);
+                    c.flexible = true;
+                    c.min_width = px(44.0).min(c.width);
+                }
+                if app.windows.iter().any(|w| w.attention) {
+                    c.glyph_color = Some(theme.color.warning);
+                }
+            }
+        }
+        // `fold` turns the arrow to where the hidden items are.
+        Module::Fold => add(String::new(), Glyph::Icon(Icon::ChevronLeft), target, ui, images),
+        Module::Visualizer => {
+            add(String::new(), Glyph::None, target, ui, images);
+            if let Some(c) = output.last_mut() {
+                c.graph = Some(Drawing::spectrum(&model.more.spectrum, scale));
+                c.width = fitted(c, widest, ui);
+                c.min_width = c.width;
+                if model.more.spectrum.iter().all(|v| *v == 0.0) && !explicit_color {
+                    c.color = theme.color.tertiary;
+                }
+            }
+        }
+        // Green for the camera and orange for the microphone, as macOS and phones have it.
+        Module::Privacy => {
+            let in_use = &model.more.in_use;
+            let shown: Vec<_> = [
+                (in_use.iter().any(|u| u.camera), Icon::Camera, theme.color.success),
+                (in_use.iter().any(|u| u.microphone), Icon::Mic, theme.color.warning),
+            ]
+            .into_iter()
+            .filter(|(on, ..)| *on)
+            .collect();
+            for (_, icon, _) in &shown {
+                add(String::new(), Glyph::Icon(*icon), target.clone(), ui, images);
+            }
+            for (c, (.., ink)) in output.iter_mut().zip(shown).filter(|_| !explicit_color) {
+                c.glyph_color = Some(ink);
+            }
+        }
+        // The rest says its first value, or is an icon alone.
+        _ => {
+            let Some(facts) = &facts else { return output };
+            let glyph = icon(ui, images);
+            add(facts.say(about(*builtin).text), glyph, target, ui, images);
+            if let Some(c) = output.last_mut()
+                && !explicit_color
+            {
+                if facts.faint {
+                    c.color = theme.color.secondary;
+                    c.glyph_color = Some(theme.color.tertiary);
+                }
+                if model.more.timer.as_ref().is_some_and(|t| t.over()) && *builtin == Module::Timer {
+                    tint(c, color, theme.color.warning);
+                }
+            }
+        }
     }
+    // The tray, the desktops and the running apps are rows of their own things.
+    let single = !matches!(builtin, Module::Tray | Module::Workspaces | Module::Windows);
+    let own = options.zip(facts.as_ref()).filter(|_| single);
     for c in &mut output {
+        if let Some((options, facts)) = own {
+            present(c, *builtin, facts, options, model, theme, color, scale);
+        }
+        // Battery and Stats color their own parts, each by its own limit.
+        if let Some(facts) = &facts
+            && let Some(level) = facts.level
+            && single
+            && !explicit_color
+            && !matches!(builtin, Module::Battery | Module::Stats)
+            && let Some(ink) = limit(*builtin, level, options, theme)
+        {
+            tint(c, color, ink);
+        }
         // Re-measure multi-span items accurately so bold weights, inline icons, and pills
         // keep exact symmetric padding at every DPI.
-        if !c.spans.is_empty() && !fluent_search {
-            let (sw, _) = measure_spans(&mut ui.text, &c.spans, &c.font, c.icon, scale);
-            let lead = match c.glyph {
-                Glyph::None => 0.0,
-                _ => c.icon + px(theme.metrics.item),
+        if (!c.spans.is_empty() || own.is_some()) && !fluent_search {
+            let widest = match (builtin, options.and_then(|o| o.max)) {
+                (Module::Media, None) => 220.0,
+                _ => widest,
             };
-            let max_text = if matches!(builtin, Module::Media) {
-                px(220.0)
-            } else {
-                px(240.0)
-            };
-            c.width = (sw.min(max_text).ceil() + lead + 2.0 * item_pad).max(min_hit);
+            c.width = fitted(c, widest, ui);
+            if options.is_some_and(|o| o.max.is_some()) && !c.text.is_empty() && !c.flexible {
+                c.flexible = true;
+                c.min_width = px(44.0).min(c.width);
+            }
             if !c.flexible {
                 c.min_width = c.width;
             } else {
@@ -1073,6 +1262,9 @@ fn contents(
                 }
             });
             c.min_width = c.width;
+        }
+        if options.is_some_and(|o| o.tooltip.is_some()) && single {
+            continue;
         }
         c.tooltip = match builtin {
             Module::Start => Some("Launcher (Win)".into()),
@@ -1192,9 +1384,56 @@ fn contents(
                 }),
                 _ => None,
             },
+            Module::Windows => c.tooltip.take(),
+            _ => facts.as_ref().and_then(|f| readouts::tooltip(*builtin, model, f)),
         };
     }
     output
+}
+
+/// The color of a limit `level` has reached, if any.
+fn limit(module: Module, level: f64, options: Option<&ModuleOptions>, theme: &glaze_ui::Theme) -> Option<Rgba> {
+    about(module).level.and_then(|at| readouts::tone(&at, level, options).color(theme))
+}
+
+/// The user's own icon: a kit icon by name, a short text such as an emoji, or a picture's path.
+fn own_glyph(source: &str, color: Rgba, px: u32, ui: &Ui, images: &mut Images) -> Option<Glyph> {
+    if let Some(icon) = readouts::named(source) {
+        return Some(Glyph::Icon(icon));
+    }
+    if source.chars().count() <= 4 {
+        return Some(Glyph::Emoji(source.into()));
+    }
+    images.sized(ui, source, svg(source).then_some(color), px).map(Glyph::Image)
+}
+
+/// Turns each zone's fold arrow, and while it is folded leaves out what it hides: the items
+/// between it and the bar's middle.
+fn fold(zones: &mut [Vec<Vec<Content>>], unfolded: bool) {
+    let last = zones.len() - 1;
+    let is_fold = |c: &Content| matches!(c.target, Target::Module(ModuleRef::Builtin(Module::Fold)));
+    for (z, zone) in zones.iter_mut().enumerate() {
+        let at = zone
+            .iter()
+            .enumerate()
+            .find_map(|(g, items)| items.iter().position(is_fold).map(|i| (g, i)));
+        let Some((g, i)) = at else { continue };
+        // The right zone hides to the left of its arrow, the others to the right of theirs.
+        let before = z == last;
+        let arrow = &mut zone[g][i];
+        arrow.glyph = Glyph::Icon(if before == unfolded { Icon::ChevronRight } else { Icon::ChevronLeft });
+        arrow.tooltip = Some(if unfolded { "Hide these items" } else { "Show more items" }.into());
+        if unfolded {
+            continue;
+        }
+        if before {
+            zone.drain(..g);
+            zone[0].drain(..i);
+        } else {
+            zone.truncate(g + 1);
+            zone[g].truncate(i + 1);
+        }
+    }
 }
 
 /// Breaks a plugin bar module's `·`-separated status line into calm typographic spans: zero
@@ -1384,7 +1623,8 @@ fn item(
         format!("Desktop {}", i + 1)
     } else if content.text.is_empty() {
         match &content.target {
-            Target::Module(ModuleRef::Builtin(m)) => format!("{m:?}"),
+            Target::Module(ModuleRef::Builtin(m)) => about(*m).name.to_owned(),
+            Target::Dock(app) => app.name.clone(),
             Target::Tray(id) => id.clone(),
             _ => String::new(),
         }
@@ -1445,11 +1685,7 @@ fn item(
     }
     // Glyph and text as one centred line.
     let icon_px = content.icon;
-    let lead = match content.glyph {
-        Glyph::None => 0.0,
-        _ if content.text.is_empty() => icon_px,
-        _ => icon_px + f.px(theme.metrics.item),
-    };
+    let lead = content.lead(f.px(theme.metrics.item));
     let inset = if content.flexible {
         f.px(options.and_then(|o| o.style.padding).unwrap_or(6.0))
     } else {
@@ -1514,6 +1750,29 @@ fn item(
                 color: glyph_ink,
             });
         }
+    }
+    if let Some(graph) = &content.graph {
+        let after = match content.glyph {
+            Glyph::None => 0.0,
+            _ => icon_px + f.px(theme.metrics.item),
+        };
+        let slot = Rect::new(line.left + after, rect.top, graph.width, rect.height());
+        // As tall as the icon, a little less for a line so it keeps off the text's baseline.
+        graph.draw(f, slot, icon_px * 0.88, content.color);
+    }
+    // The app in front among the running ones, and any that asks for attention. Beside a title
+    // the wash behind them says it already.
+    if let Target::Dock(app) = &content.target
+        && content.text.is_empty()
+        && (content.current || app.windows.iter().any(|w| w.attention))
+    {
+        let mark = Rect::new(
+            (rect.left + (rect.width() - f.px(10.0)) / 2.0).round(),
+            wash.bottom - f.px(2.0),
+            f.px(10.0),
+            f.px(2.0),
+        );
+        f.fill(mark, f.px(1.0), content.glyph_color.unwrap_or(content.color));
     }
     if !content.text.is_empty() && text_budget > 0.0 {
         let mut x = line.left + lead;
@@ -1694,6 +1953,7 @@ pub fn top(
         tokens,
         scale,
     );
+    fold(&mut groups, tokens.unfolded);
     let items_width = |g: &Vec<Content>| {
         g.iter().map(|c| c.width).sum::<f32>() + gap * g.len().saturating_sub(1) as f32
     };
@@ -1768,7 +2028,11 @@ pub fn top(
         .enumerate()
         .map(|(z, g)| zone_width(z, g))
         .collect();
-    let left = ((width as f32 - w) / 2.0).round();
+    let left = match t.align {
+        BarAlign::Start => m,
+        BarAlign::Center => ((width as f32 - w) / 2.0).round(),
+        BarAlign::End => width as f32 - w - m,
+    };
     let right_edge = left + w;
     let input = hot.cloned().unwrap_or_default();
     let mut out = Out::default();
@@ -2046,7 +2310,7 @@ pub(super) fn dock_with_drag(
     let inner_pad = if taskbar { pad } else { pad.max(px(6.0)) };
     let edge_pad = if taskbar {
         pad
-    } else if d.indicator != IndicatorStyle::None {
+    } else if !matches!(d.indicator, IndicatorStyle::None | IndicatorStyle::Tile) {
         pad.max(px(10.0))
     } else {
         inner_pad
@@ -2068,7 +2332,7 @@ pub(super) fn dock_with_drag(
     let extras_divider = !taskbar && !apps.is_empty() && !d.extras.is_empty();
     let dividers = split.map_or(0.0, |_| divider) + if extras_divider { divider } else { 0.0 };
     let module_lists = dock_module_lists(config);
-    let groups = zones(
+    let mut groups = zones(
         &module_lists,
         model,
         config,
@@ -2078,6 +2342,7 @@ pub(super) fn dock_with_drag(
         tokens,
         scale,
     );
+    fold(&mut groups, tokens.unfolded);
     let side_width = |i: usize| {
         groups[i]
             .iter()
@@ -2253,7 +2518,7 @@ pub(super) fn dock_with_drag(
             let factor = zoomed(i).0;
             if d.magnify.enabled && magnified > 1.001 && factor <= 1.001 {
                 for &bucket in &buckets[1..] {
-                    app_icon(ui, images, app, c.label, bucket);
+                    app_icon(ui, images, app, c.label, bucket, d.app_icons);
                 }
             }
             let want = (size * factor).round() as u32;
@@ -2261,7 +2526,7 @@ pub(super) fn dock_with_drag(
                 .into_iter()
                 .find(|&b| b >= want)
                 .unwrap_or(buckets[STEPS]);
-            app_icon(ui, images, app, c.label, at)
+            app_icon(ui, images, app, c.label, at, d.app_icons)
         })
         .collect();
     let extra_glyphs: Vec<Glyph> = d
@@ -2489,9 +2754,38 @@ pub(super) fn dock_with_drag(
                 } else {
                     0.48
                 }
+            } else if d.dim {
+                0.5 + 0.5 * selected
             } else {
                 1.0
             };
+        let attention = app.windows.iter().any(|w| w.attention);
+        let mark = {
+            let indicator = &d.look.indicator;
+            let color = if attention {
+                indicator
+                    .attention
+                    .as_ref()
+                    .map_or(c.warning, |v| tokens.color(v))
+            } else {
+                let running = indicator
+                    .running
+                    .as_ref()
+                    .map_or(c.secondary, |v| tokens.color(v));
+                let foreground = indicator
+                    .active
+                    .as_ref()
+                    .map_or(c.label, |v| tokens.color(v));
+                super::styling::mix_ink(running, foreground, selected)
+            };
+            color.with_alpha(color.a * fade)
+        };
+        // A tile behind the icon in place of a mark under it.
+        if d.indicator == IndicatorStyle::Tile && !app.windows.is_empty() {
+            let tile = if taskbar { wash } else { icon_rect.inflate(f.px(4.0).min(gap / 2.0 - 1.0).max(1.0)) };
+            let strength = if attention { 0.34 } else { 0.10 + 0.12 * selected };
+            f.fill(tile, radius + f.px(1.0), mark.with_alpha(mark.a * strength));
+        }
         match &icons[i] {
             Some(image) => {
                 f.push(Op::Image {
@@ -2551,8 +2845,11 @@ pub(super) fn dock_with_drag(
                 text.width(),
             );
         }
-        if !app.windows.is_empty() && d.indicator != IndicatorStyle::None {
+        if !app.windows.is_empty() && !matches!(d.indicator, IndicatorStyle::None | IndicatorStyle::Tile) {
+            let dots = app.windows.len().min(4) as f32;
             let (w, thickness) = match d.indicator {
+                IndicatorStyle::Dots => (px(4.0) * dots + px(3.0) * (dots - 1.0), px(4.0)),
+                IndicatorStyle::Line => (size, px(3.0)),
                 // Active floating-dock dot is 5 px vs 4 px for background running apps so the
                 // foreground app reads at a glance.
                 IndicatorStyle::Dot if !taskbar => (px(4.0 + selected), px(4.0 + selected)),
@@ -2562,25 +2859,7 @@ pub(super) fn dock_with_drag(
                 IndicatorStyle::Pill => (px(6.0 + 10.0 * selected), px(3.0)),
                 _ => (px(8.0 + 8.0 * selected), px(4.0)),
             };
-            let attention = app.windows.iter().any(|w| w.attention);
-            let indicator = &d.look.indicator;
-            let color = if attention {
-                indicator
-                    .attention
-                    .as_ref()
-                    .map_or(c.warning, |v| tokens.color(v))
-            } else {
-                let running = indicator
-                    .running
-                    .as_ref()
-                    .map_or(c.secondary, |v| tokens.color(v));
-                let foreground = indicator
-                    .active
-                    .as_ref()
-                    .map_or(c.label, |v| tokens.color(v));
-                super::styling::mix_ink(running, foreground, selected)
-            };
-            let color = color.with_alpha(color.a * fade);
+            let color = mark;
             // Centred cleanly in the dedicated indicator edge padding between icon and plate rim.
             let middle = if forward {
                 edge - edge_pad / 2.0
@@ -2604,7 +2883,14 @@ pub(super) fn dock_with_drag(
                     );
                 }
             }
-            f.fill(dot, radius, color);
+            if d.indicator == IndicatorStyle::Dots {
+                for i in 0..dots as usize {
+                    let at = along + i as f32 * px(7.0);
+                    f.fill(convert(at, (middle - thickness / 2.0).round(), thickness, thickness), radius, color);
+                }
+            } else {
+                f.fill(dot, radius, color);
+            }
         }
         let notifications = badges.get(i).copied().unwrap_or_default();
         let badge_label;
@@ -2802,14 +3088,15 @@ pub fn app_icon(
     app: &Item,
     ink: Rgba,
     px: u32,
+    look: AppIcons,
 ) -> Option<Arc<Image>> {
     images
         .app(app)
-        .and_then(|(source, mono)| images.sized(ui, &source, mono.then_some(ink), px))
+        .and_then(|(source, mono)| if mono { images.sized(ui, &source, Some(ink), px) } else { images.app_sized(ui, &source, look, ink, px) })
         .or_else(|| {
             app.icon
                 .as_deref()
-                .and_then(|s| images.sized(ui, s, None, px))
+                .and_then(|s| images.app_sized(ui, s, look, ink, px))
         })
 }
 

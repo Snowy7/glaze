@@ -9,7 +9,9 @@ pub mod bars {
     pub use crate::bars::services::{Model, default_pins};
     pub use crate::bars::view::{Frame, Target, dock, top};
 
-    use glaze_bars::{audio::Volume, custom::Custom, desktops::Workspaces, wake::Waker};
+    use glaze_bars::{Module, audio::Volume, custom::Custom, desktops::Workspaces, wake::Waker};
+    use glaze_bars::{network::NetworkSpeed, system::{Memory, Stats}};
+    use glaze_ui::icons::Icon;
     use windows::Win32::Foundation::SYSTEMTIME;
 
     /// A calm, plausible model for previews: a few workspaces, the given clock, volume at half,
@@ -27,9 +29,15 @@ pub mod bars {
                 muted: false,
             }),
             network: None,
-            network_speed: None,
+            network_speed: Some(NetworkSpeed {
+                down_bps: 2_400_000,
+                up_bps: 180_000,
+            }),
             battery: None,
-            stats: None,
+            stats: Some(Stats {
+                cpu: 38.0,
+                memory: Memory { used: 14 << 30, total: 32 << 30 },
+            }),
             workspaces: Workspaces {
                 count: 3,
                 current: 0,
@@ -40,7 +48,18 @@ pub mod bars {
             clock,
             custom: Custom::new(Waker::new(tx, 0)),
             trash_full: false,
+            more: crate::bars::readings::Readings::sample(),
         }
+    }
+
+    /// What stands for `module` in a list: the icon it has on a bar, or one that says what it is.
+    pub fn module_icon(module: Module, model: &Model) -> Icon {
+        use crate::bars::modules::{icon, own_icon};
+        icon(module, model).or_else(|| own_icon(module)).unwrap_or(match module {
+            Module::Privacy => Icon::Camera,
+            Module::Fold => Icon::ChevronLeft,
+            _ => Icon::Window,
+        })
     }
 }
 

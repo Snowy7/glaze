@@ -1,0 +1,78 @@
+{
+  "layout": "strip",
+  "height": 34,
+  "margin": 0,
+  "padding": 8,
+  "spacing": 2,
+  "left": [
+    "start",
+    "workspaces",
+    "|",
+    "app"
+  ],
+  "center": [
+    "clock"
+  ],
+  "right": [
+    "cpu",
+    "memory",
+    "gpu",
+    "disk",
+    "|",
+    "network-speed",
+    "|",
+    "tray",
+    "volume",
+    "quick"
+  ],
+  "clock": {
+    "format": "ddd d MMM  HH:mm"
+  },
+  "modules": {
+    "cpu": {
+      "graph": "line"
+    },
+    "memory": {
+      "graph": "bars"
+    },
+    "gpu": {
+      "graph": "ring"
+    },
+    "disk": {
+      "graph": "level"
+    }
+  },
+  "look": {
+    "family": "mono",
+    "font": {
+      "size": 12.5,
+      "weight": 500
+    },
+    "background": {
+      "type": "blur"
+    },
+    "radius": 0,
+    "items": {
+      "radius": 7,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.97
+      }
+    },
+    "tint": 0.72
+  },
+  "animation": {
+    "duration": 160,
+    "curve": "smooth",
+    "bar": {
+      "style": "slide"
+    },
+    "open": {
+      "style": "fade",
+      "duration": 140
+    }
+  }
+}

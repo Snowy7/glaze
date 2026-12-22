@@ -21,10 +21,22 @@ macro_rules! catalog {
             pub const ALL: [Self; Self::CHOICES.len()] = [$(Self::$variant,)+];
 
             pub fn bundle(self) -> Value {
+                self.parts().0
+            }
+
+            /// Whether the design is mainly its modules: choosing it means choosing them too.
+            pub fn brings_modules(self) -> bool {
+                self.parts().1.is_some()
+            }
+
+            /// The bar or pairing itself, and how its design sets up the modules on it.
+            fn parts(self) -> (Value, Option<Value>) {
                 let source = match self {
                     $(Self::$variant => include_str!(concat!("../presets/", $dir, $id, ".json")),)+
                 };
-                parse_bundle(source, &self)
+                let mut bundle = parse_bundle(source, &self);
+                let modules = bundle.as_object_mut().and_then(|b| b.remove("modules"));
+                (bundle, modules)
             }
         }
     };
@@ -50,6 +62,9 @@ catalog! {
     Terminal => ("terminal", "Terminal"),
     Ember => ("ember", "Ember"),
     Porcelain => ("porcelain", "Porcelain"),
+    Monitor => ("monitor", "System monitor"),
+    Now => ("now", "Now playing"),
+    Quiet => ("quiet", "Quiet"),
 }
 
 catalog! {
@@ -70,6 +85,10 @@ catalog! {
     Terminal => ("terminal", "Terminal"),
     Ember => ("ember", "Ember"),
     Porcelain => ("porcelain", "Porcelain"),
+    Monitor => ("monitor", "System monitor"),
+    Tasks => ("tasks", "Running apps"),
+    Now => ("now", "Now playing"),
+    Quiet => ("quiet", "Quiet"),
 }
 
 catalog! {
@@ -93,6 +112,8 @@ catalog! {
     Terminal => ("terminal", "Terminal"),
     Ember => ("ember", "Ember"),
     Porcelain => ("porcelain", "Porcelain"),
+    Lines => ("lines", "Lines"),
+    Tiles => ("tiles", "Tiles"),
 }
 
 fn parse_bundle(source: &str, name: &dyn std::fmt::Debug) -> Value {
@@ -118,7 +139,11 @@ pub fn layered(raw: &Map<String, Value>) -> Result<Value, serde_json::Error> {
     };
     let top = named("top").map_or(Ok(TopDesign::default()), TopDesign::deserialize)?;
     let dock = named("dock").map_or(Ok(DockDesign::default()), DockDesign::deserialize)?;
-    let mut value = serde_json::json!({ "top": top.bundle(), "dock": dock.bundle() });
+    let ((top, top_modules), (dock, dock_modules)) = (top.parts(), dock.parts());
+    let mut value = serde_json::json!({ "top": top, "dock": dock });
+    for modules in [dock_modules, top_modules].into_iter().flatten() {
+        merge(&mut value, &serde_json::json!({ "modules": modules }));
+    }
     merge(&mut value, &pairing);
     merge(&mut value, &Value::Object(fold_shared(raw)));
     Ok(value)
@@ -288,6 +313,20 @@ mod tests {
             let bar = json!({ "design": name, "look": { "transparent": true } });
             assert!(parse(json!({ "dock": bar })).dock.look.is_transparent(), "{design:?}");
         }
+    }
+
+    /// A design can set its modules up; the user's own options win, one by one.
+    #[test]
+    fn a_designs_modules_lie_under_the_users() {
+        let parse = |raw: Value| BarsConfig::parse(&raw.to_string()).unwrap();
+        let cpu = |config: &BarsConfig| {
+            config.modules[&crate::ModuleRef::Builtin(crate::Module::Cpu)].clone()
+        };
+        let plain = parse(json!({ "top": { "design": "monitor" } }));
+        assert_eq!(cpu(&plain).graph, Some(crate::config::Graph::Line));
+        let own = json!({ "top": { "design": "monitor" }, "modules": { "cpu": { "format": "CPU {percent}" } } });
+        let own = cpu(&parse(own));
+        assert_eq!((own.graph, own.format.as_deref()), (Some(crate::config::Graph::Line), Some("CPU {percent}")));
     }
 
     /// Designs are looks: which bars show, where and with which pins stays the user's (or the

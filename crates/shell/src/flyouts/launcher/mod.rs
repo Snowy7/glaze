@@ -39,12 +39,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_DOWN, VK_ESCAPE, VK_K, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_TAB, VK_UP,
 };
 
+pub use self::command::Command;
 pub use self::currency::Rates;
 pub use self::details::Details;
 
 use self::actions::{Act, Action};
 use self::answer::Answer;
-use self::command::{Command, Done};
+use self::command::Done;
 use self::item::{Group, Item, Run};
 use self::rank::Memory;
 use self::view::{Cells, List, Step};
@@ -771,6 +772,11 @@ impl Launcher {
         Effect::Close
     }
 
+    /// Opens with what `command` shows or asks.
+    pub fn start_with(&mut self, command: Command, cx: &mut Cx) {
+        self.carry_out(command, false, cx);
+    }
+
     fn carry_out(&mut self, command: Command, sure: bool, cx: &mut Cx) -> Effect {
         match command.run(self.before, sure, cx) {
             Done::Close => Effect::Close,
@@ -1307,6 +1313,20 @@ impl Launcher {
         }
         Effect::Redraw
     }
+}
+
+/// The command called `id`.
+pub fn command(id: &str) -> Option<Command> {
+    command::TABLE.iter().find(|c| c.1 == id).map(|c| c.0)
+}
+
+/// Every command this PC can run: its id, its name and its icon.
+pub fn commands() -> impl Iterator<Item = (&'static str, &'static str, glaze_ui::icons::Icon)> {
+    command::TABLE.iter().filter(|c| c.0.available()).map(|c| (c.1, c.2, c.4))
+}
+
+pub fn set_dark(dark: bool) {
+    command::set_dark(dark, "The bar");
 }
 
 #[cfg(test)]

@@ -61,6 +61,8 @@ pub struct Tokens {
     pub activation: std::collections::HashMap<usize, f32>,
     /// Booby mode: how far each dock icon is squashed (above 0) or stretched right now.
     pub squash: std::collections::HashMap<usize, f32>,
+    /// What the bar's fold hides is showing.
+    pub unfolded: bool,
     colors: std::collections::HashMap<String, Rgba>,
 }
 
@@ -330,6 +332,7 @@ impl Tokens {
             interaction: Default::default(),
             activation: Default::default(),
             squash: Default::default(),
+            unfolded: false,
             colors,
         }
     }

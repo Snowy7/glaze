@@ -1,0 +1,45 @@
+{
+  "style": "floating",
+  "size": 42,
+  "margin": 8,
+  "padding": 6,
+  "spacing": 4,
+  "indicator": "line",
+  "app_icons": "gray",
+  "counter": false,
+  "magnify": false,
+  "extras": [
+    "trash"
+  ],
+  "look": {
+    "family": "mono",
+    "background": {
+      "type": "blur"
+    },
+    "glass": {
+      "highlight": 0.2
+    },
+    "items": {
+      "radius": 10,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.97
+      }
+    },
+    "radius": 16
+  },
+  "animation": {
+    "duration": 180,
+    "curve": "snappy",
+    "bar": {
+      "style": "slide"
+    },
+    "open": {
+      "style": "pop",
+      "duration": 160
+    }
+  }
+}

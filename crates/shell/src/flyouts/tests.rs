@@ -105,6 +105,34 @@ fn clip(kind: ClipKind, text: &str) -> ClipEntry {
     ClipEntry { kind, text: text.into(), image: None, at: None }
 }
 
+/// Two days of changing weather and four calmer ones.
+fn forecast() -> crate::bars::readings::Weather {
+    let hour = |i: u32| {
+        let code = [2, 2, 3, 61, 61, 95, 3, 1, 0, 0, 0, 0][i as usize];
+        serde_json::json!({ "time": format!("2026-11-04T{:02}:00", 13 + i.min(10)), "temperature": 18.0 - f64::from(i) * 0.7,
+            "code": code, "is_day": i < 6, "precipitation_probability": if code >= 61 { 70.0 } else { 0.0 } })
+    };
+    let day = |(i, (code, min, max, rain)): (usize, (u32, f64, f64, f64))| {
+        serde_json::json!({ "date": format!("2026-11-{:02}", 4 + i), "code": code, "min": min, "max": max, "precipitation_probability": rain })
+    };
+    let days = [(2, 12.0, 21.0, 30.0), (61, 11.0, 16.0, 80.0), (3, 9.0, 15.0, 5.0), (0, 8.0, 17.0, 0.0), (0, 10.0, 20.0, 0.0), (71, -1.0, 4.0, 60.0)];
+    crate::bars::readings::Weather {
+        temperature: 18.4,
+        feels: 17.0,
+        rain: Some(30.0),
+        humidity: 62.0,
+        wind: "14 km/h".into(),
+        sky: "Partly cloudy".into(),
+        place: "Lisbon".into(),
+        now: serde_json::json!({ "code": 2, "is_day": true }),
+        forecast: serde_json::json!({
+            "hourly": (0..12).map(hour).collect::<Vec<_>>(),
+            "days": days.into_iter().enumerate().map(day).collect::<Vec<_>>(),
+        }),
+        ..Default::default()
+    }
+}
+
 fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)> {
     let quick = controls::State {
         radios: vec![
@@ -278,6 +306,8 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
             )),
         ),
         ("power", Box::new(Power::default())),
+        ("weather", Box::new(super::weather::Weather::with(Some(forecast())))),
+        ("weather-none", Box::new(super::weather::Weather::with(None))),
         ("power-confirm", Box::new(Power::asking(4))),
         (
             "language",

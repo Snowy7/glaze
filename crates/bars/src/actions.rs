@@ -62,10 +62,26 @@ pub enum Topic {
     Notifications,
     /// Custom modules' outputs.
     Custom,
-    /// Whether the Recycle Bin is full (the dock's trash item).
+    /// Whether the Recycle Bin is full (the dock's trash item, the `trash` module).
     Trash,
     /// Network download/upload throughput, sampled only while `network-speed` is shown.
     NetworkSpeed,
+    Gpu,
+    /// Free space on the drives.
+    Disk,
+    Weather,
+    /// Brightness, Bluetooth and do not disturb.
+    Quick,
+    Microphone,
+    /// Whether Caps Lock is on.
+    Keys,
+    /// Apps using the camera or the microphone.
+    Privacy,
+    Timer,
+    /// The sound's spectrum, many times a second while something plays.
+    Spectrum,
+    /// Whether the PC is kept awake.
+    Awake,
 }
 
 impl Topic {
@@ -86,6 +102,16 @@ impl Topic {
             Self::Custom => "custom",
             Self::Trash => "trash",
             Self::NetworkSpeed => "network-speed",
+            Self::Gpu => "gpu",
+            Self::Disk => "disk",
+            Self::Weather => "weather",
+            Self::Quick => "quick",
+            Self::Microphone => "microphone",
+            Self::Keys => "keys",
+            Self::Privacy => "privacy",
+            Self::Timer => "timer",
+            Self::Spectrum => "spectrum",
+            Self::Awake => "awake",
         }
     }
 
@@ -95,7 +121,16 @@ impl Topic {
         // Notifications are re-counted on a timer: change events need package identity.
         matches!(
             self,
-            Self::Stats | Self::Custom | Self::Notifications | Self::NetworkSpeed
+            Self::Stats
+                | Self::Custom
+                | Self::Notifications
+                | Self::NetworkSpeed
+                | Self::Gpu
+                | Self::Disk
+                | Self::Weather
+                | Self::Quick
+                | Self::Keys
+                | Self::Spectrum
         )
     }
 }
@@ -108,20 +143,35 @@ pub fn module_topic(module: &ModuleRef) -> Option<Topic> {
     match module {
         Module::Workspaces => Some(Topic::Workspaces),
         Module::App | Module::Window => Some(Topic::Foreground),
-        Module::Clock => Some(Topic::Clock),
+        Module::Windows => Some(Topic::Apps),
+        Module::Clock | Module::Uptime => Some(Topic::Clock),
         Module::Media => Some(Topic::Media),
         Module::Tray => Some(Topic::Tray),
         Module::Network => Some(Topic::Network),
         Module::NetworkSpeed => Some(Topic::NetworkSpeed),
         Module::Volume => Some(Topic::Volume),
         Module::Battery => Some(Topic::Battery),
-        Module::Stats => Some(Topic::Stats),
+        Module::Stats | Module::Cpu | Module::Memory => Some(Topic::Stats),
+        Module::Gpu => Some(Topic::Gpu),
+        Module::Disk => Some(Topic::Disk),
+        Module::Weather => Some(Topic::Weather),
+        Module::Timer => Some(Topic::Timer),
+        Module::Microphone => Some(Topic::Microphone),
+        Module::Brightness | Module::Bluetooth | Module::Dnd => Some(Topic::Quick),
+        Module::Visualizer => Some(Topic::Spectrum),
+        Module::Awake => Some(Topic::Awake),
+        Module::Privacy => Some(Topic::Privacy),
+        Module::Keys => Some(Topic::Keys),
+        Module::Trash => Some(Topic::Trash),
         Module::Language => Some(Topic::Language),
         Module::Notifications => Some(Topic::Notifications),
         Module::Start
         | Module::Search
         | Module::Quick
-        | Module::Power => None,
+        | Module::Power
+        | Module::Theme
+        | Module::Desktop
+        | Module::Fold => None,
     }
 }
 

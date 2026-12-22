@@ -20,13 +20,21 @@ fn config(app: &App) -> Option<BarsConfig> {
 /// Layout fields saved by older Studio versions otherwise turn a newly
 /// chosen taskbar into a floating dock (and the reverse). On one display we
 /// need a specific value to override a shared field, globally we can unset it.
-pub(crate) fn layout_ops(bar: &str, scope: &str, base: Option<&BarsConfig>) -> Vec<Op> {
-    let fields: &[&str] = if bar == "top" {
-        &["layout"]
+/// `base` is the chosen design alone. One that is mainly its modules ("System monitor") also
+/// takes the place of the user's own lists; every other design leaves them.
+pub(crate) fn layout_ops(bar: &str, scope: &str, base: &BarsConfig) -> Vec<Op> {
+    let (mut fields, brings_modules) = if bar == "top" {
+        (vec!["layout"], base.top.design.brings_modules())
     } else {
-        &["style", "islands", "titles", "indicator"]
+        (
+            vec!["style", "islands", "titles", "indicator", "app_icons", "dim"],
+            base.dock.design.brings_modules(),
+        )
     };
-    let resolved = base.filter(|_| !scope.is_empty()).map(|config| json!(config));
+    if brings_modules {
+        fields.extend(["left", "center", "right"]);
+    }
+    let resolved = (!scope.is_empty()).then(|| json!(base));
     fields.iter().map(|field| Op {
         doc: DocId::Bars,
         path: format!("{scope}/{bar}/{field}"),
@@ -37,10 +45,11 @@ pub(crate) fn layout_ops(bar: &str, scope: &str, base: Option<&BarsConfig>) -> V
 /// A pair owns both designs and their visibility. Drop the old top bar's
 /// transparency flag in the same undo step. Keep colors, corners and modules.
 pub(crate) fn preset_ops(app: &App, id: &str) -> Vec<Op> {
+    let Ok(base) = BarsConfig::parse(&json!({ "preset": id }).to_string()) else { return Vec::new() };
     let mut ops = vec![Op { doc: DocId::Bars, path: "/preset".into(), value: Some(json!(id)) }];
     // Explicit pairs include the dock. An untouched installation still defaults to dock off.
     for bar in ["top", "dock"] {
-        ops.extend(layout_ops(bar, "", None));
+        ops.extend(layout_ops(bar, "", &base));
         for field in ["design", "enabled"] {
             let value = (bar == "dock" && field == "enabled").then_some(json!(true));
             ops.push(Op { doc: DocId::Bars, path: format!("/{bar}/{field}"), value });

@@ -144,6 +144,8 @@ pub fn knobs(app: &App) -> Vec<Knob> {
         ("widgets_blur", "Widgets › Blur behind all widgets", DocId::Widgets, "/appearance/blur",
             Takes::Number { min: 0.0, max: 32.0, step: 1.0, unit: "px", factor: 1.0 }),
         ("preset", "Bars › Preset for the top bar and dock", DocId::Bars, "/preset", labels(Preset::CHOICES)),
+        ("top_autohide", "Bars › Top bar › Hide until pointed at", DocId::Bars, "/top/autohide", Takes::switch()),
+        ("top_hide_maximized", "Bars › Top bar › Hide when a window is maximized", DocId::Bars, "/top/hide_when_maximized", Takes::switch()),
         ("dock_autohide", "Bars › Dock › Hide until pointed at", DocId::Bars, "/dock/autohide", Takes::switch()),
         ("dock_hide_maximized", "Bars › Dock › Hide when a window is maximized", DocId::Bars, "/dock/hide_when_maximized", Takes::switch()),
     ];

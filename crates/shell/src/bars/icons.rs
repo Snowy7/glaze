@@ -1,6 +1,6 @@
 //! User icon packs and cached raster/SVG decoding, at the exact device size an icon is drawn
 //! (`Images::sized`). All SVG work is CPU-only and done once per size.
-use glaze_bars::{apps::Item, icon_pack::IconPack};
+use glaze_bars::{apps::Item, config::AppIcons, icon_pack::IconPack};
 use glaze_ui::{Image, Rgba, Ui};
 use std::{
     collections::HashMap,
@@ -164,6 +164,27 @@ impl Images {
         self.cached(ui, source, tint, Some(px.max(1)))
     }
 
+    /// An app's icon as the dock wants it: its own colors, gray, or in `ink` alone.
+    pub fn app_sized(&mut self, ui: &Ui, source: &str, look: AppIcons, ink: Rgba, px: u32) -> Option<Arc<Image>> {
+        if look == AppIcons::Color {
+            return self.sized(ui, source, None, px);
+        }
+        let ink = (look == AppIcons::Mono).then_some(ink);
+        let key = format!("{source}:{look:?}:{ink:?}:{px}");
+        if let Some(entry) = self.images.get_mut(&key) {
+            self.clock = self.clock.wrapping_add(1);
+            entry.0 = self.clock;
+            return entry.1.clone();
+        }
+        let image = self.sized(ui, source, None, px).map(|image| {
+            let mut image = (*image).clone();
+            recolor(&mut image.pixels, ink);
+            Arc::new(image)
+        });
+        self.images.insert(key, (self.clock, image.clone()));
+        image
+    }
+
     fn cached(
         &mut self,
         ui: &Ui,
@@ -240,6 +261,28 @@ impl Images {
         stamps.select_nth_unstable(mid);
         let cutoff = stamps[mid];
         self.images.retain(|_, (stamp, _)| *stamp > cutoff);
+    }
+}
+
+/// Premultiplied BGRA to grays, or to `ink` alone: solid where the icon stands out from the bar
+/// (its light parts in light ink, its dark parts in dark ink) and faint elsewhere, so a logo on
+/// a colored tile stays a logo.
+fn recolor(pixels: &mut [u8], ink: Option<Rgba>) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let gray = 0.114 * f32::from(pixel[0]) + 0.587 * f32::from(pixel[1]) + 0.299 * f32::from(pixel[2]);
+        let Some(ink) = ink else {
+            pixel[..3].fill(gray.round() as u8);
+            continue;
+        };
+        let alpha = f32::from(pixel[3]);
+        if alpha == 0.0 {
+            continue;
+        }
+        let light = 0.114 * ink.b + 0.587 * ink.g + 0.299 * ink.r > 0.5;
+        let shade = gray / alpha;
+        let strength = 0.25 + 0.75 * if light { shade } else { 1.0 - shade };
+        let alpha = alpha * ink.a * strength;
+        *pixel = [ink.b * alpha, ink.g * alpha, ink.r * alpha, alpha].map(|v| v.round() as u8);
     }
 }
 
@@ -354,6 +397,21 @@ mod tests {
         let alpha = |x: usize, y: usize| small.pixels[(y * 4 + x) * 4 + 3];
         assert_eq!((alpha(1, 1), alpha(2, 2), alpha(0, 0)), (255, 255, 0));
         assert_eq!(shrink(&small, 16).width, 4, "never scaled up");
+    }
+
+    #[test]
+    fn app_icons_turn_gray_or_take_the_bars_ink() {
+        // Opaque red, half-covered white, clear.
+        let source = [0, 0, 255, 255, 128, 128, 128, 128, 0, 0, 0, 0];
+        let mut gray = source;
+        recolor(&mut gray, None);
+        assert_eq!(gray, [76, 76, 76, 255, 128, 128, 128, 128, 0, 0, 0, 0]);
+        let mut light = source;
+        recolor(&mut light, Some(Rgba::new(1.0, 1.0, 1.0, 1.0)));
+        assert!(light[3] < 130 && light[7] == 128, "white parts stay solid: {light:?}");
+        let mut dark = source;
+        recolor(&mut dark, Some(Rgba::new(0.0, 0.0, 0.0, 1.0)));
+        assert!(dark[3] > 190 && dark[7] < 40, "dark ink turns it around: {dark:?}");
     }
 
     #[test]

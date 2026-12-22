@@ -30,6 +30,8 @@ pub enum Msg {
     Media(Option<MediaInfo>),
     /// The output volume, or the default output device, changed.
     Volume,
+    /// The microphone's level, or the default microphone, changed.
+    Microphone,
     /// A network interface or the Wi-Fi connection changed.
     Network,
     /// The notification-area icons (the tray host's, or UI Automation's).
@@ -55,9 +57,14 @@ impl Waker {
 
     pub fn send(&self, msg: Msg) {
         if self.tx.send(msg).is_ok() {
-            // SAFETY: posting to a thread id is always safe; failure means it is gone.
-            let _ = unsafe { PostThreadMessageW(self.thread, WM_WAKE, WPARAM(0), LPARAM(0)) };
+            self.wake();
         }
+    }
+
+    /// Only wakes the loop, for something it collects elsewhere.
+    pub fn wake(&self) {
+        // SAFETY: posting to a thread id is always safe; failure means it is gone.
+        let _ = unsafe { PostThreadMessageW(self.thread, WM_WAKE, WPARAM(0), LPARAM(0)) };
     }
 }
 

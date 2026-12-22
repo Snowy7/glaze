@@ -1,0 +1,90 @@
+{
+  "layout": "strip",
+  "height": 30,
+  "margin": 0,
+  "padding": 10,
+  "spacing": 2,
+  "left": [
+    "window"
+  ],
+  "center": [],
+  "right": [
+    "privacy",
+    "keys",
+    "timer",
+    "microphone",
+    "dnd",
+    "cpu",
+    "memory",
+    "disk",
+    "network",
+    "battery",
+    "notifications",
+    "clock"
+  ],
+  "clock": {
+    "format": "HH:mm"
+  },
+  "modules": {
+    "timer": {
+      "quiet": true
+    },
+    "microphone": {
+      "quiet": true
+    },
+    "dnd": {
+      "quiet": true
+    },
+    "cpu": {
+      "quiet": true
+    },
+    "memory": {
+      "quiet": true
+    },
+    "disk": {
+      "quiet": true
+    },
+    "network": {
+      "quiet": true
+    },
+    "battery": {
+      "quiet": true
+    },
+    "notifications": {
+      "quiet": true
+    }
+  },
+  "look": {
+    "family": "macos",
+    "transparent": true,
+    "font": {
+      "size": 13,
+      "weight": 500
+    },
+    "background": {
+      "type": "blur"
+    },
+    "radius": 0,
+    "items": {
+      "radius": 7,
+      "hover": {
+        "background": "var(--fill-2)"
+      },
+      "active": {
+        "background": "var(--fill-3)",
+        "scale": 0.97
+      }
+    }
+  },
+  "animation": {
+    "duration": 200,
+    "curve": "smooth",
+    "bar": {
+      "style": "fade"
+    },
+    "open": {
+      "style": "fade",
+      "duration": 160
+    }
+  }
+}

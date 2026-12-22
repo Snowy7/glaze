@@ -5,36 +5,9 @@ use glaze_ui::Rect;
 use glaze_ui::controls::Align;
 use serde_json::{Value, json};
 
+use super::modules;
 use super::*;
 use crate::actions::{Bar, Panel, Pins, Slot};
-
-const MODULES: [(&str, &str); 15] = [
-    ("start", "Start"),
-    ("search", "Search"),
-    ("workspaces", "Desktops"),
-    ("app", "App name"),
-    ("clock", "Date and clock"),
-    ("media", "Now playing"),
-    ("tray", "Tray"),
-    ("network", "Network"),
-    ("volume", "Volume"),
-    ("battery", "Battery"),
-    ("quick", "Quick settings"),
-    ("power", "Power"),
-    ("stats", "CPU and memory"),
-    ("language", "Keyboard language"),
-    ("notifications", "Notifications"),
-];
-
-fn name(id: &str) -> &str {
-    if id == "|" {
-        return "Gap";
-    }
-    MODULES
-        .iter()
-        .find(|(key, _)| *key == id)
-        .map_or(id.strip_prefix("custom:").unwrap_or(id), |(_, name)| *name)
-}
 
 fn display_key(app: &App) -> String {
     app.display().map_or_else(
@@ -241,20 +214,18 @@ fn same_pair(app: &App) -> bool {
 
 fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, caption: &str) {
     let s = crate::settings::Setting::get(id).expect("bar setting");
-    if id == "dock_hide" {
+    if let Some(bar) = [Bar::Top, Bar::Dock].into_iter().find(|bar| id.strip_suffix("_hide") == Some(bar.key())) {
         crate::ui::anchor(app, id, c.view, c.y);
-        let dock = resolved(app);
+        let flag = |field: &str| {
+            bar_value(app, &format!("/{}/{field}", bar.key())).and_then(|v| v.as_bool())
+        };
         let mode = DockHide::from_flags(
-            dock.pointer("/dock/autohide")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            dock.pointer("/dock/hide_when_maximized")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            flag("autohide").unwrap_or(false),
+            flag("hide_when_maximized").unwrap_or(bar == Bar::Dock),
         );
         select(
             b, c, label, json!(mode),
-            Edit::new(DocId::Studio, "/panel/dock-hide", "Dock visibility"),
+            Edit::new(DocId::Studio, format!("/panel/{}-hide", bar.key()), format!("{} visibility", if bar == Bar::Top { "Top bar" } else { "Dock" })),
             [
                 (DockHide::Never, "Always shown"),
                 (DockHide::WhenFilled, "Hide when maximized"),
@@ -786,18 +757,18 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
         }
         return true;
     }
-    if edit.path.as_ref() == "/panel/dock-hide" {
+    if let Some(bar) = ["top", "dock"].into_iter().find(|bar| edit.path.as_ref() == format!("/panel/{bar}-hide")) {
         if let Ok(mode) = serde_json::from_value::<DockHide>(value.clone()) {
             let (autohide, hide_when_maximized) = mode.flags();
             // One undoable edit of the existing fields, scoped to the selected display.
             let ops = [
-                ("/dock/autohide", autohide),
-                ("/dock/hide_when_maximized", hide_when_maximized),
+                ("autohide", autohide),
+                ("hide_when_maximized", hide_when_maximized),
             ]
             .into_iter()
-            .map(|(path, value)| crate::docs::Op {
+            .map(|(field, value)| crate::docs::Op {
                 doc: DocId::Bars,
-                path: bar_path(app, path),
+                path: bar_path(app, &format!("/{bar}/{field}")),
                 value: Some(json!(value)),
             })
             .collect();
@@ -841,7 +812,7 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
             let Some((kind, tail)) = path.split_once('/') else {
                 return false;
             };
-            if !matches!(kind, "exec" | "open") {
+            if !matches!(kind, "exec" | "open" | "run") {
                 return false;
             }
             let target = value.as_str().unwrap_or("").trim();
@@ -853,7 +824,7 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
                 let value = if kind == "exec" {
                     json!({"exec":target,"args":args})
                 } else {
-                    json!({"open":target})
+                    json!({ kind: target })
                 };
                 app.set(
                     &Edit::new(DocId::Bars, bar_path(app, &path), edit.label.clone()),
@@ -867,7 +838,7 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
         } else {
             let mode = value.as_str().unwrap_or("default");
             let draft = FieldId::Text(DocId::Studio, format!("/panel/draft/gesture{path}").into());
-            if matches!(mode, "program" | "open") {
+            if matches!(mode, "program" | "open" | "run") {
                 app.texts.insert(draft, mode.into());
             } else {
                 app.texts.remove(&draft);
@@ -877,6 +848,10 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
                 );
             }
         }
+        return true;
+    }
+    if let Some(bar) = edit.path.strip_prefix("/panel/modules-reset/") {
+        app.apply(&edit.label, own_modules(app, bar));
         return true;
     }
     if edit.path.as_ref() == "/panel/bar-preset" {
@@ -928,7 +903,7 @@ pub(crate) fn bar_design_ops(app: &App, path: &str, design: &Value) -> Option<Ve
     let mut ops = vec![crate::docs::Op {
         doc: DocId::Bars, path: path.into(), value: Some(design.clone()),
     }];
-    ops.extend(crate::editing::bars::layout_ops(bar, scope, Some(&base)));
+    ops.extend(crate::editing::bars::layout_ops(bar, scope, &base));
     ops.extend(top_transparency(app, path, base.top.look.is_transparent()));
     Some(ops)
 }
@@ -946,7 +921,7 @@ pub(crate) fn display_preset_ops(app: &App, preset: &Value) -> Option<Vec<crate:
     let scope = path.strip_suffix("/preset")?;
     let mut ops = vec![op("/preset", preset.clone())];
     for bar in ["top", "dock"] {
-        ops.extend(crate::editing::bars::layout_ops(bar, scope, Some(&base)));
+        ops.extend(crate::editing::bars::layout_ops(bar, scope, &base));
         for field in ["design", "enabled"] {
             let path = format!("/{bar}/{field}");
             let value = if path == "/dock/enabled" { json!(true) } else { fields.pointer(&path)?.clone() };
@@ -1093,7 +1068,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
             setting(app, b, c, "dock_hide", "Visibility", "");
         } else {
             setting(app, b, c, "top_shape", "Shape", "");
-            setting(app, b, c, "top_hide_maximized", "Hide when maximized", "");
+            setting(app, b, c, "top_hide", "Visibility", "");
         }
     });
     group(b, c, "Appearance", |b, c| {
@@ -1191,6 +1166,11 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
                     );
                 }
             }
+            if !own_modules(app, bar.key()).is_empty() {
+                let label = "Use the design's modules";
+                let reset = Edit::new(DocId::Studio, format!("/panel/modules-reset/{}", bar.key()), label);
+                action_button(b, c, label, Action::Set(reset, Value::Null));
+            }
         },
     );
     {
@@ -1209,6 +1189,8 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
                     | "top_displays" | "dock_displays" => false,
                     "dock_magnify_scale" | "dock_magnify_range" | "dock_motion_magnify" => magnify,
                     "dock_preview_delay" => previews,
+                    // A bar as wide as its display has nowhere to sit but there.
+                    "top_align" => bar_value(app, "/top/width").is_some_and(|w| w != json!("full")),
                     _ => true,
                 }
         });
@@ -1227,6 +1209,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
                 }
             });
         }
+        modules::clicks(app, b, c, "Clicks on the empty bar", &format!("/{}", bar.key()), None, bar);
         action_button(
             b,
             c,
@@ -1484,6 +1467,16 @@ fn applicable_role(app: &App) -> Option<&Value> {
         .map(|(_, value)| value)
 }
 
+/// Edits that hand `bar`'s modules back to its design: empty while they already are.
+fn own_modules(app: &App, bar: &str) -> Vec<crate::docs::Op> {
+    ["left", "center", "right"]
+        .into_iter()
+        .map(|zone| bar_path(app, &format!("/{bar}/{zone}")))
+        .filter(|path| app.docs.doc(DocId::Bars).raw.pointer(path).is_some())
+        .map(|path| crate::docs::Op { doc: DocId::Bars, path, value: None })
+        .collect()
+}
+
 fn module_rows(app: &App, b: &mut B, c: &mut Col, bar: Bar, list: &'static str, modules: &[Value]) {
     for (index, module) in modules.iter().enumerate() {
         let id = module.as_str().unwrap_or("Custom module");
@@ -1494,14 +1487,14 @@ fn module_rows(app: &App, b: &mut B, c: &mut Col, bar: Bar, list: &'static str, 
             c,
             &crate::panel::SortList::Modules(bar, list),
             index,
-            name(id),
+            &modules::title(app, id),
             if id == "|" || action == default_click(app, id, bar) {
                 ""
             } else {
                 &action
             },
             id == "|",
-            Some(crate::panel::icons::module(id)),
+            Some(modules::glyph_of(app, id)),
             Some(Action::SelectModule(Some(Slot { bar, list, index }))),
         );
         if let Some(image) = crate::panel::icons::plugin_image(app, id) {
@@ -1515,7 +1508,7 @@ pub fn selected_module_name(app: &App) -> Option<String> {
     let slot = app.nav.module.as_ref()?;
     let list = bar_value(app, &format!("/{}/{}", slot.bar.key(), slot.list))?;
     let id = list.as_array()?.get(slot.index)?.as_str()?;
-    Some(name(id).to_owned())
+    Some(modules::title(app, id))
 }
 
 pub fn module(app: &App, b: &mut B, c: &mut Col) {
@@ -1532,7 +1525,7 @@ pub fn module(app: &App, b: &mut B, c: &mut Col) {
     page_title(app,
         b,
         c,
-        name(id),
+        &modules::title(app, id),
         &format!(
             "{} · {}",
             if slot.bar == Bar::Top {
@@ -1599,91 +1592,14 @@ pub fn module(app: &App, b: &mut B, c: &mut Col) {
             );
         });
     }
-    group(b, c, "Clicks", |b, c| {
-        for (trigger, label) in [
-            ("left", "Click"),
-            ("middle", "Middle click"),
-            ("right", "Right click"),
-            ("wheelUp", "Scroll up"),
-            ("wheelDown", "Scroll down"),
-        ] {
-            let path = format!("{base}/click/{trigger}");
-            let current = bar_value(app, &path).unwrap_or(Value::Null);
-            let path = bar_path(app, &path);
-            let mode_key = format!("/panel/draft/gesture{path}");
-            let mode = app
-                .texts
-                .get(&FieldId::Text(DocId::Studio, mode_key.into()))
-                .map(String::as_str)
-                .unwrap_or_else(|| {
-                    if current.get("exec").is_some() {
-                        "program"
-                    } else if current.get("open").is_some() {
-                        "open"
-                    } else {
-                        current.as_str().unwrap_or("default")
-                    }
-                });
-            let mut options: Vec<_> = [
-                ("default", "Its own action"),
-                ("open", "Open…"),
-                ("program", "A program…"),
-                ("none", "Nothing"),
-                ("start", "Start menu"),
-                ("search", "Search"),
-                ("calendar", "Calendar"),
-                ("notifications", "Notifications"),
-                ("quick-settings", "Quick settings"),
-                ("mixer", "Volume mixer"),
-                ("network", "Network"),
-                ("task-manager", "Task Manager"),
-                ("settings", "Windows Settings"),
-                ("show-desktop", "Show desktop"),
-                ("media-toggle", "Play or pause"),
-                ("lock", "Lock"),
-                ("explorer", "File Explorer"),
-            ]
-            .into_iter()
-            .map(|(value, label)| (json!(value), label.into()))
-            .collect();
-            if !options.iter().any(|(value, _)| value == mode) {
-                options.push((json!(mode), click_label(app, id, slot.bar)));
-            }
-            select(
-                b,
-                c,
-                label,
-                json!(mode),
-                Edit::new(DocId::Studio, format!("/panel/gesture{path}"), label),
-                options,
-            );
-            if matches!(mode, "program" | "open") {
-                let key = if mode == "program" { "exec" } else { "open" };
-                let value = current.get(key).and_then(Value::as_str).unwrap_or("");
-                field(
-                    app,
-                    b,
-                    c,
-                    FieldId::Text(
-                        DocId::Studio,
-                        format!("/panel/gesture-target/{key}{path}").into(),
-                    ),
-                    if mode == "program" {
-                        "Program"
-                    } else {
-                        "File, folder or link"
-                    },
-                    if mode == "program" {
-                        "notepad.exe"
-                    } else {
-                        "https:// or a file path"
-                    },
-                    value,
-                );
-            }
-        }
-    });
-    if id.starts_with("custom:") {
+    modules::shows(app, b, c, id);
+    let runs = document.pointer(&format!("{base}/command")).is_some_and(|v| !v.is_null());
+    let own = id.starts_with("custom:") && !id.contains("--");
+    if own && !runs {
+        modules::button(app, b, c, id);
+    }
+    modules::clicks(app, b, c, "Clicks", &base, Some(id), slot.bar);
+    if runs {
         group(b, c, "Program", |b, c| {
             for (key, label) in [("command", "Program"), ("interval", "Run every (seconds)")] {
                 let path = format!("{base}/{key}");
@@ -1743,7 +1659,7 @@ pub fn module(app: &App, b: &mut B, c: &mut Col) {
                 c,
                 FieldId::Text(DocId::Bars, bar_path(app, &path).into()),
                 "Icon",
-                "From the bar",
+                "Its own, an emoji or a picture file",
                 document
                     .pointer(&path)
                     .and_then(Value::as_str)
@@ -1838,28 +1754,6 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
                 .filter_map(Value::as_str)
         })
         .collect();
-    let builtins: Vec<_> = MODULES
-        .into_iter()
-        .filter(|(id, _)| !present.contains(id))
-        .collect();
-    if builtins.is_empty() {
-        notice(b, c, "Every built-in module is already on this bar");
-    } else {
-        group(b, c, "Built in", |b, c| {
-            for (id, name) in builtins {
-                row(
-                    b,
-                    c,
-                    Some(crate::panel::icons::module(id)),
-                    name,
-                    "",
-                    "",
-                    Some(selected == Some(id)),
-                    Action::Panel(Command::PickModule(id.into())),
-                );
-            }
-        });
-    }
     let from_apps: Vec<_> = app
         .plugins
         .installed
@@ -1870,6 +1764,7 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
             !present.contains(&format!("custom:{}--{}", plugin.id, module.id).as_str())
         })
         .collect();
+    modules::own(app, b, c, selected);
     if !from_apps.is_empty() {
         group(b, c, "Your apps", |b, c| {
             for (plugin, module) in from_apps {
@@ -1888,84 +1783,40 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
             }
         });
     }
-    group(b, c, "Spacing", |b, c| {
-        let top = c.y;
-        row(
-            b,
-            c,
-            Some(glaze_ui::controls::Glyph::Font(' ')),
-            "Gap",
-            "",
-            "",
-            Some(selected == Some("|")),
-            Action::Panel(Command::PickModule("|".into())),
-        );
-        crate::panel::controls::spacing_glyph(
-            b,
-            Rect::new(
-                c.x,
-                top + (height(b, 40.0) - b.px(18.0)) / 2.0,
-                b.px(18.0),
-                b.px(18.0),
-            ),
-        );
-    });
-    group(b, c, "Your own", |b, c| {
-        row(
-            b,
-            c,
-            Some(glaze_ui::icons::Icon::Terminal.into()),
-            "Your own program",
-            "",
-            "Shows the program's output",
-            Some(selected == Some("custom:")),
-            Action::Panel(Command::PickModule("custom:".into())),
-        );
-        if selected == Some("custom:") {
-            for (id, label, placeholder) in [
-                ("name", "Name", "Weather line"),
-                ("program", "Program", "C:\\tools\\weather.exe"),
-                ("args", "Arguments (optional)", "--compact"),
-            ] {
-                field(
-                    app,
-                    b,
-                    c,
-                    FieldId::Text(
-                        DocId::Studio,
-                        format!("/panel/draft/add-module/{id}").into(),
-                    ),
-                    label,
-                    placeholder,
-                    "",
-                );
-            }
-        }
-    });
+    modules::catalog(b, c, &present, selected);
 }
 
-/// Draft fields become existing bars.json module options in the same edit as insertion.
-fn custom_draft(app: &App) -> Option<(String, Value)> {
-    let draft = |name| {
-        app.text(&FieldId::Text(
-            DocId::Studio,
-            format!("/panel/draft/add-module/{name}").into(),
-        ))
-    };
+/// Draft fields become bars.json module options in the same edit as insertion: a program whose
+/// output shows (`custom:`), or a button (`button:`).
+fn custom_draft(app: &App, kind: &str) -> Option<(String, Value)> {
+    let draft = |name| app.text(&modules::draft(name)).trim();
+    let taken = |id: &str| resolved(app).pointer("/modules").is_some_and(|modules| modules.get(id).is_some());
+    if kind == "button:" {
+        let (label, icon) = (draft("label"), draft("icon"));
+        let word = if label.is_empty() { icon } else { label };
+        let id = format!("custom:{}", module_id(word));
+        let free = std::iter::once(id.clone()).chain((2..).map(|n| format!("{id}-{n}"))).find(|id| !taken(id))?;
+        let mut options = serde_json::Map::new();
+        for (key, value) in [("text", label), ("icon", icon)] {
+            if !value.is_empty() {
+                options.insert(key.into(), json!(value));
+            }
+        }
+        return (!word.is_empty()).then(|| (free, Value::Object(options)));
+    }
     let id = module_id(draft("name"));
-    let program = draft("program").trim();
+    let program = draft("program");
     if id.is_empty() || program.is_empty() {
         return None;
     }
     let args = crate::library::split_args(draft("args")).ok()?;
     let id = format!("custom:{id}");
-    if resolved(app)
-        .get("modules")
-        .is_some_and(|modules| modules.get(&id).is_some())
-    {
-        return None;
-    }
-    Some((id, json!({"command":program,"args":args})))
+    (!taken(&id)).then(|| (id, json!({"command":program,"args":args})))
+}
+
+/// Whether `id` stands for a module the user still has to describe.
+fn is_draft(id: &str) -> bool {
+    matches!(id, "custom:" | "button:")
 }
 
 pub fn insert_module(app: &mut App) {
@@ -1978,7 +1829,7 @@ pub fn insert_module(app: &mut App) {
     if let Some(id) = app.panel.as_ref().unwrap().add_module.clone()
         && can_insert_module(app, &id)
     {
-        let custom = (id == "custom:").then(|| custom_draft(app)).flatten();
+        let custom = is_draft(&id).then(|| custom_draft(app, &id)).flatten();
         let id = custom.as_ref().map_or(id, |(id, _)| id.clone());
         let path = format!("/{}/{list}", bar.key());
         let mut items = bar_value(app, &path)
@@ -2007,11 +1858,8 @@ pub fn insert_module(app: &mut App) {
         app.toast_undo("Added a module");
         app.panel.as_mut().unwrap().page = if custom.is_some() {
             app.nav.module = Some(Slot { bar, list, index });
-            for name in ["name", "program", "args"] {
-                app.texts.remove(&FieldId::Text(
-                    DocId::Studio,
-                    format!("/panel/draft/add-module/{name}").into(),
-                ));
+            for name in ["name", "program", "args", "label", "icon"] {
+                app.texts.remove(&modules::draft(name));
             }
             Page::Module
         } else if bar == Bar::Top {
@@ -2023,12 +1871,8 @@ pub fn insert_module(app: &mut App) {
 }
 
 pub fn can_insert_module(app: &App, id: &str) -> bool {
-    let custom = if id == "custom:" {
-        custom_draft(app)
-    } else {
-        None
-    };
-    if id == "custom:" && custom.is_none() {
+    let custom = is_draft(id).then(|| custom_draft(app, id)).flatten();
+    if is_draft(id) && custom.is_none() {
         return false;
     }
     let id = custom.as_ref().map_or(id, |(id, _)| id.as_str());
@@ -2284,7 +2128,7 @@ pub fn move_module(app: &mut App, bar: Bar, zone: &'static str) {
     crate::panel::lists::move_module(app, slot, bar, zone, index);
 }
 
-fn click_label(app: &App, id: &str, bar: Bar) -> String {
+pub(super) fn click_label(app: &App, id: &str, bar: Bar) -> String {
     let document = resolved(app);
     let own = document.pointer(&format!("/modules/{}/click/left", crate::docs::token(id)));
     if let Some(program) = own
@@ -2299,36 +2143,15 @@ fn click_label(app: &App, id: &str, bar: Bar) -> String {
     {
         return format!("Open {target}");
     }
-    let default = default_click(app, id, bar);
-    let name = match own.and_then(Value::as_str).unwrap_or("default") {
-        "default" => default,
-        "calendar" => "Calendar",
-        "mixer" => "Volume mixer",
-        "quick-settings" => "Quick settings",
-        "start" => "Start menu",
-        "search" => "Search",
-        "media-toggle" => "Play / pause",
-        "media-next" => "Next track",
-        "media-previous" => "Previous track",
-        "network" => "Wi-Fi",
-        "notifications" => "Notifications",
-        "native-start" => "Windows Start",
-        "native-notifications" => "Windows notifications",
-        "native-quick-settings" => "Windows quick settings",
-        "task-manager" => "Task Manager",
-        "settings" => "Windows Settings",
-        "show-desktop" => "Show desktop",
-        "volume-up" => "Volume up",
-        "volume-down" => "Volume down",
-        "volume-mute" => "Mute",
-        "workspace-next" => "Next desktop",
-        "workspace-previous" => "Previous desktop",
-        "lock" => "Lock",
-        "explorer" => "File Explorer",
-        "none" => "No action",
-        other => other,
-    };
-    name.into()
+    if let Some(run) = own.and_then(|value| value.get("run")).and_then(Value::as_str) {
+        let command = glaze_shell::flyouts::commands().find(|(id, ..)| *id == run);
+        return command.map_or(run, |(_, name, _)| name).to_owned();
+    }
+    let builtin = own.and_then(|v| serde_json::from_value::<glaze_bars::config::BuiltinAction>(v.clone()).ok());
+    builtin
+        .and_then(|action| modules::ACTIONS.iter().find(|(a, _)| *a == action))
+        .map_or_else(|| default_click(app, id, bar), |(_, name)| name)
+        .into()
 }
 
 fn default_click(app: &App, id: &str, bar: Bar) -> &'static str {
@@ -2338,22 +2161,32 @@ fn default_click(app: &App, id: &str, bar: Bar) -> &'static str {
         .and_then(Value::as_str)
         == Some("fluent");
     match id {
-        "start" => "Start menu",
-        "search" => "Search",
+        "start" => "Launcher",
+        "search" => "Windows Search",
         "clock" => "Calendar",
         "notifications" => "Notifications",
-        "quick" => "Quick settings",
-        "network" | "volume" | "battery" if grouped => "Quick settings",
-        "network" => "Wi-Fi",
+        "quick" | "brightness" => "Control Center",
+        "network" | "network-speed" | "volume" | "battery" if grouped => "Control Center",
+        "network" | "network-speed" => "Networks",
         "volume" => "Volume mixer",
         "battery" => "Battery settings",
         "power" => "Power menu",
         "language" => "Keyboard language",
-        "stats" => "Task Manager",
-        "media" => "Play / pause",
+        "stats" | "cpu" | "memory" | "gpu" | "uptime" => "Task Manager",
+        "media" | "visualizer" => "Play or pause",
         "workspaces" => "Switch desktop",
         "tray" => "Tray icon's action",
-        "app" => "No action",
+        "windows" => "Switch to the app",
+        "disk" => "What fills the drive",
+        "weather" => "Forecast",
+        "timer" => "Start or pause",
+        "microphone" => "Mute the microphone",
+        "bluetooth" | "dnd" | "awake" => "Turn on or off",
+        "theme" => "Switch light and dark",
+        "privacy" => "Privacy settings",
+        "trash" => "Open the Recycle Bin",
+        "desktop" => "Show the desktop",
+        "fold" => "Show or hide items",
         _ if id.starts_with("custom:") => "Connection action",
         _ => "No action",
     }
@@ -2829,9 +2662,9 @@ mod tests {
     }
 
     #[test]
-    fn full_module_catalog_has_an_explanation_instead_of_empty_groups() {
+    fn a_full_bar_leaves_no_empty_groups_in_the_catalog() {
         let mut ui = glaze_ui::Ui::new().unwrap();
-        let modules: Vec<_> = MODULES.iter().map(|(id, _)| *id).collect();
+        let modules: Vec<_> = glaze_bars::modules::MODULES.iter().map(|m| m.id).collect();
         let mut app = fixture(&ui, json!({"top":{"left":modules,"center":[],"right":[]}}));
         app.size = (480, 760);
         app.nav.bar = Some(Bar::Top);
@@ -2849,8 +2682,10 @@ mod tests {
                 }
             })
             .collect();
-        assert!(labels.contains(&"Every built-in module is already on this bar"));
-        assert!(!labels.contains(&"Built in"));
+        for section in glaze_bars::modules::Section::ALL {
+            let left = section == glaze_bars::modules::Section::Layout;
+            assert_eq!(labels.contains(&section.name()), left, "{}", section.name());
+        }
         assert!(!labels.contains(&"Your apps"));
         assert!(
             built
@@ -2874,7 +2709,7 @@ mod tests {
         for dark in [true, false] {
             for (width, text_scale) in [(480, 1.0), (360, 1.5)] {
                 for custom in [false, true] {
-                    let modules: Vec<_> = MODULES.iter().map(|(id, _)| *id).collect();
+                    let modules: Vec<_> = glaze_bars::modules::MODULES.iter().map(|m| m.id).collect();
                     let mut app =
                         fixture(&ui, json!({"top":{"left":modules,"center":[],"right":[]}}));
                     app.size = (

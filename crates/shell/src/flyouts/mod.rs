@@ -35,8 +35,9 @@ mod settings_pages;
 mod slider;
 #[cfg(test)]
 mod tests;
-mod toggles;
+pub(crate) mod toggles;
 mod tray;
+mod weather;
 mod wifi;
 
 use std::cell::RefCell;
@@ -86,6 +87,7 @@ pub enum Kind {
     Power,
     TrayOverflow,
     Language,
+    Weather,
     /// A component plugin's panel, by its `bars::plugin_modules::panel_number`.
     Plugin(u16),
 }
@@ -97,6 +99,8 @@ struct Request {
     monitor: Monitor,
     /// When it was asked for.
     at: Instant,
+    /// A launcher command to run, in the launcher only when it has to show or ask something.
+    command: Option<launcher::Command>,
 }
 
 thread_local! {
@@ -106,6 +110,24 @@ thread_local! {
 /// Opens flyout `kind` for `anchor_rect` (the clicked module, in physical **screen** pixels) on
 /// `monitor`, or closes it when it is the one open. The bars' only entry point.
 pub fn open(kind: Kind, anchor_rect: Rect, monitor: &Monitor) {
+    ask_for(kind, anchor_rect, monitor, None);
+}
+
+/// Runs the launcher's command called `id` for a click on a bar. `false`: there is none.
+pub fn run(id: &str, anchor: Rect, monitor: &Monitor) -> bool {
+    let command = launcher::command(id);
+    if command.is_some() {
+        ask_for(Kind::Launcher, anchor, monitor, command);
+    }
+    command.is_some()
+}
+
+/// Light or dark, for Glaze and the apps.
+pub use launcher::set_dark;
+/// The launcher's commands by id, with what each is called and its icon.
+pub use launcher::commands;
+
+fn ask_for(kind: Kind, anchor_rect: Rect, monitor: &Monitor, command: Option<launcher::Command>) {
     // SAFETY: plain queries of this thread's last message time and the tick count.
     let since_input = unsafe {
         windows::Win32::System::SystemInformation::GetTickCount()
@@ -118,6 +140,7 @@ pub fn open(kind: Kind, anchor_rect: Rect, monitor: &Monitor) {
             anchor: anchor_rect,
             monitor: monitor.clone(),
             at: Instant::now(),
+            command,
         })
     });
 }
@@ -873,6 +896,11 @@ impl Flyouts {
     pub fn process(&mut self, ui: &mut Ui, bars: &mut Bars) {
         let requests = REQUESTS.with_borrow_mut(std::mem::take);
         for request in requests {
+            if let Some(command) = request.command
+                && self.run(ui, bars, &request, command)
+            {
+                continue;
+            }
             self.toggle(ui, bars, request);
         }
         self.toggle.settle(buttons_down);
@@ -1067,11 +1095,27 @@ impl Flyouts {
                         anchor: open.anchor,
                         monitor: open.monitor.clone(),
                         at: Instant::now(),
+                        command: None,
                     };
                     self.show(ui, bars, request);
                 }
             }
         }
+    }
+
+    /// Whether `command` needed nothing from the launcher and has been carried out.
+    fn run(&mut self, ui: &mut Ui, bars: &mut Bars, request: &Request, command: launcher::Command) -> bool {
+        let window = bars.external_foreground();
+        let mut cx = Cx {
+            lanes: &mut self.lanes,
+            bars,
+            images: &mut self.images,
+            ui,
+            look: &self.look,
+            hit: request.anchor,
+            scale: 1.0,
+        };
+        command.runs_alone(window, &mut cx)
     }
 
     /// Opens `request`'s flyout, or closes it when it is the one open (see [`Toggle`]).
@@ -1133,6 +1177,7 @@ impl Flyouts {
                 anchor,
                 monitor,
                 at: Instant::now(),
+                command: None,
             },
         );
     }
@@ -1198,11 +1243,15 @@ impl Flyouts {
             Kind::Power => Box::new(power::Power::new(&mut cx)),
             Kind::TrayOverflow => Box::new(tray::Overflow::new(&mut cx)),
             Kind::Language => Box::new(language::Language::new(&mut cx)),
-            Kind::Launcher => Box::new(launcher::Launcher::new(
-                &mut cx,
-                self.surface.hwnd(),
-                request.monitor.work.width as f32 / scale - 2.0 * GAP,
-            )),
+            Kind::Weather => Box::new(weather::Weather::new(&mut cx)),
+            Kind::Launcher => {
+                let room = request.monitor.work.width as f32 / scale - 2.0 * GAP;
+                let mut launcher = launcher::Launcher::new(&mut cx, self.surface.hwnd(), room);
+                if let Some(command) = request.command {
+                    launcher.start_with(command, &mut cx);
+                }
+                Box::new(launcher)
+            }
             Kind::Plugin(number) => match crate::bars::plugin_modules::panel_name(number) {
                 Some(id) => Box::new(plugin_panel::PluginPanel::new(id)),
                 None => return,
@@ -2228,6 +2277,22 @@ fn open_capture() {
         },
         Some(Err(error)) => log::warn!("starting Capture: {error}"),
         None => glaze_bars::system::open("ms-screenclip:".into()),
+    }
+}
+
+/// Files' map of what fills `drive`, or the drive in Explorer where Files isn't installed.
+pub(crate) fn open_storage(drive: char) {
+    let started = std::env::current_exe().and_then(|path| {
+        std::process::Command::new(path.with_file_name("glaze-files.exe"))
+            .args(["--", &format!("storage:{drive}:\\")])
+            .spawn()
+    });
+    match started {
+        // SAFETY: plain call with the id of the process just started.
+        Ok(child) => unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
+        },
+        Err(_) => glaze_bars::system::open(format!("{drive}:\\")),
     }
 }
 

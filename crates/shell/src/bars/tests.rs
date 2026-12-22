@@ -348,6 +348,7 @@ pub(super) fn model() -> services::Model {
         },
         custom: providers::custom::Custom::new(providers::wake::Waker::new(tx, 0)),
         trash_full: false,
+        more: Default::default(),
     }
 }
 pub(super) fn apps() -> Vec<Item> {

@@ -51,6 +51,9 @@ pub(super) fn total_repaints() -> u64 {
     REPAINTS.with(Cell::get)
 }
 
+/// How long the items of a fold stay after the pointer left the bar.
+const FOLD_AFTER: Duration = Duration::from_secs(3);
+
 pub struct Bar {
     studio_active: bool,
     studio_base: Option<BarsConfig>,
@@ -81,6 +84,12 @@ pub struct Bar {
     redraws: u64,
     pub hide_at: Option<Instant>,
     pub maximized: super::maximized::Debounce,
+    /// A window fills the display, for a bar that looks different then.
+    pub filled: super::maximized::Debounce,
+    /// The look it doesn't have now: the one over a full window, or its usual one.
+    other_look: Option<Tokens>,
+    /// When what the fold hides goes away again.
+    fold_at: Option<Instant>,
     pub pointer: Option<Point>,
     pub reservation: Option<Reservation>,
     pub band: DesktopRect,
@@ -142,6 +151,27 @@ pub fn edge(kind: BarKind, config: &BarsConfig) -> Edge {
     }
 }
 
+fn hide_mode(kind: BarKind, config: &BarsConfig) -> DockHide {
+    match kind {
+        BarKind::Top => config.top.hide_mode(),
+        BarKind::Dock => config.dock.hide_mode(),
+    }
+}
+
+/// Whether windows are kept clear of the bar while it shows.
+fn reserves(kind: BarKind, config: &BarsConfig) -> bool {
+    match kind {
+        BarKind::Top => config.top.reserve,
+        BarKind::Dock => config.dock.reserve,
+    }
+}
+
+/// The strip at the edge that brings a hidden bar back.
+fn reveal_strip(kind: BarKind) -> Result<Surface> {
+    let name = if kind == BarKind::Top { "Reveal top bar" } else { "Reveal dock" };
+    Surface::new_deferred_accessibility(Kind::Bar, name, Role::Toolbar)
+}
+
 pub fn included(kind: BarKind, config: &BarsConfig, monitor: &Monitor) -> bool {
     let (enabled, monitors) = match kind {
         BarKind::Top => (config.top.enabled, &config.top.monitors),
@@ -167,11 +197,10 @@ impl Bar {
             },
             Role::Toolbar,
         )?;
-        let autohide = kind == BarKind::Dock && config.dock.hide_mode() == DockHide::Always;
+        let autohide = hide_mode(kind, &config) == DockHide::Always;
+        let reserved = autohide || !reserves(kind, &config);
         let reservation = None;
-        let edge_surface = autohide
-            .then(|| Surface::new_deferred_accessibility(Kind::Bar, "Reveal dock", Role::Toolbar))
-            .transpose()?;
+        let edge_surface = autohide.then(|| reveal_strip(kind)).transpose()?;
         let band = monitor.rect;
         let motion = if kind == BarKind::Dock {
             &config.dock.animation
@@ -227,6 +256,9 @@ impl Bar {
             redraws: 0,
             hide_at: None,
             maximized: Default::default(),
+            filled: Default::default(),
+            other_look: None,
+            fold_at: None,
             pointer: None,
             reservation,
             band,
@@ -248,7 +280,7 @@ impl Bar {
                 .mul_f32(0.85)
                 .max(Duration::from_millis(8)),
             animate: slide_settings.enabled,
-            reserved: autohide,
+            reserved,
             magnify_animate: magnify_settings.enabled,
             magnify_settings,
             bounce_settings,
@@ -402,7 +434,8 @@ impl Bar {
             monitor.rect,
             monitor.dpi,
             edge(kind, config),
-            kind == BarKind::Dock && config.dock.autohide,
+            hide_mode(kind, config) == DockHide::Always,
+            reserves(kind, config),
         )
     }
 
@@ -481,9 +514,53 @@ impl Bar {
             self.along = None;
         }
         self.config = config;
+        self.take_look(tokens);
+    }
+    /// Draws with `tokens` from now on.
+    fn take_look(&mut self, tokens: Tokens) {
+        let unfolded = self.tokens.unfolded;
         self.tokens = tokens;
+        self.tokens.unfolded = unfolded;
         self.dirty = true;
         self.presentation_dirty = true;
+    }
+    /// Its look while a window fills the display, when that differs. Follows [`Bar::restyle`],
+    /// which gave it the usual one.
+    pub fn set_filled_look(&mut self, look: Option<Tokens>) {
+        self.other_look = look;
+        if self.filled.active {
+            self.swap_looks();
+        }
+    }
+    pub fn follows_filled(&self) -> bool {
+        self.other_look.is_some()
+    }
+    pub fn tick_filled(&mut self, now: Instant) {
+        if self.filled.take_due(now).is_some() {
+            self.swap_looks();
+        }
+    }
+    fn swap_looks(&mut self) {
+        if let Some(look) = self.other_look.take() {
+            self.other_look = Some(self.tokens.clone());
+            self.take_look(look);
+        }
+    }
+    /// Whether it lists the open apps among its modules.
+    pub fn lists_windows(&self) -> bool {
+        super::visible_modules(self.kind, &self.config)
+            .any(|m| *m == glaze_bars::ModuleRef::Builtin(glaze_bars::Module::Windows))
+    }
+    /// Shows or hides what the bar's fold hides.
+    pub fn toggle_fold(&mut self) {
+        self.tokens.unfolded = !self.tokens.unfolded;
+        self.fold_at = None;
+        // Hit ids move to other items.
+        self.interactions.clear();
+        self.tokens.interaction.clear();
+        self.hover = None;
+        self.focus = None;
+        self.dirty = true;
     }
     pub fn horizontal(&self) -> bool {
         matches!(edge(self.kind, &self.config), Edge::Top | Edge::Bottom)
@@ -516,9 +593,7 @@ impl Bar {
             if let Some((slide, hide_at)) = self.studio_reveal.take() { self.slide = slide; self.hide_at = hide_at; }
         }
         self.config = config;
-        self.tokens = tokens;
-        self.dirty = true;
-        self.presentation_dirty = true;
+        self.take_look(tokens);
         self.zoom_due = true;
     }
     pub fn shows_content(&self) -> bool {
@@ -527,10 +602,14 @@ impl Bar {
     // Only arm deadlines their consumers can service. An expired deadline
     // that paint skips during a game otherwise turns the next wait into a poll.
     pub fn hide_deadline(&self) -> Option<Instant> {
-        self.hide_at.filter(|_| !self.hidden && self.enabled())
+        [self.hide_at, self.fold_at].into_iter().flatten().min().filter(|_| !self.hidden && self.enabled())
     }
     pub fn maximized_deadline(&self) -> Option<Instant> {
-        self.maximized.deadline().filter(|_| !self.studio_only && self.studio_base.is_none())
+        [self.maximized.deadline(), self.filled.deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+            .filter(|_| !self.studio_only && self.studio_base.is_none())
     }
     fn enabled(&self) -> bool {
         self.studio_base.is_none() && !self.studio_only
@@ -545,26 +624,23 @@ impl Bar {
         topics
     }
     pub fn hide_when_maximized(&self) -> bool {
-        match self.kind {
-            BarKind::Top => self.config.top.hide_when_maximized,
-            BarKind::Dock => self.config.dock.hide_mode() == DockHide::WhenFilled,
-        }
+        hide_mode(self.kind, &self.config) == DockHide::WhenFilled
     }
     fn auto_hides(&self) -> bool {
-        (self.kind == BarKind::Dock && self.config.dock.hide_mode() == DockHide::Always)
-            || self.maximized.active
+        hide_mode(self.kind, &self.config) == DockHide::Always || self.maximized.active
+    }
+    /// Whether windows are kept clear of it right now.
+    fn holds_space(&self) -> bool {
+        !self.auto_hides() && reserves(self.kind, &self.config)
     }
     /// A visibility transition changes only this reservation. Explorer resizes maximized apps;
     /// restored windows keep their positions (no global work-area setter or window enumeration).
     pub fn tick_maximized(&mut self, now: Instant) -> Result<()> {
         if self.studio_only || self.studio_base.is_some() { return Ok(()); }
+        self.tick_filled(now);
         if let Some(hidden) = self.maximized.take_due(now) {
             if hidden && self.edge_surface.is_none() {
-                self.edge_surface = Some(Surface::new_deferred_accessibility(
-                    Kind::Bar,
-                    "Reveal dock",
-                    Role::Toolbar,
-                )?);
+                self.edge_surface = Some(reveal_strip(self.kind)?);
             }
             if hidden {
                 self.reservation = None;
@@ -579,10 +655,10 @@ impl Bar {
     }
     pub fn reserve(&mut self) {
         if self.studio_only || self.studio_base.is_some() { return; }
-        if self.auto_hides() {
+        if !self.holds_space() {
             self.reservation = None;
         }
-        if self.reservation.is_none() && !self.auto_hides() {
+        if self.reservation.is_none() && self.holds_space() {
             self.reservation = Reservation::new(edge(self.kind, &self.config))
                 .inspect_err(|e| log::error!("app-bar reservation: {e:#}"))
                 .ok();
@@ -599,7 +675,7 @@ impl Bar {
             .reservation
             .as_mut()
             .and_then(|r| r.try_reserve(self.monitor.rect, thickness));
-        self.reserved = granted.is_some() || self.auto_hides();
+        self.reserved = granted.is_some() || !self.holds_space();
         self.band = appbar::resolve_band(
             self.monitor.rect,
             edge(self.kind, &self.config),
@@ -611,7 +687,7 @@ impl Bar {
         }
     }
     pub fn next_repair(&self) -> Option<Instant> {
-        if self.studio_only || self.studio_base.is_some() || self.auto_hides() {
+        if self.studio_only || self.studio_base.is_some() || !self.holds_space() {
             return None;
         }
         self.reservation.as_ref().and_then(Reservation::next_repair)
@@ -645,11 +721,9 @@ impl Bar {
             self.reserve();
         }
         if self.auto_hides() && self.edge_surface.is_none() {
-            self.edge_surface = Surface::new_deferred_accessibility(
-                Kind::Bar, "Reveal dock", Role::Toolbar,
-            )
-            .inspect_err(|e| log::warn!("recover reveal strip: {e:#}"))
-            .ok();
+            self.edge_surface = reveal_strip(self.kind)
+                .inspect_err(|e| log::warn!("recover reveal strip: {e:#}"))
+                .ok();
             self.dirty = true;
         }
         if self.pointer.is_some() {
@@ -740,6 +814,9 @@ impl Bar {
         self.dirty = true;
         if self.auto_hides() {
             self.hide_at = Some(now + Duration::from_secs(1));
+        }
+        if self.tokens.unfolded {
+            self.fold_at = Some(now + FOLD_AFTER);
         }
         self.zoom_to(None, now);
     }
@@ -859,7 +936,17 @@ impl Bar {
         self.dirty = true;
     }
 
+    /// The pointer is on it.
+    pub fn enter(&mut self, at: Point) {
+        self.pointer = Some(at);
+        self.hide_at = None;
+        self.fold_at = None;
+    }
+
     pub fn animate_item(&mut self, key: String, launch: bool, now: Instant) {
+        if self.kind != BarKind::Dock {
+            return;
+        }
         if (if launch {
             self.bounce_settings.enabled
         } else {
@@ -899,6 +986,13 @@ impl Bar {
                 edge.hide();
             }
             return Ok(false);
+        }
+        if self.fold_at.is_some_and(|t| t <= now) {
+            if keep_open {
+                self.fold_at = Some(now + Duration::from_secs(1));
+            } else {
+                self.toggle_fold();
+            }
         }
         let first_paint = self.redraws == 0;
         let previous_slide = self.slide.value;
@@ -1548,6 +1642,72 @@ mod tests {
         assert!(bar.maximized_deadline().is_some());
         bar.studio_only = true;
         assert_eq!(bar.maximized_deadline(), None);
+    }
+
+    /// A top bar on a display that isn't there: no input or user windows are touched.
+    fn offscreen_top(json: &str) -> Bar {
+        let config = BarsConfig::parse(json).unwrap();
+        let tokens = Tokens::resolve(&config.top.look, &Default::default(), &crate::flyouts::look::fixed_system());
+        let rect = DesktopRect { x: -30000, y: -30000, width: 1280, height: 720 };
+        let monitor = Monitor { device: "test".into(), dpi: 96, primary: true, rect, work: rect };
+        Bar::new(BarKind::Top, config, monitor, tokens, false).unwrap()
+    }
+
+    #[test]
+    fn a_top_bar_can_hide_or_float_over_windows_without_taking_their_space() {
+        let mut ui = Ui::new().unwrap();
+        let (model, mut images, now) = (super::super::tests::model(), Images::default(), Instant::now());
+        let mut hiding = offscreen_top(r#"{"top":{"autohide":true}}"#);
+        hiding.reserve();
+        assert!(hiding.auto_hides() && hiding.reservation.is_none());
+        hiding.paint(&mut ui, &model, &mut images, now, false).unwrap();
+        assert!(!hiding.surface.is_visible());
+        assert!(hiding.edge_surface.as_ref().unwrap().is_visible());
+        hiding.reveal(now);
+        hiding.paint(&mut ui, &model, &mut images, now, false).unwrap();
+        assert!(hiding.surface.is_visible());
+
+        let mut over = offscreen_top(r#"{"top":{"reserve":false}}"#);
+        over.reserve();
+        assert!(!over.auto_hides() && over.reservation.is_none());
+        assert_eq!(over.next_repair(), None);
+        over.paint(&mut ui, &model, &mut images, now, false).unwrap();
+        assert!(over.surface.is_visible());
+    }
+
+    #[test]
+    fn a_window_that_fills_the_display_changes_the_look_and_back() {
+        let mut bar = offscreen_top("{}");
+        let usual = bar.tokens.theme.color.label;
+        let mut other = bar.tokens.clone();
+        other.theme.color.label = glaze_ui::Rgba::new(1.0, 0.0, 0.0, 1.0);
+        bar.set_filled_look(Some(other.clone()));
+        let (now, later) = (Instant::now(), Duration::from_secs(1));
+        bar.filled.observe(true, now);
+        bar.tick_filled(now);
+        assert_eq!(bar.tokens.theme.color.label, usual, "not at once: windows come and go");
+        bar.tick_filled(now + later);
+        assert_eq!(bar.tokens.theme.color.label, other.theme.color.label);
+        bar.filled.observe(false, now + later);
+        bar.tick_filled(now + later * 2);
+        assert_eq!(bar.tokens.theme.color.label, usual);
+    }
+
+    #[test]
+    fn a_fold_closes_a_while_after_the_pointer_left() {
+        let mut ui = Ui::new().unwrap();
+        let (model, mut images, now) = (super::super::tests::model(), Images::default(), Instant::now());
+        let mut bar = offscreen_top(r#"{"top":{"left":["fold","app"]}}"#);
+        bar.toggle_fold();
+        bar.leave(now);
+        bar.paint(&mut ui, &model, &mut images, now, false).unwrap();
+        assert!(bar.tokens.unfolded);
+        bar.enter(Point::new(4.0, 4.0));
+        assert_eq!(bar.hide_deadline(), None, "it stays while it is used");
+        bar.leave(now);
+        bar.paint(&mut ui, &model, &mut images, now + FOLD_AFTER, false).unwrap();
+        assert!(!bar.tokens.unfolded);
+        assert_eq!(bar.hide_deadline(), None);
     }
 
     #[test]

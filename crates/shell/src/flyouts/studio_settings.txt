@@ -77,7 +77,10 @@ taskbar_alignment	Taskbar icons	Bars	alignment
 top_design	Design	Top bar	
 top_background	Background	Top bar	transparent glass solid body plate see-through clear
 dock_background	Background	Dock	transparent glass solid body plate see-through clear
-top_hide_maximized	Hide when a window is maximized	Top bar	
+top_hide	Visibility	Top bar	auto hide autohide maximized
+top_reserve	Keep windows clear of it	Top bar	reserve space overlap
+top_align	Position	Top bar	
+top_maximized	While a window fills the screen	Top bar	maximized transparent solid
 top_edge	Edge	Top bar	
 top_height	Height	Top bar	
 top_shape	Shape	Top bar	
@@ -158,6 +161,12 @@ dock_preview_delay	Preview delay	Dock
 dock_bounce	Bounce on launch	Dock	
 dock_attention	Attention	Dock	
 dock_indicator	Running indicator	Dock	
+dock_app_click	Click on the app in front	Dock	
+dock_app_middle	Middle click on an app	Dock	
+dock_app_icons	Icon colors	Dock	monochrome grayscale
+dock_dim	Fade the apps behind	Dock	
+dock_reserve	Keep windows clear of it	Dock	reserve space overlap
+dock_maximized	While a window fills the screen	Dock	maximized transparent solid
 dock_extras	After the apps	Dock	
 dock_displays	Displays	Dock	
 dock_style_own	Style	Dock	
