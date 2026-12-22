@@ -307,6 +307,9 @@ impl Capture {
         match &mut self.stage {
             Stage::Recording(pill, ..) if pill.id() == id => pill.handle(event),
             Stage::Waiting(count, _) if count.id() == id => count.handle(event),
+            Stage::Picking(_, session, _) if matches!(event, Event::Close) => {
+                session.borrow_mut().choice = Some(Choice::Cancel);
+            }
             Stage::Picking(panes, session, _) if matches!(event, Event::Key(_) | Event::KeyUp(_)) => {
                 let pane = &mut panes[session.borrow().here];
                 if matches!(event, Event::KeyUp(32)) {

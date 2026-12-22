@@ -1922,6 +1922,8 @@ impl Flyouts {
                 }
             }
             // A tray menu borrows focus; `follow_held` decides when to resume or dismiss.
+            // Alt+F4.
+            Event::Close => self.close(ui),
             Event::Deactivated if self.open.as_ref().is_some_and(|o| o.held.is_some()) => {}
             // Input is queued: a menu can return focus before its old deactivation is drained.
             // SAFETY: read-only foreground query for our own surface.
