@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     Request, pipe, query,
+    room::{self, Room},
     rules::{Decision, Rules},
     scan::{self, Background, Fetch},
     store::{DIRECTORY, NONE, REPARSE, Store},
@@ -37,6 +38,7 @@ pub struct State {
     rules: Arc<RwLock<Rules>>,
     quiet: Arc<crate::quiet::Quiet>,
     offline: BTreeSet<PathBuf>,
+    room: Room,
 }
 
 impl State {
@@ -264,7 +266,8 @@ fn apply_paths(
     Ok(())
 }
 
-fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<()> {
+/// Scans `root` again and puts it in the index. `false` when that has to wait for disk space.
+fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<bool> {
     crate::budget::memory_checkpoint();
     let quiet = state.read().expect("index state").quiet.clone();
     quiet.wait();
@@ -272,7 +275,7 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<()> {
         && !scan::metadata(root)
             .is_ok_and(|entry| entry.attributes & (DIRECTORY | REPARSE) == DIRECTORY)
     {
-        return apply(state, root);
+        return apply(state, root).map(|()| true);
     }
     // Measured warm trees on this machine favor Basic over LARGE_FETCH; the CLI retains both
     // so the choice can be remeasured on another disk or Windows version.
@@ -284,6 +287,21 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<()> {
         .expect("index rules")
         .clone();
     let mut streamed = parallel;
+    let wait = || {
+        let mut state = state.write().expect("index state");
+        // The scan and the snapshot after it.
+        let wait = !state.room.fits(&state.cache, 2);
+        if wait && state.room.waiting.insert(root.to_owned()) {
+            event(
+                &state.cache,
+                format_args!("{} waits for disk space", root.display()),
+            );
+        }
+        wait
+    };
+    if parallel && wait() {
+        return Ok(false);
+    }
     let mut scanned = if parallel {
         let cache = state.read().expect("index state").cache.clone();
         scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet)?
@@ -291,6 +309,9 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<()> {
         match scan::subtree(root, Fetch::Basic, &rules, &quiet) {
             Ok(scan) => scan,
             Err(error) if error.is::<scan::LargeSubtree>() => {
+                if wait() {
+                    return Ok(false);
+                }
                 streamed = true;
                 let cache = state.read().expect("index state").cache.clone();
                 event(&cache, format_args!("stream subtree {}", root.display()));
@@ -333,7 +354,7 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<()> {
                 .store
                 .save_replacing_subtree(&snapshot, &mut scanned.store, root)?
             {
-                return Ok(());
+                return Ok(true);
             }
         }
         // The scan is now durable. Close its views before touching the new full snapshot,
@@ -344,15 +365,15 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<()> {
         let old = replace_store(state, replacement);
         drop(old);
         let _ = std::fs::remove_file(snapshot.with_file_name("changes.json"));
-        return Ok(());
+        return Ok(true);
     }
     let mut state = state.write().expect("index state");
     if state.store.is_empty() {
         // First volume: move its buffers instead of allocating a duplicate full index.
         state.store = scanned.store;
-        return Ok(());
+        return Ok(true);
     }
-    merge(&mut state.store, &scanned.store, root)
+    merge(&mut state.store, &scanned.store, root).map(|()| true)
 }
 
 fn merge(store: &mut Store, source_store: &Store, root: &Path) -> Result<()> {
@@ -412,16 +433,23 @@ fn checkpoint(state: &RwLock<State>, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn checkpoint_changes(state: &RwLock<State>, path: &Path) -> Result<()> {
+/// Saves what changed. `false` when that has to wait for disk space.
+fn checkpoint_changes(state: &RwLock<State>, path: &Path) -> Result<bool> {
     crate::budget::memory_checkpoint();
-    if state.read().expect("index state").store.should_compact() {
-        return checkpoint(state, path);
+    let current = state.read().expect("index state");
+    let compact = current.store.should_compact();
+    if !current.room.fits(&current.cache, u64::from(compact)) {
+        return Ok(false);
     }
-    state
-        .read()
-        .expect("index state")
-        .store
-        .save_changes(&path.with_file_name("changes.json"))
+    if compact {
+        drop(current);
+        checkpoint(state, path)?;
+    } else {
+        current
+            .store
+            .save_changes(&path.with_file_name("changes.json"))?;
+    }
+    Ok(true)
 }
 
 pub fn run(roots: Vec<PathBuf>, cache: PathBuf) -> Result<()> {
@@ -512,6 +540,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         rules: rules.clone(),
         quiet: quiet.clone(),
         offline,
+        room: Room::default(),
     }));
     let weak = Arc::downgrade(&state);
     quiet.on_pause(move || {
@@ -578,6 +607,8 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
     let mut pending_overflows = BTreeSet::new();
     let mut pending_directories = BTreeSet::new();
     let mut dirty = None::<Duration>;
+    // Something waits for disk space.
+    let mut full = false;
     let mut trim_at = Some(quiet.now() + Duration::from_secs(2));
     let mut current_config = config.index;
     let mut completed = None::<Vec<PathBuf>>;
@@ -616,11 +647,13 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     }
                     // Markers are hints, not recursive change tokens. Do not lose deep
                     // edits/size changes by treating a matching ancestor as proof.
-                    if let Err(error) = reconcile(&initial, &root, true) {
-                        event(&cache, format_args!("catch-up {}: {error:#}", root.display()));
-                        offline_root(&initial, &root);
-                    } else {
-                        complete.push(root);
+                    match reconcile(&initial, &root, true) {
+                        Ok(true) => complete.push(root),
+                        Ok(false) => {}
+                        Err(error) => {
+                            event(&cache, format_args!("catch-up {}: {error:#}", root.display()));
+                            offline_root(&initial, &root);
+                        }
                     }
                 }
                 let _ = scan_tx.send(Change::InitialDone(complete));
@@ -629,6 +662,8 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         let trim_wait = trim_at.map(|at| at.saturating_sub(quiet.now()));
         let mut wait = if quiet.paused() || initializing {
             None
+        } else if full {
+            Some(trim_wait.map_or(room::RETRY, |t| t.min(room::RETRY)))
         } else if dirty.is_some() {
             Some(trim_wait.map_or(Duration::from_secs(2), |t| t.min(Duration::from_secs(2))))
         } else {
@@ -843,11 +878,13 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 let mut verified_roots = Vec::new();
                 for root in &overflows {
                     event(&cache, format_args!("reconcile root {}", root.display()));
-                    if let Err(error) = reconcile(&state, root, true) {
-                        eprintln!("reconcile {} offline: {error:#}", root.display());
-                        offline_root(&state, root);
-                    } else {
-                        verified_roots.push(root.clone());
+                    match reconcile(&state, root, true) {
+                        Ok(true) => verified_roots.push(root.clone()),
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("reconcile {} offline: {error:#}", root.display());
+                            offline_root(&state, root);
+                        }
                     }
                     trim_at = Some(quiet.now() + Duration::from_secs(2));
                 }
@@ -862,8 +899,9 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                             format_args!("replay directory {}", directory.display()),
                         );
                         if roots.contains(&directory) {
-                            reconcile(&state, &directory, true)?;
-                            verified_roots.push(directory.clone());
+                            if reconcile(&state, &directory, true)? {
+                                verified_roots.push(directory.clone());
+                            }
                         } else {
                             reconcile(&state, &directory, false)?;
                         }
@@ -873,8 +911,8 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 apply_paths(&state, paths, &mut replayed)?;
                 if dirty.is_some_and(|t| quiet.now().saturating_sub(t) >= Duration::from_secs(120))
                 {
-                    checkpoint_changes(&state, &snapshot)?;
-                    dirty = None;
+                    full = !checkpoint_changes(&state, &snapshot)?;
+                    dirty = dirty.filter(|_| full);
                     trim_at = Some(quiet.now() + Duration::from_secs(2));
                 }
                 let catchup_finished = completed.is_some();
@@ -889,9 +927,10 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     verified_roots.extend(scanned_roots);
                 }
                 if catchup_finished || !verified_roots.is_empty() {
-                    checkpoint_changes(&state, &snapshot)?;
-                    dirty = None;
-                    if !verified_roots.is_empty() {
+                    full = !checkpoint_changes(&state, &snapshot)?;
+                    dirty = dirty.filter(|_| full);
+                    // The next start may only skip a scan that is on disk.
+                    if !full && !verified_roots.is_empty() {
                         let mut freshness =
                             crate::startup::Freshness::load(&cache, &current_config);
                         let state = state.read().expect("index state");
@@ -913,11 +952,26 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         "initial reconciliation and notification replay complete",
                     );
                 }
+                full |= !state.read().expect("index state").room.waiting.is_empty();
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !initializing && dirty.take().is_some() {
-                    checkpoint_changes(&state, &snapshot)?;
+                if !initializing && dirty.is_some() {
+                    full = !checkpoint_changes(&state, &snapshot)?;
+                    dirty = dirty.filter(|_| full);
                 }
+                let mut current = state.write().expect("index state");
+                if !initializing && full && current.room.fits(&current.cache, 2) {
+                    let waiting = std::mem::take(&mut current.room.waiting);
+                    if !waiting.is_empty() {
+                        let (whole, parts) =
+                            waiting.into_iter().partition(|path| roots.contains(path));
+                        pending_overflows.extend::<BTreeSet<_>>(whole);
+                        pending_directories.extend::<BTreeSet<_>>(parts);
+                        // Any message replays what is pending.
+                        let _ = tx.try_send(Change::Activity);
+                    }
+                }
+                full = dirty.is_some() && full || !current.room.waiting.is_empty();
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -963,6 +1017,7 @@ pub fn cli(args: Vec<String>) -> Result<()> {
             let state = RwLock::new(State {
                 store,
                 offline,
+                room: Room::default(),
                 scanning: false,
                 cache: cache.clone(),
                 activity: None,
@@ -1397,6 +1452,7 @@ mod tests {
             rules: rules.clone(),
             quiet: quiet.clone(),
             offline: BTreeSet::new(),
+            room: Room::default(),
         });
 
         // Replay an unchanged file, then a file replaced by a populated directory
@@ -1538,6 +1594,7 @@ mod tests {
         let state = RwLock::new(State {
             store: scanned.store,
             offline: BTreeSet::new(),
+            room: Room::default(),
             scanning: false,
             cache: cache.clone(),
             activity: None,
@@ -1584,6 +1641,7 @@ mod tests {
         let state = RwLock::new(State {
             store: scanned.store,
             offline: BTreeSet::new(),
+            room: Room::default(),
             scanning: false,
             cache: root.join("cache"),
             activity: None,
@@ -1683,6 +1741,7 @@ mod tests {
         let state = RwLock::new(State {
             store,
             offline,
+            room: Room::default(),
             scanning: false,
             cache: PathBuf::new(),
             activity: None,
@@ -1698,6 +1757,59 @@ mod tests {
         );
         offline_root(&state, Path::new(r"C:\"));
         assert!(query::search(&state.read().unwrap().store, "report", 50).is_empty());
+    }
+
+    #[test]
+    fn a_full_disk_holds_scans_and_saves_and_keeps_what_the_index_knew() {
+        let base = std::env::temp_dir().join(format!("glaze-full-disk-{}", std::process::id()));
+        let _fixture = Fixture(base.clone());
+        let (cache, dir) = (base.join("cache"), base.join("files"));
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("before.txt"), b"1").unwrap();
+        let mut state = State {
+            store: scan::scan(&dir, Fetch::Basic).unwrap().store,
+            scanning: false,
+            cache: cache.clone(),
+            activity: None,
+            rules: Arc::new(RwLock::new(
+                Rules::new(&Default::default(), &cache).unwrap(),
+            )),
+            quiet: Arc::new(crate::quiet::Quiet::default()),
+            offline: BTreeSet::new(),
+            room: Room::default(),
+        };
+        state.room.spare = u64::MAX;
+        let state = RwLock::new(state);
+        let has = |name: &str| {
+            state
+                .read()
+                .unwrap()
+                .store
+                .find(&dir.join(name).to_string_lossy())
+                .is_some()
+        };
+        std::fs::write(dir.join("after.txt"), b"2").unwrap();
+        assert!(!reconcile(&state, &dir, true).unwrap());
+        assert!(!checkpoint_changes(&state, &cache.join("snapshot.bin")).unwrap());
+        assert_eq!(
+            std::fs::read_dir(&cache)
+                .unwrap()
+                .filter(|file| { file.as_ref().unwrap().file_name() != "service.log" })
+                .count(),
+            0
+        );
+        assert!(has("before.txt") && !has("after.txt"));
+        assert_eq!(state.read().unwrap().room.waiting, [dir.clone()].into());
+        // One file only changes memory, so it doesn't wait.
+        apply(&state, &dir.join("after.txt")).unwrap();
+        assert!(has("after.txt"));
+
+        std::fs::write(dir.join("later.txt"), b"3").unwrap();
+        state.write().unwrap().room.spare = 0;
+        assert!(checkpoint_changes(&state, &cache.join("snapshot.bin")).unwrap());
+        assert!(reconcile(&state, &dir, true).unwrap());
+        assert!(has("before.txt") && has("after.txt") && has("later.txt"));
     }
 
     #[test]
@@ -1717,6 +1829,7 @@ mod tests {
             )),
             quiet: Arc::new(crate::quiet::Quiet::default()),
             offline: BTreeSet::new(),
+            room: Room::default(),
         });
         let before = state.read().unwrap().store.len();
         reconcile(&state, &target, false).unwrap();
@@ -1743,6 +1856,7 @@ mod tests {
             )),
             quiet: Arc::new(crate::quiet::Quiet::default()),
             offline: BTreeSet::new(),
+            room: Room::default(),
         });
         std::fs::write(dir.join("a/test.txt"), b"1234567").unwrap();
         assert_eq!(scan::metadata(&dir.join("a/test.txt")).unwrap().size, 7);

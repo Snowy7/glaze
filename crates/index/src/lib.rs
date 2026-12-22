@@ -8,6 +8,7 @@ pub mod pipe;
 pub mod query;
 mod quiet;
 mod residency;
+mod room;
 pub mod rules;
 pub mod scan;
 pub mod service;

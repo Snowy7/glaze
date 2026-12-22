@@ -147,6 +147,9 @@ but an 11M-entry query after resident-page trimming was measured above 100 ms.
   volume beside the other cached volumes into the next snapshot. Scan mappings are
   removed after use; recognizable leftovers from a killed service are removed only after
   exclusive pipe ownership. The service excludes its own cache tree from indexing.
+- A scan or snapshot starts only when it fits beside the last snapshot with 256 MiB to spare. When
+  it doesn't, single changes still apply in memory, folders to scan wait with what the index last
+  knew of them, and the service looks for room every minute (`room.rs`).
 - Scan and checkpoint views retain four resident 8 MiB windows per view. Dirty scan
   windows are flushed before range eviction; the snapshot writer uses a 1 MiB buffer
   and `FILE_FLAG_SEQUENTIAL_SCAN`. Checkpoints read an independent view so their window
