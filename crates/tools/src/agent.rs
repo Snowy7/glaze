@@ -52,3 +52,20 @@ pub fn answer(call: &Call, _: SoFar) -> Result<Answer> {
     }
     .into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_read_parameters_are_accepted() {
+        for name in ["registry_read", "events_find", "devices", "disks"] {
+            let call = Call {
+                tool: name.into(),
+                input: json!({"delete":true}),
+                who: String::new(),
+                trusted: true,
+            };
+            assert!(answer(&call, &|_| {}).is_err());
+        }
+    }
+}
