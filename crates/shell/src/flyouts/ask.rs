@@ -4,7 +4,6 @@
 
 use std::time::Instant;
 
-use glaze_bars::flyouts::index::App;
 use glaze_ui::icons::Icon;
 use glaze_ui::layout::{Align, Stack};
 use glaze_ui::{Frame, HitId, Rect, Role, Scroll, TextRole};
@@ -12,8 +11,6 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use super::{Cx, POKE, Reply};
 
-/// The result row's id, beside `settings:` and `file:`.
-pub const ID: &str = "ask:";
 /// Back to the results.
 pub const BACK: HitId = 20;
 const TEXT: HitId = 21;
@@ -25,18 +22,10 @@ pub struct Asked {
     pub answer: Option<Result<String, String>>,
 }
 
-/// The row that offers to ask, or `None` when `query` is no question.
-pub fn row(provider: Option<&'static str>, query: &str) -> Option<App> {
-    let provider = provider?;
+/// Who can be asked `query`, or `None` when it is no question.
+pub fn offered(provider: Option<&'static str>, query: &str) -> Option<&'static str> {
     let question = query.trim().strip_suffix(['?', '؟', '？'])?;
-    question.contains(char::is_alphabetic).then(|| App {
-        id: ID.into(),
-        name: format!("Ask {provider}"),
-        path: String::new(),
-        icon: None,
-        packaged: false,
-        keywords: vec![],
-    })
+    provider.filter(|_| question.contains(char::is_alphabetic))
 }
 
 impl Asked {
@@ -181,11 +170,11 @@ mod tests {
         let claude = Some("Claude");
         for query in ["why is the sky blue?", "ما هي عاصمة اليابان؟ ", "天気は？"]
         {
-            assert_eq!(row(claude, query).unwrap().name, "Ask Claude", "{query}");
-            assert!(row(None, query).is_none(), "{query}");
+            assert_eq!(offered(claude, query), claude, "{query}");
+            assert!(offered(None, query).is_none(), "{query}");
         }
         for query in ["", "?", "2 + 2?", "tax return 2025", "what? folder"] {
-            assert!(row(claude, query).is_none(), "{query}");
+            assert!(offered(claude, query).is_none(), "{query}");
         }
     }
 

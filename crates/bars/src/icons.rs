@@ -29,7 +29,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::{
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_ImplicitAppShortcuts, FOLDERID_Programs, IShellItem,
     IShellItem2, IShellItemImageFactory, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
-    SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIIGBF_ICONONLY, ShellLink,
+    SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellLink,
 };
 use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
@@ -515,7 +515,17 @@ fn image(item: &IShellItem) -> Option<(u32, u32, Vec<u8>)> {
     image_at(item, ICON_SIZE)
 }
 
+/// The picture Windows shows for the file or folder `path`, at most `side` px: a thumbnail, else
+/// its icon. Width, height and premultiplied BGRA; it can take a while (on a worker with an STA).
+pub fn thumbnail(path: &str, side: u32) -> Option<(u32, u32, Vec<u8>)> {
+    shell_image(&shell_item(path)?, side as i32, SIIGBF_RESIZETOFIT)
+}
+
 pub(crate) fn image_at(item: &IShellItem, pixels: i32) -> Option<(u32, u32, Vec<u8>)> {
+    shell_image(item, pixels, SIIGBF_ICONONLY)
+}
+
+fn shell_image(item: &IShellItem, pixels: i32, what: SIIGBF) -> Option<(u32, u32, Vec<u8>)> {
     let size = SIZE {
         cx: pixels,
         cy: pixels,
@@ -524,7 +534,7 @@ pub(crate) fn image_at(item: &IShellItem, pixels: i32) -> Option<(u32, u32, Vec<
     // header we pass.
     unsafe {
         let factory: IShellItemImageFactory = item.cast().ok()?;
-        let bitmap: HBITMAP = factory.GetImage(size, SIIGBF_ICONONLY).ok()?;
+        let bitmap: HBITMAP = factory.GetImage(size, what).ok()?;
         let mut info = BITMAP::default();
         let read = GetObjectW(
             bitmap.into(),

@@ -1373,14 +1373,25 @@ pub static SETTINGS: &[Setting] = &[
         "",
         B,
         "/launcher/layout",
-        &[(r#""win11""#, "Windows 11"), (r#""grid""#, "Grid")],
+        &[(r#""win11""#, "Pinned apps first"), (r#""compact""#, "Suggestions only")],
         r#""win11""#,
         Place::BarsPanel(Panel::Start),
     )
-    .words("start menu launcher"),
+    .words("start menu launcher search"),
+    sel(
+        "start_size",
+        "Size",
+        "",
+        B,
+        "/launcher/size",
+        &[(r#""regular""#, "Regular"), (r#""large""#, "Large"), (r#""larger""#, "Larger")],
+        r#""regular""#,
+        Place::BarsPanel(Panel::Start),
+    )
+    .words("start menu launcher search scale bigger"),
     sw(
         "start_files",
-        "Search recent files",
+        "Search files",
         "",
         B,
         "/launcher/files",
@@ -1407,6 +1418,26 @@ pub static SETTINGS: &[Setting] = &[
         Place::BarsPanel(Panel::Start),
     )
     .words("launcher start internet browser engine google bing"),
+    sw(
+        "start_paste",
+        "Paste what you pick",
+        "Copied text, snippets and emoji go into the window in front",
+        B,
+        "/launcher/paste",
+        true,
+        Place::BarsPanel(Panel::Start),
+    )
+    .words("launcher clipboard history emoji snippet"),
+    sw(
+        "start_currency",
+        "Convert money",
+        "Fetches exchange rates from open.er-api.com",
+        B,
+        "/launcher/currency",
+        true,
+        Place::BarsPanel(Panel::Start),
+    )
+    .words("launcher currency exchange rate calculator"),
     sw(
         "start_win_key",
         "The Windows key opens it",

@@ -476,7 +476,7 @@ impl Shell {
             consent::refresh(&mut self.consent, ui);
         }
         if config_changed || bars_changed {
-            self.flyouts.config_changed(ui, self.inbox);
+            self.flyouts.config_changed(ui, &self.bars, self.inbox);
         }
         at
     }

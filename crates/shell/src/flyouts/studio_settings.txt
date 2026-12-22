@@ -167,9 +167,12 @@ dock_motion_style	Appearing	Dock
 dock_pinned	Pinned apps	Dock	pins favourites apps
 dock_modules	Modules	Dock	
 start_pinned	Pinned apps	Start menu	start pins favourites apps
-start_layout	Layout	Start menu	start menu launcher
-start_files	Search recent files	Start menu	start search files
+start_layout	Layout	Start menu	start menu launcher search
+start_size	Size	Start menu	start menu launcher search scale bigger
+start_files	Search files	Start menu	start search files
 start_web	Search the web	Start menu	launcher start internet browser engine google bing
+start_paste	Paste what you pick	Start menu	launcher clipboard history emoji snippet
+start_currency	Convert money	Start menu	launcher currency exchange rate calculator
 start_win_key	The Windows key opens it	Start menu	windows key start
 calendar_zones	Other time zones	Calendar	world clock time zone
 sound_switch	Switch the output device	Sound	audio speakers headphones mixer

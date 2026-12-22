@@ -11,6 +11,7 @@ mod engine;
 mod rotation;
 mod system;
 pub mod look;
+pub mod themes;
 pub mod time;
 mod windows;
 pub use engine::{DuringGames, EngineConfig, GpuPreference, RenderOptions, RenderSettings};

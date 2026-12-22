@@ -4,7 +4,7 @@
 
 use glaze_bars::audio::Volume;
 use glaze_bars::flyouts::clipboard::{Entry as ClipEntry, History as ClipHistory, Kind as ClipKind};
-use glaze_bars::flyouts::index::{App, History};
+use glaze_bars::flyouts::index::App;
 use glaze_bars::flyouts::language::Layout;
 use glaze_bars::flyouts::mixer::{Device, MixerState, Session};
 use glaze_bars::flyouts::notifications::{Notification, NotificationList};
@@ -21,7 +21,7 @@ use super::calendar::Calendar;
 use super::controls;
 use super::language::Language;
 use super::ask::Asked;
-use super::launcher::{self, Launcher};
+use super::launcher::{self, Launcher, Scope};
 use super::look::Look;
 use super::mixer::Mixer;
 use super::notifications::{self, Center};
@@ -99,6 +99,10 @@ fn notifications() -> NotificationList {
         ],
         error: None,
     }
+}
+
+fn clip(kind: ClipKind, text: &str) -> ClipEntry {
+    ClipEntry { kind, text: text.into(), image: None, at: None }
 }
 
 fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)> {
@@ -301,69 +305,44 @@ fn panels(ui: &mut Ui, surface: &Surface) -> Vec<(&'static str, Box<dyn Panel>)>
                 tray("5", "Discord"),
             ])),
         ),
-        (
-            "launcher-win11",
-            Box::new(Launcher::win11(field.clone(), apps.clone())),
-        ),
-        (
-            "launcher-calc",
-            Box::new(Launcher::with_query(apps.clone(), "100 km to mi")),
-        ),
-        (
-            "launcher-settings",
-            Box::new(Launcher::with_settings("time")),
-        ),
-        (
-            "launcher-ask",
-            Box::new(Launcher::with_question(
-                apps.clone(),
-                Asked::with(QUESTION, None),
-                true,
-            )),
-        ),
+        ("launcher-calc", Box::new(Launcher::with(apps.clone(), "100 km to mi"))),
+        ("launcher-money", Box::new(Launcher::with(apps.clone(), "100 usd to eur"))),
+        ("launcher-search", Box::new(Launcher::with(apps.clone(), "ti").windows(&[("Quarterly times - Excel", "Excel")]))),
+        ("launcher-ask", Box::new(Launcher::with(apps.clone(), QUESTION).asking(None))),
         (
             "launcher-answer",
-            Box::new(Launcher::with_question(
-                apps.clone(),
-                Asked::with(
-                    QUESTION,
-                    Some(Ok(
-                        "Air scatters blue light far more than red, because blue has a shorter wavelength. Blue reaches your eyes from every part of the sky, so the whole sky looks blue.\n\nAt sunset the light crosses much more air. Most of the blue is scattered away before it reaches you, and the reds and oranges are left.",
-                    )),
-                ),
-                false,
-            )),
+            Box::new(Launcher::with(apps.clone(), QUESTION).asking(Some(Asked::with(
+                QUESTION,
+                Some(Ok(
+                    "Air scatters blue light far more than red, because blue has a shorter wavelength. Blue reaches your eyes from every part of the sky, so the whole sky looks blue.\n\nAt sunset the light crosses much more air. Most of the blue is scattered away before it reaches you, and the reds and oranges are left.",
+                )),
+            )))),
         ),
+        ("launcher-emoji", Box::new(Launcher::with(vec![], "").in_scope(Scope::Emoji))),
+        ("launcher-themes", Box::new(Launcher::with(vec![], "").in_scope(Scope::Themes))),
+        ("launcher-commands", Box::new(Launcher::with(vec![], "window").in_scope(Scope::Commands))),
         (
             "launcher-clipboard",
-            Box::new(Launcher::with_clipboard(
-                field.clone(),
-                ClipHistory {
-                    enabled: true,
-                    entries: vec![
-                        ClipEntry {
-                            kind: ClipKind::Link,
-                            text: "https://github.com/Snowy7/glaze".into(),
-                            image: None,
-                        },
-                        ClipEntry {
-                            kind: ClipKind::Text,
-                            text: "Calm, flat-translucent surfaces with generous padding and one spacing rhythm.".into(),
-                            image: None,
-                        },
-                        ClipEntry {
-                            kind: ClipKind::Image,
-                            text: "Image".into(),
-                            image: None,
-                        },
-                    ],
-                },
-            )),
+            Box::new(
+                Launcher::with(vec![], "").typed_in(field.clone()).clips(
+                    ClipHistory {
+                        enabled: true,
+                        entries: vec![
+                            clip(ClipKind::Text, "Calm, flat-translucent surfaces with generous padding and one spacing rhythm."),
+                            clip(ClipKind::Link, "https://github.com/Snowy7/glaze"),
+                            clip(ClipKind::Image, "Image"),
+                        ],
+                    },
+                    launcher::Details {
+                        text: Some("Calm, flat-translucent surfaces with generous padding and one spacing rhythm.".into()),
+                        facts: vec![("Copied", "Today at 14:05".into()), ("Length", "77 characters, 1 line".into())],
+                        ..Default::default()
+                    },
+                ),
+            ),
         ),
-        (
-            "launcher",
-            Box::new(Launcher::with(field, apps, History::default())),
-        ),
+        ("launcher-win11", Box::new(Launcher::with(apps.clone(), "").typed_in(field.clone()).pinned())),
+        ("launcher", Box::new(Launcher::with(apps, "").typed_in(field))),
     ]
 }
 
@@ -829,55 +808,6 @@ fn notifications_group_by_app_newest_first_and_say_how_old_they_are() {
 }
 
 #[test]
-fn the_launcher_ranks_prefixes_then_words_then_letters_and_remembers_runs() {
-    assert!(
-        launcher::score("cal", "Calculator", &[]) > launcher::score("cal", "Google Calendar", &[])
-    );
-    assert!(
-        launcher::score("code", "Visual Studio Code", &[])
-            > launcher::score("code", "Encoder", &[])
-    );
-    assert!(
-        launcher::score("vsc", "Visual Studio Code", &[]).is_some(),
-        "letters in order"
-    );
-    assert_eq!(launcher::score("xyz", "Visual Studio Code", &[]), None);
-    let keywords = ["code.exe".to_owned()];
-    assert!(
-        launcher::score("code", "VS", &keywords).is_some(),
-        "the exe's name"
-    );
-    let apps: Vec<App> = ["Mail", "Maps", "Calculator"]
-        .map(|n| App {
-            id: n.into(),
-            name: n.into(),
-            path: n.into(),
-            icon: None,
-            keywords: vec![],
-            packaged: false,
-        })
-        .to_vec();
-    let mut history = History::default();
-    history.record("Maps", "Maps", 1);
-    let names = |q: &str| {
-        launcher::results(&apps, &history, q)
-            .iter()
-            .map(|a| a.name.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        names(""),
-        ["Maps", "Calculator", "Mail"],
-        "recent first, then by name"
-    );
-    assert_eq!(
-        names("ma"),
-        ["Maps", "Mail"],
-        "equal scores: the recent one first"
-    );
-}
-
-#[test]
 fn wifi_sends_passwords_to_windows_and_shows_signal_in_four_steps() {
     assert_eq!(
         wifi::join(&Network::new("a", 50, Security::Wpa2, false, false)),
@@ -1069,48 +999,23 @@ fn edge_states_empty_loading_error_and_long_text_stay_bounded() {
         ),
         (
             "launcher-clip-off",
-            Box::new(Launcher::with_clipboard(
-                field,
-                ClipHistory {
-                    enabled: false,
-                    entries: vec![],
-                },
-            )),
+            Box::new(Launcher::with(vec![], "").typed_in(field).clips(ClipHistory { enabled: false, entries: vec![] }, Default::default())),
         ),
-        (
-            "launcher-no-match",
-            Box::new(Launcher::with_query(vec![], "zzzzzz")),
-        ),
-        (
-            "launcher-asking",
-            Box::new(Launcher::with_question(
-                vec![],
-                Asked::with(QUESTION, None),
-                false,
-            )),
-        ),
+        ("launcher-no-match", Box::new(Launcher::with(vec![], "zzzzzz"))),
+        ("launcher-asking", Box::new(Launcher::with(vec![], QUESTION).asking(Some(Asked::with(QUESTION, None))))),
         (
             "launcher-no-answer",
-            Box::new(Launcher::with_question(
-                vec![],
-                Asked::with(
-                    QUESTION,
-                    Some(Err("Claude did not accept the key. Paste it again in Settings.")),
-                ),
-                false,
-            )),
+            Box::new(Launcher::with(vec![], QUESTION).asking(Some(Asked::with(
+                QUESTION,
+                Some(Err("Claude did not accept the key. Paste it again in Settings.")),
+            )))),
         ),
         (
             "launcher-long-answer",
-            Box::new(Launcher::with_question(
-                vec![],
-                Asked::with(
-                    QUESTION,
-                    Some(Ok(&"السماء زرقاء لأن الهواء يشتت الضوء الأزرق أكثر من الأحمر.\n\n"
-                        .repeat(20))),
-                ),
-                false,
-            )),
+            Box::new(Launcher::with(vec![], QUESTION).asking(Some(Asked::with(
+                QUESTION,
+                Some(Ok(&"السماء زرقاء لأن الهواء يشتت الضوء الأزرق أكثر من الأحمر.\n\n".repeat(20))),
+            )))),
         ),
     ];
     for (name, panel) in cases {

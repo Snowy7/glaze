@@ -2095,7 +2095,7 @@ pub fn panel(app: &App, b: &mut B, c: &mut Col) {
     let (name, ids): (&str, &[&str]) = match panel {
         Panel::Start => (
             "Start menu",
-            &["start_layout", "start_files", "start_web", "start_win_key"],
+            &["start_layout", "start_size", "start_files", "start_web", "start_paste", "start_currency", "start_win_key"],
         ),
         Panel::Sound => ("Sound", &["sound_switch"]),
         Panel::Calendar => ("Calendar", &[]),

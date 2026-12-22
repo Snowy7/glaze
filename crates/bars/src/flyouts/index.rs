@@ -134,14 +134,36 @@ pub struct Recent {
     pub last: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct History {
-    #[serde(default)]
-    pub recent: Vec<Recent>,
+/// A result chosen for what was typed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Learned {
+    pub query: String,
+    pub id: String,
+    pub count: u32,
+    /// Milliseconds since the epoch.
+    pub last: u64,
 }
 
-/// How many runs are remembered.
-const HISTORY: usize = 60;
+/// A short name the person gave a result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Alias {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct History {
+    pub recent: Vec<Recent>,
+    pub learned: Vec<Learned>,
+    pub aliases: Vec<Alias>,
+    /// Results that are never listed.
+    pub hidden: Vec<String>,
+}
+
+/// How many runs, and how many choices for a text, are remembered.
+const HISTORY: usize = 120;
+const LEARNED: usize = 400;
 
 impl History {
     /// Remembers a run: counted, moved to the front; the oldest fall off.
@@ -160,6 +182,31 @@ impl History {
             },
         );
         self.recent.truncate(HISTORY);
+    }
+
+    /// Remembers that `id` was chosen for `query`; the least recent choices fall off.
+    pub fn learn(&mut self, query: &str, id: &str, now: u64) {
+        let count = match self.learned.iter().position(|l| l.query == query && l.id == id) {
+            Some(at) => self.learned.remove(at).count,
+            None => 0,
+        };
+        self.learned.insert(0, Learned { query: query.into(), id: id.into(), count: count.saturating_add(1), last: now });
+        self.learned.truncate(LEARNED);
+    }
+
+    /// Gives `id` the short name `name`, which belongs to one result only. An empty one takes
+    /// it away.
+    pub fn name(&mut self, id: &str, name: &str) {
+        self.aliases.retain(|a| a.id != id && a.name != name);
+        if !name.is_empty() {
+            self.aliases.push(Alias { id: id.into(), name: name.into() });
+        }
+    }
+
+    /// Forgets that `id` was ever chosen.
+    pub fn forget(&mut self, id: &str) {
+        self.recent.retain(|r| r.id != id);
+        self.learned.retain(|l| l.id != id);
     }
 
     pub fn load(path: &Path) -> Self {
@@ -628,11 +675,28 @@ mod tests {
             .map(|r| (r.id.as_str(), r.count, r.last))
             .collect();
         assert_eq!(order, [("a", 2, 3), ("b", 1, 2)]);
-        for i in 0..100 {
-            history.record(&format!("x{i}"), "p", 10 + i);
+        for i in 0..=HISTORY {
+            history.record(&format!("x{i}"), "p", 10 + i as u64);
         }
         assert_eq!(history.recent.len(), HISTORY);
-        assert_eq!(history.recent[0].id, "x99");
+        assert_eq!(history.recent[0].id, format!("x{HISTORY}"));
+        for i in 0..=LEARNED {
+            history.learn("x", &format!("x{i}"), i as u64);
+        }
+        history.learn("x", "x9", 9_000);
+        assert_eq!((history.learned.len(), history.learned[0].id.as_str(), history.learned[0].count), (LEARNED, "x9", 2));
+        history.forget("x9");
+        assert!(history.learned.iter().all(|l| l.id != "x9") && history.recent.iter().all(|r| r.id != "x9"));
+    }
+
+    #[test]
+    fn a_short_name_belongs_to_one_result() {
+        let mut history = History::default();
+        history.name("photoshop", "ps");
+        history.name("powershell", "ps");
+        assert_eq!(history.aliases, [Alias { id: "powershell".into(), name: "ps".into() }]);
+        history.name("powershell", "");
+        assert!(history.aliases.is_empty());
     }
 
     #[test]

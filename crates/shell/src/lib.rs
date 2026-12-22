@@ -4,6 +4,7 @@
 //! desktop.
 
 pub mod apps;
+mod awake;
 pub mod bars;
 pub mod cycles;
 pub mod desktop_menu;

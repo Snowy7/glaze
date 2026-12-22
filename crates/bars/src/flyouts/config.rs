@@ -22,6 +22,54 @@ pub struct LauncherConfig {
     pub files: bool,
     /// Who answers the last result, which searches the web for what is typed.
     pub web: WebSearch,
+    /// Web addresses by name. One with `{}` in it searches there: `yt cats`. Missing: YouTube,
+    /// GitHub, Wikipedia and a few more.
+    pub links: Option<Vec<Link>>,
+    /// Pieces of text to paste, found by name.
+    pub snippets: Vec<Snippet>,
+    /// Choosing a clip, snippet or emoji pastes it into the window in front. Off: it is copied.
+    pub paste: bool,
+    /// Answers `100 usd to eur`; the rates are fetched from open.er-api.com at most twice a day.
+    pub currency: bool,
+    pub size: LauncherSize,
+}
+
+/// One quick link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    /// Typed before what to search for.
+    pub keyword: String,
+    pub name: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snippet {
+    pub name: String,
+    /// `{date}`, `{time}` and `{clipboard}` are filled in when it is pasted.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LauncherSize {
+    #[default]
+    Regular,
+    Large,
+    Larger,
+}
+
+impl LauncherSize {
+    /// How much larger than drawn.
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Regular => 1.0,
+            Self::Large => 1.15,
+            Self::Larger => 1.3,
+        }
+    }
 }
 
 impl Default for LauncherConfig {
@@ -32,6 +80,11 @@ impl Default for LauncherConfig {
             pinned: None,
             files: true,
             web: WebSearch::default(),
+            links: None,
+            snippets: Vec::new(),
+            paste: true,
+            currency: true,
+            size: LauncherSize::default(),
         }
     }
 }

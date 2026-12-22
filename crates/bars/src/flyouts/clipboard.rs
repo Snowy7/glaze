@@ -12,7 +12,7 @@ use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
 /// The longest text an entry carries.
-const PREVIEW: usize = 400;
+const PREVIEW: usize = 2000;
 /// The most entries listed.
 const ENTRIES: usize = 25;
 
@@ -33,6 +33,9 @@ pub struct Entry {
     /// A small image, as a `data:` URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// When it was copied, in milliseconds since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -99,10 +102,28 @@ impl ClipboardLane {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+
+    /// Takes entry `index` (as `read` listed it) out of the history.
+    pub fn delete(&self, index: usize) -> Result<(), String> {
+        let items = self.items().ok_or("the clipboard history isn't available")?;
+        let item = items.get(index).ok_or("that entry is gone")?;
+        match Clipboard::DeleteItemFromHistory(item) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("Windows kept that entry".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// Windows counts 100 ns steps from 1601.
+fn epoch_ms(ticks: i64) -> Option<u64> {
+    const FROM_1601: i64 = 11_644_473_600_000;
+    u64::try_from(ticks / 10_000 - FROM_1601).ok()
 }
 
 fn entry(item: &ClipboardHistoryItem) -> Option<Entry> {
     let content = item.Content().ok()?;
+    let at = item.Timestamp().ok().and_then(|t| epoch_ms(t.UniversalTime));
     let has = |format: windows::core::Result<windows::core::HSTRING>| {
         format.and_then(|f| content.Contains(&f)).unwrap_or(false)
     };
@@ -116,6 +137,7 @@ fn entry(item: &ClipboardHistoryItem) -> Option<Entry> {
             },
             text: preview(&text),
             image: None,
+            at,
         });
     }
     if has(StandardDataFormats::Bitmap()) {
@@ -123,6 +145,7 @@ fn entry(item: &ClipboardHistoryItem) -> Option<Entry> {
             kind: Kind::Image,
             text: "Image".into(),
             image: bitmap(&content),
+            at,
         });
     }
     let formats: Vec<String> = content
@@ -135,6 +158,7 @@ fn entry(item: &ClipboardHistoryItem) -> Option<Entry> {
         kind: Kind::Other,
         text: formats.join(", "),
         image: None,
+        at,
     })
 }
 
@@ -187,6 +211,13 @@ mod tests {
         let cut = preview(&long);
         assert_eq!(cut.chars().count(), PREVIEW + 1);
         assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn a_copy_time_counts_from_1970() {
+        assert_eq!(epoch_ms(116_444_736_000_000_000), Some(0));
+        assert_eq!(epoch_ms(133_801_632_000_000_000), Some(1_735_689_600_000));
+        assert_eq!(epoch_ms(0), None);
     }
 
     #[test]

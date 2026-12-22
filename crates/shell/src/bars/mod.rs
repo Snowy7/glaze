@@ -38,6 +38,7 @@ use glaze_theme::{Appearance, LoadedTheme};
 use glaze_ui::{
     Button, Entry, Event, Menu, Outcome, Point, Rect, SurfaceId, Ticker, Ui, screen_at,
 };
+pub use services::OpenWindow;
 use services::Services;
 use std::{
     collections::BTreeMap,
@@ -448,6 +449,10 @@ impl Bars {
             .icons
             .get(&providers::icons::Source::Path(path.to_owned()))
             .cloned()
+    }
+    /// The windows of the taskbar, the one used last first within its app.
+    pub fn open_windows(&mut self) -> Vec<OpenWindow> {
+        self.services.open_windows()
     }
     pub fn can_open_flyouts(&self) -> bool {
         !self.asleep && self.bars.iter().any(Bar::shows_content)

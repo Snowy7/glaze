@@ -1,4 +1,4 @@
-//! Native flyuts (docs/bars.md, "Flyouts"): calendar, quick settings, Wi-Fi, mixer,
+//! Native flyouts (docs/bars.md, "Flyouts"): calendar, quick settings, Wi-Fi, mixer,
 //! notification center, launcher, power, tray overflow and language, each a panel drawn with
 //! `glaze-ui` in one reused popup window, with engine glass under it (crate::glass).
 //!
@@ -15,7 +15,6 @@
 //!   dropped a few seconds after the flyout closes; nothing polls while closed.
 
 mod ask;
-mod calc;
 pub(crate) mod calendar;
 mod controls;
 mod dismiss;
@@ -138,13 +137,6 @@ pub enum Effect {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelCommand {
-    PinLauncher(glaze_bars::config::Pinned),
-    UnpinLauncher(String),
-    PinDock(glaze_bars::config::Pinned),
-    OpenItem(Box<glaze_bars::flyouts::index::App>),
-    RunAsAdmin(String),
-    OpenLocation(String),
-    CopyText(String),
     SelectAudioOutput(String),
     OpenSoundSettings,
     WifiDisconnect,
@@ -173,6 +165,10 @@ pub enum Reply {
         hits: Option<Vec<glaze_index::Hit>>,
     },
     Clipboard(glaze_bars::flyouts::clipboard::History),
+    /// What the launcher shows beside the result with this id.
+    Details(String, launcher::Details),
+    /// Today's exchange rates, or `None` when they could not be had.
+    Rates(Option<launcher::Rates>),
     /// The assistant's words, or why there are none.
     Answer {
         question: String,
@@ -252,6 +248,11 @@ pub trait Panel {
     }
     /// A key the panel wants before the controller's own (the launcher's).
     fn key(&mut self, _key: u16, _cx: &mut Cx) -> Option<Effect> {
+        None
+    }
+    /// A key before the text field sees it: with Ctrl held, or Backspace. `None` leaves it to
+    /// the field.
+    fn chord(&mut self, _key: u16, _ctrl: bool, _shift: bool, _cx: &mut Cx) -> Option<Effect> {
         None
     }
     /// Time passed: whether it changed, and when to call again.
@@ -826,12 +827,12 @@ impl Flyouts {
     }
 
     /// `bars.json` or the theme changed: the look is read again (and the Windows key).
-    pub fn config_changed(&mut self, ui: &Ui, main: HWND) {
+    pub fn config_changed(&mut self, ui: &Ui, bars: &Bars, main: HWND) {
         self.look = Look::load(&ui.text);
         self.look.install();
         self.follow_win_key(main);
         if let Some(open) = &mut self.open {
-            open.scale = open.monitor.dpi.max(96) as f32 / 96.0 * self.look.scale;
+            open.scale = scale(open.kind, &open.monitor, &self.look, bars);
             // A changed scale or presentation invalidates the reveal bitmap.
             open.motion = None;
             open.snapshot = None;
@@ -1176,7 +1177,7 @@ impl Flyouts {
         let return_to = bars.external_foreground();
         self.hide();
         self.release_due = None;
-        let scale = request.monitor.dpi.max(96) as f32 / 96.0 * self.look.scale;
+        let scale = scale(request.kind, &request.monitor, &self.look, bars);
         let mut cx = Cx {
             lanes: &mut self.lanes,
             bars,
@@ -1615,14 +1616,14 @@ impl Flyouts {
         self.ticker.schedule(true);
     }
 
-    /// Handle only the launcher's own shortcuts before RichEdit translates them into text.
+    /// The launcher's own shortcuts, before RichEdit translates them into text.
     pub fn accelerator(
         &mut self,
         ui: &mut Ui,
         bars: &mut Bars,
         msg: &windows::Win32::UI::WindowsAndMessaging::MSG,
     ) -> bool {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_K, VK_MENU};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_K, VK_MENU};
         use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
         if msg.message != WM_KEYDOWN
             || msg.hwnd != self.surface.hwnd()
@@ -1634,25 +1635,22 @@ impl Flyouts {
         // SAFETY: read the input thread's key state. Leave AltGr and text selection to RichEdit.
         let down = |key: u16| (unsafe { GetKeyState(i32::from(key)) }) < 0;
         let key = msg.wParam.0 as u16;
-        if !down(VK_CONTROL.0)
-            || down(VK_MENU.0)
-            || down(VK_SHIFT.0)
-            || (key != VK_K.0 && key != VK_TAB.0)
-        {
+        let (ctrl, shift) = (down(VK_CONTROL.0), down(VK_SHIFT.0));
+        let held = msg.lParam.0 & (1 << 30) != 0;
+        if down(VK_MENU.0) || !(ctrl || key == VK_BACK.0) {
             return false;
         }
-        if msg.lParam.0 & (1 << 30) == 0 {
-            self.sync_field(ui, bars);
-            if key == VK_K.0 {
-                if let Some(hit) = self.open.as_ref().and_then(|o| o.panel.action_target()) {
-                    self.target(hit);
-                    self.with_panel(ui, bars, |panel, cx| panel.context(hit, cx));
-                }
-            } else {
-                self.with_panel(ui, bars, |panel, cx| panel.activate(launcher::SCOPE, cx));
-            }
+        if held {
+            return ctrl && [VK_K.0, VK_TAB.0].contains(&key);
         }
-        true
+        self.sync_field(ui, bars);
+        let mut taken = false;
+        self.with_panel(ui, bars, |panel, cx| {
+            let effect = panel.chord(key, ctrl, shift, cx);
+            taken = effect.is_some();
+            effect.unwrap_or(Effect::None)
+        });
+        taken
     }
 
     /// Input for the flyout's window.
@@ -2129,6 +2127,12 @@ fn build_animated(
         look.glass_style.smoothing,
     );
     (list, (width as u32, height as u32))
+}
+
+/// Device px per design px of a flyout on `monitor`: the launcher has a size of its own.
+fn scale(kind: Kind, monitor: &Monitor, look: &Look, bars: &Bars) -> f32 {
+    let own = if kind == Kind::Launcher { bars.config().launcher.size.scale() } else { 1.0 };
+    monitor.dpi.max(96) as f32 / 96.0 * look.scale * own
 }
 
 /// The gap between a flyout and its bar, and its margin to the screen's edges (design px).

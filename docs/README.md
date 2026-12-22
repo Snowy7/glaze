@@ -10,6 +10,7 @@ Back to the [project README](../README.md).
 | [glass.md](glass.md) | Liquid Glass: materials, live glass over web/app wallpapers, GPU cost and the GPU default |
 | [agent-control.md](agent-control.md) | Connect Claude Code, Codex and other agents over MCP or the command line |
 | [compatibility.md](compatibility.md) | Fullscreen fixture and read-only desktop observations |
+| [launcher.md](launcher.md) | The launcher: search, answers, clipboard, emoji, commands, links and its keys |
 | [bars.md](bars.md) | The top bar, dock and taskbar: presets, styles, modules, tray host, flyouts, and their live measurements |
 | [widgets.md](widgets.md) | Native desktop widgets: windows and glass, edit mode, sizes, scheduling, storage, Studio settings |
 | [integrations.md](integrations.md) | Integration providers (T3 Code, Discord, Docker, OBS, Tailscale, Grok Bot, calendars, notifications) and `integrations.json` |

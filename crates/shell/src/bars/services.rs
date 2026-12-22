@@ -481,6 +481,17 @@ impl Services {
             .map_or_else(String::new, |l| format!("{}\n{}", l.short, l.region));
     }
 
+    pub fn open_windows(&mut self) -> Vec<OpenWindow> {
+        let mut all = Vec::new();
+        for group in self.apps.groups.clone() {
+            let source = Source::App { aumid: group.aumid, exe: group.exe.clone() };
+            let about = self.icons.get(&source).cloned().unwrap_or_default();
+            let app = about.name.or_else(|| group.exe.as_deref().map(apps::file_stem)).unwrap_or_default();
+            all.extend(group.windows.into_iter().map(|w| OpenWindow { hwnd: w.hwnd, title: w.title, app: app.clone(), icon: about.icon.clone() }));
+        }
+        all
+    }
+
     pub fn dock_items(&mut self, config: &BarsConfig, monitor: isize) -> Vec<Item> {
         let pins: Vec<_> = config
             .dock
@@ -580,6 +591,15 @@ impl Services {
             })
             .collect()
     }
+}
+
+/// A window someone can switch to.
+pub struct OpenWindow {
+    pub hwnd: isize,
+    pub title: String,
+    /// Its app's name, and the cached file of its app's icon.
+    pub app: String,
+    pub icon: Option<String>,
 }
 
 /// Extracts the AUMID from a `shell:AppsFolder\<AUMID>` pin path case-insensitively.

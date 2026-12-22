@@ -129,9 +129,14 @@ Baseline labels below refer to the code before this task. **PARTIAL** means a St
 | bars.json | `/dock/look/radius` | Live | [crates/shell/src/bars/look.rs:126](../crates/shell/src/bars/look.rs#L126); [crates/shell/src/look_settings.rs:105](../crates/shell/src/look_settings.rs#L105) |
 | bars.json | `/dock/animation/enabled` | Live | [crates/shell/src/bars/motion.rs:61](../crates/shell/src/bars/motion.rs#L61) |
 | bars.json | `/dock/animation/style` | Live | [crates/shell/src/bars/motion.rs:61](../crates/shell/src/bars/motion.rs#L61) |
-| bars.json | `/launcher/layout` | Live | [crates/shell/src/flyouts/launcher.rs:280](../crates/shell/src/flyouts/launcher.rs#L280); [crates/shell/src/flyouts/mod.rs:588](../crates/shell/src/flyouts/mod.rs#L588) |
-| bars.json | `/launcher/files` | Live | [crates/shell/src/flyouts/launcher.rs:280](../crates/shell/src/flyouts/launcher.rs#L280); [crates/shell/src/flyouts/mod.rs:588](../crates/shell/src/flyouts/mod.rs#L588) |
-| bars.json | `/launcher/winKey` | Live | [crates/shell/src/flyouts/launcher.rs:280](../crates/shell/src/flyouts/launcher.rs#L280); [crates/shell/src/flyouts/mod.rs:588](../crates/shell/src/flyouts/mod.rs#L588) |
+| bars.json | `/launcher/layout` | Live | [crates/shell/src/flyouts/launcher/mod.rs:468](../crates/shell/src/flyouts/launcher/mod.rs#L468) |
+| bars.json | `/launcher/size` | Live | [crates/shell/src/flyouts/mod.rs:2134](../crates/shell/src/flyouts/mod.rs#L2134) |
+| bars.json | `/launcher/files` | Live | [crates/shell/src/flyouts/launcher/mod.rs:417](../crates/shell/src/flyouts/launcher/mod.rs#L417) |
+| bars.json | `/launcher/paste` | Live | [crates/shell/src/flyouts/launcher/mod.rs:759](../crates/shell/src/flyouts/launcher/mod.rs#L759) |
+| bars.json | `/launcher/currency` | Live | [crates/shell/src/flyouts/launcher/mod.rs:559](../crates/shell/src/flyouts/launcher/mod.rs#L559) |
+| bars.json | `/launcher/links` | Live | [crates/shell/src/flyouts/launcher/mod.rs:327](../crates/shell/src/flyouts/launcher/mod.rs#L327) |
+| bars.json | `/launcher/snippets` | Live | [crates/shell/src/flyouts/launcher/mod.rs:326](../crates/shell/src/flyouts/launcher/mod.rs#L326) |
+| bars.json | `/launcher/winKey` | Live | [crates/shell/src/flyouts/mod.rs:787](../crates/shell/src/flyouts/mod.rs#L787) |
 | bars.json | `/calendar/firstDay` | Live | [crates/shell/src/flyouts/calendar.rs:38](../crates/shell/src/flyouts/calendar.rs#L38) |
 | bars.json | `/audio/switchOutput` | Live | [crates/shell/src/flyouts/mixer.rs:59](../crates/shell/src/flyouts/mixer.rs#L59) |
 | bars.json | `/tray/host` | Live | [crates/shell/src/bars/mod.rs:2160](../crates/shell/src/bars/mod.rs#L2160) |
@@ -146,7 +151,7 @@ Baseline labels below refer to the code before this task. **PARTIAL** means a St
 | bars.rs:152 | `/dock/style` | [crates/shell/src/bars/view.rs:994](../crates/shell/src/bars/view.rs#L994) |
 | bars.rs:153 | `/dock/magnify/enabled` | [crates/shell/src/bars/mod.rs:1898](../crates/shell/src/bars/mod.rs#L1898) |
 | bars.rs:160 | `/preset` | [crates/bars/src/config.rs:1064](../crates/bars/src/config.rs#L1064); [crates/shell/src/bars/mod.rs:1898](../crates/shell/src/bars/mod.rs#L1898) |
-| bars.rs:250 | `/launcher/layout` | [crates/shell/src/flyouts/launcher.rs:280](../crates/shell/src/flyouts/launcher.rs#L280); [crates/shell/src/flyouts/mod.rs:588](../crates/shell/src/flyouts/mod.rs#L588) |
+| bars.rs:250 | `/launcher/layout` | [crates/shell/src/flyouts/launcher/mod.rs:468](../crates/shell/src/flyouts/launcher/mod.rs#L468) |
 | bars.rs:261 | `/overrides` | [crates/bars/src/config.rs:1105](../crates/bars/src/config.rs#L1105); [crates/shell/src/bars/mod.rs:1898](../crates/shell/src/bars/mod.rs#L1898) |
 | bars.rs:268 | `/overrides/{}` | [crates/bars/src/config.rs:1105](../crates/bars/src/config.rs#L1105); [crates/shell/src/bars/mod.rs:1898](../crates/shell/src/bars/mod.rs#L1898) |
 | bars.rs:421 | `/{}/look/transparent` | [crates/shell/src/bars/look.rs:126](../crates/shell/src/bars/look.rs#L126); [crates/shell/src/look_settings.rs:105](../crates/shell/src/look_settings.rs#L105) (top/dock) |
