@@ -432,12 +432,22 @@ pub fn draw(
                     }
                     let Some(i) = tile.index else {
                         f.fill(r, px(5.), c.fill);
-                        let t = format!("{} smaller items", tile.count.max(1));
+                        // The longest label that fits: a narrow box still says how many it holds.
+                        let labels = match tile.count.max(1) {
+                            1 => ["1 smaller item".into(), "1 more".into(), "+1".into()],
+                            n => [
+                                format!("{n} smaller items"),
+                                format!("{n} more"),
+                                format!("+{n}"),
+                            ],
+                        };
+                        let font = f.font(TextRole::Footnote);
+                        let mut fits =
+                            |t: &String| r.width() > f.text.measure(t, &font).0 + px(10.);
                         if r.height() > px(20.)
-                            && r.width()
-                                > f.text.measure(&t, &f.font(TextRole::Footnote)).0 + px(10.)
+                            && let Some(t) = labels.iter().find(|t| fits(t))
                         {
-                            f.text_in(r, &t, TextRole::Footnote, c.secondary, Align::Center);
+                            f.text_in(r, t, TextRole::Footnote, c.secondary, Align::Center);
                         }
                         continue;
                     };
