@@ -1620,13 +1620,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-calc"
+version = "0.5.0"
+
+[[package]]
 name = "glaze-calculator"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "glaze-agent",
  "glaze-app",
+ "glaze-bars",
+ "glaze-calc",
  "glaze-config",
+ "glaze-plugin-weather",
  "serde",
  "serde_json",
  "windows",
@@ -1811,6 +1819,7 @@ dependencies = [
  "glaze-agent",
  "glaze-app",
  "glaze-config",
+ "regex",
  "serde",
  "serde_json",
  "windows",
@@ -1922,10 +1931,14 @@ dependencies = [
  "anyhow",
  "glaze-agent",
  "glaze-app",
+ "glaze-bars",
  "glaze-config",
+ "glaze-desktop",
+ "log",
  "serde",
  "serde_json",
  "windows",
+ "windows-collections",
 ]
 
 [[package]]
@@ -1937,6 +1950,7 @@ dependencies = [
  "bytemuck",
  "glaze-assist",
  "glaze-bars",
+ "glaze-calc",
  "glaze-config",
  "glaze-desktop",
  "glaze-fswatch",

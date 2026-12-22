@@ -1,7 +1,23 @@
 //! Glaze Settings. The settings of Windows, in the place of its Settings app.
+mod admin;
+mod agent;
 mod app;
+mod find;
+mod lane;
+mod pages;
+mod reg;
+mod setting;
+mod spi;
+mod ui;
 
 pub fn main() -> std::process::ExitCode {
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(admin::FLAG) {
+        return admin::run(args);
+    }
     let options = glaze_app::Options {
         single: Some("glaze.settings"),
         title: "Settings",

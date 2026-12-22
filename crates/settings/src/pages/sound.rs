@@ -1,0 +1,217 @@
+//! What plays where, and how loud.
+use crate::{
+    app::App,
+    lane,
+    pages::Page,
+    reg::{self, Hive},
+    setting::{Group, Kind, Setting},
+    ui,
+};
+use anyhow::{Context, Error, Result};
+use glaze_app::{Handle, glaze_ui::icons::Icon, parts};
+use glaze_bars::{
+    audio::{Audio, Side, Volume},
+    flyouts::mixer::{Device, MixerLane, Session},
+};
+use std::cell::RefCell;
+use windows::{
+    Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC},
+    core::w,
+};
+
+const AUDIO: &str = r"Software\Microsoft\Multimedia\Audio";
+const DUCKING: [u32; 4] = [3, 2, 1, 0];
+
+pub const GROUPS: &[Group] = &[Group {
+    title: "During calls",
+    settings: &[Setting {
+        id: "call-ducking",
+        label: "Other sounds get",
+        detail: "While Windows sees a call.",
+        words: "communications ducking lower volume",
+        kind: Kind::Choice(
+            &["No quieter", "A little quieter", "Much quieter", "Muted"],
+            || {
+                let value = reg::number(Hive::User, AUDIO, "UserDuckingPreference").unwrap_or(1);
+                DUCKING.iter().position(|&own| own == value)
+            },
+            |at| reg::set_number(Hive::User, AUDIO, "UserDuckingPreference", DUCKING[at]),
+        ),
+    }],
+}];
+
+/// One side's devices, and the level of the one in use.
+#[derive(Clone, Default)]
+struct End {
+    devices: Vec<Device>,
+    volume: Option<Volume>,
+}
+
+#[derive(Default)]
+pub struct State {
+    now: Option<[End; 2]>,
+    apps: Vec<Session>,
+}
+
+/// Core Audio's objects, which stay on the worker's thread. They tell when something changes.
+struct Desk {
+    ends: [Option<Audio>; 2],
+    mixer: MixerLane,
+}
+thread_local! {
+    static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) };
+}
+const SIDES: [Side; 2] = [Side::Output, Side::Microphone];
+
+/// On the worker only.
+fn desk<T>(handle: &Handle<crate::app::Message>, work: impl FnOnce(&mut Desk) -> T) -> T {
+    DESK.with_borrow_mut(|desk| {
+        work(desk.get_or_insert_with(|| {
+            let waker = lane::waker(handle, Page::Sound);
+            let icons = std::env::temp_dir().join("glaze-settings-icons");
+            Desk {
+                ends: SIDES.map(|side| Audio::of(side, waker.clone())),
+                mixer: MixerLane::new(waker, icons),
+            }
+        }))
+    })
+}
+
+fn read(desk: &mut Desk) -> ([End; 2], Vec<Session>) {
+    let mixer = &desk.mixer;
+    let mut ends = SIDES.map(|side| End { devices: mixer.devices_of(side), volume: None });
+    for (end, audio) in ends.iter_mut().zip(&mut desk.ends) {
+        end.volume = audio.as_mut().and_then(|audio| {
+            audio.follow_default();
+            audio.read()
+        });
+    }
+    (ends, desk.mixer.read(true).sessions)
+}
+
+pub fn load(app: &mut App) {
+    let handle = app.handle.clone();
+    app.read("sound", move || desk(&handle, read), |app, (now, apps)| {
+        app.state.sound.now = Some(now);
+        app.state.sound.apps = apps;
+    });
+}
+
+fn change(app: &mut App, key: String, work: impl FnOnce(&mut Desk) -> Result<()> + Send + 'static) {
+    let handle = app.handle.clone();
+    app.change(key, move || desk(&handle, work));
+}
+
+fn set_volume(app: &mut App, at: usize, level: Option<f32>, mute: Option<bool>) {
+    if let Some(volume) = app.state.sound.now.as_mut().and_then(|now| now[at].volume.as_mut()) {
+        volume.level = level.unwrap_or(volume.level);
+        volume.muted = mute.unwrap_or(volume.muted && level.is_none());
+    }
+    let what = if mute.is_some() { "mute" } else { "level" };
+    change(app, format!("{what} {at}"), move |desk| {
+        let audio = desk.ends[at].as_ref().context("Windows has no device for this")?;
+        audio.change(level, mute, None).context("The device did not take this")?;
+        Ok(())
+    });
+}
+
+fn set_app(app: &mut App, id: &str, level: Option<f32>, mute: Option<bool>) {
+    if let Some(own) = app.state.sound.apps.iter_mut().find(|own| own.id == id) {
+        own.level = level.unwrap_or(own.level);
+        own.muted = mute.unwrap_or(own.muted);
+    }
+    let what = if mute.is_some() { "mute" } else { "level" };
+    let id = id.to_owned();
+    change(app, format!("{what} {id}"), move |desk| desk.mixer.set_session(&id, level, mute).map_err(Error::msg));
+}
+
+fn percent(level: f32) -> String {
+    format!("{}%", (level * 100.0).round())
+}
+
+fn speaker(level: f32, muted: bool) -> Icon {
+    match level {
+        _ if muted => Icon::Volume(0),
+        level if level < 0.34 => Icon::Volume(1),
+        level if level < 0.67 => Icon::Volume(2),
+        _ => Icon::Volume(3),
+    }
+}
+
+fn end(app: &App, at: usize, end: &End) -> Option<ui::V> {
+    let (title, none) = [("Output", "Nothing to play sound on"), ("Input", "No microphone")][at];
+    let row = ui::Row::new("Device").key(format!("device/{at}"));
+    let Some(chosen) = end.devices.iter().position(|device| device.default) else {
+        return ui::group(title, [ui::Row::new(none).plain(app)]);
+    };
+    let device = if end.devices.len() == 1 {
+        row.fact(app, end.devices[chosen].name.clone())
+    } else {
+        let ids: Vec<_> = end.devices.iter().map(|device| device.id.clone()).collect();
+        row.choice(app, end.devices.iter().map(|device| device.name.clone()), chosen, move |app, to| {
+            if let Some(now) = &mut app.state.sound.now {
+                for (own, device) in now[at].devices.iter_mut().enumerate() {
+                    device.default = own == to;
+                }
+            }
+            let id = ids[to].clone();
+            change(app, format!("device {at}"), move |desk| desk.mixer.set_output(&id).map_err(Error::msg));
+        })
+    };
+    let volume = end.volume.map(|Volume { level, muted }| {
+        let glyph = match at {
+            0 => speaker(level, muted),
+            _ if muted => Icon::Mute,
+            _ => Icon::Mic,
+        };
+        let press = if muted { "Unmute" } else { "Mute" };
+        ui::Row::new("Volume")
+            .key(format!("volume/{at}"))
+            .lead(parts::tool(glyph, press, move |app: &mut App| set_volume(app, at, None, Some(!muted))))
+            .level(app, level, 0.02, &if muted { "Muted".into() } else { percent(level) }, move |app, level| {
+                set_volume(app, at, Some(level), None);
+            })
+    });
+    let mut rows = vec![device];
+    rows.extend(volume);
+    if at == 0 {
+        rows.push(ui::Row::new("Hear how loud it is").button(app, "Play a sound", |_| {
+            // SAFETY: one of Windows' own sounds, by its name.
+            let _ = unsafe { PlaySoundW(w!("SystemAsterisk"), None, SND_ALIAS | SND_ASYNC) };
+        }));
+    }
+    ui::group(title, rows)
+}
+
+pub fn view(app: &App) -> Vec<ui::V> {
+    let state = &app.state.sound;
+    let Some(now) = &state.now else { return vec![ui::waiting("Listening…")] };
+    let mut parts: Vec<_> = now.iter().enumerate().filter_map(|(at, one)| end(app, at, one)).collect();
+    parts.extend(ui::group(
+        "Apps",
+        state.apps.iter().map(|own| {
+            let (id, dragged, muted) = (own.id.clone(), own.id.clone(), own.muted);
+            let press = format!("{} {}", if muted { "Unmute" } else { "Mute" }, own.name);
+            ui::Row::new(own.name.clone())
+                .key(format!("app/{}", own.id))
+                .detail(if own.active { "Playing" } else { "" })
+                .lead(parts::tool(speaker(own.level, muted), press, move |app: &mut App| {
+                    set_app(app, &id, None, Some(!muted));
+                }))
+                .level(app, own.level, 0.02, &if muted { "Muted".into() } else { percent(own.level) }, move |app, level| {
+                    set_app(app, &dragged, Some(level), None);
+                })
+        }),
+    ));
+    parts.extend(ui::groups(app, GROUPS));
+    parts.extend(ui::group(
+        "",
+        [
+            ui::Row::new("Help with hearing")
+                .icon(Icon::Accessibility)
+                .link(app, Icon::ChevronRight, |app| app.go(Page::Access)),
+            ui::windows(app, "Quality, effects and spatial sound", "", "sound"),
+        ],
+    ));
+    parts
+}

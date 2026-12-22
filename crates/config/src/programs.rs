@@ -83,13 +83,14 @@ pub enum Page {
     Mouse,
     Keyboard,
     Time,
+    Access,
     Privacy,
     Updates,
     About,
 }
 
 impl Page {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Home,
         Self::Display,
         Self::Sound,
@@ -102,6 +103,7 @@ impl Page {
         Self::Mouse,
         Self::Keyboard,
         Self::Time,
+        Self::Access,
         Self::Privacy,
         Self::Updates,
         Self::About,
@@ -122,6 +124,14 @@ impl Page {
             Self::Mouse => &["mousetouchpad", "easeofaccess-mousepointer", "easeofaccess-cursor"],
             Self::Keyboard => &["typing", "devices-typing", "keyboard"],
             Self::Time => &["dateandtime", "regionlanguage", "regionformatting"],
+            Self::Access => &[
+                "easeofaccess",
+                "easeofaccess-display",
+                "easeofaccess-visualeffects",
+                "easeofaccess-keyboard",
+                "easeofaccess-mouse",
+                "easeofaccess-audio",
+            ],
             Self::Privacy => &["privacy-webcam", "privacy-microphone", "privacy-location"],
             Self::Updates => &["windowsupdate"],
             Self::About => &["about"],

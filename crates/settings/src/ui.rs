@@ -1,0 +1,395 @@
+//! What pages are made of: headings, cards of rows, and the control at the end of a row.
+use crate::{
+    app::App,
+    find, pages,
+    setting::{Group, Kind, Setting, Value},
+};
+use glaze_app::{
+    glaze_ui::{
+        Role, TextRole,
+        el::{self, Align, Axis, El, Justify, Overlay, TextAlign, col, icon, row, text, token},
+        icons::Icon,
+    },
+    kit::{AlertDialog, Button, ButtonKind, SearchField, Select, Slider, Switch},
+    parts,
+};
+use glaze_config::programs::Page;
+use std::sync::Arc;
+use windows::{
+    Win32::{
+        Foundation::HWND,
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    },
+    core::HSTRING,
+};
+
+pub type V = El<App>;
+pub type Dialog = Overlay<App>;
+
+/// Below this the sidebar shows only its icons.
+const NARROW: f32 = 760.0;
+const COLUMN: f32 = 720.0;
+pub const SEARCH: &str = "search";
+
+/// The key of a row's control.
+pub fn control(row: &str) -> String {
+    format!("set/{row}")
+}
+
+/// Opens something the way the Run box does.
+pub fn shell_open(owner: HWND, target: &str, arguments: &str) {
+    // SAFETY: the strings outlive the call, and the window is this app's own.
+    let done = unsafe {
+        ShellExecuteW(Some(owner), None, &HSTRING::from(target), &HSTRING::from(arguments), None, SW_SHOWNORMAL)
+    };
+    if done.0 as usize <= 32 {
+        log::warn!("opening {target}: {}", done.0 as usize);
+    }
+}
+
+/// A window with little room beside the words of a row.
+pub fn narrow(app: &App) -> bool {
+    app.window.size().0 < NARROW
+}
+
+pub fn window(app: &App) -> V {
+    let narrow = narrow(app);
+    let search = SearchField::new("")
+        .placeholder("Find a setting")
+        .key(SEARCH)
+        .value(app.search.clone())
+        .on_input(|app: &mut App, text| app.search = text.into())
+        .on_submit(|app: &mut App, _| find::first(app))
+        .build()
+        .w(if narrow { 220.0 } else { 300.0 });
+    let body = row().h_full().child(sidebar(app, narrow)).child(content(app).grow(1.0).min_w(0.0));
+    let mut page = parts::page(&app.window, parts::TitleBar::new("Settings").centre(search), body);
+    if let Some(ask) = &app.ask {
+        let act = ask.act.clone();
+        page = page.overlay(
+            AlertDialog::new(ask.title.clone(), ask.body.clone(), |app: &mut App| app.ask = None)
+                .confirm(ask.yes.clone(), move |app: &mut App| act(app))
+                .build(),
+        );
+    }
+    for dialog in pages::dialogs(app) {
+        page = page.overlay(dialog);
+    }
+    page
+}
+
+fn sidebar(app: &App, narrow: bool) -> V {
+    let wide = if narrow { 60.0 } else { 220.0 };
+    let mut side = parts::sidebar(wide).min_w(wide);
+    for page in Page::ALL {
+        let (name, glyph) = (pages::name(page), pages::glyph(page));
+        let here = page == app.page && app.search.is_empty();
+        side = side.child(if narrow {
+            parts::chosen(parts::tool(glyph, name, move |app: &mut App| app.go(page)), here).w_full()
+        } else {
+            parts::place(glyph, name, None, here, move |app: &mut App| app.go(page))
+        });
+    }
+    side
+}
+
+fn content(app: &App) -> V {
+    let (title, parts) = if app.search.is_empty() {
+        (pages::name(app.page), pages::view(app))
+    } else {
+        ("Found", vec![find::results(app)])
+    };
+    let mut page = col().w_full().max_w(COLUMN).gap(22.0).child(
+        text(title).font(TextRole::Title1).color(token::LABEL).role(Role::Heading).level(1),
+    );
+    if let Some(notice) = &app.notice {
+        page = page.child(problem(notice));
+    }
+    col()
+        .key(format!("page/{title}"))
+        .h_full()
+        .scroll(Axis::Vertical)
+        .align(Align::Center)
+        .pad_x(28.0)
+        .pad_y(24.0)
+        .child(page.children(parts))
+}
+
+/// What went wrong, where the person is looking.
+fn problem(message: &str) -> V {
+    row()
+        .key("problem")
+        .w_full()
+        .pad_x(16.0)
+        .pad_y(12.0)
+        .gap(12.0)
+        .align(Align::Center)
+        .radius(token::RADIUS_CARD)
+        .fill(token::CARD)
+        .role(Role::Alert)
+        .label(message.to_owned())
+        .child(icon(Icon::Warning).size(18.0).color(parts::DANGER))
+        .child(text(message.to_owned()).wrap(4).grow(1.0).min_w(0.0).color(token::LABEL))
+        .child(parts::tool(Icon::Close, "Dismiss", |app: &mut App| app.notice = None))
+}
+
+/// A heading over a card.
+pub fn heading(title: &str) -> V {
+    text(title.to_owned())
+        .font(TextRole::Headline)
+        .color(token::SECONDARY)
+        .role(Role::Heading)
+        .label(title.to_owned())
+        .level(2)
+}
+
+/// Rows on one card, with hairlines between them. Nothing without rows.
+pub fn group(title: &str, rows: impl IntoIterator<Item = V>) -> Option<V> {
+    let mut rows = rows.into_iter();
+    let mut card = col().w_full().radius(token::RADIUS_CARD).fill(token::CARD).clip().child(rows.next()?);
+    for line in rows {
+        card = card
+            .child(row().pad_x(16.0).child(el::el().h(1.0).w_full().fill(token::SEPARATOR)))
+            .child(line);
+    }
+    let part = col().key(format!("group/{title}")).w_full().gap(8.0);
+    let part = if title.is_empty() { part } else { part.child(row().pad_x(4.0).child(heading(title))) };
+    Some(part.child(card))
+}
+
+/// One line of a card: what it is, and its control.
+pub struct Row {
+    key: String,
+    label: Arc<str>,
+    detail: Arc<str>,
+    lead: Option<V>,
+    /// Under the line, across the card.
+    below: Option<V>,
+}
+impl Row {
+    pub fn new(label: impl Into<Arc<str>>) -> Self {
+        let label = label.into();
+        Self { key: label.to_string(), label, detail: "".into(), lead: None, below: None }
+    }
+    /// For rows whose names can repeat.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+    pub fn detail(mut self, detail: impl Into<Arc<str>>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+    pub fn icon(self, glyph: Icon) -> Self {
+        self.lead(icon(glyph).size(20.0).color(token::SECONDARY))
+    }
+    pub fn lead(mut self, lead: V) -> Self {
+        self.lead = Some(lead);
+        self
+    }
+    pub fn below(mut self, below: V) -> Self {
+        self.below = Some(below);
+        self
+    }
+
+    /// With the control at its end.
+    pub fn end(self, app: &App, control: V) -> V {
+        self.build(app, Some(control))
+    }
+    /// With nothing at its end.
+    pub fn plain(self, app: &App) -> V {
+        self.build(app, None)
+    }
+    fn build(self, app: &App, control: Option<V>) -> V {
+        let mut words = col().grow(1.0).min_w(90.0).gap(2.0).child(text(self.label).wrap(2).color(token::LABEL));
+        if !self.detail.is_empty() {
+            words = words.child(text(self.detail).font(TextRole::Callout).wrap(4).color(token::SECONDARY));
+        }
+        let line = row()
+            .w_full()
+            .min_h(if app.window.size().1 < 560.0 { 44.0 } else { 52.0 })
+            .pad_x(16.0)
+            .pad_y(9.0)
+            .gap(14.0)
+            .align(Align::Center)
+            .children(self.lead)
+            .child(words)
+            .children(control);
+        let mut whole = col().key(format!("row/{}", self.key)).w_full().child(line);
+        if let Some(below) = self.below {
+            whole = whole.child(col().w_full().pad_x(16.0).child(below).child(el::el().h(14.0)));
+        }
+        if app.found.as_deref() == Some(self.key.as_str()) {
+            whole = whole
+                .fill(parts::CHOSEN)
+                .on_timeout(std::time::Duration::from_secs(3), |app: &mut App| app.found = None);
+        }
+        whole
+    }
+
+    pub fn switch(self, app: &App, on: bool, set: impl Fn(&mut App, bool) + 'static) -> V {
+        let switch = Switch::new(self.label.clone(), on)
+            .key(control(&self.key))
+            .on_toggle(move |app: &mut App| set(app, !on))
+            .build()
+            .min_w(40.0);
+        self.end(app, switch)
+    }
+    /// A slider from 0 to 1, with its value in words when there are any.
+    pub fn level(self, app: &App, value: f32, step: f32, shown: &str, set: impl Fn(&mut App, f32) + 'static) -> V {
+        let slider = Slider::new(self.label.clone(), value).step(step).key(control(&self.key)).on_change(set).build();
+        let mut end = row().gap(12.0).align(Align::Center);
+        if !shown.is_empty() {
+            end = end.child(
+                text(shown.to_owned()).font(TextRole::Callout).w(56.0).text_align(TextAlign::End).color(token::SECONDARY),
+            );
+        }
+        let width = if narrow(app) { 150.0 } else { 210.0 };
+        self.end(app, end.child(slider.w(width)))
+    }
+    pub fn choice(
+        self,
+        app: &App,
+        options: impl IntoIterator<Item = impl Into<Arc<str>>>,
+        at: usize,
+        set: impl Fn(&mut App, usize) + 'static,
+    ) -> V {
+        let select = select(app, control(&self.key), self.label.clone(), options, at, set);
+        self.end(app, select)
+    }
+    pub fn button(self, app: &App, label: &str, press: impl Fn(&mut App) + 'static) -> V {
+        let button = button(label, press).key(control(&self.key));
+        self.end(app, button)
+    }
+    /// A fact, in text that can be selected and copied.
+    pub fn fact(self, app: &App, value: impl Into<Arc<str>>) -> V {
+        let most = if narrow(app) { 260.0 } else { 380.0 };
+        let value = text(value).wrap(3).max_w(most).text_align(TextAlign::End).color(token::SECONDARY).selectable();
+        self.end(app, value)
+    }
+    /// The whole row leads somewhere.
+    pub fn link(self, app: &App, glyph: Icon, press: impl Fn(&mut App) + 'static) -> V {
+        let (key, label) = (control(&self.key), self.label.clone());
+        self.end(app, icon(glyph).size(16.0).color(token::TERTIARY)).role(Role::Button).label(label).key(key).on_press(press)
+    }
+}
+
+/// A menu button that shows one of a few.
+pub fn select(
+    app: &App,
+    key: String,
+    label: impl Into<Arc<str>>,
+    options: impl IntoIterator<Item = impl Into<Arc<str>>>,
+    at: usize,
+    set: impl Fn(&mut App, usize) + 'static,
+) -> V {
+    let own = key.clone();
+    Select::new(
+        label,
+        options,
+        at,
+        app.open.as_ref() == Some(&key),
+        move |app: &mut App, open| app.open = open.then(|| own.clone()),
+        move |app: &mut App, at| {
+            app.open = None;
+            set(app, at);
+        },
+    )
+    .key(key)
+    .build()
+}
+
+pub fn button(label: &str, press: impl Fn(&mut App) + 'static) -> V {
+    Button::new(label.to_owned()).kind(ButtonKind::Gray).on_press(press).build()
+}
+pub fn main_button(label: &str, press: impl Fn(&mut App) + 'static) -> V {
+    Button::new(label.to_owned()).on_press(press).build()
+}
+pub fn buttons(all: impl IntoIterator<Item = V>) -> V {
+    row().gap(8.0).align(Align::Center).children(all)
+}
+/// A quiet line of text on a page.
+pub fn note(words: impl Into<Arc<str>>) -> V {
+    row().w_full().pad_x(4.0).child(text(words).font(TextRole::Callout).wrap(4).min_w(0.0).grow(1.0).color(token::SECONDARY))
+}
+/// In the place of a card whose contents are still being read.
+pub fn waiting(words: &str) -> V {
+    row()
+        .w_full()
+        .h(52.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .radius(token::RADIUS_CARD)
+        .fill(token::CARD)
+        .child(text(words.to_owned()).color(token::SECONDARY))
+}
+
+/// To the page of Windows' own Settings that alone can do something.
+pub fn windows(app: &App, label: &str, detail: &str, page: &'static str) -> V {
+    Row::new(label.to_owned()).detail(detail.to_owned()).link(app, Icon::External, move |app| app.windows_page(page))
+}
+
+/// A row with a long list behind it: typing finds the few that show, `found` picks one.
+pub fn finder(
+    app: &App,
+    label: &'static str,
+    now: &str,
+    open: &str,
+    hint: &str,
+    all: &[(String, String)],
+    pick: fn(&mut App, &str),
+) -> Vec<V> {
+    let key = control(label);
+    let row = Row::new(label).detail(now.to_owned());
+    if app.open.as_ref() != Some(&key) {
+        return vec![row.button(app, open, move |app| {
+            app.typed.clear();
+            app.window.focus(key.clone());
+            app.open = Some(key.clone());
+        })];
+    }
+    let field = SearchField::new("")
+        .placeholder(hint.to_owned())
+        .key(key)
+        .value(app.typed.clone())
+        .on_input(|app: &mut App, text| app.typed = text.into())
+        .build()
+        .w(230.0);
+    let mut rows = vec![row.end(app, buttons([field, button("Done", |app| app.open = None)]))];
+    let asked = app.typed.trim().to_lowercase();
+    if asked.is_empty() {
+        return rows;
+    }
+    let found = all.iter().filter(|(id, name)| name.to_lowercase().contains(&asked) || id.eq_ignore_ascii_case(&asked));
+    rows.extend(found.take(8).map(|(id, name)| {
+        let id = id.clone();
+        Row::new(name.clone()).key(format!("{label}/{id}")).link(app, Icon::ChevronRight, move |app| {
+            app.open = None;
+            pick(app, &id);
+        })
+    }));
+    if rows.len() == 1 {
+        rows.push(Row::new("Nothing is called that").key(format!("{label}/none")).plain(app));
+    }
+    rows
+}
+
+/// A setting's row, once it is read and only on a PC that has it.
+pub fn line(app: &App, setting: &'static Setting) -> Option<V> {
+    let line = Row::new(setting.label).detail(setting.detail);
+    Some(match (setting.kind, *app.values.get(setting.id)?) {
+        (_, Value::On(on)) => line.switch(app, on, move |app, on| app.set(setting, Value::On(on))),
+        (Kind::Level(_, _, steps), Value::Level(level)) => {
+            line.level(app, level, 1.0 / steps as f32, "", move |app, level| app.set(setting, Value::Level(level)))
+        }
+        (Kind::Choice(options, ..), Value::Choice(at)) => {
+            line.choice(app, options.iter().copied(), at, move |app, at| app.set(setting, Value::Choice(at)))
+        }
+        _ => return None,
+    })
+}
+
+/// A page's settings as cards, in their order.
+pub fn groups(app: &App, groups: &'static [Group]) -> impl Iterator<Item = V> {
+    groups.iter().filter_map(|part| group(part.title, part.settings.iter().filter_map(|setting| line(app, setting))))
+}

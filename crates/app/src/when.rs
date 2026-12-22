@@ -18,8 +18,8 @@ pub(crate) fn follow() {
     }
 }
 
-/// A moment on this PC's clock.
-pub fn local(at: SystemTime) -> SYSTEMTIME {
+/// A moment on the world's clock.
+pub fn utc(at: SystemTime) -> SYSTEMTIME {
     // 100 ns steps since 1601, as Windows counts.
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let ticks = since.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
@@ -27,15 +27,21 @@ pub fn local(at: SystemTime) -> SYSTEMTIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
     };
-    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    // SAFETY: plain conversions between locals.
-    unsafe {
-        let _ = FileTimeToSystemTime(&file, &mut utc);
-        if SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err() {
-            local = utc;
-        }
+    let mut utc = SYSTEMTIME::default();
+    // SAFETY: a plain conversion between locals.
+    let _ = unsafe { FileTimeToSystemTime(&file, &mut utc) };
+    utc
+}
+
+/// A moment on this PC's clock.
+pub fn local(at: SystemTime) -> SYSTEMTIME {
+    let utc = utc(at);
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: a plain conversion between locals.
+    match unsafe { SystemTimeToTzSpecificLocalTime(None, &utc, &mut local) } {
+        Ok(()) => local,
+        Err(_) => utc,
     }
-    local
 }
 
 /// "December 2026".

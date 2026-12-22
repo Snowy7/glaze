@@ -465,12 +465,21 @@ fn open(input: &Open) -> Result<Value> {
         "photos" => ("glaze-photos", vec!["--inactive".to_owned()]),
         "media" => ("glaze-media", vec!["--inactive".to_owned()]),
         "tasks" => ("glaze-tasks", vec!["--inactive".to_owned()]),
+        "settings" => ("glaze-settings", vec!["--inactive".to_owned()]),
+        "notepad" => ("glaze-notepad", vec!["--inactive".to_owned()]),
+        "calculator" => ("glaze-calculator", vec!["--inactive".to_owned()]),
+        "tools" => ("glaze-tools", vec!["--inactive".to_owned()]),
         other => bail!("There is no app {other:?}."),
     };
     match (input.app.as_str(), at) {
         ("studio", Some(setting)) => args.extend(["--setting".to_owned(), setting.to_owned()]),
         ("storage", at) => args.push(format!("storage:{}", at.unwrap_or(r"C:\"))),
         ("tasks", Some(_)) => bail!("Task Manager opens as a whole; leave `at` out."),
+        // The page or the sum is the first word: flags of the apps are not an agent's to give.
+        ("settings" | "calculator" | "tools", Some(at)) => {
+            ensure!(!at.starts_with("--"), "{at} is not a place in {}.", input.app);
+            args.insert(0, at.to_owned());
+        }
         (_, Some(path)) => {
             ensure!(
                 std::path::Path::new(path).exists(),

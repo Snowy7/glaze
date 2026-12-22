@@ -12,6 +12,7 @@ pub enum Program {
     Tasks,
     Calculator,
     Notepad,
+    Settings,
     Tools,
     Media,
     Photos,
@@ -26,6 +27,7 @@ impl Program {
             Self::Tasks => "glaze-tasks",
             Self::Calculator => "glaze-calculator",
             Self::Notepad => "glaze-notepad",
+            Self::Settings => "glaze-settings",
             Self::Tools => "glaze-tools",
             Self::Media => "glaze-media",
             Self::Photos => "glaze-photos",
@@ -137,8 +139,8 @@ pub static TOOLS: &[Tool] = &[
         effect: Changes,
         first: "app",
         input: || object(&["app"], json!({
-            "app": {"type": "string", "enum": ["studio", "files", "storage", "photos", "media", "tasks"]},
-            "at": text("studio: a setting's id. files and storage: a folder. photos and media: a file or folder"),
+            "app": {"type": "string", "enum": ["studio", "files", "storage", "photos", "media", "tasks", "settings", "notepad", "calculator", "tools"]},
+            "at": text("studio: a setting's id. files and storage: a folder. photos and media: a file or folder. settings: a page (display, sound, network, bluetooth, power, storage, apps, notifications, mouse, keyboard, time and language, accessibility, privacy, updates, about). notepad: a file. calculator: a sum. tools: registry, events, devices or disks"),
         })),
     },
     // --- Settings ---------------------------------------------------------------------------
@@ -466,6 +468,28 @@ pub static TOOLS: &[Tool] = &[
         first: "name",
         input: || object(&["name", "on"], json!({"name": text("As startup_programs names it"), "on": yes("Whether it starts with Windows")})),
     },
+    // --- Windows' settings -------------------------------------------------------------------
+    Tool {
+        name: "windows_settings",
+        title: "Find Windows settings",
+        about: "Settings of Windows itself (mouse, power, privacy, notifications, night light, time…) with their ids, values now and what each takes. `settings_find` has Glaze's own.",
+        program: Program::Settings,
+        effect: Reads,
+        first: "query",
+        input: || object(&[], json!({"query": text("Words to look for, such as `night light`; every setting when left out")})),
+    },
+    Tool {
+        name: "windows_setting_change",
+        title: "Change a Windows setting",
+        about: "Sets one setting from `windows_settings` and returns what it was. Settings of the whole PC make Windows ask the person first.",
+        program: Program::Settings,
+        effect: Changes,
+        first: "id",
+        input: || object(&["id", "value"], json!({
+            "id": text("The setting's id"),
+            "value": {"description": "true or false, one of its choices, or a number from 0 to 100"},
+        })),
+    },
     // --- System Tools -----------------------------------------------------------------------
     Tool {
         name: "registry_read",
@@ -615,6 +639,7 @@ mod tests {
                 Tasks => include_str!("../../tasks/src/agent.rs"),
                 Program::Calculator => include_str!("../../calculator/src/agent.rs"),
                 Program::Notepad => include_str!("../../notepad/src/agent.rs"),
+                Program::Settings => include_str!("../../settings/src/agent.rs"),
                 Program::Tools => include_str!("../../tools/src/agent.rs"),
                 Media => include_str!("../../media/src/agent.rs"),
                 Photos => include_str!("../../photos/src/agent.rs"),
