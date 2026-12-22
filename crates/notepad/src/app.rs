@@ -130,7 +130,14 @@ impl Tab {
         self.dirty = true;
         self.pending = true;
     }
+    fn edited(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.modified())
+    }
     fn sync(&mut self) -> Result<()> {
+        // Native edits can precede the queued EN_CHANGE notification.
+        if !self.pending && self.edited() {
+            self.changed();
+        }
         if self.pending {
             if let Some(edit) = &self.edit {
                 let part = edit.text()?;
@@ -290,6 +297,7 @@ impl App {
             && self.tabs.len() == 1
             && self.tab().id == 0
             && !self.tab().dirty
+            && !self.tab().edited()
         {
             self.tabs[0] = tab
         } else {
@@ -342,7 +350,8 @@ impl App {
         if self.tabs.is_empty() {
             self.add(Document::default(), false)
         } else {
-            self.activate(self.active.min(self.tabs.len() - 1))
+            self.active = self.active.min(self.tabs.len() - 1);
+            self.activate(self.active)
         }
     }
     pub fn save(&mut self, as_new: bool, close: bool) {
@@ -476,9 +485,7 @@ impl App {
                     .modal(move |_| h.send(Message::Open(dialog::pick_files("Open", None, true))))
             }
             Save | SaveAs => self.save(matches!(a, SaveAs), false),
-            Close if self.tab().dirty || self.tab().edit.as_ref().is_some_and(|e| e.modified()) => {
-                self.panel = Some(Panel::Close)
-            }
+            Close if self.tab().dirty || self.tab().edited() => self.panel = Some(Panel::Close),
             Close => self.discard(),
             Next => self.activate((self.active + 1) % self.tabs.len()),
             Back => self.activate((self.active + self.tabs.len() - 1) % self.tabs.len()),
@@ -611,7 +618,7 @@ impl App {
                     t.doc.modified = Some(modified);
                     t.doc.path = Some(path.clone());
                     t.conflict = false;
-                    t.dirty = t.version != v;
+                    t.dirty = t.version != v || t.edited();
                     let remove = close && !t.dirty;
                     self.remember(path);
                     if remove {
@@ -644,7 +651,7 @@ impl App {
                     let t = &mut self.tabs[i];
                     if !t.saving && t.doc.path.as_ref() == Some(&path) && t.doc.modified != modified
                     {
-                        if t.dirty || modified.is_none() {
+                        if t.dirty || t.edited() || modified.is_none() {
                             t.conflict = true;
                             if self.active == i {
                                 self.panel = Some(Panel::Disk)
@@ -665,7 +672,7 @@ impl App {
                     if t.saving || t.doc.path != doc.path {
                         return Ok(());
                     }
-                    if t.version != v || (t.dirty && !t.conflict) {
+                    if t.version != v || ((t.dirty || t.edited()) && !t.conflict) {
                         t.conflict = true;
                         if i == self.active {
                             self.panel = Some(Panel::Disk)
@@ -813,7 +820,7 @@ impl Model for App {
         }
         let mut drafts = vec![];
         for t in &mut self.tabs {
-            if t.edit.as_ref().is_some_and(|e| e.modified()) {
+            if t.edited() {
                 t.changed()
             }
             if t.dirty {
