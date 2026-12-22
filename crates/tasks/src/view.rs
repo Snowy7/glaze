@@ -2,8 +2,8 @@ use crate::{
     action::{Action, PRIORITIES},
     app::{App, Prompt},
     performance::{self, percent, rate},
-    rows::{Column, Page, Row, scope, status},
-    sample::{Kind, system_file},
+    rows::{Column, Filter, Page, Row, scope, status},
+    sample::Kind,
     services::Verb,
 };
 use glaze_app::{
@@ -16,10 +16,7 @@ use glaze_app::{
         },
         icons::Icon,
     },
-    kit::{
-        Button, ButtonKind, Checkbox, Dialog, Menu, MenuItem, SearchField, Segmented, Switch,
-        TextField,
-    },
+    kit::{Button, ButtonKind, Checkbox, Dialog, Menu, MenuItem, SearchField, Switch, TextField},
     parts::{self, TitleBar},
 };
 use std::{
@@ -46,19 +43,45 @@ fn new_task(m: &mut App) {
 }
 pub fn page(m: &App) -> View {
     let compact = m.window.size().0 < 970.;
-    let mut title = TitleBar::new("Task Manager");
-    if m.page.searches() {
+    let narrow = m.window.size().0 < 740.;
+    let mut title =
+        TitleBar::new(if m.small { "Open apps" } else { "Task Manager" }).leading(parts::chosen(
+            parts::tool(
+                Icon::Window,
+                if m.small {
+                    "Full view (Ctrl+M)"
+                } else {
+                    "Small view (Ctrl+M)"
+                },
+                App::toggle_small,
+            )
+            .key("small"),
+            m.small,
+        ));
+    if m.page.searches() && !m.small && !narrow {
         title = title.centre(
             SearchField::new("")
                 .key("search")
-                .placeholder("Search")
+                .placeholder(if m.page.process() {
+                    "Name, path or :port"
+                } else {
+                    "Search"
+                })
+                .on_submit(App::lookup)
                 .value(m.table.query.clone())
                 .on_input(App::filter)
                 .build()
                 .w(if compact { 190. } else { 292. }),
         );
     }
-    if m.page != Page::Startup {
+    if m.small {
+        title = title.trailing(parts::chosen(
+            parts::tool(Icon::Pin, "Always on top", |m: &mut App| {
+                m.window.set_topmost(!m.window.is_topmost())
+            }),
+            m.window.is_topmost(),
+        ));
+    } else {
         title = title.trailing(parts::chosen(
             parts::tool(
                 if m.paused { Icon::Play } else { Icon::Pause },
@@ -71,44 +94,43 @@ pub fn page(m: &App) -> View {
             ),
             m.paused,
         ));
+        title = title
+            .trailing(parts::tool(Icon::Refresh, "Refresh (F5)", App::refresh))
+            .trailing(parts::rule())
+            .trailing(if compact {
+                parts::tool(Icon::Add, "Run new task (Ctrl+N)", new_task)
+            } else {
+                Button::new("Run new task")
+                    .key("run")
+                    .kind(ButtonKind::Gray)
+                    .icon(Icon::Add)
+                    .on_press(new_task)
+                    .build()
+                    .tooltip("Run new task (Ctrl+N)")
+            });
     }
-    title = title
-        .trailing(parts::tool(Icon::Refresh, "Refresh (F5)", App::refresh))
-        .trailing(parts::rule())
-        .trailing(if compact {
-            parts::tool(Icon::Add, "Run new task (Ctrl+N)", new_task)
-        } else {
-            Button::new("Run new task")
-                .key("run")
-                .kind(ButtonKind::Gray)
-                .icon(Icon::Add)
-                .on_press(new_task)
-                .build()
-                .tooltip("Run new task (Ctrl+N)")
-        });
-    let mut side = parts::sidebar(if compact { 58. } else { 176. });
-    for (to, glyph) in [
-        (Page::Processes, Icon::Apps),
-        (Page::Performance, Icon::Activity),
-        (Page::Users, Icon::User),
-        (Page::Services, Icon::Settings),
-        (Page::Startup, Icon::Rocket),
-        (Page::Glaze, Icon::Layers),
-    ] {
-        let active = m.page == to || (to == Page::Processes && m.page == Page::Details);
-        let hint = format!("{} (Ctrl+{})", to.title(), to as usize + 1);
-        if to == Page::Glaze {
-            side = side.child(el::el().h(14.));
+    let mut side = if m.small || narrow {
+        el::el()
+    } else {
+        performance::sidebar(m, compact)
+    };
+    if !m.small && !narrow {
+        for (to, glyph) in [
+            (Page::Processes, Icon::Apps),
+            (Page::Details, Icon::Activity),
+            (Page::Startup, Icon::Rocket),
+            (Page::Services, Icon::Settings),
+            (Page::Users, Icon::User),
+            (Page::Glaze, Icon::Layers),
+        ] {
+            let hint = format!("{} (Ctrl+{})", to.title(), to as usize + 1);
+            side = side.child(
+                parts::place(glyph, to.title(), None, m.page == to, move |m: &mut App| {
+                    m.go(to)
+                })
+                .tooltip(hint),
+            );
         }
-        side = side.child(if compact {
-            parts::chosen(
-                parts::tool(glyph, hint, move |m: &mut App| m.go(to))
-                    .key(format!("place/{}", to.title())),
-                active,
-            )
-        } else {
-            parts::place(glyph, to.title(), None, active, move |m: &mut App| m.go(to)).tooltip(hint)
-        });
     }
     let mut content = col()
         .w(0.)
@@ -117,14 +139,47 @@ pub fn page(m: &App) -> View {
         .pad_x(if compact { 16. } else { 24. })
         .pad_y(8.)
         .gap(6.);
+    if narrow && !m.small {
+        let mut strip = line().h(34.).gap(4.).scroll(el::Axis::Horizontal);
+        for page in Page::ALL {
+            strip = strip.child(parts::chosen(
+                button(page.title(), page.title(), move |m| m.go(page)),
+                page == m.page,
+            ));
+        }
+        content = content.child(strip);
+        if m.page.searches() {
+            content = content.child(
+                SearchField::new("")
+                    .key("search")
+                    .placeholder("Search")
+                    .on_submit(App::lookup)
+                    .value(m.table.query.clone())
+                    .on_input(App::filter)
+                    .build(),
+            );
+        } else if m.page == Page::Performance {
+            let mut devices = line().h(34.).gap(4.).scroll(el::Axis::Horizontal);
+            for name in ["CPU".to_owned(), "Memory".to_owned()]
+                .into_iter()
+                .chain(m.sample.devices.iter().map(|d| d.name.clone()))
+            {
+                let device = name.clone();
+                devices = devices.child(parts::chosen(
+                    button(&name, &name, move |m| {
+                        m.device = device.clone();
+                        m.history.reset()
+                    }),
+                    m.device == name,
+                ));
+            }
+            content = content.child(devices);
+        }
+    }
     let mut head = line().h(46.).gap(12.).child(
-        text(if m.page == Page::Details {
-            "Processes"
-        } else {
-            m.page.title()
-        })
-        .font(TextRole::Title1)
-        .role(Role::Heading),
+        text(m.page.title())
+            .font(TextRole::Title1)
+            .role(Role::Heading),
     );
     if m.page != Page::Performance {
         head = head.child(quiet(if m.loading {
@@ -142,37 +197,57 @@ pub fn page(m: &App) -> View {
             m.arrange(false);
         }));
     }
+
     if m.page == Page::Processes {
         head = head.child(parts::chosen(
-            parts::tool(Icon::Window, "Show only apps", |m: &mut App| {
-                m.table.apps_only = !m.table.apps_only;
-                m.arrange(false);
-            }),
-            m.table.apps_only,
+            parts::tool(Icon::Layers, "Process tree (Ctrl+T)", |m: &mut App| {
+                m.table.tree = !m.table.tree;
+                m.arrange(false)
+            })
+            .key("tree"),
+            m.table.tree,
         ));
     }
     if matches!(m.page, Page::Processes | Page::Details) {
         head = head.child(
-            Segmented::new(
-                "View",
-                ["Overview", "Details"],
-                usize::from(m.page == Page::Details),
-            )
-            .key("view")
-            .on_change(|m: &mut App, i| {
-                let q = m.table.query.clone();
-                m.go(if i == 0 {
-                    Page::Processes
-                } else {
-                    Page::Details
-                });
-                m.filter(&q);
+            parts::tool(Icon::Controls, "Choose columns", |m: &mut App| {
+                m.prompt = Some(Prompt::Columns)
             })
-            .build()
-            .w(174.),
+            .key("columns"),
         );
     }
-    content = content.child(head);
+    if !m.small && m.page != Page::Performance {
+        content = content.child(head);
+    }
+
+    if !m.small && m.page == Page::Processes {
+        let mut chips = line().h(32.).gap(4.).scroll(el::Axis::Horizontal);
+        for (filter, label) in [
+            (Filter::All, "All"),
+            (Filter::Apps, "Apps"),
+            (Filter::Background, "Background"),
+            (Filter::Windows, "Windows"),
+            (Filter::Gpu, "Using GPU"),
+            (Filter::Hung, "Not responding"),
+        ] {
+            chips = chips.child(parts::chosen(
+                line()
+                    .pad_x(9.)
+                    .h(28.)
+                    .radius(7.)
+                    .key(format!("filter/{label}"))
+                    .label(label)
+                    .role(Role::Button)
+                    .child(text(label).font(TextRole::Callout))
+                    .on_press(move |m: &mut App| {
+                        m.table.filter = filter;
+                        m.arrange(false);
+                    }),
+                m.table.filter == filter,
+            ));
+        }
+        content = content.child(chips);
+    }
     if m.page == Page::Glaze {
         content = content.child(performance::glaze(m));
     }
@@ -181,6 +256,16 @@ pub fn page(m: &App) -> View {
     } else if m.table.rows.is_empty() {
         let empty = if m.loading {
             el::el()
+        } else if !m.small && m.table.filter != Filter::All {
+            parts::empty(
+                Icon::Search,
+                "No matches",
+                "Try showing all processes.",
+                Some(button("Show all", "all", |m| {
+                    m.table.filter = Filter::All;
+                    m.arrange(false)
+                })),
+            )
         } else if !m.table.query.is_empty() {
             parts::empty(
                 Icon::Search,
@@ -206,7 +291,9 @@ pub fn page(m: &App) -> View {
                 .grow(1.)
                 .w_full(),
         );
-        if let Some(r) = m.table.selected() {
+        if !m.small
+            && let Some(r) = m.table.selected()
+        {
             content = content.child(inspector(m, r));
         }
     }
@@ -256,6 +343,7 @@ pub fn page(m: &App) -> View {
                 || tx.modifiers().ctrl
                 || m.prompt.is_some()
                 || m.menu.is_some()
+                || m.small
                 || !m.page.searches()
             {
                 return Handled::No;
@@ -265,15 +353,26 @@ pub fn page(m: &App) -> View {
             tx.focus_end("search");
             Handled::Yes
         })
-        .overlay(
-            m.menu
-                .and_then(|(x, y)| m.table.selected().map(|r| menu(m, r).overlay().at(x, y))),
-        )
+        .overlay(m.menu.and_then(|(x, y)| {
+            m.table.selected().map(|r| {
+                el::menu(
+                    menu(m, r)
+                        .build()
+                        .max_h(m.window.size().1 - 18.)
+                        .scroll(el::Axis::Vertical),
+                )
+                .on_dismiss(|m: &mut App| m.menu = None)
+                .at(x, y)
+            })
+        }))
         .overlay(m.prompt.as_ref().map(|p| prompt(m, p)))
 }
 
 fn columns(m: &App) -> Vec<(Column, f32)> {
     use Column::*;
+    if m.small {
+        return vec![(Name, 0.), (Cpu, 68.), (Memory, 94.), (End, 115.)];
+    }
     let wide = m.window.size().0 >= 1060.;
     let mut fields = vec![(Name, 0.)];
     match m.page {
@@ -310,6 +409,40 @@ fn columns(m: &App) -> Vec<(Column, f32)> {
             }
         }
     }
+    if matches!(m.page, Page::Processes | Page::Details) {
+        if let Some(selected) = &m.columns[usize::from(m.page == Page::Details)] {
+            fields.truncate(1);
+            fields.extend(selected.iter().map(|&c| {
+                (
+                    c,
+                    match c {
+                        Memory => 108.,
+                        Io => 112.,
+                        User | Status => 126.,
+                        _ => 82.,
+                    },
+                )
+            }));
+        }
+        let mut room = m.window.size().0
+            - if m.window.size().0 < 740. {
+                228.
+            } else if m.window.size().0 < 970. {
+                398.
+            } else {
+                498.
+            };
+        fields.retain(|&(c, w)| {
+            if c == Name {
+                return true;
+            }
+            if w > room {
+                return false;
+            }
+            room -= w;
+            true
+        });
+    }
     fields
 }
 fn cell(c: Column, w: f32) -> View {
@@ -327,9 +460,12 @@ fn cell(c: Column, w: f32) -> View {
 fn header(m: &App, fields: &[(Column, f32)]) -> View {
     use Column::*;
     let s = &m.sample;
-    let summary = m.page == Page::Processes;
+    let summary = m.page == Page::Processes && !m.small;
     let height = if summary { 54. } else { 34. };
     line().h(height).children(fields.iter().map(|&(c, w)| {
+        if c == End {
+            return el::el().w(w);
+        }
         let value = match c {
             Name if summary => {
                 let groups = m.table.rows.iter().filter(|r| !r.child);
@@ -408,12 +544,21 @@ fn header(m: &App, fields: &[(Column, f32)]) -> View {
 fn name(m: &App, r: &Row) -> View {
     let i = r.index();
     let mut leading = line().gap(8.).w_full();
-    let mut title = r.title.clone();
+    let mut title = if m.small {
+        r.title.trim_end_matches(".exe").into()
+    } else {
+        r.title.clone()
+    };
     if m.page.process() {
         let p = &m.sample.tasks[i];
-        if m.page == Page::Processes {
+        if m.page == Page::Processes && !m.small {
             let id = p.id;
-            leading = leading.child(if r.members.len() > 1 {
+            leading = leading.child(if m.table.tree && r.depth > 0 {
+                line()
+                    .w(20. + (r.depth.min(6) as f32) * 16.)
+                    .justify(Justify::End)
+                    .child(icon(Icon::ChevronRight).size(12.).color(token::TERTIARY))
+            } else if r.members.len() > 1 {
                 let open = m.table.expanded.contains(&id);
                 line()
                     .size(20.)
@@ -453,16 +598,40 @@ fn name(m: &App, r: &Row) -> View {
         leading = leading.child(icon(Icon::User).size(20.).color(token::SECONDARY));
     }
     let caption = match m.page {
+        Page::Processes if m.sample.tasks[i].hung || m.sample.tasks[i].suspended => {
+            Some(status(&m.sample.tasks[i]).into())
+        }
         Page::Services if m.services[i].name != title => Some(m.services[i].name.clone()),
         Page::Details => Some(m.sample.tasks[i].info.command.clone()),
-        Page::Startup => Some(
-            m.startup[i]
-                .source
-                .replace("StartupFolder", "Startup folder"),
-        ),
+        Page::Startup => {
+            let entry = &m.startup[i];
+            let usage = entry.image.as_ref().and_then(|path| {
+                m.sample
+                    .tasks
+                    .iter()
+                    .filter(|p| p.info.path.eq_ignore_ascii_case(path))
+                    .map(|p| p.usage.memory)
+                    .reduce(|a, b| a + b)
+            });
+            let effect = match usage {
+                _ if entry.enabled == Some(false) => "Off",
+                Some(n) if n > 500 << 20 => "High memory now",
+                Some(n) if n > 100 << 20 => "Moderate memory now",
+                Some(_) => "Low memory now",
+                None => "Impact unknown",
+            };
+            Some(format!(
+                "{} · {effect}",
+                entry.source.replace("StartupFolder", "Startup folder")
+            ))
+        }
         _ => None,
     };
-    let lines = if m.page == Page::Processes { 2 } else { 1 };
+    let lines = if m.page == Page::Processes && caption.is_none() {
+        2
+    } else {
+        1
+    };
     let mut names = col()
         .min_w(0.)
         .child(text(title.clone()).wrap(lines).tooltip(title));
@@ -470,10 +639,10 @@ fn name(m: &App, r: &Row) -> View {
         names = names.child(quiet(caption.clone()).tooltip(caption));
     }
     leading = leading.child(names);
-    if r.members.len() > 1 && m.page == Page::Processes {
+    if !m.small && r.members.len() > 1 && m.page == Page::Processes {
         leading = leading.child(quiet(r.members.len().to_string()).min_w(23.));
     }
-    if r.child {
+    if r.child || (m.table.tree && m.window.size().0 > 1000.) {
         leading = leading.child(quiet(m.sample.tasks[i].id.0.to_string()).min_w(44.));
     }
     leading
@@ -533,6 +702,25 @@ fn entry(m: &App, index: usize, fields: &[(Column, f32)]) -> View {
         let t = || &s.tasks[i];
         let body = match c {
             Name => name(m, r),
+            End => {
+                if t().info.protected {
+                    el::el()
+                } else {
+                    let key = r.key.clone();
+                    button(
+                        if m.requested.contains(&t().id) {
+                            "Force quit…"
+                        } else {
+                            "End task"
+                        },
+                        &format!("end/{}", t().id.0),
+                        move |m| {
+                            m.table.selected = Some(key.clone());
+                            m.end(false)
+                        },
+                    )
+                }
+            }
             Enabled => {
                 let a = &m.startup[i];
                 Switch::new(a.name.clone(), a.enabled.unwrap_or_default())
@@ -615,13 +803,34 @@ fn inspector(m: &App, r: &Row) -> View {
                     }));
                 }
             }
-            format!("{} · {}", svc.name, svc.user)
+            format!(
+                "{} · {} · Depends on {}",
+                svc.name,
+                svc.user,
+                if svc.dependencies.is_empty() {
+                    "no listed services"
+                } else {
+                    &svc.dependencies
+                }
+            )
         }
         Page::Users => {
             bar = bar.child(button("Show processes", "drill", App::drill));
             r.title.clone()
         }
-        Page::Startup => m.startup[i].location.clone(),
+        Page::Startup => {
+            let a = &m.startup[i];
+            format!(
+                "{} · {} · {}",
+                a.source,
+                if a.added.is_empty() {
+                    "Date unavailable".into()
+                } else {
+                    format!("Added {}", a.added)
+                },
+                a.location
+            )
+        }
         _ => {
             let t = &m.sample.tasks[i];
             if t.window.is_some() {
@@ -701,7 +910,16 @@ fn menu(m: &App, r: &Row) -> Menu<App> {
                         .on_press(move |m: &mut App| m.change_service(v)),
                 );
             }
-            menu.item(
+            menu = menu.section("Start type");
+            for v in [Verb::Automatic, Verb::Manual, Verb::Disabled] {
+                menu = menu.item(
+                    MenuItem::new(v.label())
+                        .radio(svc.mode == v.label())
+                        .disabled(svc.mode == v.label() || svc.mode == "—")
+                        .on_press(move |m: &mut App| m.change_service(v)),
+                );
+            }
+            menu.separator().item(
                 MenuItem::new("Show host process")
                     .disabled(svc.pid == 0)
                     .on_press(App::drill),
@@ -718,14 +936,35 @@ fn menu(m: &App, r: &Row) -> Menu<App> {
         ),
         _ => {
             let task = &m.sample.tasks[i];
+            menu = menu.item(
+                MenuItem::new("What is this?")
+                    .key("about")
+                    .icon(Icon::Info)
+                    .on_press(App::about),
+            );
             let item =
                 |label: &'static str, a| MenuItem::new(label).on_press(move |m: &mut App| m.act(a));
             if task.window.is_some() {
                 menu = menu.item(item("Switch to window", Action::Switch).icon(Icon::External));
             }
             if !task.info.protected {
-                if task.window.is_some() {
-                    menu = menu.item(item("Ask to close", Action::Close));
+                if (task.window.is_some() || task.info.name.eq_ignore_ascii_case("explorer.exe"))
+                    && !task.info.command.is_empty()
+                {
+                    let t = task.clone();
+                    menu =
+                        menu.item(MenuItem::new("Restart…").on_press(move |m: &mut App| {
+                            m.prompt = Some(Prompt::Restart(t.clone()))
+                        }));
+                }
+                if !task.info.windows {
+                    let t = task.clone();
+                    menu = menu.item(if task.suspended {
+                        item("Continue", Action::Freeze(false))
+                    } else {
+                        MenuItem::new("Freeze…")
+                            .on_press(move |m: &mut App| m.prompt = Some(Prompt::Freeze(t.clone())))
+                    });
                 }
                 menu = menu.item(
                     MenuItem::new(if m.ending() {
@@ -750,6 +989,8 @@ fn menu(m: &App, r: &Row) -> Menu<App> {
             if !task.info.protected {
                 menu = menu
                     .separator()
+                    .item(MenuItem::new("Processor affinity…").on_press(App::affinity))
+                    .item(MenuItem::new("Save diagnostic dump…").on_press(App::dump))
                     .item(item("Enable efficiency mode", Action::Efficiency(true)))
                     .item(item("Disable efficiency mode", Action::Efficiency(false)))
                     .item(
@@ -781,13 +1022,59 @@ fn prompt(m: &App, p: &Prompt) -> Overlay<App> {
         Dialog::new(title.to_string(), body, cancel).confirm(label.to_string(), App::confirm)
     };
     match p {
+
+        Prompt::About(info)=>{
+            let mut body=panel(&info.name)
+                .child(text(crate::about::description(&info.name)).wrap(5))
+                .child(quiet(format!("Publisher · {}\nSignature · {}\n{}",info.publisher,info.signature,info.folder)).wrap(5));
+            if !info.answer.is_empty(){body=body.child(text(info.answer.clone()).selectable());}
+            if let Some(provider)=info.provider{
+                body=body.child(button("Ask","ask",App::ask).tooltip(format!("Send program name, publisher and redacted folder to {provider}")));
+            }
+            el::dialog(body.child(button("Done","done",cancel)).max_h(m.window.size().1-32.).scroll(el::Axis::Vertical)).on_dismiss(cancel)
+        }
+        Prompt::Mode(verb,name)=>dialog("Change start type?",format!("Set {name} to {}? Services that depend on it may be affected.",verb.label()),"Change").build(),
+        Prompt::Freeze(t)=>dialog("Freeze process?",format!("{} will stop responding until you choose Continue. Other apps may have to wait.",t.info.name),"Freeze").build(),
+        Prompt::Restart(t)=>dialog("Restart app?",format!("Save your work first. {} will be asked to close and then reopened with its original arguments.",t.info.name),"Restart").build(),
+        Prompt::Close(tasks)=>dialog("Unsaved changes?",format!("{} may have unsaved work. Ask the app to close?",tasks[0].info.name),"Ask to close").build(),
+        Prompt::Affinity(t,current,all)=>{
+            let mut grid=el::grid(4).gap(8.);
+            for i in 0..usize::BITS{
+                let bit=1usize<<i;
+                if all&bit==0{continue}
+                grid=grid.child(Checkbox::new(format!("CPU {i}"),current&bit!=0).on_toggle(move|m:&mut App|{
+                    if let Some(Prompt::Affinity(_,mask,_))=&mut m.prompt{*mask^=bit}
+                }).build());
+            }
+            el::dialog(panel("Processor affinity").child(quiet(t.info.name.clone())).child(grid.max_h(210.).scroll(el::Axis::Vertical)).child(line().gap(8.)
+                .child(button("Cancel","cancel",cancel))
+                .child(parts::enabled(button("Apply","apply",App::confirm),*current!=0)))).on_dismiss(cancel)
+        }
+        Prompt::Columns=>{
+            use Column::*;
+            let index=usize::from(m.page==Page::Details);
+            let chosen=m.columns[index].clone().unwrap_or_else(||columns(m).into_iter().skip(1).map(|v|v.0).collect());
+            let mut choices=el::grid(2).gap(12.);
+            for c in [Cpu,Memory,Io,Gpu,Pid,Status,User,Threads,Handles]{
+                let initial=chosen.clone();
+                choices=choices.child(Checkbox::new(c.label(),chosen.contains(&c)).key(format!("column/{}",c.label())).on_toggle(move|m:&mut App|{
+                    let selected=m.columns[index].get_or_insert_with(||initial.clone());
+                    if selected.contains(&c){selected.retain(|&v|v!=c)}else{selected.insert(0,c)}
+                    m.rows.invalidate();
+                }).build());
+            }
+            el::dialog(panel("Columns").child(quiet("New choices come first. Widen the window for more columns.").wrap(2)).child(choices).child(line().gap(8.)
+                .child(button("Defaults","defaults",move|m|m.columns[index]=None))
+                .child(button("Done","done",cancel)))).on_dismiss(cancel)
+        }
+        Prompt::Ended(name,detail)=>dialog(name,format!("{detail}\n{}",crate::about::description(name)),"Done").build(),
         Prompt::End(tasks) => {
             let count = if tasks.len() > 1 {
                 format!(" and {} more", tasks.len() - 1)
             } else {
                 String::new()
             };
-            let warning = if system_file(&tasks[0].info.path) {
+            let warning = if tasks[0].info.windows {
                 "This is a part of Windows, which may misbehave until you sign in again."
             } else {
                 "Unsaved work will be lost."
@@ -917,7 +1204,14 @@ fn keys(m: &mut App, key: KeyCode, tx: &mut Tx) -> Handled {
     }
     let mods = tx.modifiers();
     let ctrl = mods.ctrl;
-    if ctrl && (49..=55).contains(&key.0) {
+    if ctrl && key == KeyCode::of('M') {
+        m.toggle_small();
+    } else if m.page == Page::Performance && matches!(key, KeyCode::LEFT | KeyCode::RIGHT) {
+        m.history.step(key == KeyCode::RIGHT);
+    } else if !m.small && m.page == Page::Processes && ctrl && key == KeyCode::of('T') {
+        m.table.tree = !m.table.tree;
+        m.arrange(false);
+    } else if ctrl && (49..=55).contains(&key.0) {
         m.go(Page::ALL[(key.0 - 49) as usize]);
     } else if ctrl && key == KeyCode::TAB {
         m.go(Page::ALL[(m.page as usize + 1) % Page::ALL.len()]);
@@ -927,9 +1221,10 @@ fn keys(m: &mut App, key: KeyCode, tx: &mut Tx) -> Handled {
         m.pause();
     } else if key == KeyCode(0x74) {
         m.refresh();
-    } else if (ctrl || mods.alt) && key == KeyCode::of('F') && m.page.searches() {
+    } else if (ctrl || mods.alt) && key == KeyCode::of('F') && m.page.searches() && !m.small {
         tx.focus("search");
     } else if key == KeyCode::ESCAPE {
+        m.history.reset();
         m.table.selected = None;
         m.notice.clear();
         tx.blur();

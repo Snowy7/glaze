@@ -20,20 +20,39 @@ use windows::{
     core::{HSTRING, PCWSTR},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Return,
+    Refresh,
+    Switch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     Window(Target),
+    Group(Target, usize),
+    File(String, PathBuf, bool),
+    Action(Action),
     App(String, PathBuf, Option<&'static str>),
 }
 impl Item {
     pub fn title(&self) -> &str {
         match self {
+            Self::Group(t, _) => &t.app,
+            Self::File(name, ..) => name,
+            Self::Action(Action::Return) => "Return to Windows",
+            Self::Action(Action::Refresh) => "Refresh apps and windows",
+            Self::Action(Action::Switch) => "Switch windows",
             Self::Window(window) => &window.title,
             Self::App(title, ..) => title,
         }
     }
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Group(..) => "Windows",
+            Self::File(_, _, true) => "Folder",
+            Self::File(..) => "File",
+            Self::Action(_) => "Action",
             Self::Window(_) => "Window",
             Self::App(..) => "Application",
         }
@@ -53,7 +72,9 @@ pub fn ranked(windows: &[Target], apps: &[Item], query: &str) -> Vec<Item> {
         let name = item.title().to_lowercase();
         if name.starts_with(&query) {
             prefix.push(item);
-        } else if name.contains(&query) {
+        } else if name.contains(&query)
+            || matches!(&item,Item::Window(t) if t.app.to_lowercase().contains(&query))
+        {
             rest.push(item);
         }
     }
@@ -121,6 +142,15 @@ pub fn programs() -> Vec<Item> {
                     }
                 }
             }
+        }
+    }
+    for (name, id, _) in TOOLS {
+        if let Ok(app) = tool(name, id)
+            && let Item::App(_, path, _) = &app
+            && path.is_file()
+        {
+            apps.retain(|item| !item.title().eq_ignore_ascii_case(name));
+            apps.push(app);
         }
     }
     apps.sort_by_cached_key(|item| item.title().to_lowercase());
@@ -239,6 +269,63 @@ pub fn wallpaper(fixture: bool) -> Option<Arc<Image>> {
     Some(Arc::new(picture::fitted(image, 1920, 1080)))
 }
 
+pub fn files_matching(query: &str) -> Option<Vec<Item>> {
+    let response = glaze_index::pipe::request(
+        &glaze_index::Request::Search {
+            query: query.to_owned(),
+            limit: 30,
+        },
+        250,
+    )
+    .ok()?;
+    if response.error.is_some() {
+        return None;
+    }
+    Some(
+        response
+            .hits
+            .into_iter()
+            .filter_map(|hit| {
+                let path = PathBuf::from(hit.path);
+                path.is_absolute()
+                    .then_some(Item::File(hit.name, path, hit.directory))
+            })
+            .collect(),
+    )
+}
+
+/// Preserve Z order, grouping only when windows would spill onto another page.
+pub fn overview(windows: &[Target], capacity: usize, group: Option<&str>) -> Vec<Item> {
+    if let Some(name) = group {
+        return windows
+            .iter()
+            .filter(|w| w.app == name)
+            .cloned()
+            .map(Item::Window)
+            .collect();
+    }
+    let mut count = HashMap::new();
+    if windows.len() > capacity {
+        for w in windows {
+            *count.entry(&w.app).or_insert(0) += 1;
+        }
+    }
+    let mut seen = HashSet::new();
+    windows
+        .iter()
+        .filter_map(|w| {
+            let n = count.get(&w.app).copied().unwrap_or(1);
+            if n == 1 {
+                Some(Item::Window(w.clone()))
+            } else if seen.insert(&w.app) {
+                Some(Item::Group(w.clone(), n))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,11 +344,13 @@ mod tests {
     fn search_ranks_prefixes_then_substrings_and_keeps_windows_first() {
         let windows = [
             Target {
+                app: "Editor".into(),
                 title: "Paper notes".into(),
                 hwnd: 1,
                 pid: 2,
             },
             Target {
+                app: "Editor".into(),
                 title: "Notes".into(),
                 hwnd: 3,
                 pid: 4,
@@ -274,5 +363,14 @@ mod tests {
             ["Notes", "Notepad", "Paper notes"]
         );
         assert!(ranked(&windows, &apps, "absent").is_empty());
+        assert_eq!(ranked(&windows, &apps, "editor").len(), 2);
+        assert!(matches!(
+            overview(&windows, 1, None).as_slice(),
+            [Item::Group(_, 2)]
+        ));
+        assert_eq!(
+            overview(&windows, 1, Some("Editor")),
+            overview(&windows, 2, None)
+        );
     }
 }

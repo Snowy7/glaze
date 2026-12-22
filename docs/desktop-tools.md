@@ -28,7 +28,15 @@ It opens JPEG, PNG, WebP, GIF, HEIC, AVIF, BMP, TIFF, ICO, JPEG XL and camera ra
 
 The screen freezes. Drag an area, or click a window. Enter takes the display, Ctrl+A takes every display, and Esc cancels. The bar at the top also has a 3, 5 or 10 second delay and whether the pointer is in the picture. A magnifier shows the exact pixel while you drag.
 
-A card then offers to edit it in Photos, copy it, show it in its folder or delete it. In **Studio → Settings → Capture** you choose whether captures are copied, saved, and where: `Pictures\Screenshots` unless you pick another folder.
+Use **S** for fixed pixel sizes and aspect ratios. Hold Space while dragging to move the selection. Arrows move it one pixel, Shift+arrows resize, and Ctrl changes the step to ten pixels. Press **C** for the pixel’s hex colour or Shift+C for RGB. **R** or `glaze-capture --last` repeats the previous area if it still fits.
+
+Choose **Text** (**T**, or `glaze-capture --text`) and drag to copy text without saving an image. The card also has **Copy text** and individual copy actions for links, email addresses and codes. Windows reads the picture locally. In Photos → Draw, choose **Cover private details**, check each suggestion and apply. Windows may miss entire lines. Use **Solid cover** over anything it misses. Blur can leave readable information.
+
+Hover over a card to keep it. Double-click the picture to edit it in Photos, drag a saved picture to another app to copy the file, or swipe right to dismiss it. Up to five cards stack with the newest on top. Right-click for more actions, including **Close all** on the top card. Drop pictures or a folder onto a card to open them in Photos.
+
+**Studio → Settings → Capture** controls whether to copy or save a capture and where to put it. The default is `Pictures\Screenshots`.
+
+Choose **Pin on top** to keep a picture above other windows. Drag to move, turn the wheel to resize, or hold Ctrl while turning it to change opacity. Click the pin to use arrows for one-pixel moves or Esc to close. Middle-click also closes. Right-click for actual size, copy, save or click-through. **Unlock picture** turns click-through off.
 
 **Use Glaze for screenshots** gives it Print Screen and Win+Shift+S. It's off until you turn it on. Alt+Print Screen and Win+Print Screen stay with Windows.
 
@@ -36,33 +44,56 @@ A card then offers to edit it in Photos, copy it, show it in its folder or delet
 
 ## Media
 
-Drop files on the window, or press Ctrl+O. Opening one file brings the others in its folder into the queue, and videos over ten minutes resume where you stopped.
+Drop files, folders or local M3U8 playlists to play, or press Ctrl+O. Drop on a queue row to insert before it. Drag a row to reorder. Opening one file brings its neighbours into the queue. Videos over ten minutes resume automatically unless you're near the start or end.
 
-| Keys | |
+Move near the bottom of a video for controls. Point at the timeline for a preview and chapter name. Drag for a quick seek and release for the exact position. Open the side panel with Q for the queue, subtitles, sound, picture and file information.
+
+| Keys | Action |
 | --- | --- |
+| ? or F1 | Keyboard shortcuts |
+| Ctrl+L | Open or close the music library |
 | Space | Play or pause |
-| Left, Right | 5 seconds, or 30 with Ctrl |
+| Hold Space or Right while playing | Temporarily play at 2× |
+| Left, Right | Skip 5 seconds, 10 with Shift, 30 with Ctrl |
 | 0 to 9 | Jump to a tenth of the length |
 | Up, Down, M | Volume, mute |
-| N, P, Q | Next, previous, queue |
+| N, P, Q | Next, previous, side panel |
+| Alt+Up or Alt+Down | Move a focused queue item |
+| Enter, Delete | Play or remove a focused queue item |
+| Y | Show lyrics |
 | [ and ], \ | Slower and faster, normal speed |
-| , and . | One frame back and on |
-| C, V | Subtitles, audio track |
+| , and . | Step one frame back or forward |
+| L | Set loop start, set end, then clear |
+| R, A, Z | Rotate, change aspect, fit or fill |
+| S | Save a decoded frame to Pictures\Screenshots |
+| C, V | Cycle subtitles and audio tracks |
+| G, H | Move subtitles earlier or later by 100 ms |
 | F, I | Full screen, small player on top |
+| Shift+I, D | Cycle small-player sizes, move to the next corner |
 
-Subtitles are `.srt` files beside the video. Formats are the ones Windows can decode. When a decoder is missing, Media names it.
+Media looks for matching `.srt`, `.vtt` and `.ass` files beside the video. ASS dialogue uses the player's own styling. You can also load several files at once. Subtitle appearance and timing, picture adjustments and sound settings apply across files. Track choice, framing and A–B repeat last for this playback. Windows provides decoding and deinterlacing. The Info tab lists chapters from Matroska and MP4 Nero chapter lists.
+
+When an assistant is enabled, Translate sends the selected subtitle text in batches and your chosen language. Review and edit the result before Save creates a new SRT beside the video. Cancel stops further batches.
+
+**Music** starts with your Music folder. Use Folders to add or remove locations from the index. Search by title, artist, album, year or genre. Choose an album or artist to see the tracks. The arrows and plus on each song play it next or add it to the end. Save the queue as a new `.m3u8` in a music folder and refresh to see it in Playlists.
+
+Media reads matching `.lrc` files and lyric tags. Choose a timed line to jump to it. Sound includes the sleep timer, optional visualiser and crossfade. Media prepares the next song before the end when Windows allows it. A tagged ReplayGain track adjustment applies automatically.
+
+With an assistant enabled, **Make playlist** sends your description and tag details (title, artist, album, year and genre). The result opens as an unsaved queue. Rearrange or remove songs before saving.
 
 ## Task Manager
 
-**Processes** lists apps first, one row each, and opens to show the processes inside. **Details** adds the PID, status, user, command line, threads and handles. Type to search, or press Ctrl+F.
+Press **Ctrl+M** for just open apps, or launch `glaze-tasks --small`. Apps that aren't responding come first. Pin the small window to keep it on top.
 
-- **End task** asks the app to close, so it can save. If it stays open, **Force quit** ends it after a question. A process without a window goes straight to the question. Critical Windows processes, other accounts' processes and the parts that run the Glaze desktop can't be ended here.
-- **Efficiency mode**, priority, file location, properties and a web search for the program's name are in the row's menu.
-- **Performance** graphs the last minute of CPU (or each core), memory, disks, network and GPU. `glaze-tasks --performance` opens it directly.
-- **Startup apps** can be switched on and off. **Services** can be started, stopped and restarted. Windows asks for permission where that's needed.
-- **Users** adds up each account's processes.
+- **End task** asks an app to close so it can save. A title that suggests unsaved work gets an extra warning. **Force quit** and ending a background process require confirmation. Critical Windows processes, other accounts and Glaze's desktop are protected.
+- **Processes** groups apps. Expand a group or press **Ctrl+T** for the parent tree. Choose columns with the controls button. **Details** shows individual processes and their command lines. **Users** adds up each account's processes.
+- Type to search or press **Ctrl+F**. In Processes or Details, enter `:8080` to find local TCP listeners or paste a local file path and press Enter to check open files. Choose a folder with at most 512 entries to check the files directly inside it. Repeat with Enter for a fresh snapshot.
+- Right-click for **What is this?**, file location, properties, restart, efficiency, priority, processor affinity and diagnostic dumps. Names are hints. The embedded signature check uses local information. With the assistant enabled, **Ask** shares only the program name, publisher and folder with the account name removed. Dumps can contain private information. Use **Continue** to resume a frozen process.
+- Choose a resource in the sidebar or start with `glaze-tasks --performance`. Point at a graph to inspect a sample, click to pin, step with Left and Right and return to live readings with Escape. Select a top process for details. Disk and network rankings use total process I/O across files, pipes and network traffic. Hardware readings depend on the driver. A fan reading in rpm is the reported speed. On supported NVIDIA cards, a percentage shows the driver’s target speed.
+- **Startup apps** lists Run entries, Startup folders and scheduled tasks triggered at boot or sign-in. Dates appear where available. Current memory is a guide to the cost of keeping an app open. Changing a scheduled task affects all of its triggers.
+- **Services** shows dependencies and the host process. Right-click to change start type after confirmation, start, stop or restart. Windows may ask for permission.
 
-Ctrl+1 to Ctrl+7 switch pages, Ctrl+P pauses, F5 refreshes, Ctrl+N runs a program, Ctrl+C copies a process's details and Delete ends it. It samples once a second, and only while its window is visible. A process's I/O includes files, pipes and network traffic, so it can differ from the disk graph.
+Ctrl+1 through Ctrl+7 open Processes, CPU and other resources, Details, Users, Services, Startup apps and Glaze respectively. Ctrl+P pauses, F5 refreshes, Ctrl+N runs a program, Ctrl+C copies details and Delete ends the selected task. Sampling runs once a second while visible. Closing the window discards the last hour of history. Each second takes 200 bytes for the rankings and time, plus 4 bytes per graph. Names are shared across samples.
 
 ### What Glaze uses
 
@@ -80,11 +111,14 @@ New installs leave your wallpaper as it is. **Glaze wallpaper** under **Wallpape
 
 ## Desktop Preview
 
-**Start session** opens a second Windows desktop with Glaze's launcher and window switcher, and nothing of Explorer. Explorer keeps running on your normal desktop, and nothing about signing in changes. It is neither a security boundary nor a separate login.
+**Start session** opens a second Windows desktop. Glaze shows open windows and your most-used apps together. Explorer stays on your normal desktop and sign-in stays the same. Both desktops use your account and share access to your files.
 
-- **Ctrl+Alt+End** or **Return to Windows** goes back. **Resume session** returns to your apps.
-- **Ctrl+Alt+Home** brings Glaze forward. **Ctrl+K** goes to the search, arrows and Page Up and Page Down choose, Enter opens and F5 refreshes.
-- To end it, close its apps, return, and choose **End session**. It refuses while windows are still open there.
+- **Ctrl+Alt+End** or **Return to Windows** goes back. **Resume session** returns to your apps. **Ctrl+Alt+Home** brings Glaze forward.
+- Type or press **Ctrl+K** to search apps, window titles, indexed files and actions. Try “refresh” or “return”. When the file index is offline, the other matches still work.
+- Use arrows, Page Up and Page Down to choose, then Enter to open. Open a group to see its windows. Esc leaves the group or clears search. **F5** refreshes.
+- With Glaze in front, hold **Ctrl** and press **Tab** to cycle windows. Add Shift for reverse. Release Ctrl to switch, or use **F6** and Enter. Windows keeps Alt+Tab.
+- Hover and choose the close button, or press **Ctrl+W** on a selected window. Apps can still ask you to save. Close the session's apps before returning and choosing **End session**.
+- App order uses successful launches in Desktop Preview. It remembers up to 60 apps on this PC.
 
 The switch happens only after the other desktop has drawn, registered both shortcuts and answered a separate watchdog process. The watchdog returns you to Windows if the session stops answering, and the first window does if the session's process exits. A lock screen, both failing at once, or Windows refusing the switch can still prevent the return, so save your work first.
 

@@ -16,6 +16,8 @@ use windows::{
 pub struct Startup {
     pub name: String,
     pub publisher: String,
+    pub added: String,
+    pub image: Option<String>,
     pub location: String,
     pub common: bool,
     pub source: &'static str,
@@ -70,6 +72,21 @@ impl Startup {
     }
     pub fn toggle(&self) -> Result<()> {
         let enabled = self.enabled.context("Windows manages this item")?;
+        if self.source == "Scheduled task" {
+            // SAFETY: local scheduler, recheck state and trigger before changing the registration.
+            unsafe {
+                let job = scheduler()?.GetTask(&self.location.as_str().into())?;
+                let current = scheduled(job.clone())?;
+                ensure!(
+                    current.enabled == self.enabled
+                        && current.image == self.image
+                        && current.added == self.added,
+                    "Registration changed. Refresh first."
+                );
+                job.SetEnabled((!enabled).into())?;
+            }
+            return Ok(());
+        }
         ensure!(
             self.state() == self.enabled,
             "Startup state changed. Refresh and try again."
@@ -107,6 +124,21 @@ impl Startup {
             )
             .ok()?;
         }
+        if self.source == "Scheduled task" {
+            // SAFETY: local scheduler, recheck state and trigger before changing the registration.
+            unsafe {
+                let job = scheduler()?.GetTask(&self.location.as_str().into())?;
+                let current = scheduled(job.clone())?;
+                ensure!(
+                    current.enabled == self.enabled
+                        && current.image == self.image
+                        && current.added == self.added,
+                    "Registration changed. Refresh first."
+                );
+                job.SetEnabled((!enabled).into())?;
+            }
+            return Ok(());
+        }
         ensure!(
             self.state() == Some(!enabled),
             "Windows did not save the change"
@@ -136,7 +168,7 @@ fn target(location: &str) -> Option<String> {
     }
     Some(s[..s.to_ascii_lowercase().find(".exe")? + 4].into())
 }
-fn publisher(location: &str) -> Option<String> {
+pub fn publisher(location: &str) -> Option<String> {
     let path = target(location)?;
     if path.as_bytes().get(1) != Some(&b':') || !Path::new(&path).is_absolute() {
         return None;
@@ -195,6 +227,15 @@ pub fn list() -> Result<Vec<Startup>> {
         let mut add = |name: String, location: String, source| {
             let mut entry = Startup {
                 name,
+                added: if source == "StartupFolder" {
+                    std::fs::metadata(&location)
+                        .and_then(|m| m.created())
+                        .map(|at| glaze_app::when::date(&glaze_app::when::local(at)))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                image: target(&location),
                 publisher: publisher(&location).unwrap_or_else(|| "—".into()),
                 location,
                 common,
@@ -282,6 +323,30 @@ pub fn list() -> Result<Vec<Startup>> {
             }
         }
     }
+    if let Ok(root) = scheduler() {
+        let mut folders = vec![root];
+        // SAFETY: on the inventory worker's COM apartment, one-based local collections.
+        unsafe {
+            while let Some(folder) = folders.pop() {
+                if let Ok(sub) = folder.GetFolders(0) {
+                    for i in 1..=sub.Count().unwrap_or(0) {
+                        if let Ok(child) = sub.get_Item(&i.into()) {
+                            folders.push(child);
+                        }
+                    }
+                }
+                if let Ok(jobs) = folder.GetTasks(0) {
+                    for i in 1..=jobs.Count().unwrap_or(0) {
+                        if let Ok(job) = jobs.get_Item(&i.into())
+                            && let Ok(item) = scheduled(job)
+                        {
+                            rows.push(item)
+                        }
+                    }
+                }
+            }
+        }
+    }
     Ok(rows)
 }
 
@@ -294,4 +359,60 @@ fn live_registrations_are_read_only() -> Result<()> {
         rows.iter().filter(|r| r.publisher != "—").count()
     );
     Ok(())
+}
+
+use windows::Win32::System::TaskScheduler::*;
+fn scheduler() -> Result<ITaskFolder> {
+    // SAFETY: default variants select only the local machine and calling user.
+    unsafe {
+        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+        let empty = Default::default();
+        service.Connect(&empty, &empty, &empty, &empty)?;
+        Ok(service.GetFolder(&r"\".into())?)
+    }
+}
+fn scheduled(job: IRegisteredTask) -> Result<Startup> {
+    // SAFETY: each returned interface and BSTR is owned by this worker.
+    unsafe {
+        let def = job.Definition()?;
+        let triggers = def.Triggers()?;
+        let mut count = 0;
+        triggers.Count(&mut count)?;
+        ensure!(
+            (1..=count).any(|i| {
+                let mut kind = TASK_TRIGGER_TYPE2::default();
+                triggers.get_Item(i).and_then(|t| t.Type(&mut kind)).is_ok()
+                    && matches!(kind, TASK_TRIGGER_LOGON | TASK_TRIGGER_BOOT)
+            }),
+            "No startup trigger"
+        );
+        let registration = def.RegistrationInfo()?;
+        let mut date = Default::default();
+        let _ = registration.Date(&mut date);
+        let image = def
+            .Actions()?
+            .get_Item(1)?
+            .cast::<IExecAction>()
+            .ok()
+            .and_then(|exec| {
+                let mut path = Default::default();
+                exec.Path(&mut path).ok()?;
+                Some(path.to_string())
+            });
+        let mut author = Default::default();
+        let _ = registration.Author(&mut author);
+        Ok(Startup {
+            name: job.Name()?.to_string(),
+            publisher: image
+                .as_deref()
+                .and_then(publisher)
+                .unwrap_or_else(|| author.to_string()),
+            added: date.to_string().chars().take(10).collect(),
+            image,
+            location: job.Path()?.to_string(),
+            source: "Scheduled task",
+            common: true,
+            enabled: Some(job.Enabled()?.as_bool()),
+        })
+    }
 }

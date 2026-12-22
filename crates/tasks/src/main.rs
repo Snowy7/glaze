@@ -1,12 +1,14 @@
 //! Glaze Task Manager. --performance opens the resource graphs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod action;
 mod app;
 mod counters;
 mod fixture;
 mod glaze;
 mod indexing;
+mod lookup;
 mod performance;
 mod rows;
 mod sample;
@@ -27,8 +29,12 @@ fn main() -> std::process::ExitCode {
     let options = glaze_app::Options {
         single: Some("glaze.tasks"),
         title: "Task Manager",
-        size: (1120., 740.),
-        min: (760, 480),
+        size: if args.iter().any(|a| a == "--small") {
+            (560., 510.)
+        } else {
+            (1120., 740.)
+        },
+        min: (480, 410),
     };
     glaze_app::main(glaze_app::Process::Tasks, options, app::App::new)
 }

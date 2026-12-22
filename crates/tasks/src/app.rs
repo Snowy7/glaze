@@ -33,10 +33,12 @@ pub enum Message {
     Startup(u64, Result<Vec<Startup>>),
     Icon(String, Option<Arc<Image>>),
     Done(Result<Effect>),
+    Dump(Task, std::path::PathBuf),
     Program(String),
     Folder(std::path::PathBuf),
 }
 pub enum Effect {
+    Matches(String, HashSet<Id>),
     Note(String),
     Refresh,
     Review(Prompt),
@@ -46,6 +48,14 @@ pub enum Effect {
     Closed(Vec<Task>),
 }
 pub enum Prompt {
+    Mode(Verb, String),
+    About(crate::about::About),
+    Restart(Task),
+    Freeze(Task),
+    Close(Vec<Task>),
+    Affinity(Task, usize, usize),
+    Columns,
+    Ended(String, String),
     Priority,
     Run,
     End(Vec<Task>),
@@ -63,11 +73,14 @@ pub struct App {
     handle: Handle<Message>,
     pub fixture: bool,
     pub page: Page,
+    pub columns: [Option<Vec<Column>>; 2],
     pub table: Table,
     pub rows: VirtualRows,
     pub sample: Arc<Sample>,
     pub history: History,
     pub device: String,
+    pub small: bool,
+    previous_size: Option<(i32, i32, i32, i32)>,
     pub cores: bool,
     pub services: Vec<Service>,
     pub startup: Vec<Startup>,
@@ -87,10 +100,10 @@ pub struct App {
     pub due: Instant,
     version: u64,
     pending: bool,
-    sampler: Pool<Option<u64>>,
+    sampler: Pool<Option<(u64, Option<usize>)>>,
     icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
     images: Pool<String>,
-    requested: HashSet<Id>,
+    pub requested: HashSet<Id>,
     host: Option<Service>,
 }
 impl App {
@@ -100,9 +113,9 @@ impl App {
             // PDH handles and the reusable system buffer stay on their single worker.
             thread_local! {static SAMPLER:RefCell<Option<Sampler>>=const{RefCell::new(None)};}
             SAMPLER.with_borrow_mut(|slot| match version {
-                Some(v) => h.send(Message::Sample(
+                Some((v, gpu)) => h.send(Message::Sample(
                     v,
-                    slot.get_or_insert_with(Sampler::default).read(),
+                    slot.get_or_insert_with(Sampler::default).read(gpu),
                 )),
                 None => *slot = None,
             });
@@ -116,11 +129,14 @@ impl App {
             handle,
             fixture,
             page: Page::Processes,
+            columns: Default::default(),
             table: Table::default(),
             rows: VirtualRows::new(40.),
             sample: Arc::default(),
             history: History::default(),
             device: "CPU".into(),
+            small: false,
+            previous_size: None,
             cores: false,
             services: vec![],
             startup: vec![],
@@ -148,8 +164,15 @@ impl App {
         };
         if fixture {
             for i in 0..60 {
-                let s = fixture::sample(i);
-                app.history.push(&s);
+                let mut s = fixture::sample(i);
+                if args.iter().any(|a| a == "--empty") {
+                    s.tasks.clear()
+                }
+                if args.iter().any(|a| a == "--one") {
+                    s.tasks.truncate(1)
+                }
+
+                app.history.record(&s, 1740000000 + i as u64);
                 app.sample = Arc::new(s);
             }
         }
@@ -168,7 +191,59 @@ impl App {
         self.images.push(path.to_string());
         None
     }
+
+    pub fn storage(&mut self, path: String) {
+        self.work(move || {
+            std::process::Command::new(std::env::current_exe()?.with_file_name("glaze-files.exe"))
+                .args(["--storage", &path])
+                .spawn()?;
+            Ok(Effect::Refresh)
+        });
+    }
+    pub fn inspect_history(&mut self, p: &crate::performance::Program) {
+        if self.sample.tasks.iter().any(|t| t.id == p.id) {
+            self.go(Page::Details);
+            self.filter(&p.id.0.to_string());
+            self.table.matches = Some(HashSet::from([p.id]));
+            self.arrange(false);
+            self.table.selected = Some(format!("pid-{}-{}", p.id.0, p.id.1));
+        } else {
+            self.prompt = Some(Prompt::Ended(
+                p.name.clone(),
+                format!("PID {} · {}", p.id.0, p.status(self.history.last())),
+            ));
+        }
+    }
+    pub fn toggle_small(&mut self) {
+        if !self.small {
+            self.go(Page::Processes);
+            self.small = true;
+            self.table.filter = crate::rows::Filter::Apps;
+            self.arrange(false);
+            if !self.window.is_maximized()
+                && let Some((x, y, w, h)) = self.window.placed()
+            {
+                self.previous_size = Some((x, y, w, h));
+                let scale = self.window.scale();
+                self.window
+                    .place((x, y, (560. * scale) as i32, (510. * scale) as i32));
+            }
+        } else {
+            self.go(Page::Processes);
+        }
+    }
     pub fn go(&mut self, page: Page) {
+        self.history.reset();
+        if self.small {
+            self.small = false;
+            if let Some(bounds) = self.previous_size.take() {
+                self.window.place(bounds);
+            } else if let Some((x, y, _, _)) = self.window.placed() {
+                let scale = self.window.scale();
+                self.window
+                    .place((x, y, (1120. * scale) as i32, (740. * scale) as i32));
+            }
+        }
         self.version += 1;
         self.pending = false;
         self.sampler.keep(0);
@@ -185,10 +260,6 @@ impl App {
         }
         self.services = vec![];
         self.startup = vec![];
-        if !self.fixture && matches!(page, Page::Startup | Page::Services) {
-            self.sampler.push(None);
-            self.sample = Arc::default();
-        }
         if !page.process() {
             self.icons.borrow_mut().clear();
             self.images.keep(0);
@@ -219,8 +290,24 @@ impl App {
             self.menu = None
         }
     }
+
+    pub fn lookup(&mut self, query: &str) {
+        let q = query.trim().trim_matches('"');
+        if !matches!(self.page, Page::Processes | Page::Details)
+            || !(q.starts_with(':') || q.starts_with("port:") || q.as_bytes().get(1) == Some(&b':'))
+        {
+            return;
+        }
+        let snapshot = self.sample.clone();
+        let key = self.table.query.clone();
+        let q = q.to_string();
+        self.work(move || Ok(Effect::Matches(key, crate::lookup::lookup(&q, &snapshot)?)));
+    }
     pub fn filter(&mut self, q: &str) {
         self.host = None;
+        if self.table.matches.take().is_some() {
+            self.notice.clear()
+        }
         self.table.query = q.into();
         self.table.selected = None;
         self.arrange(false);
@@ -248,14 +335,10 @@ impl App {
         self.sampler.keep(0);
     }
     pub fn interval(&self) -> Option<Duration> {
-        if !self.visible || self.fixture || self.paused || self.page == Page::Startup {
+        if !self.visible || self.fixture || self.paused {
             return None;
         }
-        Some(Duration::from_secs(if self.page == Page::Services {
-            10
-        } else {
-            1
-        }))
+        Some(Duration::from_secs(1))
     }
     pub fn refresh(&mut self) {
         if self.fixture {
@@ -276,6 +359,14 @@ impl App {
         let v = self.version;
         self.tick += 1;
         self.due = Instant::now() + self.interval().unwrap_or_default();
+        let gpu = if self.page == Page::Performance {
+            self.device
+                .strip_prefix("GPU ")
+                .and_then(|n| n.parse().ok())
+        } else {
+            None
+        };
+        self.sampler.push(Some((v, gpu)));
         match self.page {
             Page::Startup => self.handle.spawn("tasks-startup", move |h| {
                 h.send(Message::Startup(v, startup::list()))
@@ -283,13 +374,20 @@ impl App {
             Page::Services => self.handle.spawn("tasks-services", move |h| {
                 h.send(Message::Services(v, services::list(true)))
             }),
-            _ => self.sampler.push(Some(v)),
+            _ => {}
         }
     }
     pub fn timer(&mut self) {
         if self.pending {
             self.tick += 1;
             self.due = Instant::now() + Duration::from_secs(1);
+        } else if matches!(self.page, Page::Services | Page::Startup)
+            && !(self.page == Page::Services && self.tick.is_multiple_of(10))
+        {
+            self.pending = true;
+            self.tick += 1;
+            self.due = Instant::now() + Duration::from_secs(1);
+            self.sampler.push(Some((self.version, None)));
         } else {
             self.refresh();
         }
@@ -319,6 +417,66 @@ impl App {
                 }
             }
         });
+    }
+
+    pub fn about(&mut self) {
+        let Some(row) = self.table.selected() else {
+            return;
+        };
+        let task = row.task(&self.sample);
+        if self.fixture {
+            self.prompt = Some(Prompt::About(crate::about::About {
+                name: task.info.name.clone(),
+                folder: r"C:\Apps".into(),
+                publisher: "Canvas Software".into(),
+                signature: "Verified locally",
+                provider: None,
+                answer: String::new(),
+            }));
+        } else {
+            self.work(move || {
+                Ok(Effect::Review(Prompt::About(crate::about::About::read(
+                    &task,
+                ))))
+            });
+        }
+    }
+    pub fn ask(&mut self) {
+        if let Some(Prompt::About(mut info)) = self.prompt.take() {
+            self.work(move || {
+                info.ask()?;
+                Ok(Effect::Review(Prompt::About(info)))
+            });
+        }
+    }
+    pub fn affinity(&mut self) {
+        let Some(row) = self.table.selected() else {
+            return;
+        };
+        let task = row.task(&self.sample);
+        self.work(move || {
+            let (current, all) = action::affinity(&task)?;
+            Ok(Effect::Review(Prompt::Affinity(task, current, all)))
+        });
+    }
+    pub fn dump(&mut self) {
+        if self.fixture {
+            return;
+        }
+        let Some(row) = self.table.selected() else {
+            return;
+        };
+        let task = row.task(&self.sample);
+        let h = self.handle.clone();
+        self.window.modal(move |_| {
+            if let Some(path) = dialog::save_file(
+                "Save diagnostic dump",
+                None,
+                &format!("process-{}.dmp", task.id.0),
+            ) {
+                h.send(Message::Dump(task, path));
+            }
+        })
     }
     pub fn act(&mut self, action: Action) {
         let Some(r) = self.table.selected() else {
@@ -351,20 +509,29 @@ impl App {
         // Without a window there is nobody to ask, so only the question here is left.
         if self.ending() || t.window.is_none() {
             self.prompt = Some(Prompt::End(tasks));
+        } else if tasks.iter().any(action::unsaved) {
+            self.prompt = Some(Prompt::Close(tasks))
         } else {
-            self.work(move || {
-                for p in tasks.iter().filter(|p| p.window.is_some()) {
-                    action::perform(p, Action::Close)?;
-                }
-                Ok(Effect::Closed(tasks))
-            });
+            self.close_tasks(tasks);
         }
+    }
+    fn close_tasks(&mut self, tasks: Vec<Task>) {
+        self.work(move || {
+            for p in tasks.iter().filter(|p| p.window.is_some()) {
+                action::perform(p, Action::Close)?;
+            }
+            Ok(Effect::Closed(tasks))
+        });
     }
     pub fn change_service(&mut self, verb: Verb) {
         let Some(row) = self.table.selected() else {
             return;
         };
         let name = self.services[row.index()].name.clone();
+        if matches!(verb, Verb::Automatic | Verb::Manual | Verb::Disabled) {
+            self.prompt = Some(Prompt::Mode(verb, name));
+            return;
+        }
         self.work(move || {
             services::change(verb, &name)?;
             Ok(Effect::Refresh)
@@ -436,6 +603,25 @@ impl App {
     }
     pub fn confirm(&mut self) {
         match self.prompt.take() {
+            Some(Prompt::Close(tasks)) => self.close_tasks(tasks),
+            Some(Prompt::Mode(verb, name)) => self.work(move || {
+                services::change(verb, &name)?;
+                Ok(Effect::Refresh)
+            }),
+            Some(Prompt::Freeze(task)) => {
+                self.work(move || Ok(Effect::Note(action::perform(&task, Action::Freeze(true))?)))
+            }
+            Some(Prompt::Restart(task)) => self.work(move || {
+                action::restart(&task)?;
+                Ok(Effect::Refresh)
+            }),
+            Some(Prompt::Affinity(task, mask, _)) => self.work(move || {
+                Ok(Effect::Note(action::perform(
+                    &task,
+                    Action::Affinity(mask),
+                )?))
+            }),
+            Some(Prompt::About(_)) => {}
             Some(Prompt::End(tasks)) => self.work(move || {
                 action::end(&tasks)?;
                 Ok(Effect::Refresh)
@@ -447,7 +633,7 @@ impl App {
                 Ok(Effect::Index(path.exists(), result))
             }),
             Some(Prompt::Efficiency(edit)) => self.work(move || Ok(Effect::Saved(edit.apply()?))),
-            Some(Prompt::Priority) => {}
+            Some(Prompt::Columns | Prompt::Priority | Prompt::Ended(..)) => {}
             Some(Prompt::Run) => {
                 let r = std::mem::take(&mut self.run);
                 self.work(move || {
@@ -462,8 +648,18 @@ impl App {
         match message {
             Message::Sample(v, result) if v == self.version => {
                 self.pending = false;
-                self.loading = false;
+                if !matches!(self.page, Page::Services | Page::Startup) {
+                    self.loading = false;
+                }
                 let sample = result?;
+                if sample.cpu.unwrap_or_default() >= 90.
+                    && self.sample.cpu.is_some_and(|v| v < 75.)
+                    && self.notice.is_empty()
+                {
+                    self.notice =
+                        "CPU just passed 90%. Select CPU to see which processes were busiest."
+                            .into();
+                }
                 self.history.push(&sample);
                 if let Some(m) = &mut self.measurement
                     && let Some(report) = m.push(&sample)
@@ -494,13 +690,11 @@ impl App {
             }
             Message::Services(v, r) if v == self.version => {
                 self.loading = false;
-                self.pending = false;
                 self.services = r?;
                 self.arrange(self.table.selected.is_some() || over_window());
             }
             Message::Startup(v, r) if v == self.version => {
                 self.loading = false;
-                self.pending = false;
                 self.startup = r?;
                 self.arrange(false);
             }
@@ -510,6 +704,10 @@ impl App {
                 }
             }
             Message::Journal(exists) => self.restore = exists?,
+            Message::Dump(task, path) => self.work(move || {
+                action::dump(&task, &path)?;
+                Ok(Effect::Note(format!("Saved {}", path.display())))
+            }),
             Message::Program(file) => self.run.exe = file,
             Message::Folder(path) => {
                 self.work(move || Ok(Effect::Review(Prompt::Index(indexing::review(path)?))))
@@ -517,6 +715,13 @@ impl App {
             Message::Done(r) => {
                 self.busy = false;
                 match r? {
+                    Effect::Matches(q, ids) => {
+                        if self.table.query == q && self.page.process() {
+                            self.table.matches = Some(ids);
+                            self.arrange(false);
+                            self.notice="Snapshot of open files or TCP listeners. Press Enter to check again.".into();
+                        }
+                    }
                     Effect::Note(note) => self.notice = note,
                     Effect::Review(p) => self.prompt = Some(p),
                     Effect::Refresh => self.refresh(),
@@ -592,6 +797,12 @@ impl Model for App {
         }
     }
     fn opened(&mut self, args: &[String]) {
+        if args.iter().any(|a| a == "--small") {
+            if !self.small {
+                self.toggle_small()
+            }
+            return;
+        }
         self.go(if args.iter().any(|a| a == "--performance") {
             Page::Performance
         } else {

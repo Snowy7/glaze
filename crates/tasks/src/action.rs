@@ -27,6 +27,8 @@ pub enum Action {
     Copy,
     Efficiency(bool),
     Priority(usize),
+    Affinity(usize),
+    Freeze(bool),
 }
 
 fn verified_window(t: &Task) -> Result<HWND> {
@@ -147,7 +149,8 @@ pub fn perform(t: &Task, action: Action) -> Result<String> {
         return Ok(String::new());
     }
     let h = match action {
-        Priority(_) | Efficiency(_) => writable(t, PROCESS_SET_INFORMATION)?,
+        Freeze(_) => writable(t, PROCESS_SUSPEND_RESUME)?,
+        Affinity(_) | Priority(_) | Efficiency(_) => writable(t, PROCESS_SET_INFORMATION)?,
         Close => writable(t, Default::default())?,
         _ => sample::checked(t.id, Default::default())?,
     };
@@ -175,6 +178,33 @@ pub fn perform(t: &Task, action: Action) -> Result<String> {
                 } else {
                     SHObjectProperties(None, SHOP_FILEPATH, &HSTRING::from(path), None).ok()?;
                 }
+            }
+
+            Freeze(freeze) => {
+                #[link(name = "ntdll")]
+                unsafe extern "system" {
+                    fn NtSuspendProcess(handle: HANDLE) -> NTSTATUS;
+                    fn NtResumeProcess(handle: HANDLE) -> NTSTATUS;
+                }
+                ensure!(!info.windows, "Windows processes cannot be frozen here");
+                ensure!(t.suspended != freeze, "Refresh to check the process state");
+                let status = if freeze {
+                    NtSuspendProcess(h.0)
+                } else {
+                    NtResumeProcess(h.0)
+                };
+                ensure!(status.0 >= 0, "Windows declined this change");
+                return Ok(if freeze {
+                    "Frozen. Choose Continue to resume."
+                } else {
+                    "Continued"
+                }
+                .into());
+            }
+            Affinity(mask) => {
+                ensure!(mask != 0, "Choose at least one processor");
+                SetProcessAffinityMask(h.0, mask)?;
+                return Ok("Processor affinity updated".into());
             }
             Priority(i) => {
                 SetPriorityClass(h.0, PRIORITIES[i].1)?;
@@ -269,20 +299,171 @@ fn protected_targets_are_never_eligible() {
 fn a_background_process_ends_and_another_identity_does_not() -> Result<()> {
     use std::{os::windows::process::CommandExt, process::Command, time::Duration};
     let mut child = Command::new("cmd.exe")
-        .args(["/c", "pause"])
+        .args(["/d", "/c", "pause"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()?;
-    let sample = sample::Sampler::default().read()?;
-    let task = sample.tasks.iter().find(|t| t.id.0 == child.id()).context("Not sampled")?;
-    assert!(task.window.is_none() && !task.info.protected, "{:?}", task.info);
+    let sample = sample::Sampler::default().read(None)?;
+    let task = sample
+        .tasks
+        .iter()
+        .find(|t| t.id.0 == child.id())
+        .context("Not sampled")?;
+    assert!(
+        task.window.is_none() && !task.info.protected,
+        "{:?}",
+        task.info
+    );
     let mut stale = task.clone();
     stale.id.1 -= 1;
     assert!(end(&[stale]).is_err(), "an older process with the same PID");
     std::thread::sleep(Duration::from_millis(20));
     assert!(child.try_wait()?.is_none());
+    let mut local = task.clone();
+    // Exercise the user-app path only on this disposable child.
+    std::sync::Arc::make_mut(&mut local.info).windows = false;
+    perform(&local, Action::Freeze(true))?;
+    local.suspended = true;
+    perform(&local, Action::Freeze(false))?;
     end(std::slice::from_ref(task))?;
     assert_eq!(child.wait()?.code(), Some(1));
+    Ok(())
+}
+
+pub fn affinity(t: &Task) -> Result<(usize, usize)> {
+    let h = writable(t, PROCESS_QUERY_INFORMATION)?;
+    let (mut current, mut all) = (0, 0);
+    // SAFETY: the two masks belong to the checked process.
+    unsafe {
+        GetProcessAffinityMask(h.0, &mut current, &mut all)?;
+    }
+    ensure!(all != 0, "This app spans multiple processor groups");
+    Ok((current, all))
+}
+pub fn dump(t: &Task, path: &std::path::Path) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::System::Diagnostics::Debug::{MiniDumpNormal, MiniDumpWriteDump};
+    let h = writable(t, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+    let file = std::fs::File::create_new(path).context("Choose a new file name")?;
+    // SAFETY: both handles stay live. No full-memory or handle data requested.
+    unsafe {
+        MiniDumpWriteDump(
+            h.0,
+            t.id.0,
+            HANDLE(file.as_raw_handle()),
+            MiniDumpNormal,
+            None,
+            None,
+            None,
+        )?;
+    }
+    Ok(())
+}
+pub fn unsaved(t: &Task) -> bool {
+    t.window.as_ref().is_some_and(|(_, caption)| {
+        let s = caption.trim().to_lowercase();
+        s.starts_with(['*', '●', '•'])
+            || s.ends_with('*')
+            || s.contains("unsaved")
+            || s.contains("modified")
+    })
+}
+
+pub fn restart(t: &Task) -> Result<()> {
+    let h = writable(t, PROCESS_SYNCHRONIZE)?;
+    ensure!(
+        !t.info.command.is_empty() && !t.info.command.contains('\0'),
+        "Command line unavailable"
+    );
+    // Do not replay another program's arguments with elevated privileges.
+    let mut elevated = BOOL::default();
+    // SAFETY: query our own token.
+    unsafe {
+        use windows::Win32::Security::*;
+        let mut raw = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw)?;
+        let token = Owned(raw);
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&raw mut elevated).cast()),
+            4,
+            &mut 0,
+        )?;
+    }
+    ensure!(
+        !elevated.as_bool(),
+        "Restart from a non-administrator Task Manager"
+    );
+    if t.info.name.eq_ignore_ascii_case("explorer.exe") && t.info.windows {
+        use windows::Win32::System::RestartManager::*;
+        let mut key = [0; 33];
+        let mut session = 0;
+        let app = RM_UNIQUE_PROCESS {
+            dwProcessId: t.id.0,
+            ProcessStartTime: FILETIME {
+                dwLowDateTime: t.id.1 as u32,
+                dwHighDateTime: (t.id.1 >> 32) as u32,
+            },
+        };
+        // SAFETY: target this exact Explorer instance, without forcing shutdown. Never WM_CLOSE the desktop.
+        unsafe {
+            RmStartSession(&mut session, None, windows::core::PWSTR(key.as_mut_ptr())).ok()?;
+            let result = RmRegisterResources(session, None, Some(&[app]), None)
+                .ok()
+                .and_then(|_| RmShutdown(session, 0, None).ok());
+            let _ = RmEndSession(session);
+            result?;
+        }
+    } else {
+        perform(t, Action::Close)?;
+    }
+    // SAFETY: a timeout or cancelled close must not launch a duplicate.
+    ensure!(
+        unsafe { WaitForSingleObject(h.0, 15000) } == WAIT_OBJECT_0,
+        "App is still open. Save your work and try again."
+    );
+    relaunch(&t.info.path, &t.info.command, Default::default())?;
+    Ok(())
+}
+
+fn relaunch(path: &str, command: &str, flags: PROCESS_CREATION_FLAGS) -> Result<Owned> {
+    let mut line: Vec<_> = command.encode_utf16().chain([0]).collect();
+    let mut pi = PROCESS_INFORMATION::default();
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: explicit checked image path, separate writable command buffer, no inherited handles.
+    unsafe {
+        CreateProcessW(
+            &HSTRING::from(path),
+            Some(windows::core::PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            flags,
+            None,
+            None,
+            &si,
+            &mut pi,
+        )?;
+    }
+    drop(Owned(pi.hThread));
+    Ok(Owned(pi.hProcess))
+}
+
+#[test]
+fn restart_preserves_child_arguments() -> Result<()> {
+    let exe = std::env::var("ComSpec")?;
+    let child = relaunch(&exe, &format!("\"{exe}\" /d /c exit 37"), CREATE_NO_WINDOW)?;
+    let mut code = 0;
+    // SAFETY: only the hidden child started above.
+    unsafe {
+        assert_eq!(WaitForSingleObject(child.0, 5000), WAIT_OBJECT_0);
+        GetExitCodeProcess(child.0, &mut code)?;
+    }
+    assert_eq!(code, 37);
     Ok(())
 }

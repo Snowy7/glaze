@@ -34,13 +34,14 @@ unsafe extern "system" {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Ord, PartialOrd)]
 pub struct Id(pub u32, pub u64);
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct Info {
     pub name: String,
     pub path: String,
     pub user: String,
     pub command: String,
     pub session: u32,
+    pub windows: bool,
     pub glaze: bool,
     /// Never offered for ending or tuning: another user's or session's process, one Windows
     /// keeps to itself, this app, or a part of the running Glaze desktop.
@@ -51,6 +52,8 @@ pub struct Info {
 pub struct Task {
     pub id: Id,
     pub info: Arc<Info>,
+    pub parent: u32,
+    pub hung: bool,
     pub window: Option<(isize, String)>,
     pub threads: u32,
     pub handles: u32,
@@ -90,6 +93,8 @@ pub struct Sample {
     pub free: u64,
     pub committed: u64,
     pub limit: u64,
+    pub modified: Option<u64>,
+    pub standby: Option<u64>,
     pub cached: u64,
     pub uptime: u64,
     pub speed: f64,
@@ -112,6 +117,8 @@ pub struct Device {
     pub value: f64,
     pub read: f64,
     pub write: f64,
+    pub facts: Vec<(String, String)>,
+    pub volumes: Vec<(String, u64)>,
 }
 
 pub struct Owned(pub HANDLE);
@@ -280,6 +287,7 @@ fn info(id: Id, name: String, session: u32) -> Info {
         || user != me()
         || id.0 == std::process::id();
     Info {
+        windows: system_file(&path),
         name,
         user,
         path,
@@ -334,7 +342,7 @@ pub struct Sampler {
     counters: Counters,
 }
 impl Sampler {
-    pub fn read(&mut self) -> Result<Arc<Sample>> {
+    pub fn read(&mut self, selected_gpu: Option<usize>) -> Result<Arc<Sample>> {
         let mut used = 0;
         if self.buf.is_empty() {
             self.buf.resize(2 << 17, 0);
@@ -440,6 +448,11 @@ impl Sampler {
                 s.tasks.push(Task {
                     id,
                     info,
+                    parent: e.Reserved2 as u32,
+                    // SAFETY: a nonblocking query of the enumerated window.
+                    hung: apps
+                        .get(&id.0)
+                        .is_some_and(|w| unsafe { IsHungAppWindow(HWND(w.0 as _)).as_bool() }),
                     window: apps.remove(&id.0),
                     threads: e.NumberOfThreads,
                     handles: e.HandleCount,
@@ -456,7 +469,7 @@ impl Sampler {
             }
             offset += e.NextEntryOffset as usize;
         }
-        self.counters.update(&mut s);
+        self.counters.update(&mut s, selected_gpu);
         let s = Arc::new(s);
         self.previous = Some((at, s.clone()));
         Ok(s)
@@ -466,15 +479,39 @@ impl Sampler {
 #[test]
 fn live_sample_uses_identity_and_rates() -> Result<()> {
     let mut sampler = Sampler::default();
-    sampler.read()?;
+    sampler.read(None)?;
     std::thread::sleep(std::time::Duration::from_millis(250));
-    let s = sampler.read()?;
+    let s = sampler.read(None)?;
     assert!(s.physical > 0 && (0.0..=100.0).contains(&s.cpu.unwrap()));
     let me = s
         .tasks
         .iter()
         .find(|t| t.id.0 == std::process::id())
         .unwrap();
+    println!(
+        "Memory breakdown: {}, GPU metrics: {:?}",
+        s.modified.is_some() && s.standby.is_some(),
+        s.devices
+            .iter()
+            .filter(|d| d.kind == Kind::Gpu)
+            .map(|d| d
+                .facts
+                .iter()
+                .map(|(k, _)| k)
+                .filter(|k| !k.contains('·'))
+                .collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    );
+    for (i, device) in s.devices.iter().filter(|d| d.kind == Kind::Gpu).enumerate() {
+        let reading = sampler.read(Some(i))?;
+        if let Some(gpu) = reading.devices.iter().find(|d| d.name == device.name) {
+            println!(
+                "{} fan available: {}",
+                device.name,
+                gpu.facts.iter().any(|(k, _)| k == "Fan")
+            );
+        }
+    }
     assert!(me.usage.io.is_some());
     assert!(me.info.protected && !me.info.path.is_empty());
     assert!(me.info.user != "Unavailable");
@@ -493,7 +530,7 @@ fn live_sample_uses_identity_and_rates() -> Result<()> {
 }
 
 #[test]
-#[ignore = "30 second headless measurement"]
+#[ignore = "60 second headless measurement"]
 fn sample_cost() -> Result<()> {
     fn usage() -> Result<(u64, usize)> {
         let [mut born, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
@@ -519,12 +556,24 @@ fn sample_cost() -> Result<()> {
     let (cpu, base) = usage()?;
     let mut sampler = Sampler::default();
     let mut peak = base;
-    for i in 0..=30 {
+    let mut history = crate::performance::History::default();
+    let mut table = crate::rows::Table::default();
+    table.sort(crate::rows::Column::Memory);
+    for i in 0..=60 {
         std::thread::sleep(std::time::Duration::from_secs(i).saturating_sub(start.elapsed()));
-        let sample = sampler.read()?;
+        let mut sample = sampler.read(None)?.as_ref().clone();
+        let actual = sample.tasks.len();
+        sample.tasks.resize_with(400, Task::default);
+        for (index, t) in sample.tasks.iter_mut().enumerate().skip(actual) {
+            t.id = Id(1_000_000 + index as u32, 1);
+        }
+        history.push(&sample);
+        table.arrange(crate::rows::Page::Processes, &sample, &[], &[], true);
+        std::hint::black_box((&table, &history));
         let (now, private) = usage()?;
         peak = peak.max(private);
-        if i == 30 {
+        if i == 60 {
+            println!("{actual} sampled before normalizing");
             println!(
                 "{} processes, {:.3} s, {:.1} ms CPU, {} private bytes, {} peak sampled, {} baseline",
                 sample.tasks.len(),

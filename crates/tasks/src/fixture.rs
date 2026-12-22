@@ -12,12 +12,19 @@ pub fn sample(frame: usize) -> Sample {
         free: (15. * wave(0).powf(0.15) * 1073741824.) as u64,
         committed: 22 << 30,
         limit: 48 << 30,
+        standby: Some(6 << 30),
+        modified: Some(512 << 20),
         cached: 7 << 30,
         uptime: 134422,
         speed: 4270.,
         cores: (0..16).map(|i| wave(i) * (12. + i as f64)).collect(),
         devices: vec![
             Device {
+                facts: vec![
+                    ("Active".into(), "31%".into()),
+                    ("Response".into(), "0.6 ms".into()),
+                ],
+                volumes: vec![(r"C:\".into(), 145 << 30)],
                 kind: Kind::Disk,
                 name: "Disk 0  C:".into(),
                 model: "SSD".into(),
@@ -26,6 +33,11 @@ pub fn sample(frame: usize) -> Sample {
                 write: wave(2) * 2e6,
             },
             Device {
+                facts: vec![
+                    ("Active".into(), "4%".into()),
+                    ("Response".into(), "2.8 ms".into()),
+                ],
+                volumes: vec![(r"D:\".into(), 310 << 30)],
                 kind: Kind::Disk,
                 name: "Disk 1  D:".into(),
                 model: "HDD".into(),
@@ -34,6 +46,8 @@ pub fn sample(frame: usize) -> Sample {
                 write: 0.,
             },
             Device {
+                facts: vec![],
+                volumes: vec![],
                 kind: Kind::Network,
                 name: "Wi-Fi".into(),
                 model: "Network adapter".into(),
@@ -42,6 +56,18 @@ pub fn sample(frame: usize) -> Sample {
                 write: wave(4) * 1e6,
             },
             Device {
+                facts: [
+                    ("3D", "18.4%"),
+                    ("Copy", "5%"),
+                    ("Dedicated", "3.4 GB"),
+                    ("Shared", "214 MB"),
+                    ("Temperature", "51 °C"),
+                    ("Clock", "1840 MHz"),
+                    ("Fan", "950 rpm"),
+                ]
+                .map(|(a, b)| (a.into(), b.into()))
+                .into(),
+                volumes: vec![],
                 kind: Kind::Gpu,
                 name: "GPU 0".into(),
                 model: "Busiest engine".into(),
@@ -75,13 +101,16 @@ pub fn sample(frame: usize) -> Sample {
             let path = format!(r"C:\Apps\{name}\{name}.exe");
             let glaze = name.starts_with("glaze-");
             s.tasks.push(Task {
-                id: Id(pid, 133631424000000000),
+                id: Id(pid, 133631424000000000 + j),
+                parent: if j > 0 { pid - j as u32 * 4 } else { 0 },
+                hung: i == 1 && j == 0,
                 window: (i < 8 && j == 0).then(|| (1, name.into())),
                 info: Info {
                     name: format!("{name}.exe"),
                     user: if i < 10 { "Alex" } else { "System" }.into(),
                     command: format!("\"{path}\" --profile default"),
                     path,
+                    windows: i >= 10,
                     glaze,
                     session: 1,
                     protected: glaze || i >= 10,
@@ -90,8 +119,16 @@ pub fn sample(frame: usize) -> Sample {
                 threads: 12 + i as u32,
                 handles: 172 + i as u32 * 24,
                 usage: Usage {
-                    memory: (mb << 20) / n,
-                    cpu: Some(cpu / n as f64),
+                    memory: if j == 0 {
+                        (mb << 19) + (mb << 19) / n
+                    } else {
+                        (mb << 19) / n
+                    },
+                    cpu: Some(if j == 0 {
+                        cpu * 0.7 + cpu * 0.3 / n as f64
+                    } else {
+                        cpu * 0.3 / n as f64
+                    }),
                     io: Some(if j == 0 { cpu * 108432. } else { 0. }),
                     gpu: Some(if i % 3 == 0 { cpu / n as f64 * 1.5 } else { 0. }),
                 },
@@ -99,6 +136,25 @@ pub fn sample(frame: usize) -> Sample {
                 ..Default::default()
             });
         }
+    }
+
+    if (34..59).contains(&frame) {
+        let burst = if frame == 58 { 54. } else { wave(2) * 7. };
+        s.cpu = Some((s.cpu.unwrap() + burst).min(100.));
+        s.tasks.push(Task {
+            id: Id(1996, 133631424000000040),
+            info: Info {
+                name: "Video export.exe".into(),
+                ..Default::default()
+            }
+            .into(),
+            usage: Usage {
+                cpu: Some(burst),
+                memory: 760 << 20,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
     }
     for i in 0..120 {
         s.tasks.push(Task {
@@ -141,6 +197,7 @@ pub fn services() -> Vec<Service> {
         name: n.replace(' ', ""),
         title: n.to_string(),
         user: "Local system".into(),
+        dependencies: "Remote procedure call".into(),
         mode: if i % 2 == 1 { "Manual" } else { "Automatic" },
         state: if i % 3 == 1 { "Stopped" } else { "Running" },
         pid: if i % 3 == 1 { 0 } else { 1116 },
@@ -161,10 +218,18 @@ pub fn startup() -> Vec<Startup> {
     .enumerate()
     .map(|(i, n)| Startup {
         name: n.to_string(),
+        added: "2026-10-11".into(),
+        image: Some(format!(r"C:\Apps\{n}\{n}.exe")),
         publisher: format!("{} Software", n.split_whitespace().next().unwrap()),
         location: format!(r"C:\Apps\{n}.exe"),
         common: i % 3 == 0,
-        source: if i == 1 { "StartupFolder" } else { "Run" },
+        source: if i == 2 {
+            "Scheduled task"
+        } else if i == 1 {
+            "StartupFolder"
+        } else {
+            "Run"
+        },
         enabled: Some(i % 2 == 0),
     })
     .collect()

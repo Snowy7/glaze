@@ -268,10 +268,7 @@ impl Plan {
 
 #[test]
 fn journal_preserves_exclusions_and_replacements() -> Result<()> {
-    let base = std::env::current_exe()?
-        .parent()
-        .unwrap()
-        .join(format!("glaze-tasks-test-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("glaze-tasks-test-{}", std::process::id()));
     fs::create_dir(&base)?;
     let folder = base.join("cache");
     fs::create_dir_all(&folder)?;

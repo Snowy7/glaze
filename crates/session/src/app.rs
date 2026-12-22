@@ -1,16 +1,17 @@
 use crate::{
-    catalog::{self, Art, Item},
+    catalog::{self, Action, Art, Item},
     native, view,
     workspace::{self, Session, Target},
 };
 use anyhow::{Result, ensure};
 use glaze_app::{
-    Handle, Model, Window,
+    Handle, Model, Pool, Window,
     glaze_ui::{
         Image,
         el::{El, VirtualRows},
     },
 };
+use glaze_bars::flyouts::index::{History, epoch_ms};
 use std::{path::PathBuf, sync::Arc};
 use windows::Win32::Foundation::HWND;
 
@@ -20,10 +21,14 @@ pub enum Message {
     Prepared(Result<()>),
     Exited(u32),
     Ended(Result<()>, bool),
+    Cycle(bool),
+    CycleEnd,
     Activated,
     Refresh,
     Windows(Result<Vec<Target>>),
-    Programs(Vec<Item>),
+    Programs(Vec<Item>, Option<History>),
+    Files(String, Option<Vec<Item>>),
+    Launched(PathBuf),
     Icon(PathBuf, Option<Arc<Image>>),
     Wallpaper(Option<Arc<Image>>),
     Displays,
@@ -44,10 +49,19 @@ struct Shell {
     screens: Option<native::Screens>,
 }
 
+#[derive(PartialEq)]
+pub enum FileStatus {
+    Idle,
+    Searching,
+    Offline,
+}
+
 pub struct App {
     pub window: Window,
     handle: Handle<Message>,
-    hwnd: HWND,
+    pub hwnd: HWND,
+    pub thumbs: native::Thumbnails,
+    pub visible: bool,
     shell: Option<Shell>,
     session: Option<Arc<Session>>,
     pub fixture: bool,
@@ -66,6 +80,15 @@ pub struct App {
     pub loading: bool,
     pub items: Vec<Item>,
     pub selected: usize,
+    pub group: Option<String>,
+    pub cycling: bool,
+    switching: bool,
+    pub window_count: usize,
+    pub file_status: FileStatus,
+    files: Vec<Item>,
+    search: Option<Pool<String>>,
+    history: History,
+    save: Option<Pool<History>>,
     pub rows: VirtualRows,
     pub menu: Option<(Item, f32, f32)>,
     pub art: Option<Art>,
@@ -99,7 +122,7 @@ impl App {
         let running = fixture && sample != "start";
         let mut window = Window::default();
         if launcher {
-            window.focus("search");
+            window.focus("launcher");
         }
         if !fixture {
             if launcher {
@@ -117,6 +140,17 @@ impl App {
         let mut app = Self {
             window,
             hwnd: HWND::default(),
+            thumbs: Default::default(),
+            visible: true,
+            window_count: 0,
+            group: None,
+            cycling: false,
+            switching: false,
+            file_status: FileStatus::Idle,
+            files: vec![],
+            history: History::default(),
+            search: None,
+            save: None,
             shell,
             session: None,
             fixture,
@@ -153,11 +187,18 @@ impl App {
             let long_title = "Spring exhibition — A collection of photographs, sketches and field notes from the northern coast — Project archive";
             app.windows = (0..n)
                 .map(|i| Target {
+                    app: ["Notes", "Files", "Photos", "Terminal", "Calendar", "Media"]
+                        [i as usize % 6]
+                        .into(),
                     title: match i {
                         0 if n != 2 => long_title.into(),
                         0 => "Project notes".into(),
                         1 => "Documents".into(),
-                        _ => format!("Field notes {i}"),
+                        _ => format!(
+                            "{} · Project {i}",
+                            ["Notes", "Files", "Photos", "Terminal", "Calendar", "Media"]
+                                [i as usize % 6]
+                        ),
                     },
                     hwnd: i,
                     pid: 0,
@@ -165,19 +206,28 @@ impl App {
                 .collect();
             if launcher && !sample.ends_with("empty") {
                 app.apps = [
-                    "Calculator",
-                    "Calendar",
-                    "Capture",
                     "Files",
-                    "Media",
                     "Photos",
+                    "Terminal",
+                    "Calendar",
+                    "Notes",
+                    "Capture",
+                    "Media",
+                    "Calculator",
                     "Settings",
                     "Task Manager",
-                    "Terminal",
+                    "Music",
+                    "Clock",
                 ]
                 .iter()
                 .map(|s| Item::App((*s).into(), PathBuf::new(), None))
                 .collect();
+                if n > 10 {
+                    for i in 1..=48 {
+                        app.apps
+                            .push(Item::App(format!("Design tool {i}"), PathBuf::new(), None));
+                    }
+                }
             }
             app.rank(true);
         }
@@ -243,14 +293,20 @@ impl App {
         self.refresh();
         if self.launcher && !self.loading {
             self.loading = true;
-            self.handle.spawn("session-apps", |h| {
-                h.send(Message::Programs(catalog::programs()))
+            let initial = self.apps.is_empty();
+            self.handle.spawn("session-apps", move |h| {
+                let history = initial.then(|| {
+                    glaze_bars::files::local("session-launches.json")
+                        .map(|p| History::load(&p))
+                        .unwrap_or_default()
+                });
+                h.send(Message::Programs(catalog::programs(), history))
             });
         }
     }
 
     fn refresh(&mut self) {
-        if self.fixture || (!self.launcher && self.session.is_none()) {
+        if self.fixture || !self.visible || (!self.launcher && self.session.is_none()) {
             return;
         }
         if self.scanning {
@@ -267,7 +323,38 @@ impl App {
     }
 
     pub fn rank(&mut self, reset: bool) {
-        let next = catalog::ranked(&self.windows, &self.apps, &self.query);
+        let mut next;
+        if self.launcher && self.query.trim().is_empty() {
+            if self
+                .group
+                .as_ref()
+                .is_some_and(|g| !self.windows.iter().any(|w| &w.app == g))
+            {
+                self.group = None;
+            }
+            let capacity = if self.cycling {
+                usize::MAX
+            } else {
+                view::layout(self).windows
+            };
+            next = catalog::overview(&self.windows, capacity, self.group.as_deref());
+            self.window_count = next.len();
+            next.extend(self.apps.iter().cloned());
+        } else {
+            self.window_count = 0;
+            next = catalog::ranked(&self.windows, &self.apps, &self.query);
+            if self.launcher {
+                let q = self.query.trim().to_lowercase();
+                next.extend(
+                    [Action::Return, Action::Refresh, Action::Switch]
+                        .into_iter()
+                        .filter(|a| *a != Action::Switch || !self.windows.is_empty())
+                        .map(Item::Action)
+                        .filter(|item| item.title().to_lowercase().contains(&q)),
+                );
+                next.extend(self.files.iter().cloned());
+            }
+        }
         self.selected = if reset {
             0
         } else {
@@ -283,6 +370,92 @@ impl App {
         }
     }
 
+    fn order_apps(&mut self) {
+        let history = &self.history;
+        self.apps.sort_by_cached_key(|item| {
+            let recent = match item {
+                Item::App(_, path, _) => history
+                    .recent
+                    .iter()
+                    .find(|r| std::path::Path::new(&r.path) == path),
+                _ => None,
+            };
+            std::cmp::Reverse(recent.map(|r| (r.count, r.last)))
+        });
+    }
+    pub fn filter(&mut self, q: &str) {
+        self.query = q.into();
+        self.cycling = false;
+        self.switching = false;
+        self.group = None;
+        self.note = None;
+        self.files.clear();
+        if let Some(search) = &self.search {
+            search.keep(0);
+        }
+        self.file_status = FileStatus::Idle;
+        if !q.trim().is_empty() {
+            if self.fixture {
+                self.files = ["Project brief.pdf", "Research notes.md", "Sketches.png"]
+                    .into_iter()
+                    .filter(|s| s.to_lowercase().contains(&q.to_lowercase()))
+                    .map(|s| {
+                        Item::File(s.into(), PathBuf::from(format!(r"C:\Examples\{s}")), false)
+                    })
+                    .collect();
+            } else {
+                self.file_status = FileStatus::Searching;
+                self.search
+                    .get_or_insert_with(|| {
+                        Pool::new(&self.handle, "session-files", 1, |q: String, h| {
+                            let files = catalog::files_matching(&q);
+                            h.send(Message::Files(q, files));
+                        })
+                    })
+                    .push(q.into());
+            }
+        }
+        self.rank(true)
+    }
+    pub fn cycle(&mut self, reverse: bool) {
+        let count = self.windows.len();
+        if count == 0 {
+            return;
+        }
+        let was = self.cycling;
+        let selected = self.selected;
+        if !was {
+            self.filter("");
+            self.cycling = true;
+            self.rank(true);
+        }
+        let i = if was {
+            selected % count
+        } else if reverse {
+            0
+        } else {
+            count - 1
+        };
+        self.select(if reverse {
+            (i + count - 1) % count
+        } else {
+            (i + 1) % count
+        });
+        self.window.focus("launcher");
+    }
+    pub fn close_target(&mut self, t: &Target) {
+        self.menu = None;
+        if !self.launcher || !self.windows.contains(t) {
+            return;
+        }
+        if self.fixture {
+            self.windows.retain(|w| w != t);
+            self.rank(false);
+        } else if let Err(e) = t.close() {
+            self.note = Some(e.to_string());
+            self.refresh();
+        }
+    }
     pub fn select(&mut self, index: usize) {
         self.selected = index.min(self.items.len().saturating_sub(1));
         if !self.items.is_empty() {
@@ -292,12 +465,44 @@ impl App {
 
     pub fn open(&mut self, item: &Item) {
         self.menu = None;
-        if self.fixture {
-            return;
-        }
         self.note = None;
         match item {
+            Item::Group(t, _) => {
+                self.group = Some(t.app.clone());
+                self.rank(true);
+                self.window.focus("launcher");
+            }
+            Item::Action(Action::Switch) => self.cycle(false),
+            Item::Action(Action::Refresh) => {
+                self.filter("");
+                self.reload();
+            }
+            Item::Action(Action::Return) => self.back(),
+            _ if self.fixture => {}
+            Item::File(_, path, folder) => {
+                let (path, folder) = (path.clone(), *folder);
+                self.handle.spawn("session-open", move |h| {
+                    let open = || -> Result<()> {
+                        if folder {
+                            std::process::Command::new(
+                                std::env::current_exe()?.with_file_name("glaze-files.exe"),
+                            )
+                            .arg(path)
+                            .spawn()?;
+                        } else {
+                            catalog::open(&path, None)?;
+                        }
+                        Ok(())
+                    };
+                    if let Err(why) = open() {
+                        h.send(Message::Error(why))
+                    }
+                });
+            }
             Item::Window(target) => {
+                if self.cycling {
+                    self.filter("");
+                }
                 if let Err(why) = target.activate() {
                     self.note = Some(why.to_string());
                     self.refresh();
@@ -306,8 +511,9 @@ impl App {
             Item::App(_, path, args) => {
                 let (path, args) = (path.clone(), *args);
                 self.handle.spawn("session-launch", move |h| {
-                    if let Err(why) = catalog::open(&path, args) {
-                        h.send(Message::Error(why));
+                    match catalog::open(&path, args) {
+                        Ok(()) => h.send(Message::Launched(path)),
+                        Err(why) => h.send(Message::Error(why)),
                     }
                 });
             }
@@ -332,12 +538,14 @@ impl App {
         }
     }
 
-    fn clock(&self, visible: bool) {
+    fn clock(&mut self, visible: bool) {
         if let Some(shell) = &self.shell {
-            native::clock(
-                self.hwnd,
-                visible && workspace::input().as_deref() == Some(&shell.name),
-            );
+            self.visible = visible && workspace::input().as_deref() == Some(&shell.name);
+            if !self.visible {
+                self.switching = false;
+                self.thumbs.retain(&[]);
+            }
+            native::clock(self.hwnd, self.visible);
         }
     }
 }
@@ -354,6 +562,11 @@ impl Model for App {
             view::launcher(self)
         } else {
             view::preview(self)
+        }
+    }
+    fn resized(&mut self) {
+        if self.launcher {
+            self.rank(false);
         }
     }
     fn shown(&mut self, visible: bool) {
@@ -443,6 +656,20 @@ impl Model for App {
                 }
             }
             Message::Clock => self.clock(true),
+            Message::Cycle(backward) => {
+                if self.menu.is_none() {
+                    self.cycle(backward);
+                    self.switching = self.cycling;
+                }
+            }
+            Message::CycleEnd => {
+                if std::mem::take(&mut self.switching)
+                    && self.menu.is_none()
+                    && let Some(Item::Window(t)) = self.items.get(self.selected).cloned()
+                {
+                    self.open(&Item::Window(t));
+                }
+            }
             Message::Activated => {
                 self.clock(true);
                 self.refresh();
@@ -464,9 +691,39 @@ impl Model for App {
                     self.refresh();
                 }
             }
-            Message::Programs(apps) => {
+            Message::Files(q, result) => {
+                if q == self.query {
+                    self.file_status = if result.is_none() {
+                        FileStatus::Offline
+                    } else {
+                        FileStatus::Idle
+                    };
+                    self.files = result.unwrap_or_default();
+                    self.rank(false);
+                }
+            }
+            Message::Launched(path) => {
+                let name = path.to_string_lossy();
+                self.history.record(&name, &name, epoch_ms());
+                let save = self.save.get_or_insert_with(|| {
+                    Pool::new(&self.handle, "session-history", 1, |history: History, _| {
+                        if let Ok(path) = glaze_bars::files::local("session-launches.json") {
+                            history.save(&path);
+                        }
+                    })
+                });
+                save.keep(0);
+                save.push(self.history.clone());
+                self.order_apps();
+                self.rank(false);
+            }
+            Message::Programs(apps, history) => {
+                if let Some(history) = history {
+                    self.history = history;
+                }
                 self.loading = false;
                 self.apps = apps;
+                self.order_apps();
                 self.rank(false);
             }
             Message::Icon(path, icon) => {
@@ -519,10 +776,9 @@ impl Model for App {
             }
             Message::Home => {
                 self.menu = None;
-                self.query.clear();
-                self.rank(true);
+                self.filter("");
                 native::foreground(self.hwnd);
-                self.window.focus("search");
+                self.window.focus("launcher");
                 self.refresh();
             }
             Message::Return => self.back(),

@@ -17,6 +17,7 @@ pub struct Service {
     pub state: &'static str,
     pub mode: &'static str,
     pub user: String,
+    pub dependencies: String,
     pub pid: u32,
     pub as_of: u64,
 }
@@ -35,7 +36,7 @@ impl Drop for Sc {
     }
 }
 
-fn config(manager: &Sc, name: &str) -> Option<(&'static str, String)> {
+fn config(manager: &Sc, name: &str) -> Option<(&'static str, String, String)> {
     let mut data = [0u64; 1024];
     let p = data.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
     // SAFETY: 8 KiB is SCM's maximum config size. Strings are copied before data goes away.
@@ -48,9 +49,16 @@ fn config(manager: &Sc, name: &str) -> Option<(&'static str, String)> {
             SERVICE_DISABLED => "Disabled",
             _ => "System",
         };
+        let mut dependencies = vec![];
+        let mut ptr = (*p).lpDependencies;
+        while !ptr.is_null() && *ptr.0 != 0 {
+            dependencies.push(ptr.to_string().ok()?);
+            ptr.0 = ptr.0.add(ptr.len() + 1);
+        }
         Some((
             mode,
             (*p).lpServiceStartName.to_string().unwrap_or_default(),
+            dependencies.join(", "),
         ))
     }
 }
@@ -103,17 +111,18 @@ pub fn list(details: bool) -> Result<Vec<Service>> {
                     continue;
                 }
                 let name = item.lpServiceName.to_string()?;
-                let (mode, user) = if details {
+                let (mode, user, dependencies) = if details {
                     config(&manager, &name)
                 } else {
                     None
                 }
-                .unwrap_or(("—", String::new()));
+                .unwrap_or(("—", String::new(), String::new()));
                 rows.push(Service {
                     name,
                     title: item.lpDisplayName.to_string()?,
                     state,
                     mode,
+                    dependencies,
                     user,
                     pid: status.dwProcessId,
                     as_of,
@@ -131,6 +140,9 @@ pub enum Verb {
     Start,
     Stop,
     Restart,
+    Automatic,
+    Manual,
+    Disabled,
 }
 impl Verb {
     pub fn label(self) -> &'static str {
@@ -138,6 +150,9 @@ impl Verb {
             Self::Start => "Start",
             Self::Stop => "Stop",
             Self::Restart => "Restart",
+            Self::Automatic => "Automatic",
+            Self::Manual => "Manual",
+            Self::Disabled => "Disabled",
         }
     }
 }
@@ -159,12 +174,16 @@ pub fn parse(args: &[String]) -> Result<(Verb, &str)> {
         "Start" => Verb::Start,
         "Stop" => Verb::Stop,
         "Restart" => Verb::Restart,
+        "Automatic" => Verb::Automatic,
+        "Manual" => Verb::Manual,
+        "Disabled" => Verb::Disabled,
         _ => anyhow::bail!("Invalid service action"),
     };
     Ok((verb, name))
 }
 pub fn execute(verb: Verb, name: &str) -> windows::core::Result<()> {
     let access = match verb {
+        Verb::Automatic | Verb::Manual | Verb::Disabled => SERVICE_CHANGE_CONFIG,
         Verb::Start => SERVICE_START,
         Verb::Stop => SERVICE_STOP,
         Verb::Restart => SERVICE_STOP | SERVICE_START,
@@ -177,6 +196,26 @@ pub fn execute(verb: Verb, name: &str) -> windows::core::Result<()> {
             &HSTRING::from(name),
             access | SERVICE_QUERY_STATUS,
         )?);
+        if access == SERVICE_CHANGE_CONFIG {
+            let start = match verb {
+                Verb::Automatic => SERVICE_AUTO_START,
+                Verb::Manual => SERVICE_DEMAND_START,
+                _ => SERVICE_DISABLED,
+            };
+            return ChangeServiceConfigW(
+                s.0,
+                ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+                start,
+                SERVICE_ERROR(SERVICE_NO_CHANGE),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+        }
         let mut status = SERVICE_STATUS::default();
         let wait = |status: &mut SERVICE_STATUS, target| -> windows::core::Result<()> {
             let start = Instant::now();

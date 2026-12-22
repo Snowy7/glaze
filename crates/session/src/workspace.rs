@@ -169,6 +169,7 @@ fn spawn(name: &str, args: &str) -> Result<Child> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
+    pub app: String,
     pub title: String,
     pub hwnd: isize,
     pub pid: u32,
@@ -181,7 +182,48 @@ fn pid(hwnd: HWND) -> u32 {
     pid
 }
 
+fn program(owner: u32) -> String {
+    // SAFETY: read the image name on the inventory worker. The handle closes here.
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, owner) {
+            let h = OwnedHandle::from_raw_handle(h.0);
+            let mut buf = [0; 2048];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(
+                raw(&h),
+                Default::default(),
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok()
+            {
+                let path = String::from_utf16_lossy(&buf[..len as usize]);
+                if let Some(name) = std::path::Path::new(&path).file_stem() {
+                    return name.to_string_lossy().into_owned();
+                }
+            }
+        }
+        format!("App {owner}")
+    }
+}
+
 impl Target {
+    pub fn close(&self) -> Result<()> {
+        let hwnd = HWND(self.hwnd as _);
+        // SAFETY: request a normal close of a visible session window. The app may veto.
+        unsafe {
+            ensure!(
+                self.pid != 0
+                    && self.pid != std::process::id()
+                    && pid(hwnd) == self.pid
+                    && IsWindowVisible(hwnd).as_bool()
+                    && hwnd != GetShellWindow(),
+                "That window closed. Press F5 to refresh."
+            );
+            PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+        }
+        Ok(())
+    }
     pub fn activate(&self) -> Result<()> {
         let h = HWND(self.hwnd as _);
         // SAFETY: revalidate ownership before using a possibly recycled window handle.
@@ -229,6 +271,7 @@ fn enumerate(desk: Option<HDESK>, shell: u32) -> Result<(Vec<Target>, Option<HWN
                 }
             } else if len > 0 {
                 scan.windows.push(Target {
+                    app: String::new(),
                     title: String::from_utf16_lossy(&buf[..len as usize]),
                     hwnd: hwnd.0 as _,
                     pid: owner,
@@ -258,7 +301,15 @@ fn enumerate(desk: Option<HDESK>, shell: u32) -> Result<(Vec<Target>, Option<HWN
 }
 
 pub fn windows() -> Result<Vec<Target>> {
-    Ok(enumerate(None, std::process::id())?.0)
+    let mut windows = enumerate(None, std::process::id())?.0;
+    let mut names = std::collections::HashMap::new();
+    for target in &mut windows {
+        target.app = names
+            .entry(target.pid)
+            .or_insert_with(|| program(target.pid))
+            .clone();
+    }
+    Ok(windows)
 }
 
 pub struct Session {

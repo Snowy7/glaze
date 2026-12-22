@@ -64,6 +64,7 @@ pub enum Column {
     Mode,
     Publisher,
     Scope,
+    End,
     Enabled,
 }
 impl Column {
@@ -84,6 +85,7 @@ impl Column {
             Mode => "Startup",
             Publisher => "Publisher",
             Scope => "Scope",
+            End => "",
             Enabled => "On",
         }
     }
@@ -109,6 +111,7 @@ pub struct Row {
     pub usage: Usage,
     pub members: Vec<usize>,
     pub app: bool,
+    pub depth: usize,
     pub child: bool,
 }
 impl Row {
@@ -125,6 +128,7 @@ impl Row {
             members: vec![i],
             usage: Usage::default(),
             app: false,
+            depth: 0,
             child: false,
         }
     }
@@ -136,7 +140,13 @@ impl Row {
     }
 }
 pub fn status(t: &Task) -> &'static str {
-    if t.suspended { "Suspended" } else { "Running" }
+    if t.suspended {
+        "Frozen"
+    } else if t.hung {
+        "Not responding"
+    } else {
+        "Running"
+    }
 }
 pub fn scope(t: &Startup) -> &'static str {
     if t.common {
@@ -146,6 +156,16 @@ pub fn scope(t: &Startup) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Apps,
+    Background,
+    Windows,
+    Gpu,
+    Hung,
+}
 #[derive(Default)]
 pub struct Table {
     pub rows: Vec<Row>,
@@ -154,7 +174,9 @@ pub struct Table {
     pub selected: Option<String>,
     pub query: String,
     pub expanded: HashSet<Id>,
-    pub apps_only: bool,
+    pub filter: Filter,
+    pub tree: bool,
+    pub matches: Option<HashSet<Id>>,
     pub owner: Option<String>,
 }
 impl Table {
@@ -204,6 +226,8 @@ impl Table {
                         || matches(&e.title)
                         || matches(&e.user)
                         || matches(e.state)
+                        || matches(e.mode)
+                        || matches(&e.dependencies)
                         || q == e.pid.to_string()
                     {
                         rows.push(Row::new(format!("service-{}", e.name), e.title.clone(), i));
@@ -216,9 +240,13 @@ impl Table {
                         || matches(&e.publisher)
                         || matches(&e.location)
                         || matches(scope(e))
+                        || matches(e.source)
                     {
                         rows.push(Row::new(
-                            format!("startup-{}-{}-{}", e.common, e.source, e.name),
+                            format!(
+                                "startup-{}-{}-{}-{}",
+                                e.common, e.source, e.name, e.location
+                            ),
                             e.name.clone(),
                             i,
                         ));
@@ -253,11 +281,24 @@ impl Table {
                         continue;
                     }
                     let key = (a.path.to_lowercase(), a.user.as_str(), a.session);
-                    let grouped = page == Page::Processes && paths.contains(&key);
-                    if self.apps_only && !grouped && t.window.is_none() {
+                    let app = paths.contains(&key) || t.window.is_some();
+                    let grouped = !self.tree && page == Page::Processes && paths.contains(&key);
+                    let windows = t.info.session == 0 || t.info.windows;
+                    if !match self.filter {
+                        Filter::All => true,
+                        Filter::Apps => app,
+                        Filter::Background => !app && !windows,
+                        Filter::Windows => windows,
+                        Filter::Gpu => t.usage.gpu.is_some_and(|v| v > 0.),
+                        Filter::Hung => t.hung,
+                    } {
                         continue;
                     }
-                    if !q.is_empty()
+                    if let Some(ids) = &self.matches {
+                        if !ids.contains(&t.id) {
+                            continue;
+                        }
+                    } else if !q.is_empty()
                         && q != t.id.0.to_string()
                         && !matches(&a.name)
                         && !matches(&a.path)
@@ -268,6 +309,7 @@ impl Table {
                         continue;
                     }
                     if grouped
+                        && self.matches.is_none()
                         && (q.is_empty()
                             || matches(&a.path)
                             || matches(&a.name)
@@ -281,7 +323,11 @@ impl Table {
                             rows.len() - 1
                         });
                         let row = &mut rows[index];
-                        if t.window.is_some() && !row.app {
+                        if t.window.is_some()
+                            && (row.members.is_empty()
+                                || !row.app
+                                || t.hung && !s.tasks[row.index()].hung)
+                        {
                             row.key = Row::process(i, t).key;
                             row.app = true;
                             row.members.insert(0, i);
@@ -307,6 +353,9 @@ impl Table {
         rows.sort_by(|a, b| {
             use Column::*;
             let (i, j) = (a.index(), b.index());
+            if page == Page::Processes && s.tasks[i].hung != s.tasks[j].hung {
+                return s.tasks[j].hung.cmp(&s.tasks[i].hung);
+            }
             if freeze {
                 let pos = |r: &Row| rank.get(&r.key).copied().unwrap_or(usize::MAX);
                 let order = pos(a).cmp(&pos(b));
@@ -342,6 +391,7 @@ impl Table {
                 Mode => services[i].mode.cmp(services[j].mode),
                 Scope => startup[i].common.cmp(&startup[j].common),
                 Publisher => startup[i].publisher.cmp(&startup[j].publisher),
+                End => Ordering::Equal,
                 Enabled => startup[i].enabled.cmp(&startup[j].enabled),
                 Pid => s.tasks[i].id.0.cmp(&s.tasks[j].id.0),
                 User => s.tasks[i].info.user.cmp(&s.tasks[j].info.user),
@@ -353,7 +403,43 @@ impl Table {
                 .then_with(|| a.title.cmp(&b.title))
                 .then_with(|| a.key.cmp(&b.key))
         });
-        if page == Page::Processes && !self.expanded.is_empty() {
+        if self.tree && page == Page::Processes {
+            // Ignore stale parents after PID reuse. Iterative traversal also bounds malformed cycles.
+            let by_pid: HashMap<_, _> = rows
+                .iter()
+                .map(|r| {
+                    let id = s.tasks[r.index()].id;
+                    (id.0, id.1)
+                })
+                .collect();
+            let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+            for (i, r) in rows.iter().enumerate() {
+                let p = &s.tasks[r.index()];
+                let parent = if by_pid.get(&p.parent).is_some_and(|born| *born < p.id.1) {
+                    p.parent
+                } else {
+                    0
+                };
+                children.entry(parent).or_default().push(i);
+            }
+            let mut stack = vec![(0, 0usize)];
+            self.rows.clear();
+            while let Some((pid, depth)) = stack.pop() {
+                if pid != 0 {
+                    let mut r = rows[pid - 1].clone();
+                    r.depth = depth - 1;
+                    self.rows.push(r);
+                }
+                let parent = if pid == 0 {
+                    0
+                } else {
+                    s.tasks[rows[pid - 1].index()].id.0
+                };
+                if let Some(group) = children.remove(&parent) {
+                    stack.extend(group.into_iter().rev().map(|i| (i + 1, depth + 1)));
+                }
+            }
+        } else if page == Page::Processes && !self.expanded.is_empty() {
             self.expanded
                 .retain(|id| s.tasks.iter().any(|t| t.id == *id));
             self.rows.clear();
@@ -420,4 +506,18 @@ fn grouping_sort_freeze_and_reused_pid() {
     t.query = "2".into();
     t.arrange(Page::Processes, &s, &[], &[], false);
     assert_eq!(t.rows.len(), 1);
+}
+
+#[test]
+fn hung_apps_lead_and_tree_rejects_reused_parent() {
+    let mut s = crate::fixture::sample(1);
+    let mut table = Table::default();
+    table.arrange(Page::Processes, &s, &[], &[], false);
+    assert!(s.tasks[table.rows[0].index()].hung);
+    table.tree = true;
+    table.arrange(Page::Processes, &s, &[], &[], false);
+    assert_eq!(table.rows.iter().find(|r| r.index() == 1).unwrap().depth, 1);
+    s.tasks[0].id.1 += 1000;
+    table.arrange(Page::Processes, &s, &[], &[], false);
+    assert_eq!(table.rows.iter().find(|r| r.index() == 1).unwrap().depth, 0);
 }

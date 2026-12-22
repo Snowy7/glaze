@@ -125,6 +125,13 @@ unsafe extern "system" fn subclass(
 ) -> LRESULT {
     let shell = HOOKS.with_borrow(|slot| slot.as_ref().is_some_and(|h| h.shell));
     match msg {
+        // Stillkit reserves Tab for focus traversal. Intercept only the shell's own
+        // Ctrl+Tab, leaving the system's Alt+Tab and every other app alone.
+        WM_KEYDOWN if shell && w.0 == VK_TAB.0 as usize && host::modifiers().ctrl => {
+            send(Message::Cycle(host::modifiers().shift));
+            return LRESULT(0);
+        }
+        WM_KEYUP if shell && w.0 == VK_CONTROL.0 as usize => send(Message::CycleEnd),
         WM_ACTIVATE if w.0 & 0xffff != 0 => send(Message::Activated),
         WM_DISPLAYCHANGE | WM_DPICHANGED if shell => send(Message::Displays),
         WM_TIMECHANGE if shell => send(Message::Clock),
@@ -264,4 +271,85 @@ pub fn sides(
             handle.send(Message::Screens(generation, Err(why)));
         }
     });
+}
+
+/// DWM owns the source image. Only the visible strip has registrations.
+/// Keep them across icon arrivals and keyboard moves, drop them on search/hide.
+#[derive(Default)]
+pub struct Thumbnails(RefCell<std::collections::HashMap<(isize, u32), std::rc::Rc<Thumbnail>>>);
+pub struct Thumbnail {
+    id: isize,
+    rect: std::cell::Cell<Option<glaze_ui::Rect>>,
+}
+impl Drop for Thumbnail {
+    fn drop(&mut self) {
+        // SAFETY: sole registration owner.
+        let _ = unsafe { windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(self.id) };
+    }
+}
+impl Thumbnails {
+    pub fn retain(&self, visible: &[(isize, u32)]) {
+        self.0.borrow_mut().retain(|k, _| visible.contains(k));
+    }
+    pub fn get(&self, dest: HWND, source: &workspace::Target) -> Option<std::rc::Rc<Thumbnail>> {
+        if dest.is_invalid() {
+            return None;
+        }
+        let key = (source.hwnd, source.pid);
+        let mut all = self.0.borrow_mut();
+        if let Some(thumb) = all.get(&key) {
+            return Some(thumb.clone());
+        }
+        let hwnd = HWND(source.hwnd as _);
+        let mut pid = 0;
+        // SAFETY: the live shell is the destination, only currently owned sources are accepted.
+        let id = unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid != source.pid {
+                return None;
+            }
+            windows::Win32::Graphics::Dwm::DwmRegisterThumbnail(dest, hwnd).ok()?
+        };
+        let thumb = std::rc::Rc::new(Thumbnail {
+            id,
+            rect: Default::default(),
+        });
+        all.insert(key, thumb.clone());
+        Some(thumb)
+    }
+}
+impl Thumbnail {
+    pub fn place(&self, rect: glaze_ui::Rect) {
+        use windows::Win32::Graphics::Dwm::*;
+        if self.rect.get() == Some(rect) {
+            return;
+        }
+        // SAFETY: paint receives client pixels at the current DPI. Preserve the source aspect ratio.
+        unsafe {
+            let Ok(size) = DwmQueryThumbnailSourceSize(self.id) else {
+                return;
+            };
+            if size.cx <= 0 || size.cy <= 0 {
+                return;
+            }
+            let scale = (rect.width() / size.cx as f32).min(rect.height() / size.cy as f32);
+            let (w, h) = (size.cx as f32 * scale, size.cy as f32 * scale);
+            let left = (rect.left + (rect.width() - w) / 2.).round() as i32;
+            let top = (rect.top + (rect.height() - h) / 2.).round() as i32;
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
+                rcDestination: RECT {
+                    left,
+                    top,
+                    right: left + w.round() as i32,
+                    bottom: top + h.round() as i32,
+                },
+                fVisible: true.into(),
+                ..Default::default()
+            };
+            if DwmUpdateThumbnailProperties(self.id, &props).is_ok() {
+                self.rect.set(Some(rect));
+            }
+        }
+    }
 }

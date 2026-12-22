@@ -160,6 +160,7 @@ fn shared_hosts_count_once_and_reused_pids_never_count() {
         title: String::new(),
         state: "Running",
         mode: "",
+        dependencies: String::new(),
         user: String::new(),
         pid: 12,
         as_of: 100,
