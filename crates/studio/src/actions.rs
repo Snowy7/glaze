@@ -70,46 +70,56 @@ impl Page {
     }
 }
 
-/// Settings' sub-list.
+/// Settings' pages, in the order its sidebar shows them. The index is also what a second
+/// `glaze-studio --settings <name>` posts to the window that is already open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     General,
     Time,
+    Desktop,
+    Extras,
     Files,
     Capture,
-    Privacy,
     Performance,
-    Desktop,
-    Keyboard,
+    Assistant,
+    Privacy,
+    Backup,
     Troubleshoot,
+    Keyboard,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 13] = [
         Section::General,
         Section::Time,
-        Section::Performance,
+        Section::Desktop,
+        Section::Extras,
         Section::Files,
         Section::Capture,
+        Section::Performance,
+        Section::Assistant,
         Section::Privacy,
-        Section::Desktop,
-        Section::Keyboard,
+        Section::Backup,
         Section::Troubleshoot,
+        Section::Keyboard,
         Section::About,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
-            Section::Time => "Time & calendar",
-            Section::Files => "Files and search",
-            Section::Capture => "Capture",
-            Section::Privacy => "Privacy",
             Section::General => "General",
-            Section::Performance => "Performance and power",
-            Section::Desktop => "Desktop",
-            Section::Keyboard => "Keyboard",
+            Section::Time => "Time & calendar",
+            Section::Desktop => "Right-click menu",
+            Section::Extras => "Extras",
+            Section::Files => "Files & search",
+            Section::Capture => "Capture",
+            Section::Performance => "Performance",
+            Section::Assistant => "Assistant",
+            Section::Privacy => "Privacy",
+            Section::Backup => "Backup",
             Section::Troubleshoot => "Troubleshoot",
+            Section::Keyboard => "Shortcuts",
             Section::About => "About",
         }
     }
@@ -117,16 +127,38 @@ impl Section {
     pub fn glyph(self) -> Glyph {
         use crate::theme::glyph;
         match self {
+            Section::General => glyph::SLIDERS,
             Section::Time => glyph::CALENDAR,
+            Section::Desktop => glyph::DESKTOP,
+            Section::Extras => glyph::STAR,
             Section::Files => glyph::FOLDER,
             Section::Capture => glyph::IMAGE,
-            Section::Privacy => glyph::EYE,
-            Section::General => glyph::SLIDERS,
             Section::Performance => glyph::GAUGE,
-            Section::Desktop => glyph::DESKTOP,
-            Section::Keyboard => glyph::KEYBOARD,
+            Section::Assistant => glyph::SHADER,
+            Section::Privacy => glyph::EYE,
+            Section::Backup => glyph::LAYERS,
             Section::Troubleshoot => glyph::WRENCH,
+            Section::Keyboard => glyph::KEYBOARD,
             Section::About => glyph::INFO,
+        }
+    }
+
+    /// What's on the page, for the docked panel's list.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Section::General => "Startup, the wallpaper, Studio",
+            Section::Time => "Hours, Hijri dates and weeks",
+            Section::Desktop => "What a right-click on the desktop offers",
+            Section::Extras => "Fun and experiments",
+            Section::Files => "Explorer, folders and the file index",
+            Section::Capture => "Screenshot shortcuts and saving",
+            Section::Performance => "When to rest, frame rate, graphics card",
+            Section::Assistant => "Help from Claude or a model on this PC",
+            Section::Privacy => "Usage and error reports",
+            Section::Backup => "Your setup in a file, and its history",
+            Section::Troubleshoot => "Parts, logs and recovery",
+            Section::Keyboard => "All shortcuts",
+            Section::About => "Version, licenses and credits",
         }
     }
 }

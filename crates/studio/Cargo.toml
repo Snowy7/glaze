@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 glaze-app = { path = "../app" }
+glaze-assist.workspace = true
 glaze-telemetry = { path = "../telemetry" }
 glaze-bars.workspace = true
 glaze-config.workspace = true

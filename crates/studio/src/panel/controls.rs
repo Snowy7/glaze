@@ -369,13 +369,15 @@ pub fn relevant_docs(page: super::Page) -> &'static [crate::docs::DocId] {
         ],
         Page::History => &[DocId::Config, DocId::Bars, DocId::Widgets],
         Page::FirstRun => &[DocId::Config, DocId::Bars, DocId::Widgets, DocId::Studio],
-        Page::General => &[DocId::Studio, DocId::Config],
+        Page::General | Page::Backup => &[DocId::Studio, DocId::Config],
         Page::Root
         | Page::Look
         | Page::Windows
         | Page::Time
+        | Page::Extras
         | Page::Files
         | Page::Capture
+        | Page::Assistant
         | Page::Privacy
         | Page::Performance
         | Page::DesktopMenu
@@ -473,8 +475,8 @@ pub fn title(b: &mut B, c: &mut Col, title: &str, subtitle: &str) {
 pub fn page_title(app: &App, b: &mut B, c: &mut Col, heading: &str, subtitle: &str) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     let page = crate::panel::current_page(app);
-    // A tab already names the page, so start with the content.
-    if windowed && crate::view::tabbed(page) {
+    // A tab or the sidebar already names the page, so start with the content.
+    if windowed && (crate::view::tabbed(page) || crate::view::is_settings(page)) {
         return;
     }
     // Staged pages sit in a focused right inspector whose breadcrumb already names the page.
@@ -676,6 +678,11 @@ pub fn dropdown(b: &mut B, k: glaze_ui::controls::Key, x: f32, y: f32, label: &s
     w
 }
 
+/// Whether a two-way choice has room at the end of its label's row instead of under it.
+pub fn choice_beside_label(b: &B, c: &Col) -> bool {
+    c.w >= b.px(560.0 * b.t.text_scale)
+}
+
 /// Measure both lines before placing the switch or trailing value. The returned height
 /// includes every wrapped line, even when Windows enlarges text independently of DPI.
 fn line_height(b: &mut B, text: &str, style: &TextStyle, width: f32, line: f32) -> f32 {
@@ -717,6 +724,39 @@ pub fn switch_row(
     }
     c.y += h;
     b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
+}
+
+/// What can be done, and its one button at the end of the row.
+pub fn action_row(b: &mut B, c: &mut Col, label: &str, caption: &str, button_label: &str, enabled: bool, action: Action) {
+    let button_w = b.measure(button_label, &font(b, 13.0, 500)).0 + b.px(28.0);
+    let width = c.w - button_w - b.px(16.0) - c.mark;
+    let title = font(b, 13.0, 400);
+    let hint = font(b, 12.0, 400);
+    let title_line = height(b, 20.0);
+    let hint_line = height(b, 16.0);
+    let title_h = line_height(b, label, &title, width, title_line);
+    let content = title_h + line_height(b, caption, &hint, width, hint_line);
+    let h = (row_height(b, caption).max(content + b.px(12.0))).max(height(b, 44.0));
+    let y = c.y + (h - content) / 2.0;
+    b.paragraph(c.x, y, width, label, &title, title_line, b.p.ink1);
+    if !caption.is_empty() {
+        b.paragraph(c.x, y + title_h, width, caption, &hint, hint_line, b.p.ink3);
+    }
+    let button_h = height(b, 30.0);
+    button(b, Rect::new(c.right() - button_w, c.y + (h - button_h) / 2.0, button_w, button_h), button_label, None, false, enabled, action);
+    c.y += h;
+    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
+}
+
+/// Something to know, not to press.
+pub fn info_row(b: &mut B, c: &mut Col, icon: Glyph, label: &str, caption: &str) {
+    let lead = b.px(28.0);
+    let (title, hint) = (font(b, 13.0, 500), font(b, 12.0, 400));
+    let (title_line, hint_line) = (height(b, 20.0), height(b, 16.0));
+    let top = c.y + b.px(6.0);
+    b.icon(Rect::new(c.x, top, b.px(16.0), title_line), icon, 15.0, b.p.ink3);
+    c.y = top + b.paragraph(c.x + lead, top, c.w - lead, label, &title, title_line, b.p.ink1);
+    c.y += b.paragraph(c.x + lead, c.y, c.w - lead, caption, &hint, hint_line, b.p.ink3) + b.px(6.0);
 }
 
 /// Navigation, radio and select rows.
@@ -911,7 +951,7 @@ pub fn with_reset(
     c.mark = 0.0;
     let line = match kind {
         Kind::Switch { .. } | Kind::Select { .. } => 17.5,
-        Kind::Choice { options, .. } if options.len() > 2 => 17.5,
+        Kind::Choice { options, .. } if options.len() > 2 || choice_beside_label(b, c) => 17.5,
         _ => 13.0,
     };
     // A label too long for its line ends where the switch's column starts.

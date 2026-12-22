@@ -1063,61 +1063,18 @@ fn bars(app: &App, b: &mut B, c: &mut Col) {
     super::editors::bars_overview(app, b, c);
 }
 
+/// The docked panel's list of settings pages; the window has them in its sidebar.
 fn settings(_app: &App, b: &mut B, c: &mut Col) {
     title(b, c, "Settings", "Glaze and Studio");
     group(b, c, "", |b, c| {
-        row(
-            b,
-            c,
-            Some(glyph::SLIDERS),
-            "General",
-            "",
-            "Startup, Studio, history",
-            None,
-            open(Page::General),
-        );
-        row(
-            b,
-            c,
-            Some(glyph::GAUGE),
-            "Performance and power",
-            "",
-            "Graphics card, frame rate, when to rest",
-            None,
-            open(Page::Performance),
-        );
-        for (icon, page, caption) in [
-            (glyph::CALENDAR, Page::Time, "Hours, Hijri dates and weeks"),
-            (glyph::FOLDER, Page::Files, "Explorer, folders and the file index"),
-            (glyph::IMAGE, Page::Capture, "Screenshot shortcuts and saving"),
-            (glyph::EYE, Page::Privacy, "Usage and error reports"),
-            (glyph::KEYBOARD, Page::Keyboard, "All shortcuts"),
-            (
-                glyph::WRENCH,
-                Page::Troubleshoot,
-                "Parts, logs and recovery",
-            ),
-            (glyph::INFO, Page::About, "Version, licenses and credits"),
-        ] {
-            row(
-                b,
-                c,
-                Some(icon),
-                page.title(),
-                "",
-                caption,
-                None,
-                open(page),
-            );
+        for section in crate::actions::Section::ALL {
+            row(b, c, Some(section.glyph()), section.title(), "", section.hint(), None, open(super::editors::section_page(section)));
         }
     });
 }
 
 fn performance(app: &App, b: &mut B, c: &mut Col) {
-    super::controls::page_title(app, b, c, "Performance and power", "");
-    if let Some(memory) = super::measure::memory(app.fixture) {
-        notice(b, c, &format!("Studio uses {:.0} MB", memory.working_mb));
-    }
+    super::controls::page_title(app, b, c, "Performance", "");
     // This is the existing Studio process sampler and configured frame cap, not measured GPU
     // utilization or measured fps (neither is exposed by its current model).
     let summary = if !app.system.running() {
@@ -1128,83 +1085,42 @@ fn performance(app: &App, b: &mut B, c: &mut Col) {
         format!("Now: {}", metrics(app))
     };
     notice(b, c, &summary);
-    let current = app
-        .get(DocId::Config, "/engine/gpu")
-        .cloned()
-        .unwrap_or(json!("auto"));
-    super::editors::columns(
-        b,
-        c,
-        |b, c| {
-            group(b, c, "", |b, c| {
-                crate::ui::anchor(app, "gpu", c.view, c.y);
-                super::editors::segments(
-                    b,
-                    c,
-                    "Graphics card",
-                    current,
-                    Edit::new(DocId::Config, "/engine/gpu", "Graphics card"),
-                    vec![
-                        (json!("integrated"), "Integrated".into()),
-                        (json!("high-performance"), "High performance".into()),
-                        (json!("auto"), "Windows' choice".into()),
-                    ],
-                );
-                if let Some(card) = &app.system.display_gpu {
-                    notice(b, c, &format!("Display graphics: {card}"));
-                }
+    group(b, c, "When to rest", |b, c| {
+        setting(app, b, c, "pause_on_battery", "On battery", "Pause the wallpaper");
+        setting(app, b, c, "pause_on_fullscreen", "Behind fullscreen", "Off keeps visible screens animating");
+        crate::ui::anchor(app, "during_games", c.view, c.y);
+        let pause_during_games = app.get(DocId::Config, "/engine/during_games").and_then(Value::as_str) != Some("keep");
+        let games_edit = Edit::new(DocId::Config, "/engine/during_games", "During games");
+        super::editors::toggle(b, c, "During games", "Off keeps visible screens animating", pause_during_games,
+            if pause_during_games {
+                Action::Set(games_edit, json!("keep"))
+            } else {
+                Action::Unset(games_edit)
             });
-            group(b, c, "Frame rate", |b, c| {
-                crate::ui::anchor(app, "fps", c.view, c.y);
-                super::editors::frame_cap(app, b, c, "/engine/fps", "Wallpaper's frame rate");
-                setting(app, b, c, "idle_fps", "After 1 minute idle", "");
-            });
-            group(b, c, "Windows", |b, c| {
-                setting(app, b, c, "power_mode", "Power mode", "");
-                setting(app, b, c, "game_mode", "Game Mode", "");
-            });
-        },
-        |b, c| {
-            group(b, c, "When to rest", |b, c| {
-                setting(
-                    app,
-                    b,
-                    c,
-                    "pause_on_battery",
-                    "On battery",
-                    "Pause the wallpaper",
-                );
-                setting(
-                    app,
-                    b,
-                    c,
-                    "pause_on_fullscreen",
-                    "Behind fullscreen",
-                    "Off keeps visible screens animating",
-                );
-                crate::ui::anchor(app, "during_games", c.view, c.y);
-                let pause_during_games = app
-                    .get(DocId::Config, "/engine/during_games")
-                    .and_then(Value::as_str)
-                    != Some("keep");
-                let games_edit = Edit::new(DocId::Config, "/engine/during_games", "During games");
-                super::editors::toggle(
-                    b,
-                    c,
-                    "During games",
-                    "Off keeps visible screens animating",
-                    pause_during_games,
-                    if pause_during_games {
-                        Action::Set(games_edit, json!("keep"))
-                    } else {
-                        Action::Unset(games_edit)
-                    },
-                );
-                setting(app, b, c, "save_power", "Save power", "");
-                setting(app, b, c, "reduce_motion", "Reduce motion", "");
-            });
-        },
-    );
+        setting(app, b, c, "save_power", "Save power", "");
+        setting(app, b, c, "reduce_motion", "Reduce motion", "");
+    });
+    group(b, c, "Frame rate", |b, c| {
+        crate::ui::anchor(app, "fps", c.view, c.y);
+        super::editors::frame_cap(app, b, c, "/engine/fps", "Wallpaper's frame rate");
+        setting(app, b, c, "idle_fps", "After 1 minute idle", "");
+    });
+    group(b, c, "Graphics card", |b, c| {
+        crate::ui::anchor(app, "gpu", c.view, c.y);
+        let current = app.get(DocId::Config, "/engine/gpu").cloned().unwrap_or(json!("auto"));
+        super::editors::segments(b, c, "Draw with", current, Edit::new(DocId::Config, "/engine/gpu", "Graphics card"), vec![
+            (json!("integrated"), "Integrated".into()),
+            (json!("high-performance"), "High performance".into()),
+            (json!("auto"), "Windows' choice".into()),
+        ]);
+        if let Some(card) = &app.system.display_gpu {
+            notice(b, c, &format!("Your screens use {card}"));
+        }
+    });
+    group(b, c, "Windows", |b, c| {
+        setting(app, b, c, "power_mode", "Power mode", "");
+        setting(app, b, c, "game_mode", "Game Mode", "");
+    });
 }
 
 pub fn toast(app: &App, b: &mut B, window: Rect) {

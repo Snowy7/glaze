@@ -259,7 +259,7 @@ fn paste_secret(app: &mut App, credential: &str, name: &str) {
     }
 }
 
-pub(super) fn clipboard_text() -> Option<String> {
+pub(crate) fn clipboard_text() -> Option<String> {
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     // SAFETY: the clipboard's own memory, read while it's open and locked.

@@ -66,15 +66,18 @@ impl Place {
             Place::BarsPanel(Panel::Sound) => "Bars › Sound",
             Place::BarsPanel(Panel::Tray) => "Bars › Tray",
             Place::BarsPanel(Panel::Notifications) => "Bars › Notifications",
-            Place::Settings(Section::Time) => "Settings › Time & calendar",
-            Place::Settings(Section::Files) => "Settings › Files and search",
-            Place::Settings(Section::Capture) => "Settings › Capture",
-            Place::Settings(Section::Privacy) => "Settings › Privacy",
             Place::Settings(Section::General) => "Settings › General",
-            Place::Settings(Section::Performance) => "Settings › Performance and power",
-            Place::Settings(Section::Desktop) => "Settings › Desktop",
-            Place::Settings(Section::Keyboard) => "Settings › Keyboard",
+            Place::Settings(Section::Time) => "Settings › Time & calendar",
+            Place::Settings(Section::Desktop) => "Settings › Right-click menu",
+            Place::Settings(Section::Extras) => "Settings › Extras",
+            Place::Settings(Section::Files) => "Settings › Files & search",
+            Place::Settings(Section::Capture) => "Settings › Capture",
+            Place::Settings(Section::Performance) => "Settings › Performance",
+            Place::Settings(Section::Assistant) => "Settings › Assistant",
+            Place::Settings(Section::Privacy) => "Settings › Privacy",
+            Place::Settings(Section::Backup) => "Settings › Backup",
             Place::Settings(Section::Troubleshoot) => "Settings › Troubleshoot",
+            Place::Settings(Section::Keyboard) => "Settings › Shortcuts",
             Place::Settings(Section::About) => "Settings › About",
         }
     }
@@ -254,7 +257,9 @@ const BARS: Place = Place::Bars(None);
 const GENERAL: Place = Place::Settings(Section::General);
 const PERF: Place = Place::Settings(Section::Performance);
 const DESKTOP: Place = Place::Settings(Section::Desktop);
-
+const EXTRAS: Place = Place::Settings(Section::Extras);
+const ASSISTANT: Place = Place::Settings(Section::Assistant);
+const BACKUP: Place = Place::Settings(Section::Backup);
 const FILES: Place = Place::Settings(Section::Files);
 const TIME: Place = Place::Settings(Section::Time);
 const CAPTURE: Place = Place::Settings(Section::Capture);
@@ -314,8 +319,6 @@ pub static SETTINGS: &[Setting] = &[
     // --- Settings › General -------------------------------------------------------------------
     custom("autostart", "Start with Windows", "Glaze starts when you sign in", GENERAL)
         .words("startup login boot"),
-    custom("presets", "Presets", "Wallpaper, look, bars and widgets in one choice", GENERAL)
-        .words("preset starter template theme setup desktop"),
     sw(
         "wallpaper_enabled",
         "Glaze wallpaper",
@@ -351,14 +354,14 @@ pub static SETTINGS: &[Setting] = &[
         GENERAL,
     )
     .words("theme dark light mode"),
-    sw("booby_mode", "Booby mode", "Everything jiggles.", C, "/fun/booby_mode", false, GENERAL)
+    sw("booby_mode", "Booby mode", "Everything jiggles.", C, "/fun/booby_mode", false, EXTRAS)
         .words("just for fun jiggle bounce"),
-    sw("booby_sound", "Booby mode sound", "Play a boing when things jiggle", C, "/fun/booby_sound", true, GENERAL)
+    sw("booby_sound", "Booby mode sound", "Play a boing when things jiggle", C, "/fun/booby_sound", true, EXTRAS)
         .words("just for fun boing audio"),
     custom("windows_displays", "Windows display settings", "", GENERAL).words("displays resolution monitors scale"),
     custom("windows_sound", "Windows sound settings", "", GENERAL).words("volume speakers output"),
     custom("windows_settings", "Windows Settings", "", GENERAL),
-    // Files and search
+    // Files & search
     sel("extensions", "File extensions", "", C, "/system/show_extensions", WINDOWS_SWITCH, "null", FILES)
         .words("explorer show hide known file types"),
     sel("hidden", "Hidden files", "", C, "/system/show_hidden", WINDOWS_SWITCH, "null", FILES)
@@ -393,7 +396,7 @@ pub static SETTINGS: &[Setting] = &[
         C,
         "/experimental/app_styler",
         false,
-        GENERAL,
+        EXTRAS,
     )
     .words("experimental explorer settings styler restyle theme"),
     // Time & calendar
@@ -429,7 +432,18 @@ pub static SETTINGS: &[Setting] = &[
         .words("tracking diagnostics telemetry data"),
     custom("reports", "See what was sent", "", PRIVACY).words("tracking telemetry reports"),
     custom("forget", "Delete my data", "", PRIVACY).words("tracking telemetry forget clear"),
-    // --- Settings › Performance and power ----------------------------------------------------
+    // Assistant
+    sel("assistant", "Assistant", "Optional help in Glaze's apps", C, "/assistant/provider",
+        &[(r#""off""#, "Off"), (r#""claude""#, "Claude, with your own key"), (r#""local""#, "A model on this PC")], r#""off""#, ASSISTANT)
+        .words("ai help claude ollama llm model api key"),
+    // Backup
+    custom("setup_file", "Your setup in a file", "Keep it, or move it to another PC", BACKUP)
+        .words("export import backup restore move transfer save"),
+    custom("history_days", "Desktop history", "Earlier desktops you can go back to", BACKUP)
+        .words("history undo restore earlier keep clear"),
+    custom("presets", "Presets", "Wallpaper, look, bars and widgets in one choice", BACKUP)
+        .words("preset starter template theme setup desktop"),
+    // --- Settings › Performance ----------------------------------------------------
     sel("power_mode", "Power mode", "", C, "/system/power_mode",
         &[("null", "Leave Windows alone"), (r#""efficiency""#, "Efficient"),
           (r#""balanced""#, "Balanced"), (r#""performance""#, "Performance")], "null", PERF)
@@ -522,7 +536,7 @@ pub static SETTINGS: &[Setting] = &[
         PERF,
     )
     .words("animation motion accessibility"),
-    // --- Settings › Desktop ---------------------------------------------------------------------
+    // --- Settings › Right-click menu ---------------------------------------------------------------------
     sw(
         "desktop_menu",
         "Use Glaze's right-click menu",

@@ -1246,7 +1246,9 @@ fn settings_links_and_search_reach_their_controls() {
         ("privacy", Section::Privacy, "tracking", "usage"),
         ("performance", Section::Performance, "idle", "idle_fps"),
         ("files", Section::Files, "hidden files", "hidden"),
-        ("general", Section::General, "jiggle", "booby_mode"),
+        ("extras", Section::Extras, "jiggle", "booby_mode"),
+        ("assistant", Section::Assistant, "ollama", "assistant"),
+        ("backup", Section::Backup, "export", "setup_file"),
     ] {
         assert_eq!(crate::settings_section(["--settings".into(), name.into()].into_iter()), Some(section));
         crate::open_settings(&mut app, section);

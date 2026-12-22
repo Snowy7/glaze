@@ -4,7 +4,7 @@ use glaze_ui::controls::Align;
 use serde_json::Value;
 
 use super::*;
-use crate::panel::controls::setting;
+use crate::panel::controls::{action_row, setting};
 
 const RESET_PARTS: &[(&str, DocId, Option<&str>)] = &[
     ("Bars", DocId::Bars, None),
@@ -127,141 +127,79 @@ mod frame_cap_tests {
 }
 
 pub fn general(app: &App, b: &mut B, c: &mut Col) {
-    page_title(app, b, c, "General", "Glaze and Studio");
-    columns(
-        b,
-        c,
-        |b, c| {
-            group(b, c, "Startup", |b, c| {
-                crate::ui::anchor(app, "autostart", c.view, c.y);
-                let on = app.system.autostart.as_ref().is_some_and(|a| a.enabled);
-                toggle(
-                    b,
-                    c,
-                    "Start with Windows",
-                    "When you sign in",
-                    on,
-                    Action::ToggleAutostart(!on),
-                );
-                setting(app, b, c, "wallpaper_enabled", "Glaze wallpaper", "Turn off to keep your own background");
-                if app.wallpaper_enabled() {
-                    setting(app, b, c, "static_snapshot", "Wallpaper at sign-in", "A still while Windows starts");
-                }
-            });
-            crate::ui::anchor(app, "presets", c.view, c.y);
-            if !app.panel.as_ref().is_some_and(|state| state.windowed) {
-                crate::panel::presets::view(app, b, c);
-            }
-            group(b, c, "Your setup", |b, c| {
-                if app.panel.as_ref().is_some_and(|state| state.windowed) {
-                    row(
-                        b,
-                        c,
-                        Some(glyph::LOOK),
-                        "Desktop presets",
-                        "Home",
-                        "Browse starter desktops on Your desktop",
-                        None,
-                        open(Page::Root),
-                    );
-                }
-                notice(b, c, "Wallpaper, look, bars and widgets in one file, to keep or to move to another PC. Connections stay here.");
-                // Two actions of one kind, side by side.
-                let gap = b.px(8.0);
-                let w = (c.w - gap) / 2.0;
-                // They grow with Windows' text size, like every other control.
-                let (y, h) = (c.y + b.px(4.0), height(b, 32.0));
-                button(b, Rect::new(c.x, y, w, h), "Export…", None, false, true, Action::ExportSetup);
-                button(b, Rect::new(c.x + w + gap, y, w, h), "Import…", None, false, true, Action::ImportSetup);
-                c.y = y + h + b.px(10.0);
-            });
-            group(b, c, "Studio", |b, c| {
-                setting(app, b, c, "studio_appearance", "Appearance", "");
-                if !app.panel.as_ref().unwrap().windowed {
-                    let left = crate::panel::pick_client::panel_side(app) == Some("left");
-                    text(
-                        b,
-                        Rect::new(c.x, c.y, c.w, height(b, 24.0)),
-                        "Panel side",
-                        13.0,
-                        400,
-                        b.p.ink1,
-                        Align::Start,
-                    );
-                    c.y += height(b, 28.0);
-                    let rect = Rect::new(c.x, c.y, c.w, height(b, 30.0));
-                    b.segmented(
-                        key("panel-side"),
-                        rect,
-                        &["Left", "Right"],
-                        Some(usize::from(!left)),
-                        "Panel side",
-                        true,
-                        |i| Action::Panel(Command::Side(i == 0)),
-                    );
-                    c.y = rect.bottom + b.px(8.0);
-                }
-            });
-        },
-        |b, c| {
-            group(b, c, "Experimental", |b, c| {
-                notice(
-                    b,
-                    c,
-                    "New or unproven features. Each one turns on and off live.",
-                );
-                setting(
-                    app,
-                    b,
-                    c,
-                    "experimental_app_styler",
-                    "Restyle Explorer and Settings",
-                    "Can crash some Settings pages and grow Explorer's memory",
-                );
-            });
-            group(b, c, "Just for fun", |b, c| {
-                rows(app, b, c, &["booby_mode", "booby_sound"]);
-            });
-            group(b, c, "History", |b, c| {
-                select(
-                    b,
-                    c,
-                    "Keep",
-                    app.get(DocId::Studio, "/panel_history_days")
-                        .cloned()
-                        .unwrap_or(serde_json::json!(30)),
-                    Edit::new(DocId::Studio, "/panel_history_days", "Keep history"),
-                    [(7, "7 days"), (30, "30 days"), (90, "90 days")]
-                        .into_iter()
-                        .map(|(v, l)| (serde_json::json!(v), l.into()))
-                        .collect(),
-                );
-                notice(b, c, "Up to 100 desktops, saved between Studio sessions.");
-                // Two actions of one kind, side by side.
-                let gap = b.px(8.0);
-                let w = (c.w - gap) / 2.0;
-                let y = c.y + b.px(4.0);
-                let h = height(b, 32.0);
-                let enabled = app.panel.as_ref().unwrap().history.borrow().error.is_none();
-                button(b, Rect::new(c.x, y, w, h), "Open history", None, false, true, open(Page::History));
-                button(b, Rect::new(c.x + w + gap, y, w, h), "Clear history", None, false,
-                    enabled, Action::Panel(Command::ClearHistory));
-                c.y = y + h + b.px(10.0);
-                if !enabled { notice(b, c, "History can’t be cleared until it can be read."); }
-            });
-            group(b, c, "Windows", |b, c| {
-                for (id, icon, uri) in [
-                    ("windows_displays", glyph::MONITOR, "ms-settings:display"),
-                    ("windows_sound", glyph::SOUND, "ms-settings:sound"),
-                    ("windows_settings", glyph::SETTINGS, "ms-settings:"),
-                ] {
-                    let s = crate::settings::Setting::get(id).unwrap();
-                    crate::ui::anchor(app, id, c.view, c.y);
-                    row(b, c, Some(icon), s.label, "", "", None, Action::Open(uri.into()));
-                }
-            });
-        },
-    );
+    page_title(app, b, c, "General", "");
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    group(b, c, "Startup", |b, c| {
+        crate::ui::anchor(app, "autostart", c.view, c.y);
+        let on = app.system.autostart.as_ref().is_some_and(|a| a.enabled);
+        toggle(b, c, "Start with Windows", "When you sign in", on, Action::ToggleAutostart(!on));
+        setting(app, b, c, "wallpaper_enabled", "Glaze wallpaper", "Turn off to keep your own background");
+        if app.wallpaper_enabled() {
+            setting(app, b, c, "static_snapshot", "Wallpaper at sign-in", "A still while Windows starts");
+        }
+    });
+    group(b, c, "Studio", |b, c| {
+        setting(app, b, c, "studio_appearance", "Appearance", "");
+        if !windowed {
+            let left = crate::panel::pick_client::panel_side(app) == Some("left");
+            text(b, Rect::new(c.x, c.y, c.w, height(b, 24.0)), "Panel side", 13.0, 400, b.p.ink1, Align::Start);
+            c.y += height(b, 28.0);
+            let rect = Rect::new(c.x, c.y, c.w, height(b, 30.0));
+            b.segmented(key("panel-side"), rect, &["Left", "Right"], Some(usize::from(!left)), "Panel side", true,
+                |i| Action::Panel(Command::Side(i == 0)));
+            c.y = rect.bottom + b.px(8.0);
+        }
+    });
+    group(b, c, "Windows", |b, c| {
+        for (id, icon, uri) in [
+            ("windows_displays", glyph::MONITOR, "ms-settings:display"),
+            ("windows_sound", glyph::SOUND, "ms-settings:sound"),
+            ("windows_settings", glyph::SETTINGS, "ms-settings:"),
+        ] {
+            let s = crate::settings::Setting::get(id).unwrap();
+            crate::ui::anchor(app, id, c.view, c.y);
+            row(b, c, Some(icon), s.label, "", "", None, Action::Open(uri.into()));
+        }
+    });
+}
+
+pub fn extras(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "Extras", "");
+    group(b, c, "Just for fun", |b, c| rows(app, b, c, &["booby_mode", "booby_sound"]));
+    group(b, c, "Experiments", |b, c| {
+        rows(app, b, c, &["experimental_app_styler"]);
+        c.y += b.px(6.0);
+        notice(b, c, "New or unproven. Each one turns on and off live.");
+    });
+}
+
+pub fn backup(app: &App, b: &mut B, c: &mut Col) {
+    page_title(app, b, c, "Backup", "");
+    crate::ui::anchor(app, "presets", c.view, c.y);
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    if !windowed {
+        crate::panel::presets::view(app, b, c);
+    }
+    group(b, c, "Your setup", |b, c| {
+        crate::ui::anchor(app, "setup_file", c.view, c.y);
+        action_row(b, c, "Save it to a file", "Wallpaper, look, bars and widgets", "Export…", true, Action::ExportSetup);
+        action_row(b, c, "Load one from a file", "From here or another PC. You can undo it", "Import…", true, Action::ImportSetup);
+        if windowed {
+            row(b, c, Some(glyph::LOOK), "Ready-made desktops", "", "Pick one to start from", None, open(Page::Root));
+        }
+        c.y += b.px(6.0);
+        notice(b, c, "Connections stay on this PC: they can hold sign-ins.");
+    });
+    group(b, c, "History", |b, c| {
+        let readable = app.panel.as_ref().unwrap().history.borrow().error.is_none();
+        crate::ui::anchor(app, "history_days", c.view, c.y);
+        select(b, c, "Keep earlier desktops for",
+            app.get(DocId::Studio, "/panel_history_days").cloned().unwrap_or(serde_json::json!(30)),
+            Edit::new(DocId::Studio, "/panel_history_days", "Keep history"),
+            [(7, "7 days"), (30, "30 days"), (90, "90 days")].into_iter().map(|(v, l)| (serde_json::json!(v), l.into())).collect());
+        action_row(b, c, "Go back to an earlier desktop", "Up to 100 are kept", "Open history", true, open(Page::History));
+        action_row(b, c, "Clear them all", if readable { "" } else { "Not until the history can be read" }, "Clear history", readable, Action::Panel(Command::ClearHistory));
+    });
 }
 
 fn rows(app: &App, b: &mut B, c: &mut Col, ids: &[&'static str]) {
@@ -272,12 +210,12 @@ fn rows(app: &App, b: &mut B, c: &mut Col, ids: &[&'static str]) {
 }
 
 pub fn files(app: &App, b: &mut B, c: &mut Col) {
-    page_title(app, b, c, "Files and search", "");
-    group(b, c, "File Explorer", |b, c| {
-        rows(app, b, c, &["extensions", "hidden", "separate_process"]);
-    });
+    page_title(app, b, c, "Files & search", "");
     group(b, c, "Glaze Files and launcher", |b, c| {
         rows(app, b, c, &["experimental_files_default", "experimental_file_index"]);
+    });
+    group(b, c, "File Explorer", |b, c| {
+        rows(app, b, c, &["extensions", "hidden", "separate_process"]);
     });
 }
 
@@ -320,7 +258,10 @@ pub fn time(app: &App, b: &mut B, c: &mut Col) {
         }
     });
     group(b, c, "Islamic calendar", |b, c| {
-        rows(app, b, c, &["hijri", "hijri_method", "hijri_offset"]);
+        rows(app, b, c, &["hijri"]);
+        if app.get(DocId::Config, "/time/hijri").is_some_and(|v| v != "off") {
+            rows(app, b, c, &["hijri_method", "hijri_offset"]);
+        }
     });
 }
 
@@ -330,12 +271,12 @@ pub fn capture(app: &App, b: &mut B, c: &mut Col) {
         rows(app, b, c, &["capture_shortcuts", "capture_cursor", "capture_copy", "capture_save"]);
         crate::ui::anchor(app, "capture_folder", c.view, c.y);
         let s = crate::settings::Setting::get("capture_folder").unwrap();
-        row(b, c, Some(glyph::FOLDER), s.label, "", "", None, Action::Panel(Command::CaptureFolder));
         let folder = app.get(s.doc, s.path).and_then(Value::as_str);
-        notice(b, c, folder.unwrap_or(r"Pictures\Screenshots"));
-        if folder.is_some() {
-            action_button(b, c, "Use default folder", Action::Unset(Edit::new(s.doc, s.path, s.label)));
-        }
+        let own = folder.map(|_| Edit::new(s.doc, s.path, "Reset screenshot folder"));
+        let kind = crate::settings::Kind::Switch { default: false };
+        crate::panel::controls::with_reset(b, c, s.label, kind, own, |b, c| {
+            action_row(b, c, s.label, folder.unwrap_or(r"Pictures\Screenshots"), "Change…", true, Action::Panel(Command::CaptureFolder));
+        });
     });
 }
 
@@ -357,11 +298,11 @@ pub fn privacy(app: &App, b: &mut B, c: &mut Col) {
     group(b, c, "Your data", |b, c| {
         let reports = app.panel.as_ref().unwrap().reports.as_ref();
         crate::ui::anchor(app, "reports", c.view, c.y);
-        action_button(b, c, if reports.is_some() { "Hide reports" } else { "See what was sent" },
-            Action::Panel(Command::Reports));
+        action_row(b, c, "What was sent", "The recent and waiting reports, word for word", if reports.is_some() { "Hide" } else { "Show" },
+            true, Action::Panel(Command::Reports));
         crate::ui::anchor(app, "forget", c.view, c.y);
-        action_button(b, c, "Delete my data", Action::Panel(Command::Forget));
-        notice(b, c, "Deletes local history, queued reports and this install ID. Already sent reports cannot be recalled.");
+        action_row(b, c, "Delete my data", "This PC's reports and install ID. Sent reports can't be recalled", "Delete…",
+            true, Action::Panel(Command::Forget));
         if let Some(reports) = reports {
             if reports.is_empty() { notice(b, c, "No recent or queued reports."); }
             for line in reports {
@@ -394,8 +335,7 @@ pub fn forget(app: &mut App) {
 }
 
 pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
-    page_title(app, b, c, "Keyboard", "");
-    notice(b, c, "A reference: shortcuts can't be changed yet.");
+    page_title(app, b, c, "Shortcuts", "");
     let sections = [
         (
             "Anywhere",
@@ -416,7 +356,7 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
                 ("Look", "Ctrl 2"),
                 ("Bars", "Ctrl 3"),
                 ("Widgets", "Ctrl 4"),
-                ("Desktop menu", "Ctrl 5"),
+                ("Right-click menu", "Ctrl 5"),
                 ("Windows", "Ctrl 6"),
                 ("Connections", "Ctrl 7"),
                 ("Settings", "Ctrl ,"),
@@ -443,8 +383,7 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
         ),
         ("Lists", &[("Move selected row", "Alt ↑ / Alt ↓")][..]),
     ];
-    let section = |b: &mut B, c: &mut Col, index: usize| {
-        let (heading, shortcuts) = sections[index];
+    for (heading, shortcuts) in sections {
         group(b, c, heading, |b, c| {
             for (label, keys) in shortcuts {
                 let style = crate::panel::controls::font(b, 10.5, 500);
@@ -472,251 +411,108 @@ pub fn keyboard(app: &App, b: &mut B, c: &mut Col) {
                 c.y += h;
             }
         });
-    };
-    columns(
-        b,
-        c,
-        |b, c| {
-            for index in [0, 2, 3] {
-                section(b, c, index);
-            }
-        },
-        |b, c| section(b, c, 1),
-    );
+    }
 }
 
 pub fn troubleshoot(app: &App, b: &mut B, c: &mut Col) {
-    page_title(app, b, c, "Troubleshoot", "Status and recovery");
-    columns(
-        b,
-        c,
-        |b, c| {
-            group(b, c, "Glaze", |b, c| {
-                notice(
-                    b,
-                    c,
-                    if app.system.running() {
-                        "Running · changes apply live"
-                    } else {
-                        "Off · changes apply when Glaze starts"
-                    },
-                );
-                action_button(
-                    b,
-                    c,
-                    if app.system.running() {
-                        "Stop Glaze"
-                    } else {
-                        "Start Glaze"
-                    },
-                    if app.system.running() {
-                        Action::StopGlaze
-                    } else {
-                        Action::StartGlaze
-                    },
-                );
-            });
-            group(b, c, "Parts", |b, c| {
-                if let Some(memory) = crate::panel::measure::memory(app.fixture) {
-                    row(
-                        b,
-                        c,
-                        Some(glyph::APP),
-                        "Studio",
-                        "",
-                        &format!(
-                            "{:.0} MB working set \u{b7} {:.0} MB private",
-                            memory.working_mb, memory.private_mb
-                        ),
-                        None,
-                        Action::None,
-                    );
-                    notice(b, c, "Software rendering");
-                }
-                for ((id, _), part) in crate::system::PARTS.iter().zip(app.system.parts) {
-                    let label = match *id {
-                        "core" => "Core",
-                        "engine" => "Engine",
-                        _ => "Shell",
-                    };
-                    let detail = if part.running {
-                        format!("Running · {:.0} MB · {:.1}% CPU", part.memory, part.cpu)
-                    } else {
-                        "Stopped".into()
-                    };
-                    let r = Rect::new(c.x, c.y, c.w, height(b, 58.0));
-                    text(
-                        b,
-                        Rect::new(r.left, r.top, r.width() - b.px(104.0), height(b, 28.0)),
-                        label,
-                        13.0,
-                        500,
-                        b.p.ink1,
-                        Align::Start,
-                    );
-                    text(
-                        b,
-                        Rect::new(
-                            r.left,
-                            r.top + height(b, 28.0),
-                            r.width() - b.px(104.0),
-                            height(b, 22.0),
-                        ),
-                        &detail,
-                        11.0,
-                        400,
-                        b.p.ink3,
-                        Align::Start,
-                    );
-                    button(
-                        b,
-                        Rect::new(
-                            r.right - b.px(98.0),
-                            r.top + b.px(12.0),
-                            b.px(98.0),
-                            b.px(30.0),
-                        ),
-                        &format!("Restart {}", label.to_lowercase()),
-                        None,
-                        false,
-                        true,
-                        Action::Restart(id),
-                    );
-                    c.y = r.bottom;
-                }
-            });
-        },
-        |b, c| {
-            group(b, c, "Recovery", |b, c| {
-                notice(
-                    b,
-                    c,
-                    "Ctrl Alt Shift Backspace restores the Windows desktop from anywhere.",
-                );
-                let running = matches!(app.system.restore, crate::system::Restore::Running);
-                let r = Rect::new(c.x, c.y + b.px(6.0), c.w, height(b, 30.0));
-                button(b, r, if running { "Restoring Windows desktop…" } else { "Restore Windows desktop" },
-                    None, false, !running, Action::RestoreDesktop);
-                c.y = r.bottom + b.px(8.0);
-                if let crate::system::Restore::Finished(result) = &app.system.restore {
-                    match result {
-                        Ok(result) => {
-                            notice(b, c, result.summary());
-                            if !result.report.restored.is_empty() {
-                                notice(b, c, &format!("Restored: {}.", result.report.restored.join(", ")));
-                            }
-                            for failure in &result.report.failed {
-                                notice(b, c, &format!("{}: {}", failure.step, failure.error));
-                            }
-                        }
-                        Err(error) => notice(b, c, &format!("Couldn't restore the Windows desktop: {error}")),
+    page_title(app, b, c, "Troubleshoot", "");
+    let on = app.system.running();
+    group(b, c, "Glaze", |b, c| {
+        action_row(b, c, if on { "Glaze is running" } else { "Glaze is off" },
+            if on { "Changes show at once" } else { "Changes show when it starts" },
+            if on { "Stop Glaze" } else { "Start Glaze" }, true,
+            if on { Action::StopGlaze } else { Action::StartGlaze });
+        for ((id, _), part) in crate::system::PARTS.iter().zip(app.system.parts) {
+            let (label, restart) = match *id {
+                "core" => ("Core", "Restart core"),
+                "engine" => ("Wallpaper engine", "Restart engine"),
+                _ => ("Bars and widgets", "Restart shell"),
+            };
+            let detail = if part.running {
+                format!("Running · {:.0} MB · {:.1}% CPU", part.memory, part.cpu)
+            } else {
+                "Stopped".into()
+            };
+            action_row(b, c, label, &detail, restart, true, Action::Restart(id));
+        }
+        if let Some(memory) = crate::panel::measure::memory(app.fixture) {
+            c.y += b.px(6.0);
+            notice(b, c, &format!("Studio itself uses {:.0} MB, and nothing once you close it.", memory.working_mb));
+        }
+    });
+    group(b, c, "Recovery", |b, c| {
+        let running = matches!(app.system.restore, crate::system::Restore::Running);
+        action_row(b, c, "Put the Windows desktop back", "Or press Ctrl Alt Shift Backspace, from anywhere",
+            if running { "Restoring…" } else { "Restore" }, !running, Action::RestoreDesktop);
+        if let crate::system::Restore::Finished(result) = &app.system.restore {
+            c.y += b.px(6.0);
+            match result {
+                Ok(result) => {
+                    notice(b, c, result.summary());
+                    if !result.report.restored.is_empty() {
+                        notice(b, c, &format!("Restored: {}.", result.report.restored.join(", ")));
+                    }
+                    for failure in &result.report.failed {
+                        notice(b, c, &format!("{}: {}", failure.step, failure.error));
                     }
                 }
-                let options = RESET_PARTS
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, doc, _))| {
-                        !matches!(
-                            app.docs.doc(*doc).issue,
-                            Some(
-                                crate::docs::ReadIssue::Newer | crate::docs::ReadIssue::Unavailable
-                            )
-                        )
-                    })
-                    .map(|(index, (name, _, _))| (serde_json::json!(index), (*name).to_owned()))
-                    .collect();
-                row(
-                    b,
-                    c,
-                    Some(glyph::RESET),
-                    "Start over…",
-                    "",
-                    "Choose a part · A backup is kept",
-                    None,
-                    Action::Choose(Choices {
-                        edit: Edit::new(DocId::Studio, "/panel/start-over", "Start over"),
-                        options,
-                        current: None,
-                    }),
-                );
-            });
-            group(b, c, "Help", |b, c| {
-                action_button(b, c, "Copy diagnostics", Action::CopyDiagnostics);
-                action_button(b, c, "Open logs", Action::OpenLogs);
-                let how = app
-                    .system
-                    .autostart
-                    .as_ref()
-                    .and_then(|a| a.method.as_deref())
-                    .unwrap_or("Not configured");
-                notice(b, c, &format!("How it starts: {how}"));
-                if let Some(path) = app.system.core_path.as_ref().and_then(|p| p.parent()) {
-                    notice(b, c, &format!("Installed at: {}", path.display()));
-                }
-            });
-        },
-    );
+                Err(error) => notice(b, c, &format!("Couldn't restore the Windows desktop: {error}")),
+            }
+        }
+        let options = RESET_PARTS
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, doc, _))| {
+                !matches!(
+                    app.docs.doc(*doc).issue,
+                    Some(crate::docs::ReadIssue::Newer | crate::docs::ReadIssue::Unavailable)
+                )
+            })
+            .map(|(index, (name, _, _))| (serde_json::json!(index), (*name).to_owned()))
+            .collect();
+        action_row(b, c, "Start one part over", "Back to how it came. A backup is kept", "Choose…", true, Action::Choose(Choices {
+            edit: Edit::new(DocId::Studio, "/panel/start-over", "Start over"),
+            options,
+            current: None,
+        }));
+    });
+    group(b, c, "Getting help", |b, c| {
+        action_row(b, c, "Diagnostics", "Versions, parts and settings, to paste into a report", "Copy", true, Action::CopyDiagnostics);
+        action_row(b, c, "Logs", "", "Open logs", true, Action::OpenLogs);
+        let how = app.system.autostart.as_ref().and_then(|a| a.method.as_deref()).unwrap_or("Not configured");
+        c.y += b.px(6.0);
+        notice(b, c, &format!("How it starts: {how}"));
+        if let Some(path) = app.system.core_path.as_ref().and_then(|p| p.parent()) {
+            notice(b, c, &format!("Installed at: {}", path.display()));
+        }
+    });
 }
 
 const ABOUT_LICENSE_TEXT: &str = "MIT licensed.";
 
 pub fn about(app: &App, b: &mut B, c: &mut Col) {
-    page_title(app, b, c, "About", "Glaze Studio");
-    columns(
-        b,
-        c,
-        |b, c| {
-            group(b, c, "Glaze", |b, c| {
-                notice(b, c, &format!("Version {}", env!("CARGO_PKG_VERSION")));
-                notice(
-                    b,
-                    c,
-                    &format!("{ABOUT_LICENSE_TEXT} A native desktop, built with Rust and Direct2D."),
-                );
-                notice(
-                    b,
-                    c,
-                    "Studio keeps your desktop settings on this PC. Connections describe their own data use.",
-                );
-            });
-            group(b, c, "Data sources", |b, c| {
-                row(b, c, None, "Weather data by Open-Meteo.com", "", "CC BY 4.0", None,
-                    Action::Open("https://open-meteo.com/".into()));
-                row(b, c, None, "CC BY 4.0 licence", "", "Open-Meteo weather data", None,
-                    Action::Open("https://creativecommons.org/licenses/by/4.0/".into()));
-                row(b, c, None, "Crypto prices by CoinGecko", "", "coingecko.com", None,
-                    Action::Open("https://www.coingecko.com/".into()));
-            });
-        },
-        |b, c| {
-            group(b, c, "Wallpaper credits", |b, c| {
-                for (i, wallpaper) in app
-                    .library
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, w)| w.credit.is_some())
-                {
-                    let credit = wallpaper.credit.as_ref().unwrap();
-                    let detail = [credit.author.as_deref(), credit.license.as_deref()]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    row(
-                        b,
-                        c,
-                        Some(glyph::WALLPAPERS),
-                        &wallpaper.name,
-                        "",
-                        &detail,
-                        None,
-                        Action::Panel(Command::Wallpaper(i)),
-                    );
-                }
-            });
-        },
-    );
+    page_title(app, b, c, "About", "");
+    group(b, c, "Glaze", |b, c| {
+        c.y += b.px(6.0);
+        notice(b, c, &format!("Version {}", env!("CARGO_PKG_VERSION")));
+        notice(b, c, &format!("{ABOUT_LICENSE_TEXT} A native desktop, built with Rust and Direct2D."));
+        notice(b, c, "Studio keeps your desktop settings on this PC. Connections describe their own data use.");
+    });
+    group(b, c, "Data sources", |b, c| {
+        row(b, c, None, "Weather data by Open-Meteo.com", "", "CC BY 4.0", None,
+            Action::Open("https://open-meteo.com/".into()));
+        row(b, c, None, "CC BY 4.0 license", "", "Open-Meteo weather data", None,
+            Action::Open("https://creativecommons.org/licenses/by/4.0/".into()));
+        row(b, c, None, "Crypto prices by CoinGecko", "", "coingecko.com", None,
+            Action::Open("https://www.coingecko.com/".into()));
+    });
+    group(b, c, "Wallpaper credits", |b, c| {
+        for (i, wallpaper) in app.library.items.iter().enumerate() {
+            let Some(credit) = &wallpaper.credit else { continue };
+            let detail = [credit.author.as_deref(), credit.license.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            row(b, c, Some(glyph::WALLPAPERS), &wallpaper.name, "", &detail, None, Action::Panel(Command::Wallpaper(i)));
+        }
+    });
 }
 
 fn menu_name(entry: &Entry) -> String {
@@ -787,7 +583,7 @@ pub fn add_menu_item(app: &mut App) {
 
 pub fn desktop_menu(app: &App, b: &mut B, outer: &mut Col) {
     let c = &mut *outer;
-    page_title(app, b, c, "Desktop menu", "Right-click on bare wallpaper");
+    page_title(app, b, c, "Right-click menu", "On the bare desktop");
     group(b, c, "", |b, c| {
         setting(app, b, c, "desktop_menu", "Use Glaze's menu", "")
     });

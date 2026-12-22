@@ -125,6 +125,7 @@ pub enum Msg {
     PluginPrepared(Result<glaze_widgets::plugin_manager::Package, String>),
     PluginInstalled(Result<String, String>),
     T3Machines(Result<crate::editing::plugins::Machines, String>),
+    Assistant(glaze_config::AssistantProvider, crate::panel::assistant::Found),
     Files(Vec<crate::watch::Change>),
     Image(crate::images::Loaded),
     Places(u64, Result<Vec<serde_json::Value>, String>),
@@ -1512,6 +1513,7 @@ impl App {
                 self.dirty = true;
             }
             Msg::T3Machines(result) => crate::editing::plugins::machines_done(self, result),
+            Msg::Assistant(provider, found) => crate::panel::assistant::checked(self, provider, found),
             Msg::PluginInstalled(result) => {
                 self.plugins.busy = None;
                 match result {

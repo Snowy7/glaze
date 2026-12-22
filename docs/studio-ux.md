@@ -17,13 +17,13 @@ Studio keeps running.
 
 | Place | Keys | Question | Contents |
 |---|---|---|---|
-| **Home** | Ctrl 1 | "What's on my desktop, and is it OK?" | The live desktop (click anything to edit it), the wallpapers strip, status, Your desktop (a row per thing, one click from its editor) |
-| **Wallpapers** | Ctrl 2 | "What's behind everything?" | The library by category, Add wallpaper, a wallpaper's inspector: Use, on the screen, mouse, performance, its look, credit |
-| **Look** | Ctrl 3 | "How does it all look?" | **Desktop** tab: style, material, appearance, accent; More: text and icons, shape, different for bars, widgets or menus. **Windows** tab: presets, accent, apps, corners, material, pointer; More: edges, title bars |
+| **Your desktop** | Ctrl 0 | "What's on my desktop, and is it OK?" | The live desktop (click anything to edit it), the wallpapers strip, status, quick switches, ready-made desktops |
+| **Wallpapers** | Ctrl 1 | "What's behind everything?" | One grid with chips to narrow it. A click puts a wallpaper on the desktop; its menu or a right-click does the rest. The one in use shows its details beside the grid |
+| **Look** | Ctrl 2, Ctrl 6 | "How does it all look?" | **Desktop** tab: style, material, appearance, accent, text and icons, shape, different for bars, widgets or menus. **Windows** tab: presets, accent, apps, corners, material, pointer, edges, title bars |
 | **Widgets** | Ctrl 4 | "What's on my desktop?" | The canvas, Add widget, a widget's options, size and own look, Always on top |
-| **Bars** | Ctrl 5 | "My top bar and dock." | The stage, presets, a bar, a module, panels, the Windows taskbar |
-| **Integrations** | Ctrl 6 | "What does it connect to?" | Connected, Built in, Available; the selected one's details |
-| **Settings** | Ctrl , | "How does Glaze behave?" | General, Performance and power, Desktop, Keyboard, Troubleshoot, About |
+| **Bars** | Ctrl 3 | "My top bar and dock." | The stage, presets, a bar, a module, panels, the Windows taskbar |
+| **Connections** | Ctrl 7 | "What does it connect to?" | Connected, Built in, Available; the selected one's details |
+| **Settings** | Ctrl , | "How does Glaze behave?" | General, Desktop, Apps, Performance, Assistant, Privacy & backup, Help |
 
 The UI says **wallpaper**, never "theme" (D1): a wallpaper is a folder that can also bring a look.
 
@@ -45,9 +45,15 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
 
 ## 2. Navigation
 
-- **Sidebar:** the mark, a search field that opens the palette, the six places, then Settings, then
-  the **status block** (what's playing, Pause). When Glaze is paused, off or a part has stopped it
-  gets a white outline and its button becomes the fix (Resume, Start Glaze, Restart).
+- **Sidebar:** the mark, a search field, the six places, then Settings, then the **status block**
+  (what's playing, Pause). When Glaze is paused, off or a part has stopped it gets an outline and
+  its button becomes the fix (Resume, Start Glaze, Restart). Narrow (Ctrl B, or a small window),
+  it keeps every name under its icon.
+- **Settings takes the sidebar over.** Its first row leads back to the place you came from, and so
+  does Esc; under it are seven groups (`SETTINGS` in `view.rs`). A group with several pages shows
+  them as tabs. So a setting is always one click in the sidebar and at most one tab away, and
+  there is never a second list beside the first. All settings pages are one column of the same
+  width in the middle of the window.
 - **Nothing that needs attention hides.** Paused, off or a stopped part also shows as a white
   pill in the page bar on every page but Home ("Paused · Resume"), and as Home's status card.
   The docked panel has no page bar, so the same pill heads every page there instead
@@ -56,8 +62,8 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
   page's main action, and the caption buttons. Studio draws its own title area; Windows' snap
   layouts work through `WM_NCHITTEST` (`crates/ui/src/app_window.rs`).
 - **Inside a page: selection, not tabs.** The inspector shows what's selected, with a back link to
-  its parent ("‹ Bars"). Esc goes up one level. Look's Desktop | Windows switch and the Settings
-  sections are the only second-level navigation (tabs under the page bar).
+  its parent ("‹ Bars"). Esc goes up one level. Look's Desktop | Windows switch and the pages of a
+  Settings group are the only second-level navigation (tabs under the page bar).
 - **Nothing folds open inline.** A page's settings sit under headings on the page; there is no
   "More" disclosure that pushes content down. Choices of three or more are dropdowns, actions
   live in a "…" menu, resets are labelled pills ("Reset to wallpaper's look"). Picture choices
@@ -70,7 +76,9 @@ again on a set-up PC. The docked panel shows the same steps with its own footer.
 - **Palette (Ctrl K):** one field over every setting, action, wallpaper, widget, integration and
   place (`search.rs`). Enter goes there: the page opens, the owner is selected, and the row
   scrolls into view and flashes once. Space flips a switch right in
-  the list.
+  the list. On the window's Search page a found setting is its own switch, choice or slider, so
+  most changes need no navigation at all; the line under it says where it lives and goes there.
+  Bars' settings only lead to their page, because they belong to the display picked there.
 
 ## 3. One page shape: stage + inspector
 
@@ -116,12 +124,12 @@ Every change is written as you make it, through one document store (`docs.rs`):
   wallpapers are read-only: **Duplicate** makes an editable copy in place.
 - Studio's own state (window placement, last page, recent wallpapers, first run, its light or
   dark) is `%APPDATA%\glaze\studio.json`, outside the undo history.
-- **Your setup** (Settings › General, or "Export setup" / "Import setup" in the palette) writes
+- **Your setup** (Settings › Privacy & backup › Backup, or "Export setup" / "Import setup" in the palette) writes
   `config.json`, `bars.json` and `widgets.json` into one file
   (`{"glaze_setup": 1, "config": …, "bars": …, "widgets": …}`). Import replaces those three
   documents in one undo step, each checked by its own parser first. Connections
   (`integrations.json`) stay out: they can hold tokens and belong to this PC's apps.
-- **Presets** (Settings › General, above Your setup) are bundled setup files
+- **Presets** (on Your desktop, and in the docked panel under Backup) are bundled setup files
   (`crates/studio/presets/*.json`, the same format plus `name` and `summary`). One choice sets
   wallpaper, look, bars and widgets. Selecting a row previews it on the real desktop without
   writing anything, and Esc or leaving the page ends the preview. **Use** applies it as one undo
@@ -140,28 +148,28 @@ Every change is written as you make it, through one document store (`docs.rs`):
   only while Studio is asking, so it costs nothing when Studio is closed. Without an engine that
   answers, previews draw a flat stand-in tint and say "Glass shows when Glaze is running".
 - **Wallpapers** show their preview picture (video: the shell's thumbnail), decoded off the UI
-  thread at display size. The picture budget is 2 MB normally and 24 MB while Create is open;
-  only visible cards request pictures (`images.rs`).
+  thread at display size. Only visible cards request pictures, and unused ones go back once
+  Studio has been idle for a moment, never during a drag or a scroll (`images.rs`).
 - **Peek (Ctrl D)** hides Studio until the next key or click, to check the real desktop.
 
 ### Creating wallpapers
 
-Every wallpaper card has a right-click menu: Edit, Duplicate, Apply, and Delete for your own
-wallpapers. Delete uses the existing Recycle Bin action and is disabled for the active wallpaper.
-The menu key or Shift+F10 opens the same menu from a focused card; Edit is its first action.
+Every wallpaper card has a right-click menu: Edit, Duplicate, Use, and Delete for your own
+wallpapers. Delete uses the Recycle Bin and is disabled for the one in use. The menu key or
+Shift+F10 opens the same menu from a focused card. A picture, video or folder dropped on the
+window is added and used at once.
 
-Create's canvas uses the preview child's normal JPEG contract. The child renders near canvas
-size, at 5 fps below 960 pixels wide and 10 fps on larger canvases. WIC decodes on the picture
-worker; delivery replaces the previous frame without clearing the page or compacting the heap
-per frame. Unchanged files do not decode, and hidden or minimized windows skip preview reads.
-A video uses Windows' shell thumbnail until a decoded engine frame is ready, so the first JPEG
-does not replace the poster with an empty pending image.
+Create asks one thing first: what to start with. After that **the picture is the editor**. Layers
+move, resize from their corners and snap to edges and the middle; a cropped photo pans under the
+pointer; arrow keys nudge. The list beside it is the layers in order, dragged to reorder, with the
+background last and the chosen one's settings under it. A whole move is one undo step, and Esc
+cancels it.
 
-Drag an image or model on the canvas to select and move it. Its outline follows immediately;
-the preview follows at its normal frame rate. Positions are normalized screen fractions with
-a top-left origin, matching the stack contract. A background photo has a draggable focus
-crosshair. Position and focus controls stay in sync. Releasing commits one undo step; Escape
-or lost capture cancels the move.
+The preview is a separate headless engine (`builder/preview.rs`) that writes finished frames into
+shared memory at 30 a second (`glaze_glass_ipc::Frames`), so nothing is encoded or read from disk.
+Moving or recoloring a layer updates the running engine in place, without reloading the photos,
+videos or shaders under it. Hidden or minimized windows stop asking for frames. Work that isn't
+saved is kept when you leave or quit, and offered again on Wallpapers.
 
 ## 6. Look, and Windows styling as part of it (D2)
 
@@ -199,7 +207,8 @@ needs attention gets a white fill or outline. Wallpaper pictures keep their own 
 | Keys | Does |
 |---|---|
 | Ctrl K | Palette |
-| Ctrl 1 – 6, Ctrl , | Home, Wallpapers, Look, Widgets, Bars, Integrations; Settings |
+| Ctrl 0, Ctrl 1 – 7, Ctrl , | Your desktop; Wallpapers, Look, Bars, Widgets, Right-click menu, Windows, Connections; Settings |
+| Ctrl B | Narrow or wide sidebar |
 | Ctrl Z, Ctrl Shift Z / Ctrl Y | Undo, redo (outside text fields) |
 | Ctrl D | Peek |
 | Ctrl F | The page's search (Wallpapers, Integrations, Add widget) |
@@ -217,7 +226,7 @@ needs attention gets a white fill or outline. Wallpaper pictures keep their own 
 Focus reaches controls scrolled out of view (the inspector scrolls to them). Every stage action is
 also in the inspector or a list, so nothing needs a pointer. AccessKit exposes every control from
 its hit (role, label, state); the adapter loads on the first screen-reader request. Studio follows
-Windows' light or dark (or Settings › Appearance), text size and contrast themes (tokens map to
+the theme's light or dark (or Settings › General › Appearance), text size and contrast themes (tokens map to
 system colors). Nothing animates, and state is never shown by color alone.
 
 Troubleshoot's **Restore Windows desktop** runs the installed, executable-adjacent
@@ -285,5 +294,8 @@ Golden images: `cargo test -p glaze-studio` compares every main screen with
 3. One label, one control, at most one short line. No internals, no file names, no keyboard
    instructions; "As is" for leaving Windows' own setting alone.
 4. Use the building blocks in `ui.rs` and `crates/ui/src/controls.rs`, never a one-off control.
-5. Add it to `SETTINGS` in `settings.rs`, so the palette finds it and deep links reach it.
-6. Write through `App::set` / `App::apply` (the document store), so it is validated and undoable.
+5. Add it to `SETTINGS` in `settings.rs`, so search finds it (and shows its control) and deep
+   links reach it. `glaze-studio --settings <page>` opens a settings page by name.
+6. In Settings, a thing to do is a row that says what it does with one button at its end
+   (`controls::action_row`), never a full-width button.
+7. Write through `App::set` / `App::apply` (the document store), so it is validated and undoable.

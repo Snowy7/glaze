@@ -1,5 +1,6 @@
 //! Studio's shared pages, editing state and optional docked presentation.
 
+pub(crate) mod assistant;
 mod colors;
 pub(crate) mod choosers;
 pub(crate) mod material;
@@ -77,9 +78,12 @@ pub enum Page {
     Connection,
     General,
     Time,
+    Extras,
     Files,
     Capture,
+    Assistant,
     Privacy,
+    Backup,
     Keyboard,
     Troubleshoot,
     About,
@@ -106,22 +110,25 @@ impl Page {
             Self::Top => "Top bar",
             Self::Dock => "Dock",
             Self::Widgets => "Widgets",
-            Self::DesktopMenu => "Desktop menu",
+            Self::DesktopMenu => "Right-click menu",
             Self::Windows => "Windows",
             Self::Connections => "Connections",
             Self::Settings => "Settings",
-            Self::Performance => "Performance and power",
+            Self::Performance => "Performance",
             Self::Widget => "Widget",
             Self::AddWidget => "Add a widget",
             Self::Wallpaper => "Wallpaper",
             Self::AddWallpaper => "Add a wallpaper",
             Self::Connection => "Connection",
             Self::Time => "Time & calendar",
-            Self::Files => "Files and search",
+            Self::Files => "Files & search",
+            Self::Extras => "Extras",
+            Self::Assistant => "Assistant",
+            Self::Backup => "Backup",
             Self::Capture => "Capture",
             Self::Privacy => "Privacy",
             Self::General => "General",
-            Self::Keyboard => "Keyboard",
+            Self::Keyboard => "Shortcuts",
             Self::Troubleshoot => "Troubleshoot",
             Self::About => "About",
             Self::History => "History",
@@ -139,9 +146,12 @@ impl Page {
             Self::Root => None,
             Self::Performance
             | Self::Time
+            | Self::Extras
             | Self::Files
             | Self::Capture
+            | Self::Assistant
             | Self::Privacy
+            | Self::Backup
             | Self::General
             | Self::Keyboard
             | Self::Troubleshoot
@@ -178,6 +188,7 @@ pub struct State {
     raster: measure::Raster,
     pub page: Page,
     reports: Option<Vec<String>>,
+    pub assistant: assistant::State,
     pub next_minute: std::cell::Cell<Option<std::time::Instant>>,
     pub first_run: std::cell::RefCell<Option<first_run::Baseline>>,
     /// When the full-screen onboarding opened: its intro animates from here. None shows it
@@ -242,6 +253,7 @@ pub enum Command {
     CancelRestore,
     Reports,
     Forget,
+    Assistant(assistant::Command),
     CaptureFolder,
     ClearHistory,
     RetryHistory,
@@ -324,7 +336,7 @@ pub fn run(app: &mut App, command: Command) {
         }
         Command::Open(page) => {
             app.overlay = None;
-            // The window shows a settings rail, so open its first section.
+            // The window's sidebar lists the settings pages, so open the first.
             let page = if page == Page::Settings && app.panel.as_ref().is_some_and(|state| state.windowed) { Page::General } else { page };
             if page == Page::FirstRun {
                 app.panel.as_ref().unwrap().first_run.borrow_mut().take();
@@ -361,17 +373,7 @@ pub fn run(app: &mut App, command: Command) {
                 | Page::Panels
                 | Page::BarPanel => crate::actions::Page::Bars,
                 Page::Connections | Page::Connection => crate::actions::Page::Integrations,
-                Page::Settings
-                | Page::Time
-                | Page::Files
-                | Page::Capture
-                | Page::Privacy
-                | Page::General
-                | Page::Performance
-                | Page::Keyboard
-                | Page::Troubleshoot
-                | Page::About
-                | Page::DesktopMenu => crate::actions::Page::Settings,
+                page if crate::view::is_settings(page) => crate::actions::Page::Settings,
                 _ => crate::actions::Page::Home,
             });
             if page == Page::Widgets {
@@ -379,6 +381,10 @@ pub fn run(app: &mut App, command: Command) {
             }
             if page == Page::Performance && !app.fixture {
                 app.system.gpus();
+            }
+            // Look again for the key and the local server on each visit.
+            if page == Page::Assistant {
+                app.panel.as_mut().unwrap().assistant = assistant::State::default();
             }
             if page == Page::Top {
                 app.nav.bar = Some(crate::actions::Bar::Top);
@@ -402,6 +408,12 @@ pub fn run(app: &mut App, command: Command) {
             app.overlay = None;
             if app.panel.as_ref().unwrap().windowed && app.panel.as_ref().unwrap().page == Page::Windows {
                 run(app, Command::Open(Page::Look));
+                return;
+            }
+            // Settings is a place beside the others in the window: Back leaves it.
+            if app.panel.as_ref().unwrap().windowed && crate::view::is_settings(current_page(app)) {
+                let place = app.panel.as_ref().unwrap().window.place.get();
+                run(app, Command::Open(place));
                 return;
             }
             if app.panel.as_ref().unwrap().page == Page::BarDesign {
@@ -558,6 +570,7 @@ pub fn run(app: &mut App, command: Command) {
             }
         }
         Command::Forget => editors::forget(app),
+        Command::Assistant(command) => assistant::run(app, command),
         Command::CaptureFolder => {
             if !app.fixture && let Some(folder) = crate::dialogs::pick(app.window, "Save screenshots in", true, &[]) {
                 let s = crate::settings::Setting::get("capture_folder").unwrap();
@@ -1191,6 +1204,7 @@ pub fn intercept_set(
     if app.panel.is_some() && colors::intercept_set(app, edit, value) { return true; }
     if app.panel.is_some() && wallpaper_look::intercept_set(app, edit, value) { return true; }
     if app.panel.is_some() && editors::intercept_page_set(app, edit, value) { return true; }
+    if app.panel.is_some() && assistant::intercept_set(app, edit, value) { return true; }
     if app.panel.is_some()
         && edit.doc == crate::docs::DocId::Studio
         && edit.path.starts_with("/plugins/setting/")

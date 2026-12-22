@@ -1888,6 +1888,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "glaze-app",
+ "glaze-assist",
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",

@@ -16,6 +16,9 @@ use crate::ui::B;
 // Placement replaces /window on close; frame preferences also survive older placement writers.
 const SIDEBAR_SETTING: &str = "/frame/sidebar_collapsed";
 pub const INSPECTOR_SETTING: &str = "/frame/inspector_width";
+/// The sidebar with words beside its icons, and narrow, with small ones under them.
+const SIDEBAR: f32 = 208.0;
+const RAIL: f32 = 80.0;
 /// The tab strip's height under the page bar, in DIPs.
 const TAB_STRIP: f32 = 44.0;
 const COLLAPSE_TIME: std::time::Duration = std::time::Duration::from_millis(160);
@@ -24,6 +27,8 @@ const COLLAPSE_TIME: std::time::Duration = std::time::Duration::from_millis(160)
 pub struct State {
     sidebar: Option<Transition>,
     pub inspector_drag: Option<f32>,
+    /// The place that was open before Settings; its sidebar and Back lead there.
+    pub place: std::cell::Cell<Page>,
 }
 
 #[derive(Debug)]
@@ -45,13 +50,13 @@ fn sidebar_width(app: &App) -> f32 {
         return 0.0;
     }
     if (app.size.0 as f32) < app.px(1100.0) {
-        return 56.0;
+        return RAIL;
     }
     if let Some(animation) = app.panel.as_ref().and_then(|s| s.window.sidebar.as_ref()) {
         let t = (animation.start.elapsed().as_secs_f32() / COLLAPSE_TIME.as_secs_f32()).min(1.0);
         return animation.from + (animation.to - animation.from) * (1.0 - (1.0 - t).powi(3));
     }
-    if collapsed(app) { 56.0 } else { 208.0 }
+    if collapsed(app) { RAIL } else { SIDEBAR }
 }
 
 pub fn toggle_sidebar(app: &mut App) {
@@ -76,7 +81,7 @@ pub fn toggle_sidebar(app: &mut App) {
     app.panel.as_mut().unwrap().window.sidebar = animate.then(|| Transition {
         start: std::time::Instant::now(),
         from,
-        to: if collapse { 56.0 } else { 208.0 },
+        to: if collapse { RAIL } else { SIDEBAR },
     });
     app.dirty = true;
 }
@@ -147,39 +152,32 @@ pub fn on_desktop(page: Page) -> bool {
     )
 }
 
-/// Settings pages share a left section rail inside the main workspace.
+/// Settings pages share one column, and the sidebar lists them instead of the places.
 pub fn is_settings(page: Page) -> bool {
-    page == Page::Settings || settings_pages().contains(&page)
+    settings_group(page).is_some()
 }
 
-fn settings_rail_width(app: &App) -> f32 {
-    if (app.size.0 as f32) < app.px(1100.0) {
-        app.px(180.0)
-    } else {
-        app.px(200.0)
-    }
-}
-
-/// How wide a page's column may grow: rows stay close to their values, two-column settings
-/// keep both columns readable, and wide pages (master-detail) take the full split pane.
+/// How wide a page's column may grow: rows stay close to their values, and wide pages
+/// (master-detail, the start of a new wallpaper) take the whole width.
 fn reading_width(app: &App, page: Page) -> f32 {
-    if wide(page) {
+    if wide(page) || page == Page::Create && crate::builder::starting(app) {
         f32::MAX
-    } else if is_settings(page) && page != Page::DesktopMenu {
-        app.px(1020.0)
+    } else if is_settings(page) {
+        app.px(760.0)
     } else {
         app.px(920.0)
     }
 }
 
-/// Where a page's column sits in `area` (x and width): left-aligned beside the Settings rail,
-/// or gently centered on wide single-column reading pages.
+/// Where a page's column sits in `area` (x and width): settings in the middle, so every one of
+/// their pages lines up; other reading pages only once the window is wide.
 pub fn column(app: &App, area: Rect, page: Page) -> (f32, f32) {
-    let pad = if is_settings(page) { app.px(24.0) } else { app.px(16.0) };
+    let settings = is_settings(page);
+    let pad = if settings { app.px(24.0) } else { app.px(16.0) };
     let room = (area.width() - pad * 2.0).max(1.0);
     let width = room.min(reading_width(app, page));
-    let spare = if !is_settings(page) && !has_stage(page) && area.width() > app.px(1200.0) {
-        (room - width) / 2.0
+    let spare = if settings || !has_stage(page) && area.width() > app.px(1200.0) {
+        ((room - width) / 2.0).round()
     } else {
         0.0
     };
@@ -243,20 +241,13 @@ pub fn regions(app: &App) -> Regions {
     }
 }
 
-/// The page host: a responsive right inspector, the right pane beside Settings' section rail,
-/// or a full-width reading/master-detail area.
+/// The page host: a responsive right inspector, or a full-width reading/master-detail area.
 pub fn content_regions(app: &App) -> (Rect, Option<Rect>) {
     let r = regions(app);
     let page = crate::panel::current_page(app);
     let content = r.inspector.unwrap_or_else(|| {
         if is_settings(page) {
-            let rail = settings_rail_width(app);
-            Rect::new(
-                r.body.left + rail,
-                r.body.top,
-                (r.body.width() - rail).max(1.0),
-                r.body.height(),
-            )
+            r.body
         } else {
             let width = r.body.width() - app.px(32.0);
             Rect::new(
@@ -285,6 +276,10 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
     if page == Page::FirstRun && matches!(app.overlay, Some(Overlay::FirstRun { .. })) {
         return onboarding(app, ui);
     }
+    let settings = is_settings(page);
+    if !settings {
+        app.panel.as_ref().unwrap().window.place.set(nav_place(app));
+    }
     let r = regions(app);
     let (host, _) = content_regions(app);
     let p = crate::panel::palette_for(app);
@@ -312,7 +307,7 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
     ];
     page_bar(app, &mut b, r, &mut chrome);
     if let Some((list, open)) = tabs(page) {
-        let start = r.bar.left + app.px(16.0);
+        let start = if settings { column(app, host, page).0 } else { r.bar.left + app.px(16.0) };
         tab_strip(
             &mut b,
             Rect::new(r.bar.left, r.bar.bottom, r.bar.width(), r.body.top - r.bar.bottom),
@@ -345,13 +340,7 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
     if let Some(inspector) = r.inspector {
         b.vline(inspector.left, inspector.top, inspector.bottom, p.line);
     }
-    if is_settings(page) {
-        let rail_w = settings_rail_width(app);
-        let rail_rect = Rect::new(r.body.left, r.body.top, rail_w, r.body.height());
-        settings_rail(app, &mut b, rail_rect, if page == Page::Settings { Page::General } else { page });
-        focus_regions.push(rail_rect);
-        crate::panel::content(app, &mut b, host, page);
-    } else if wide(page) {
+    if wide(page) {
         // Master-detail split: list/grid on the left, live details pane on the right.
         let detail = detail_width(app, host);
         let list = Rect::new(
@@ -457,8 +446,30 @@ const PLACES: [Page; 6] = [
     Page::Bars,
     Page::Connections,
 ];
-fn settings_pages() -> [Page; crate::actions::Section::ALL.len()] {
-    crate::actions::Section::ALL.map(crate::panel::editors::section_page)
+
+/// Settings in the sidebar: a name (and a short one for the narrow sidebar), an icon and its
+/// pages. Several pages are tabs.
+struct Group {
+    name: &'static str,
+    short: &'static str,
+    glyph: Glyph,
+    pages: &'static [(Page, &'static str)],
+}
+
+const SETTINGS: [Group; 7] = [
+    Group { name: "General", short: "General", glyph: glyph::SLIDERS, pages: &[(Page::General, "General"), (Page::Time, "Time & calendar")] },
+    Group { name: "Desktop", short: "Desktop", glyph: glyph::DESKTOP, pages: &[(Page::DesktopMenu, "Right-click menu"), (Page::Extras, "Extras")] },
+    Group { name: "Apps", short: "Apps", glyph: glyph::WIDGETS, pages: &[(Page::Files, "Files & search"), (Page::Capture, "Capture")] },
+    Group { name: "Performance", short: "Performance", glyph: glyph::GAUGE, pages: &[(Page::Performance, "Performance")] },
+    Group { name: "Assistant", short: "Assistant", glyph: glyph::SHADER, pages: &[(Page::Assistant, "Assistant")] },
+    Group { name: "Privacy & backup", short: "Privacy", glyph: glyph::EYE, pages: &[(Page::Privacy, "Privacy"), (Page::Backup, "Backup")] },
+    Group { name: "Help", short: "Help", glyph: glyph::INFO, pages: &[(Page::Troubleshoot, "Troubleshoot"), (Page::Keyboard, "Shortcuts"), (Page::About, "About")] },
+];
+
+/// The group a settings page is in; the list itself counts as the first.
+fn settings_group(page: Page) -> Option<&'static Group> {
+    if page == Page::Settings { return Some(&SETTINGS[0]); }
+    SETTINGS.iter().find(|group| group.pages.iter().any(|(tab, _)| *tab == page))
 }
 
 fn window_title(page: Page) -> &'static str {
@@ -477,21 +488,17 @@ fn page_glyph(page: Page) -> Glyph {
         Page::Widgets => glyph::WIDGETS,
         Page::Bars => glyph::BARS,
         Page::Connections => glyph::INTEGRATIONS,
-        Page::Performance => glyph::GAUGE,
-        Page::Keyboard => glyph::KEYBOARD,
-        Page::Troubleshoot => glyph::WRENCH,
-        Page::About => glyph::INFO,
         _ => glyph::SETTINGS,
     }
 }
 
 fn sidebar(app: &App, b: &mut B, r: Regions) {
     let p = *b.p;
-    let pad = b.px(if r.rail { 8.0 } else { 12.0 });
+    let pad = b.px(if r.rail { 6.0 } else { 12.0 });
     let x = pad;
     let width = r.sidebar.width() - 2.0 * pad;
     let mark = Rect::new(
-        x + b.px(if r.rail { 10.0 } else { 4.0 }),
+        if r.rail { x + (width - b.px(20.0)) / 2.0 } else { x + b.px(4.0) },
         b.px(14.0),
         b.px(20.0),
         b.px(20.0),
@@ -506,7 +513,7 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
     b.fill(search, b.control_radius(search), p.panel);
     b.stroke(search, b.control_radius(search), b.px(1.0), p.line);
     b.icon(
-        Rect::new(x + b.px(8.0), search.top, b.px(20.0), search.height()),
+        if r.rail { search } else { Rect::new(x + b.px(8.0), search.top, b.px(20.0), search.height()) },
         glyph::SEARCH,
         15.0,
         p.ink3,
@@ -550,19 +557,47 @@ fn sidebar(app: &App, b: &mut B, r: Regions) {
         app.nav.scroll(nav_key),
         Action::None,
         |b, top| {
-            let row_height = b.px(32.0 * if r.rail { 1.0 } else { b.t.text_scale });
+            let row_height = if r.rail { b.px(30.0 + 18.0 * b.t.text_scale) } else { b.px(32.0 * b.t.text_scale) };
             let step = row_height + b.px(2.0);
             let mut y = top;
-            for page in PLACES {
-                nav_item(app, b, Rect::new(x, y, width, row_height), page, r.rail);
+            let mut item = |b: &mut B, item: NavItem| {
+                nav_item(b, Rect::new(x, y, width, row_height), item, r.rail);
                 y += step;
+            };
+            let line = |b: &mut B, y: f32| b.hline(x + b.px(4.0), x + width - b.px(4.0), y, p.line);
+            let page = crate::panel::current_page(app);
+            // Settings takes the sidebar over; its first row leads back out.
+            if let Some(open) = settings_group(page) {
+                let place = app.panel.as_ref().unwrap().window.place.get();
+                item(b, NavItem {
+                    key: key("settings-back"), glyph: glyph::CHEVRON_LEFT, name: &format!("Back to {}", window_title(place)), short: "Back",
+                    current: None, action: Action::Panel(Command::Open(place)),
+                });
+                y += b.px(8.0);
+                line(b, y - b.px(5.0));
+                for group in &SETTINGS {
+                    let first = group.pages[0].0;
+                    nav_item(b, Rect::new(x, y, width, row_height), NavItem {
+                        key: key(("nav-page", first)), glyph: group.glyph, name: group.name, short: group.short,
+                        current: Some(group.name == open.name), action: Action::Panel(Command::Open(first)),
+                    }, r.rail);
+                    y += step;
+                }
+                return y;
             }
-            // Settings is one place; its pages are tabs.
-            y += b.px(if r.rail { 12.0 } else { 8.0 });
-            b.hline(x + b.px(4.0), x + width - b.px(4.0), y - b.px(5.0), p.line);
-            nav_item(app, b, Rect::new(x, y, width, row_height), Page::Settings, r.rail);
-            y += step;
-            y
+            let active = nav_place(app);
+            let place = |page: Page| NavItem {
+                key: key(("nav-page", page)), glyph: page_glyph(page), name: window_title(page),
+                short: if page == Page::Root { "Desktop" } else { window_title(page) },
+                current: Some(page == active), action: Action::Panel(Command::Open(page)),
+            };
+            for page in PLACES {
+                item(b, place(page));
+            }
+            y += b.px(8.0);
+            line(b, y - b.px(5.0));
+            nav_item(b, Rect::new(x, y, width, row_height), place(Page::Settings), r.rail);
+            y + step
         },
     );
     status_block(app, b, status, r.rail);
@@ -573,10 +608,10 @@ fn nav_place(app: &App) -> Page {
     if active == Page::Windows {
         active = Page::Look;
     }
-    while !PLACES.contains(&active) && !settings_pages().contains(&active) && active != Page::Settings {
+    while !PLACES.contains(&active) {
         active = active.parent().unwrap_or(Page::Root);
     }
-    if settings_pages().contains(&active) { Page::Settings } else { active }
+    active
 }
 
 /// Whether a page is one of a set of tabs (the tab names it).
@@ -588,13 +623,13 @@ pub fn tabbed(page: Page) -> bool {
 fn tabs(page: Page) -> Option<(&'static [(Page, &'static str)], Page)> {
     const LOOK_TABS: [(Page, &str); 2] = [(Page::Look, "Desktop"), (Page::Windows, "Windows")];
     if matches!(page, Page::Look | Page::Windows) {
-        Some((&LOOK_TABS, page))
-    } else {
-        None
+        return Some((&LOOK_TABS, page));
     }
+    let group = settings_group(page).filter(|group| group.pages.len() > 1)?;
+    Some((group.pages, page))
 }
 
-/// The tab strip under the page bar (Look: Desktop | Windows).
+/// The tab strip under the page bar (Look: Desktop | Windows, and most of Settings).
 fn tab_strip(b: &mut B, rect: Rect, start: f32, tabs: &[(Page, &str)], open: Page) {
     let font = b.font(Font::Body);
     let mut x = start;
@@ -621,66 +656,24 @@ fn tab_strip(b: &mut B, rect: Rect, start: f32, tabs: &[(Page, &str)], open: Pag
     b.hline(rect.left, rect.right, rect.bottom - 1.0, b.p.line);
 }
 
-/// Left Settings section rail inside Settings' main area.
-fn settings_rail(app: &App, b: &mut B, rect: Rect, open: Page) {
-    let view = key("settings-sections");
-    b.scroll(view, rect, app.nav.scroll(view), Action::None, |b, top| {
-        settings_items(b, rect, top, open)
-    });
+struct NavItem<'a> {
+    key: glaze_ui::controls::Key,
+    glyph: Glyph,
+    name: &'a str,
+    /// The name under the icon in the narrow sidebar, and beside it when text is large.
+    short: &'a str,
+    /// None for a row that only leads somewhere.
+    current: Option<bool>,
+    action: Action,
 }
 
-fn settings_items(b: &mut B, rect: Rect, top: f32, open: Page) -> f32 {
+fn nav_item(b: &mut B, rect: Rect, item: NavItem, rail: bool) {
     let p = *b.p;
-    b.fill(rect, 0.0, p.well);
-    b.vline(rect.right - 1.0, rect.top, rect.bottom, p.line);
-    let pad = b.px(10.0);
-    let row_h = b.px(34.0 * b.t.text_scale);
-    let mut y = top + b.px(14.0);
-    let w = rect.width() - pad - b.px(16.0);
-    let rad = b.px(radius::CONTROL);
-    for section in crate::actions::Section::ALL {
-        let page = crate::panel::editors::section_page(section);
-        let label = match page {
-            Page::Performance => "Performance",
-            _ => page.title(),
-        };
-        let style = crate::panel::controls::font(b, 13.0, if page == open { 600 } else { 500 });
-        let available = w - b.px(40.0);
-        let line = b.px(18.0 * b.t.text_scale);
-        let lines = b.text.lines(label, &style, available, usize::MAX).len() as f32;
-        let h = row_h.max(line * lines + b.px(8.0));
-        let r = Rect::new(rect.left + pad, y, w, h);
-        let k = key(("settings-rail", page));
-        let on = page == open;
-        if on {
-            b.fill(r, rad, p.selected);
-            b.fill(
-                Rect::new(r.left, r.top + b.px(7.0), b.px(3.0), r.height() - b.px(14.0)),
-                b.px(1.5),
-                p.solid,
-            );
-        } else {
-            b.wash(k, r, rad);
-        }
-        let icon = section.glyph();
-        let ink = if on || b.hovered(k) { p.ink1 } else { p.ink2 };
-        let icon_ink = if on || b.hovered(k) { p.ink1 } else { p.ink3 };
-        b.icon(Rect::new(r.left + b.px(10.0), r.top, b.px(16.0), r.height()), icon, 14.0, icon_ink);
-        b.paragraph(r.left + b.px(34.0), y + (h - line * lines) / 2.0,
-            available, label, &style, line, ink);
-        b.hit_checked(k, r, Role::Tab, label, Some(on), Action::Panel(Command::Open(page)), Behavior::Click);
-        b.focus_ring(k, r, rad);
-        y += h + b.px(2.0);
-    }
-    y + b.px(12.0)
-}
-
-fn nav_item(app: &App, b: &mut B, rect: Rect, page: Page, rail: bool) {
-    let p = *b.p;
-    let current = nav_place(app) == page;
-    let k = key(("nav-page", page));
+    let current = item.current == Some(true);
+    let k = item.key;
+    let radius = b.control_radius(rect);
     if current {
-        b.fill(rect, b.control_radius(rect), p.selected);
+        b.fill(rect, radius, p.selected);
         if !rail {
             b.fill(
                 Rect::new(rect.left, rect.top + b.px(7.0), b.px(3.0), rect.height() - b.px(14.0)),
@@ -689,48 +682,26 @@ fn nav_item(app: &App, b: &mut B, rect: Rect, page: Page, rail: bool) {
             );
         }
     } else {
-        b.wash(k, rect, b.control_radius(rect));
+        b.wash(k, rect, radius);
     }
-    let ink = if current || b.hovered(k) {
-        p.ink1
-    } else {
-        p.ink2
-    };
-    let icon_ink = if current || b.hovered(k) { p.ink1 } else { p.ink3 };
+    let lit = current || b.hovered(k);
+    let icon_ink = if lit { p.ink1 } else { p.ink3 };
+    let ink = if lit { p.ink1 } else { p.ink2 };
+    let weight = if current { 600 } else { 500 };
     if rail {
-        b.icon(rect, page_glyph(page), 16.0, icon_ink);
+        b.icon(Rect::new(rect.left, rect.top + b.px(6.0), rect.width(), b.px(20.0)), item.glyph, 16.0, icon_ink);
+        let font = crate::panel::controls::font(b, 10.5, weight);
+        b.text_in(Rect::new(rect.left, rect.top + b.px(27.0), rect.width(), rect.height() - b.px(31.0)), item.short, &font, ink, Align::Center);
     } else {
-        b.icon(
-            Rect::new(rect.left + b.px(10.0), rect.top, b.px(16.0), rect.height()),
-            page_glyph(page),
-            15.0,
-            icon_ink,
-        );
-        let font = crate::panel::controls::font(b, 13.0, if current { 600 } else { 500 });
-        b.text_in(
-            Rect::new(
-                rect.left + b.px(36.0),
-                rect.top,
-                rect.width() - b.px(38.0),
-                rect.height(),
-            ),
-            window_title(page),
-            &font,
-            ink,
-            Align::Start,
-        );
+        b.icon(Rect::new(rect.left + b.px(10.0), rect.top, b.px(16.0), rect.height()), item.glyph, 15.0, icon_ink);
+        let font = crate::panel::controls::font(b, 13.0, weight);
+        let room = rect.width() - b.px(38.0);
+        let name = if b.measure(item.name, &font).0 > room { item.short } else { item.name };
+        b.text_in(Rect::new(rect.left + b.px(36.0), rect.top, room, rect.height()), name, &font, ink, Align::Start);
     }
-    b.hit_checked(
-        k,
-        rect,
-        Role::Tab,
-        window_title(page),
-        Some(current),
-        // Settings opens on its first tab.
-        Action::Panel(Command::Open(if page == Page::Settings { Page::General } else { page })),
-        Behavior::Click,
-    );
-    b.focus_ring(k, rect, b.control_radius(rect));
+    let role = if item.current.is_some() { Role::Tab } else { Role::Button };
+    b.hit_checked(k, rect, role, item.name, item.current, item.action, Behavior::Click);
+    b.focus_ring(k, rect, radius);
 }
 
 fn sidebar_tooltip(app: &App, b: &mut B, r: Regions) {
@@ -741,7 +712,9 @@ fn sidebar_tooltip(app: &App, b: &mut B, r: Regions) {
     else {
         return;
     };
-    if target.rect.right > r.sidebar.right || target.rect.top < b.px(48.0) {
+    // The places have their names under the icons.
+    let named = matches!(&target.action, Action::Panel(Command::Open(page)) if *page != Page::Search);
+    if named || target.rect.right > r.sidebar.right || target.rect.top < b.px(48.0) {
         return;
     }
     let Some(label) = b
@@ -841,8 +814,8 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
 fn parent(app: &App, page: Page) -> Option<Page> {
     match page {
         Page::Windows => Some(Page::Look),
-        // Every Settings tab sits under Settings in the breadcrumbs.
-        page if settings_pages().contains(&page) => Some(Page::Settings),
+        // The sidebar already says Settings, and the title says which part.
+        page if is_settings(page) => None,
         Page::Module | Page::AddModule | Page::BarDesign => Some(match app.nav.bar {
             Some(Bar::Dock) => Page::Dock,
             Some(Bar::Top) => Page::Top,
@@ -872,13 +845,13 @@ fn page_title(app: &App, page: Page) -> String {
     {
         return name;
     }
-    window_title(page).to_owned()
+    settings_group(page).map_or(window_title(page), |group| group.name).to_owned()
 }
 
 /// Pages you drilled into get one back button, before the breadcrumbs. Tabs don't.
 pub fn header_back(app: &App) -> bool {
     let page = crate::panel::current_page(app);
-    !PLACES.contains(&page) && !settings_pages().contains(&page) && page != Page::Settings && !tabbed(page)
+    !PLACES.contains(&page) && !is_settings(page) && !tabbed(page)
 }
 
 fn page_bar(app: &App, b: &mut B, r: Regions, chrome: &mut Vec<(Rect, Chrome)>) {
@@ -1141,7 +1114,7 @@ mod layout_tests {
     use super::*;
 
     #[test]
-    fn settings_grow_and_groups_reflow_without_horizontal_overflow() {
+    fn pages_fit_every_window_size_and_settings_line_up() {
         let mut ui = glaze_ui::Ui::new().unwrap();
         let out = std::env::var_os("GLAZE_STUDIO_LAYOUT_SHOTS").map(std::path::PathBuf::from);
         for size in [(960, 640), (1280, 800), (1920, 1080), (2560, 1440)] {
@@ -1153,6 +1126,9 @@ mod layout_tests {
                     (Page::Time, "time"),
                     (Page::Capture, "capture"),
                     (Page::Privacy, "privacy"),
+                    (Page::Extras, "extras"),
+                    (Page::Assistant, "assistant"),
+                    (Page::Backup, "backup"),
                     (Page::Files, "files"),
                     (Page::Keyboard, "keyboard"),
                     (Page::Troubleshoot, "troubleshoot"),
@@ -1193,31 +1169,11 @@ mod layout_tests {
                             target.rect
                         );
                     }
-                    if page == Page::General {
-                        let heading = |name: &str| {
-                            built
-                                .list
-                                .ops
-                                .iter()
-                                .find_map(|op| match op {
-                                    glaze_ui::Op::Text { rect, text, .. }
-                                        if text.as_ref() == name =>
-                                    {
-                                        Some(*rect)
-                                    }
-                                    _ => None,
-                                })
-                                .unwrap()
-                        };
-                        let startup = heading("Startup");
-                        let experimental = heading("Experimental");
-                        if size.0 >= 1280 {
-                            assert_eq!(startup.top, experimental.top);
-                            assert!(experimental.left > startup.right);
-                        } else {
-                            assert_eq!(startup.left, experimental.left);
-                            assert!(experimental.top > startup.bottom);
-                        }
+                    // Settings are one column in the middle, whichever page is open.
+                    if is_settings(page) {
+                        let (x, w) = column(&app, host, page);
+                        assert_eq!((x, w), column(&app, host, Page::General), "{name} {size:?}");
+                        assert!((x + w / 2.0 - (host.left + host.right) / 2.0).abs() <= 1.0);
                     }
                     if let Some(out) = &out {
                         let image =
@@ -1236,5 +1192,37 @@ mod layout_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn settings_take_over_the_sidebar_and_back_returns_to_the_place_before() {
+        let mut ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1280, 800));
+        app.run(Action::Panel(Command::Open(Page::Wallpaper)));
+        build(&app, &mut ui);
+        app.run(Action::Panel(Command::Open(Page::Settings)));
+        // Every page is reached from the sidebar and at most one tab.
+        let mut reached = std::collections::HashSet::new();
+        for group in &SETTINGS {
+            let built = build(&app, &mut ui);
+            let target = built.targets.iter().find(|t| t.key == key(("nav-page", group.pages[0].0))).unwrap();
+            app.run(target.action.clone());
+            for (page, _) in group.pages {
+                if group.pages.len() > 1 {
+                    let built = build(&app, &mut ui);
+                    let tab = built.targets.iter().find(|t| t.key == key(("page-tab", *page))).unwrap();
+                    app.run(tab.action.clone());
+                }
+                assert_eq!(crate::panel::current_page(&app), *page);
+                reached.insert(*page);
+            }
+        }
+        for section in crate::actions::Section::ALL {
+            assert!(reached.contains(&crate::panel::editors::section_page(section)), "{section:?}");
+        }
+        app.run(Action::Panel(Command::Back));
+        assert_eq!(crate::panel::current_page(&app), Page::Wallpapers);
+        let built = build(&app, &mut ui);
+        assert!(!built.targets.iter().any(|t| t.key == key("settings-back")));
     }
 }

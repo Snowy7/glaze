@@ -152,7 +152,7 @@ fn sidebar_preferences_survive_reopening_and_narrow_windows_do_not_change_them()
     let unchanged =
         [DocId::Config, DocId::Bars, DocId::Widgets].map(|id| app.docs.doc(id).raw.clone());
     app.key_with(0x42, (true, false, false));
-    assert_eq!(crate::view::regions(&app).sidebar.width(), 56.0);
+    assert_eq!(crate::view::regions(&app).sidebar.width(), 80.0);
     app.run(Action::Panel(Command::Open(Page::Look)));
     let built = crate::view::build(&app, &mut ui);
     assert!(
@@ -182,11 +182,11 @@ fn sidebar_preferences_survive_reopening_and_narrow_windows_do_not_change_them()
         [DocId::Config, DocId::Bars, DocId::Widgets].map(|id| app.docs.doc(id).raw.to_string());
     let mut reopened = window_app(true, &ui, (1280, 800));
     reopened.docs = Docs::fixture([&documents[0], &documents[1], &documents[2], &studio]);
-    assert_eq!(crate::view::regions(&reopened).sidebar.width(), 56.0);
+    assert_eq!(crate::view::regions(&reopened).sidebar.width(), 80.0);
     reopened.key_with(0x42, (true, false, false));
     assert_eq!(crate::view::regions(&reopened).sidebar.width(), 208.0);
     reopened.size = (960, 640);
-    assert_eq!(crate::view::regions(&reopened).sidebar.width(), 56.0);
+    assert_eq!(crate::view::regions(&reopened).sidebar.width(), 80.0);
     reopened.size = (1280, 800);
     assert_eq!(crate::view::regions(&reopened).sidebar.width(), 208.0);
     assert_eq!(
@@ -232,7 +232,7 @@ fn inspector_drag_is_bounded_remembered_and_does_not_edit_the_desktop() {
     app.size = (960, 640);
     assert_eq!(
         crate::view::inspector_width(&app),
-        (960.0_f32 - 56.0 - 360.0).min(initial_width + 80.0)
+        (960.0_f32 - 80.0 - 360.0).min(initial_width + 80.0)
     );
     assert_eq!(
         before,
@@ -556,7 +556,7 @@ fn window_layout_keeps_the_stage_inspector_band_and_footer_fixed() {
         assert!(live.is_some());
         assert_eq!(column.width(), inspector_width);
         assert_eq!(r.bar.height(), 48.0);
-        assert_eq!(r.sidebar.width(), if rail { 56.0 } else { 208.0 });
+        assert_eq!(r.sidebar.width(), if rail { 80.0 } else { 208.0 });
         // Adding a widget is a gallery page whose footer stays pinned at the bottom.
         app.run(Action::Panel(Command::Open(Page::AddWidget)));
         let built = crate::view::build(&app, &mut ui);
@@ -624,6 +624,8 @@ fn render_window_interaction_states() {
         for (page, name, size) in [
             (Page::General, "large-text", (1280, 800)),
             (Page::DesktopMenu, "desktop-menu", (1280, 800)),
+            (Page::Assistant, "assistant", (1280, 800)),
+            (Page::Search, "search-settings", (1280, 800)),
             (Page::AddWidget, "add-widget-rail", (960, 640)),
             (Page::AddWidget, "gallery-weather", (1280, 800)),
             (Page::Widget, "faces", (1280, 800)),
@@ -633,6 +635,13 @@ fn render_window_interaction_states() {
             let mut app = window_app(dark, &ui, size);
             app.run(Action::Panel(Command::Open(page)));
             app.nav.widget = Some("clock-1".into());
+            if name == "assistant" {
+                app.set(&crate::actions::Edit::new(crate::docs::DocId::Config, "/assistant/provider", "Assistant"), serde_json::json!("claude"));
+                app.toast = None;
+            }
+            if name == "search-settings" {
+                app.texts.insert(crate::actions::FieldId::Palette, "wallpaper".into());
+            }
             if name == "gallery-weather" {
                 app.texts.insert(crate::actions::FieldId::WidgetSearch, "weather".into());
             }

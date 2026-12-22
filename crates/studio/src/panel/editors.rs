@@ -37,43 +37,6 @@ pub fn open(page: Page) -> Action {
     Action::Panel(Command::Open(page))
 }
 
-/// Independent card groups share a row only when both retain comfortable reading room.
-/// The kit owns the split; each column keeps its natural height and the page scrolls as one.
-pub(super) fn columns(
-    b: &mut B,
-    c: &mut Col,
-    left: impl FnOnce(&mut B, &mut Col),
-    right: impl FnOnce(&mut B, &mut Col),
-) {
-    if c.w < b.px(760.0 * b.t.text_scale.max(1.0)) {
-        left(b, c);
-        right(b, c);
-        return;
-    }
-    use glaze_ui::layout::{Axis, Length, split};
-    let mut slots = [Rect::default(); 2];
-    split(
-        Rect::new(c.x, c.y, c.w, 0.0),
-        Axis::Row,
-        b.px(24.0),
-        &[Length::Fill(1.0), Length::Fill(1.0)],
-        &mut slots,
-    );
-    let mut first = Col {
-        x: slots[0].left,
-        w: slots[0].width(),
-        ..*c
-    };
-    let mut second = Col {
-        x: slots[1].left,
-        w: slots[1].width(),
-        ..*c
-    };
-    left(b, &mut first);
-    right(b, &mut second);
-    c.y = first.y.max(second.y);
-}
-
 pub fn view(app: &App, b: &mut B, c: &mut Col, page: Page) {
     match page {
         Page::Create | Page::Effects | Page::Shader => crate::builder::page(app, b, c, page),
@@ -115,6 +78,9 @@ pub fn view(app: &App, b: &mut B, c: &mut Col, page: Page) {
         Page::Capture => settings::capture(app, b, c),
         Page::Privacy => settings::privacy(app, b, c),
         Page::General => settings::general(app, b, c),
+        Page::Extras => settings::extras(app, b, c),
+        Page::Backup => settings::backup(app, b, c),
+        Page::Assistant => super::assistant::view(app, b, c),
         Page::Keyboard => settings::keyboard(app, b, c),
         Page::Troubleshoot => settings::troubleshoot(app, b, c),
         Page::About => settings::about(app, b, c),
@@ -296,6 +262,19 @@ pub fn segments(
         return;
     }
     let selected = options.iter().position(|(option, _)| *option == value);
+    if super::controls::choice_beside_label(b, c) {
+        // Like every other row: the label, and its choice at the end.
+        let h = super::controls::row_height(b, "");
+        let w = needed + b.px(24.0);
+        text(b, Rect::new(c.x, c.y, c.w - w - b.px(16.0), h), label, 13.0, 400, b.p.ink1, Align::Start);
+        let track_h = height(b, 30.0);
+        b.segmented(key(("panel-choice", c.view, edit.doc, edit.path.as_ref())),
+            Rect::new(c.right() - w, c.y + (h - track_h) / 2.0, w, track_h), &labels, selected, label, true,
+            |i| Action::Set(edit.clone(), options[i].0.clone()));
+        c.y += h;
+        b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
+        return;
+    }
     let r = b.labeled_segments(
         key(("panel-choice", c.view, edit.doc, edit.path.as_ref())),
         Rect::new(c.x, c.y, c.w, 0.0),
@@ -717,6 +696,12 @@ fn search(app: &App, b: &mut B, c: &mut Col) {
             },
             |b, c| {
                 for (i, entry) in items {
+                    if let Some(s) = entry.id.strip_prefix("setting:").and_then(crate::settings::Setting::get)
+                        && editable_here(s)
+                    {
+                        found_setting(app, b, c, s, i);
+                        continue;
+                    }
                     row(
                         b,
                         c,
@@ -731,6 +716,34 @@ fn search(app: &App, b: &mut B, c: &mut Col) {
             },
         );
     }
+}
+
+/// Settings whose control works outside its page. A bar's belong to the display picked on its
+/// page, and reports can't be switched on in a build that has none.
+fn editable_here(s: &crate::settings::Setting) -> bool {
+    use crate::settings::{Kind, Place};
+    !matches!(s.kind, Kind::Custom | Kind::Text { .. })
+        && !matches!(s.place, Place::Bars(_) | Place::BarsPanel(_))
+        && (s.place != Place::Settings(crate::actions::Section::Privacy) || glaze_telemetry::available())
+}
+
+/// A found setting is its own control, with where it lives under it: a click there opens the page.
+fn found_setting(app: &App, b: &mut B, c: &mut Col, s: &'static crate::settings::Setting, index: usize) {
+    super::controls::setting(app, b, c, s.id, s.label, "");
+    // The row's own line moves below the place.
+    b.fill(Rect::new(c.x, c.y - 1.0, c.w, 1.0), 0.0, b.p.panel);
+    c.y -= b.px(6.0);
+    let style = super::controls::font(b, 12.0, 400);
+    let crumb = s.place.crumb();
+    let r = Rect::new(c.x, c.y, b.measure(crumb, &style).0 + b.px(20.0), height(b, 22.0));
+    let k = key(("search-place", s.id));
+    let ink = if b.hovered(k) { b.p.ink1 } else { b.p.ink3 };
+    b.text_in(r, crumb, &style, ink, Align::Start);
+    b.icon(Rect::new(r.right - b.px(16.0), r.top, b.px(14.0), r.height()), glyph::CHEVRON_RIGHT, 11.0, ink);
+    b.hit(k, r, Role::Link, &format!("Open {crumb}"), Action::Panel(Command::Search(index)), Behavior::Click);
+    b.focus_ring(k, r, b.px(radius::SMALL));
+    c.y += r.height() + b.px(6.0);
+    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
 }
 
 pub fn run_search(app: &mut App, index: usize) {
@@ -872,6 +885,9 @@ pub(crate) fn section_page(section: crate::actions::Section) -> Page {
         crate::actions::Section::Capture => Page::Capture,
         crate::actions::Section::Privacy => Page::Privacy,
         crate::actions::Section::General => Page::General,
+        crate::actions::Section::Extras => Page::Extras,
+        crate::actions::Section::Assistant => Page::Assistant,
+        crate::actions::Section::Backup => Page::Backup,
         crate::actions::Section::Performance => Page::Performance,
         crate::actions::Section::Desktop => Page::DesktopMenu,
         crate::actions::Section::Keyboard => Page::Keyboard,
