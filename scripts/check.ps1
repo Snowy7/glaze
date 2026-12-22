@@ -105,6 +105,9 @@ stillkit-kit = { path = "$crates/stillkit-kit" }
         Invoke-Gate "Plugin $plugin tests" $repo 'plugin-build' cargo @('test', '--manifest-path', "plugins\$plugin\Cargo.toml", '--no-fail-fast')
     }
 
+    # Its own workspace, so the Claude SDK stays out of every other program's dependencies.
+    Invoke-Gate 'Assistant tests' $repo 'plugin-build' cargo @('test', '--manifest-path', 'crates\assistant\Cargo.toml')
+
     Invoke-Gate 'Plugin host linker compatibility' $repo 'build' cargo @('--config', $patchFile, 'run', '-p', 'glaze-plugins', '--', '--compile', (Join-Path $repo 'plugins'))
     Invoke-Gate 'Hello plugin host lifecycle' $repo 'build' cargo @('--config', $patchFile, 'run', '-p', 'glaze-plugins', '--', '--bench', (Join-Path $repo 'plugins\hello'))
 

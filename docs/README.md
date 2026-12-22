@@ -19,6 +19,7 @@ Back to the [project README](../README.md).
 | [restore.md](restore.md) | Every system change Glaze makes, how each comes back on quit, crash, kill, uninstall or reboot, and `glaze-core --restore` |
 | [index.md](index.md) | Experimental native name/path search and folder sizes: `experimental.file_index`, `index.exclude` / `index.include`, measurements and limits |
 | [files.md](files.md) | Glaze Files: native tabs, previews, search and file operations; optional folder/Win+E routing with `experimental.files_default` |
+| [assistant.md](assistant.md) | Optional help in the apps: who answers, what each action sends, where the key is kept |
 | [web-and-app-wallpapers.md](web-and-app-wallpapers.md) | `web` (WebView2) and `app` (external renderer) wallpapers |
 | [studio-ux.md](studio-ux.md) | Studio: places, navigation, saving and undo, previews, keyboard, cost, code map |
 

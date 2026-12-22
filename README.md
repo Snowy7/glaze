@@ -119,8 +119,8 @@ the launcher and Files. Enable `experimental.file_index`; `index.exclude` and `i
 refine its built-in build/cache exclusions. Incomplete sizes are labelled. See
 [docs/index.md](docs/index.md).
 
-**Glaze Files** is an on-demand native browser: tabs, previews, indexed search and queued file
-operations. Launch it directly, or opt into folder routing with `experimental.files_default`;
+**Glaze Files** is an on-demand native browser: tabs, two panes, columns, previews, indexed search,
+batch rename and a map of what takes space, with ways to free it. Launch it directly, or opt into folder routing with `experimental.files_default`;
 Win+E routing uses the shell's existing Windows-key hook. See [docs/files.md](docs/files.md).
 
 ### Windows preferences and games
@@ -243,6 +243,8 @@ glaze-studio       the settings app (software Direct2D); runs only while open
 | `crates/widgets` · `crates/bars` · `crates/integrations` | Services: catalog, layout, storage, plugins; app bars and tray; integration providers |
 | `crates/studio` | Glaze Studio |
 | `crates/files` · `crates/index` | On-demand file browser; optional native name index and folder sizes |
+| `crates/app` · `crates/{photos,capture,media,tasks,session}` | The shared frame of the [desktop apps](docs/desktop-tools.md), and the apps: Photos, Capture, Media, Task Manager and Desktop Preview |
+| `crates/assist` · `crates/assistant` | What apps ask the optional [assistant](docs/assistant.md) with, and the program that answers. A workspace of its own |
 | `crates/app-styler` | Experimental helper and XAML styling DLL for app interiors |
 | `crates/fswatch` | Shared native directory notifications, with no idle polling |
 | `crates/desktop` · `crates/config` · `crates/theme` · `crates/tweaks` · `crates/inject` | Win32 plumbing, settings, theme format, Windows styling with undo, which windows may be styled |
@@ -273,6 +275,7 @@ itself.
 
 ```powershell
 powershell -NoProfile -File scripts/cargo1.ps1 build --release --workspace
+powershell -NoProfile -File scripts/cargo1.ps1 build --release --manifest-path crates/assistant/Cargo.toml   # optional: the assistant
 target\release\glaze-core.exe      # engine + shell + tray icon
 target\release\glaze-studio.exe    # Studio (also: tray › Open Studio, or the desktop menu)
 ```

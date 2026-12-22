@@ -18,8 +18,11 @@ $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() 
 # Programs whose package is named differently.
 $packages = @{ "glaze-ctl" = "glaze-core"; "glaze-compat" = "glaze-core"; "glaze-guard" = "glaze-core"; "glaze-styler" = "glaze-app-styler"; "weather" = "glaze-plugin-weather"; "rss" = "glaze-plugin-rss"; "glaze-desktop" = "glaze-session" }
 # Always an array: splatting a lone string would pass it one character at a time.
+# glaze-assistant is a workspace of its own (see the root Cargo.toml).
+$assistant = -not $Only -or $Only -contains 'glaze-assistant'
+$members = @($Only | Where-Object { $_ -ne 'glaze-assistant' })
 $selection = @(if ($Only) {
-  foreach ($name in $Only) { "-p"; if ($packages[$name]) { $packages[$name] } else { $name } }
+  foreach ($name in $members) { "-p"; if ($packages[$name]) { $packages[$name] } else { $name } }
 } else { "--workspace" })
 
 $Target = [IO.Path]::GetFullPath($Target)
@@ -28,8 +31,18 @@ $buildProfile = if ($Release) { 'release' } else { 'live' }
 $started = Get-Date
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
-  & "$PSScriptRoot\cargo1.ps1" build --profile $buildProfile @selection
-  if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+  if ($selection.Count) {
+    & "$PSScriptRoot\cargo1.ps1" build --profile $buildProfile @selection
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+  }
+  if ($assistant) {
+    # It has no `live` profile, and is small enough not to need one.
+    & "$PSScriptRoot\cargo1.ps1" build --release --manifest-path crates\assistant\Cargo.toml
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed for glaze-assistant ($LASTEXITCODE)" }
+    if (-not $Release) {
+      Copy-Item -LiteralPath "$Target\release\glaze-assistant.exe", "$Target\release\glaze-assistant.d" -Destination "$Target\live" -Force
+    }
+  }
   if (-not $Only -and -not $NoDeploy) {
     & "$PSScriptRoot\build-plugins.ps1" -Target (Join-Path (Split-Path $Target -Parent) 'wasm-guests')
   }

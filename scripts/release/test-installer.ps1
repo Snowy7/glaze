@@ -42,7 +42,7 @@ $config = Join-Path $data 'config.json'
 $badConfig = [Text.Encoding]::UTF8.GetBytes('{ malformed user config')
 [IO.File]::WriteAllBytes($config, $badConfig)
 & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
-foreach ($name in 'glaze-media.exe','glaze-photos.exe','glaze-tasks.exe','glaze-studio.exe','glaze-desktop.exe','glaze-capture.exe','glaze-ctl.exe','glaze-files.exe') {
+foreach ($name in 'glaze-media.exe','glaze-photos.exe','glaze-tasks.exe','glaze-studio.exe','glaze-desktop.exe','glaze-capture.exe','glaze-ctl.exe','glaze-files.exe','glaze-assistant.exe') {
     if ((Get-FileHash -LiteralPath "$install\$name").Hash -ne (Get-FileHash -LiteralPath "$source\payload\$name").Hash) {
         throw "Missing or changed companion in installed files ($name)"
     }

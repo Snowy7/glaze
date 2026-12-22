@@ -18,7 +18,7 @@ if ($Only -contains 'glaze-core' -and $Only -notcontains 'glaze-guard') {
   $Only += 'glaze-guard'
 }
 $apps = "glaze-files", "glaze-photos", "glaze-capture", "glaze-media", "glaze-tasks", "glaze-desktop"
-$optional = $apps + "glaze-index", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
+$optional = $apps + "glaze-index", "glaze-assistant", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
 # `powershell -File` passes "a,b" as one string.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 function Test-Selected([string]$Name) { -not $Only -or $Only -contains $Name }
@@ -104,7 +104,7 @@ function Copy-CheckoutBuild {
     }
   }
   # Optional native services and on-demand apps ship beside core; none starts at deployment.
-  foreach ($exe in $apps + "glaze-index") {
+  foreach ($exe in $apps + "glaze-index", "glaze-assistant") {
     if ((Test-Selected $exe) -and (Test-Path -LiteralPath "$From\$exe.exe") -and
         [IO.Path]::GetFullPath("$From\$exe.exe") -ne [IO.Path]::GetFullPath("$destination\$exe.exe")) {
       if (Get-Process $exe -ErrorAction SilentlyContinue) {
