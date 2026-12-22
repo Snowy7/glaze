@@ -173,6 +173,10 @@ public static class GlazeReleaseCapture {
     if ($scans.Count -ne 4 -or @($scans | Where-Object entries -lt 1).Count) { throw 'Index did not find the fixture.' }
     Record 'index-fixture-scan' $scans
 
+    # Setup leaves its photo to be fetched; this test stays offline.
+    $photo = 'themes\examples\builder-demo\media'
+    New-Item -ItemType Directory -Path "$install\$photo" -Force | Out-Null
+    Copy-Item -LiteralPath "$PSScriptRoot\..\..\$photo\city.jpg" -Destination "$install\$photo"
     foreach ($name in 'aurora','builder-demo') {
         $theme = Join-Path $install "themes\examples\$name"
         $out = Join-Path $TestRoot ($name + '.jpg')

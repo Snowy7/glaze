@@ -30,6 +30,14 @@ the optional Windows identity, shortcuts and settings, and rolls back a failed s
 Glaze refuses to overwrite an unrelated installation or install an older version.
 You can delete the downloaded installer or extracted ZIP after installation.
 
+## Wallpaper files
+
+Setup holds the picture of every wallpaper, but leaves out its files over 256 KB: films and big
+photos. Core fetches those of a wallpaper in use from Glaze's repository on GitHub, over HTTPS, and
+checks each one's SHA-256 against `themes\catalog.json`. Until they are here the desktop shows the
+picture, and Studio says how far it is. Without a connection Glaze tries again later. Updates keep
+what was fetched.
+
 ## Updates
 
 Installed copies check [GitHub Releases](https://docs.github.com/en/rest/releases/releases#list-releases)

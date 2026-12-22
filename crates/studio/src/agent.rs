@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::app::App;
 use crate::builder::{self, make};
+use glaze_theme::media::size_label;
 use crate::describe;
 use crate::docs::{DocId, Op};
 use crate::editing::{wallpapers, workshop};
@@ -456,6 +457,9 @@ fn use_it(app: &App, i: usize, answer: &mut Answer) -> Result<()> {
     if w.workshop {
         answer.value["not_shown"] = json!(workshop::about(app, &w.dir).missing);
     }
+    if w.missing > 0 {
+        answer.value["getting"] = json!(format!("Glaze gets its files now ({}). Until they are here, the desktop shows its small picture.", size_label(w.missing)));
+    }
     if w.brings_look {
         answer.value["note"] = json!("It brings a look of its own for the windows, widgets or bars.");
     }
@@ -532,6 +536,11 @@ fn make(app: &mut App, input: Make, so_far: SoFar) -> Result<Answer> {
     let from = input.from.as_deref().map(|asked| named(app, asked)).transpose()?;
     ensure!(from.is_some() || (input.background.is_some() && !input.replace), "Give a `background`, or a wallpaper to start `from`.");
     let made = wallpaper(&input)?;
+    if let Some(w) = from.map(|i| app.library.items[i].clone()).filter(|w| w.missing > 0) {
+        so_far(json!({"note": format!("Getting the files of {} ({}).", w.name, size_label(w.missing))}));
+        glaze_theme::media::get(&w.dir, || true).with_context(|| format!("Getting the files of {}", w.name))?;
+        app.rescan();
+    }
     so_far(json!({"note": "The engine is drawing it."}));
     let made = make::make(app, from, &made, input.layers.is_some(), input.replace)?;
     let i = rescan(app, &made.dir)?;

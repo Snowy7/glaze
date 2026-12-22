@@ -9,14 +9,22 @@ license.workspace = true
 # naga checks of effect passes, shader bases and Shadertoy GLSL (`stack::check`): exactly what
 # the engine compiles. The engine and Studio turn it on; other crates skip naga.
 check = ["dep:naga"]
+# `media::get`: fetching the wallpaper files Setup leaves out.
+get = ["dep:sha2", "dep:windows"]
 
 [dependencies]
 anyhow.workspace = true
 glaze-config.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = { version = "0.10", optional = true }
 # The same naga the workspace's wgpu 30 builds.
 naga = { version = "30", optional = true, default-features = false, features = ["wgsl-in", "glsl-in"] }
+
+[dependencies.windows]
+workspace = true
+optional = true
+features = ["Win32_Networking_WinHttp"]
 
 [lints]
 workspace = true

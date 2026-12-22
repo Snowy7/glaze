@@ -21,7 +21,7 @@ glaze-bars.workspace = true
 glaze-config.workspace = true
 glaze-desktop.workspace = true
 glaze-integrations = { path = "../integrations" }
-glaze-theme.workspace = true
+glaze-theme = { workspace = true, features = ["get"] }
 glaze-tweaks.workspace = true
 glaze-widgets = { path = "../widgets" }
 

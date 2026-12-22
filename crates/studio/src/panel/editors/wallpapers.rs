@@ -102,7 +102,7 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
         rows.extend([
             MenuItem::new("Edit", Action::Panel(Command::Builder(crate::builder::Command::Edit(i))))
                 .enabled(crate::builder::cannot_edit(w).is_none()),
-            MenuItem::new("Duplicate", Action::CopyWallpaper(i)).enabled(usable),
+            MenuItem::new("Duplicate", Action::CopyWallpaper(i)).enabled(usable && w.missing == 0),
         ]);
     }
     rows.extend([
@@ -360,8 +360,11 @@ fn card(app: &App, b: &mut B, r: Rect, i: usize) {
     if applied {
         crate::panel::controls::card_selection(b, r);
     }
+    let shown_on = shown_where(app, i);
+    let getting = getting_label(app, i);
+    let size = (w.missing > 0).then(|| glaze_theme::media::size_label(w.missing));
     let kind = if crate::editing::workshop::making(app, w) { "Getting ready\u{2026}" } else { shown_kind(w) };
-    card_label(b, r, &w.name, shown_where(app, i).as_deref().unwrap_or(kind));
+    card_label(b, r, &w.name, getting.as_deref().or(shown_on.as_deref()).or(size.as_deref()).unwrap_or(kind));
     let loved = is_favourite(app, w);
     let near = app.input.pointer.is_some_and(|point| hit.contains(point))
         || [k, heart_key, more_key].iter().any(|key| app.input.focus == Some(*key));
@@ -389,6 +392,12 @@ fn corner_button(b: &mut B, k: glaze_ui::controls::Key, r: Rect, icon: glaze_ui:
     b.icon(r, glaze_ui::controls::Glyph::from(icon), 14.0, if on { b.p.on_solid } else { b.p.ink1 });
     b.hit(k, r, Role::Button, label, action, Behavior::Click);
     b.focus_ring(k, r, round);
+}
+
+/// "Getting 40 %", while a wallpaper's files are on their way.
+fn getting_label(app: &App, i: usize) -> Option<String> {
+    let getting = crate::editing::wallpapers::getting(app, i).filter(|getting| getting.error.is_none())?;
+    Some(format!("Getting {} %", 100 * getting.got / getting.of.max(1)))
 }
 
 fn shown_kind(w: &crate::library::Wallpaper) -> &'static str {
@@ -454,7 +463,12 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
         || matches!(row, MenuItem::Item { action: Action::Panel(Command::WallpaperLook(_)), .. })).collect();
     b.icon_button(key("panel-wallpaper-more"), more, glaze_ui::controls::Glyph::from(glaze_ui::icons::Icon::More), "More actions", false, true, Action::Menu(menu));
     c.y = more.bottom + b.px(6.0);
-    if let Some(why) = blocked {
+    let failed = crate::editing::wallpapers::getting(app, i).and_then(|getting| getting.error.as_deref());
+    if let Some(why) = failed {
+        notice(b, c, &format!("Its files ({}) didn\u{2019}t arrive: {why}. Glaze keeps trying.", glaze_theme::media::size_label(w.missing)));
+    } else if let Some(why) = getting_label(app, i) {
+        notice(b, c, &format!("{why} of {}", glaze_theme::media::size_label(w.missing)));
+    } else if let Some(why) = blocked {
         notice(b, c, why);
     }
     if w.workshop {

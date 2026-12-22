@@ -26,6 +26,8 @@ Each display contains `width`, `height`, `x`, `y` in desktop pixels, `scale_perc
 
 Reports exclude personal filenames and paths, account and computer names, network names, titles, other running apps, calendar and notification content, Discord, Steam and T3 content, wallpaper contents, keyboard input and the clipboard. Quotes and unknown words are removed from diagnostic text. Local application logs are separate and are never uploaded.
 
+With or without consent, Glaze asks GitHub for new releases, and for the files of a wallpaper you use for the first time. Those are plain downloads: nothing about you or the PC goes with them.
+
 The Windows entries come from the Application log on the PC, and only those about programs in Glaze's own folder since sharing was turned on. Core waits two minutes after startup, normally sends at most every 30 minutes, expedites crashes, backs off after failures and defers while a fullscreen app is foreground. There is no idle upload timer. The local queue and up to 20 recent delivered items share a 256 KiB limit under `%LOCALAPPDATA%\glaze\telemetry`. Old history is discarded first, then the oldest queued items. Turning off a category removes its records. Turning off both or using Delete my data removes the local reports and ID. Deletion cannot recall reports already transmitted. If sharing stays enabled the next report creates a new ID.
 
 Reports never include anything you ask the optional [assistant](assistant.md), which has its own page on what it sends and to whom.

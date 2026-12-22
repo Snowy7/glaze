@@ -110,6 +110,8 @@ pub struct Wallpaper {
     pub credit: Option<Credit>,
     pub interactive: Option<bool>,
     pub hidden: bool,
+    /// The bytes of its files that Setup left out and Glaze hasn't fetched yet.
+    pub missing: u64,
     /// It is in the Wallpaper Engine library, or was made from one there.
     pub workshop: bool,
     pub about: Option<Arc<crate::editing::workshop::About>>,
@@ -190,6 +192,9 @@ pub struct Library {
 struct Catalog {
     #[serde(default)]
     themes: Vec<CatalogTheme>,
+    /// The same file, as the list of what each theme is made of.
+    #[serde(skip)]
+    files: glaze_theme::media::Catalog,
 }
 
 #[derive(Debug, Deserialize)]
@@ -279,6 +284,7 @@ impl Library {
                 credit: None,
                 interactive: None,
                 hidden: false,
+                missing: 0,
                 workshop: true,
                 canonical: item.dir.clone(),
                 source: None,
@@ -337,10 +343,11 @@ impl Library {
 }
 
 fn read_catalog(root: &Path) -> Catalog {
-    std::fs::read_to_string(root.join("catalog.json"))
+    let catalog: Catalog = std::fs::read_to_string(root.join("catalog.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Catalog { files: glaze_theme::media::Catalog::read(root), ..catalog }
 }
 
 /// Subfolders of `root` with a `theme.json` (examples are developer themes: left out).
@@ -412,6 +419,7 @@ fn entry(dir: &Path, origin: Origin, catalog: &Catalog, active: Option<&Path>) -
             _ => None,
         }),
         hidden: ok.is_some_and(|t| t.theme.hidden) || record.is_some_and(|r| r.hidden),
+        missing: glaze_theme::media::size(&catalog.files.missing(dir)),
         workshop,
         canonical: canonical(dir),
         source: source.ok().map(Into::into),

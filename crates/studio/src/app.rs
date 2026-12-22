@@ -166,6 +166,9 @@ pub struct App {
     pub(crate) library_busy: bool,
     pub(crate) after_scan: Option<crate::editing::wallpapers::Added>,
     pub(crate) folders: RefCell<HashMap<std::path::PathBuf, Option<std::path::PathBuf>>>,
+    /// How far Glaze is with the files of a wallpaper in use, and when to look again.
+    pub(crate) getting: Option<glaze_theme::media::Progress>,
+    pub(crate) files_due: Option<Instant>,
     pub system: System,
     pub registry: glaze_widgets::registry::Registry,
     pub monitors: Vec<glaze_desktop::Monitor>,
@@ -294,6 +297,8 @@ impl App {
             library_busy: false,
             after_scan: None,
             folders: Default::default(),
+            getting: None,
+            files_due: None,
             system: System::default(),
             registry: glaze_widgets::registry::builtins(),
             monitors: Vec::new(),
@@ -1539,7 +1544,7 @@ impl App {
         let status = self.system.next_poll(self.watching_status());
         let minute = self.panel.as_ref().and_then(|s| s.next_minute.get());
         let reclaim = self.panel.as_ref().and_then(|s| s.reclaim_at.get());
-        [flash, toast, saved, status, minute, reclaim, self.slider_preview_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
+        [flash, toast, saved, status, minute, reclaim, self.slider_preview_due, self.files_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
     }
 
     /// Live numbers only while someone can see them: Studio in front, on a page showing them.
@@ -1561,6 +1566,7 @@ impl App {
         crate::builder::tick(self);
         crate::view::tick(self);
         let now = Instant::now();
+        crate::editing::wallpapers::follow_files(self, now);
         if let Some(state) = &self.panel
             && state.next_minute.get().is_some_and(|due| due <= now)
         {

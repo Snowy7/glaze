@@ -14,6 +14,9 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "get")]
+mod http;
+pub mod media;
 pub mod rotation;
 pub mod stack;
 pub mod windows;

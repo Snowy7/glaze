@@ -11,6 +11,7 @@ param(
 )
 . "$PSScriptRoot\release-common.ps1"
 . "$PSScriptRoot\setup\build.ps1"
+. "$PSScriptRoot\wallpaper-files.ps1"
 $repo = Get-FullPath (Join-Path $PSScriptRoot '..\..')
 $workspace = Get-Content -LiteralPath "$repo\Cargo.toml" -Raw
 $appx = [xml](Get-Content -LiteralPath "$repo\scripts\package\AppxManifest.xml" -Raw)
@@ -52,6 +53,7 @@ try {
         Assert-PlainTree $source
         Copy-Item -LiteralPath $source -Destination $payload -Recurse
     }
+    Remove-FetchedWallpaperFiles $repo $payload
     # Manifests are the source of truth. Don't ship guest source, test evidence or AOT caches.
     $plugins = Join-Path $payload 'plugins'
     New-Item -ItemType Directory -Path $plugins | Out-Null
@@ -119,7 +121,7 @@ try {
     foreach ($file in 'uninstall.ps1','uninstall.cmd','release-common.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $payload
     }
-    foreach ($file in 'install.ps1','install.cmd','upgrade.ps1','release-common.ps1') {
+    foreach ($file in 'install.ps1','install.cmd','upgrade.ps1','wallpaper-files.ps1','release-common.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $root
     }
     $docs = Join-Path $payload 'docs'

@@ -754,6 +754,7 @@ pub fn cannot_edit(wallpaper: &crate::library::Wallpaper) -> Option<&'static str
     use crate::library::{Kind, Origin};
     match wallpaper.kind {
         Some(Kind::App) if wallpaper.origin == Origin::Workshop => Some("Glaze doesn\u{2019}t run programs from the Workshop."),
+        Some(_) if wallpaper.missing > 0 => Some("Not all of it is on this PC yet. Use it once, and Glaze gets the rest."),
         Some(_) if wallpaper.origin == Origin::Workshop => Some("Use it, and it becomes one of yours that you can change."),
         None => Some("This wallpaper doesn't load, so it can't be edited."),
         Some(Kind::Web | Kind::App) => {

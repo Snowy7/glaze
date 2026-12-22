@@ -23,6 +23,7 @@ mod child;
 mod clean_env;
 mod companions;
 mod desktop_extras;
+mod media;
 mod restart;
 mod restore;
 mod rotation;
@@ -201,6 +202,7 @@ fn run() -> Result<()> {
 
     // Installed releases only. Keep HTTP and all update UI out of the desktop loop.
     let rotation = rotation::Schedule::new(&config);
+    let media = media::Fetcher::new(&config);
     let mut update_due = updater().map(|_| Instant::now() + Duration::from_secs(90));
     let panicked = loop {
         if update_due.is_some_and(|at| Instant::now() >= at) {
@@ -331,6 +333,7 @@ fn run() -> Result<()> {
             {
                 system.apply(&config);
                 rotation.follow(&config);
+                media.follow(&config);
                 if wallpaper_enabled != config.wallpaper_enabled {
                     wallpaper_enabled = config.wallpaper_enabled;
                     if wallpaper_enabled {
@@ -371,6 +374,7 @@ fn run() -> Result<()> {
     let core = exe.clone();
     finish_worker(std::thread::spawn(move || companions::close(&core)), Duration::from_millis(4250));
     drop(rotation);
+    drop(media);
     // The detached guard remains armed if a stuck Explorer prevents cleanup.
     finish_worker(std::thread::spawn(move || {
         if let Some(child) = &mut shell {

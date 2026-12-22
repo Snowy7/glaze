@@ -206,7 +206,16 @@ impl Visibility {
 
 /// Builds the source for a theme. `screens` are the engine's screen windows,
 /// in screen order, for sources that create child windows of their own.
+///
+/// A wallpaper whose big files are still being fetched shows its card's picture; the folder's
+/// watch loads it again once they are there.
 pub fn load(gpu: &Gpu, theme: &LoadedTheme, screens: &[HWND]) -> Result<Box<dyn Source>> {
+    if !glaze_theme::media::missing(&theme.dir).is_empty()
+        && let Some(poster) = poster(gpu, theme)
+    {
+        log::info!("{} waits for its files", theme.theme.name);
+        return Ok(poster);
+    }
     Ok(match &theme.theme.wallpaper {
         Wallpaper::Shader(w) => Box::new(shader::ShaderSource::new(gpu, theme, w)?),
         Wallpaper::Image(w) => Box::new(image::ImageSource::new(gpu, theme, w)?),

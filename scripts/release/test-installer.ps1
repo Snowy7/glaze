@@ -72,12 +72,26 @@ if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::T
     throw 'Installer overwrote malformed user data.'
 }
 Write-Host 'PASS malformed configuration kept byte for byte'
+# A wallpaper whose movie was fetched after the installation, and a download that never ended.
+. "$PSScriptRoot\wallpaper-files.ps1"
+$fetched = 'themes\milky-way\loop.mp4'
+if ((Test-Path -LiteralPath "$install\$fetched") -or -not (Get-WallpaperFiles $install).ContainsKey($fetched)) {
+    throw 'Setup must list the big wallpaper files and leave them out.'
+}
+Copy-Item -LiteralPath "$PSScriptRoot\..\..\$fetched" -Destination "$install\$fetched"
+New-Item -ItemType Directory -Path "$install\themes\.getting\milky-way-1" | Out-Null
+Set-Content -LiteralPath "$install\themes\.getting\milky-way-1\0" -Value 'half a movie'
 Set-Content -LiteralPath "$install\local-test.txt" -Value 'local file'
 & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
 if ((Get-Content -LiteralPath "$install\local-test.txt") -ne 'local file' -or
     [Convert]::ToBase64String([IO.File]::ReadAllBytes($config)) -ne [Convert]::ToBase64String($badConfig)) {
     throw 'In-place repair did not preserve data.'
 }
+if ((Get-FileHash -LiteralPath "$install\$fetched").Hash -ne (Get-WallpaperFiles $install)[$fetched] -or
+    (Test-Path -LiteralPath "$install\themes\.getting")) {
+    throw 'An update must keep the wallpapers that were fetched, and no half ones.'
+}
+Write-Host 'PASS update kept a fetched wallpaper'
 $installedDoc = Join-Path $install 'docs\release-test.md'
 $docOriginal = [IO.File]::ReadAllBytes($installedDoc)
 $docModified = [Text.Encoding]::UTF8.GetBytes("user edited release doc`n")

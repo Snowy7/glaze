@@ -14,7 +14,7 @@ glaze-bars.workspace = true
 glaze-config.workspace = true
 glaze-glass-ipc.workspace = true
 glaze-desktop.workspace = true
-glaze-theme = { workspace = true, features = ["check"] }
+glaze-theme = { workspace = true, features = ["check", "get"] }
 glaze-ui.workspace = true
 glaze-shell = { path = "../shell" }
 glaze-widgets = { path = "../widgets" }

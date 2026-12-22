@@ -15,7 +15,7 @@ glaze-config.workspace = true
 glaze-fswatch.workspace = true
 glaze-index.workspace = true
 glaze-desktop.workspace = true
-glaze-theme.workspace = true
+glaze-theme = { workspace = true, features = ["get"] }
 glaze-tweaks.workspace = true
 glaze-ui.workspace = true
 glaze-glass-ipc.workspace = true

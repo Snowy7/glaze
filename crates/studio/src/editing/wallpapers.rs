@@ -1,7 +1,10 @@
 //! Wallpaper creation, selection, copying and removal.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
 use glaze_theme::Fit;
+use glaze_theme::media::{Progress, size_label};
 use serde_json::{Value, json};
 
 use crate::actions::{Action, FieldId, Page, Source};
@@ -121,6 +124,36 @@ pub fn is_shown(app: &App, i: usize) -> bool {
     }
 }
 
+/// While a wallpaper in use waits for its files: how far Glaze is, until they are all here.
+pub fn follow_files(app: &mut App, now: Instant) {
+    if app.files_due.is_some_and(|due| due > now) {
+        return;
+    }
+    let waits = |app: &App, i: usize| {
+        app.library.items[i].missing > 0 && (app.library.items[i].active || (0..app.monitors.len()).any(|display| is_on(app, i, display)))
+    };
+    let waiting: Vec<_> = (0..app.library.items.len()).filter(|&i| app.wallpaper_enabled() && !app.fixture && waits(app, i)).collect();
+    if waiting.is_empty() {
+        (app.files_due, app.getting) = (None, None);
+        return;
+    }
+    let getting = Progress::read();
+    let stopped = getting.as_ref().is_some_and(|getting| getting.error.is_some());
+    app.files_due = Some(now + Duration::from_millis(if stopped { 2000 } else { 400 }));
+    if app.getting != getting {
+        app.getting = getting;
+        app.dirty = true;
+    }
+    if waiting.iter().any(|&i| glaze_theme::media::missing(&app.library.items[i].dir).is_empty()) {
+        app.rescan();
+    }
+}
+
+/// How far Glaze is with the files of wallpaper `i`.
+pub fn getting(app: &App, i: usize) -> Option<&Progress> {
+    app.getting.as_ref().filter(|getting| app.library.items[i].missing > 0 && getting.dir == app.library.items[i].dir)
+}
+
 /// The displays wallpaper `i` is on, or would be while the wallpaper is off.
 pub fn displays_of(app: &App, i: usize) -> Vec<usize> {
     (0..app.monitors.len()).filter(|&display| is_on(app, i, display)).collect()
@@ -238,6 +271,8 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
     let missing = w.about.as_ref().map_or(&[][..], |a| a.missing.as_slice());
     let text = if !missing.is_empty() {
         format!("Using {}, without {}", w.name, missing.join(", "))
+    } else if w.missing > 0 {
+        format!("Getting {} ({})", w.name, size_label(w.missing))
     } else if w.brings_look {
         format!("Using {} and its look", w.name)
     } else {

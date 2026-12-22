@@ -1,6 +1,7 @@
 //! Which wallpaper comes next when they change by themselves (`config.rotation`). Core keeps the
 //! schedule; its tray, the desktop menu and Studio ask for the next one now.
 
+#[cfg(feature = "get")]
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -141,18 +142,28 @@ fn gallery(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The wallpaper to change to now, as `config.theme` writes it.
+/// The wallpaper to change to now, as `config.theme` writes it. This can take a while: files of
+/// it that Setup left out are fetched first, so the desktop goes from one whole picture to
+/// another. Without a connection it is one that is here already.
+#[cfg(feature = "get")]
 pub fn pick(config: &Config) -> Option<String> {
     let mut record = Record::load();
     record.follow(&config.theme, SystemTime::now());
     let random = RandomState::new().hash_one(seconds(SystemTime::now()));
-    let next = record.next(&choices(config.rotation.from), config.rotation.shuffle, random).cloned();
+    let mut choices = choices(config.rotation.from);
+    let folder = |name: &str| crate::locate(Some(name)).unwrap_or_default();
+    let mut next = record.next(&choices, config.rotation.shuffle, random).cloned();
+    if next.as_ref().is_some_and(|name| crate::media::get(&folder(name), || true).is_err()) {
+        choices.retain(|name| crate::media::missing(&folder(name)).is_empty());
+        next = record.next(&choices, config.rotation.shuffle, random).cloned();
+    }
     // `next` may have started a new round. Without the record the next change only starts another.
     let _ = record.save();
     next
 }
 
 /// Puts the next wallpaper on the desktop. False when there is no other to show.
+#[cfg(feature = "get")]
 pub fn change() -> Result<bool> {
     let mut config = Config::load()?;
     let Some(next) = pick(&config) else {

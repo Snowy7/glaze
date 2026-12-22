@@ -1,5 +1,6 @@
 # The existing Start shortcut, startup preference and optional Windows identity
 # refer to this exact directory. Preserve them and the user profile across upgrades.
+. "$PSScriptRoot\wallpaper-files.ps1"
 function Update-GlazeInstallation {
     param([string]$Directory, [string]$Payload, $Previous, [bool]$TestOnly)
     $Directory = Get-FullPath $Directory
@@ -59,10 +60,25 @@ function Update-GlazeInstallation {
             }
             $owned[($file.path -replace '/', '\')] = [string]$file.sha256
         }
+        # Wallpaper files that came with Glaze or that it fetched: the ones this version still has
+        # needn't be fetched again, and the others go.
+        $had = Get-WallpaperFiles $Directory
+        $has = Get-WallpaperFiles $next
         foreach ($file in Get-ChildItem -LiteralPath $Directory -Recurse -File -Force) {
             $relative = $file.FullName.Substring($Directory.Length + 1)
             if ($relative -ieq 'glaze-install.json' -or $relative -ieq 'release-files.json') { continue }
             $dest = Assert-ChildPath (Join-Path $next $relative) $next
+            if ($relative -like 'themes\.getting\*') { continue }
+            if ($had.ContainsKey($relative) -and -not (Test-Path -LiteralPath $dest)) {
+                $currentHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+                if ($currentHash -ieq $had[$relative]) {
+                    if ($currentHash -ieq $has[$relative]) {
+                        New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
+                        Copy-Item -LiteralPath $file.FullName -Destination $dest
+                    }
+                    continue
+                }
+            }
             if ($owned.ContainsKey($relative)) {
                 $currentHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
                 if ($currentHash -ieq $owned[$relative]) { continue }
