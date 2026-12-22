@@ -36,6 +36,16 @@ try {
         'glaze-assistant.exe','glaze-plugins.exe','glaze-native-host.exe','glaze-styler.exe','glaze_app_styler.dll','glaze_apps.dll') + $GlazeApps.ForEach({ "$_.exe" })) {
         Copy-Item -LiteralPath (Join-Path $From $file) -Destination $payload
     }
+    # Beside the download, never in it: what scripts/symbols.ps1 needs to read this release's reports.
+    $symbols = Join-Path $OutputDirectory 'symbols'
+    New-Item -ItemType Directory -Path $symbols -Force | Out-Null
+    foreach ($file in Get-ChildItem -LiteralPath $payload -File | Where-Object { $_.Extension -in '.exe', '.dll' }) {
+        Copy-Item -LiteralPath $file.FullName -Destination $symbols -Force
+        # A library's symbols can carry the name of its crate.
+        $pdb = Join-Path $From ($file.BaseName.Replace('-', '_') + '.pdb')
+        if (-not (Test-Path -LiteralPath $pdb)) { throw "The symbols of $($file.Name) are missing: $pdb" }
+        Copy-Item -LiteralPath $pdb -Destination $symbols -Force
+    }
     # These folders are resolved by glaze-theme and glaze-widgets beside current_exe().
     foreach ($folder in 'themes','effects') {
         $source = Join-Path $repo $folder
