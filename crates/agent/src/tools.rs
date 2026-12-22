@@ -10,6 +10,8 @@ pub enum Program {
     Studio,
     Files,
     Tasks,
+    Calculator,
+    Notepad,
     Tools,
     Media,
     Photos,
@@ -22,6 +24,8 @@ impl Program {
             Self::Studio => "glaze-studio",
             Self::Files => "glaze-files",
             Self::Tasks => "glaze-tasks",
+            Self::Calculator => "glaze-calculator",
+            Self::Notepad => "glaze-notepad",
             Self::Tools => "glaze-tools",
             Self::Media => "glaze-media",
             Self::Photos => "glaze-photos",
@@ -88,6 +92,24 @@ use Program::{Ctl, Files, Media, Photos, Studio, Tasks};
 
 /// Named by what they are about, so that a sorted list keeps them together.
 pub static TOOLS: &[Tool] = &[
+    Tool {
+        name: "calculate",
+        title: "Calculate",
+        about: "Returns the answer to a sum, percentage, unit or currency conversion. Exchange rates may be cached.",
+        program: Program::Calculator,
+        effect: Reads,
+        first: "expression",
+        input: || object(&["expression"], json!({"expression": text("For example 12% of 80 or 15 km in miles")})),
+    },
+    Tool {
+        name: "notes_open",
+        title: "Open in Notepad",
+        about: "Shows a text file in a new Glaze Notepad window without taking focus.",
+        program: Program::Notepad,
+        effect: Changes,
+        first: "path",
+        input: || object(&["path"], json!({"path": text("Full path to an existing file")})),
+    },
     // --- The desktop ------------------------------------------------------------------------
     Tool {
         name: "glaze",
@@ -591,6 +613,8 @@ mod tests {
                 Studio => include_str!("../../studio/src/agent.rs"),
                 Files => include_str!("../../files/src/agent.rs"),
                 Tasks => include_str!("../../tasks/src/agent.rs"),
+                Program::Calculator => include_str!("../../calculator/src/agent.rs"),
+                Program::Notepad => include_str!("../../notepad/src/agent.rs"),
                 Program::Tools => include_str!("../../tools/src/agent.rs"),
                 Media => include_str!("../../media/src/agent.rs"),
                 Photos => include_str!("../../photos/src/agent.rs"),
