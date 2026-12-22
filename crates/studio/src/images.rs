@@ -94,36 +94,6 @@ impl Images {
         self.budget
     }
 
-    /// `path` changed on disk: decode it again, keeping its newest pixels on screen until the
-    /// new ones arrive (a live preview rewrites its file many times a second).
-    pub fn reload(&mut self, path: &Path) -> bool {
-        let page = self.generation.load(std::sync::atomic::Ordering::Relaxed);
-        let prefix = format!("{page}:{}|", path.display());
-        let newest = self
-            .slots
-            .iter()
-            .filter(|(key, _)| key.starts_with(&prefix))
-            .filter_map(|(key, slot)| match slot {
-                Slot::Ready(image, used, size) => Some((*used, image.clone(), *size, key.clone())),
-                _ => None,
-            })
-            .max_by_key(|(used, ..)| *used);
-        self.slots.retain(|key, _| !key.starts_with(&prefix));
-        if let Some((used, image, size, key)) = newest {
-            let dimensions = key.rsplit_once('|').and_then(|(_, tail)| tail.split(':').next())
-                .and_then(|tail| tail.split_once('x'))
-                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
-            let key = key.split(":stale").next().unwrap_or(&key);
-            self.slots.insert(format!("{key}:stale"), Slot::Ready(image, used, size));
-            // Queue the replacement directly; no extra UI paint just to ask for a decode.
-            if let Some(max) = dimensions {
-                self.get(path, max);
-            }
-            return true;
-        }
-        false
-    }
-
     /// Release a page's decoded pixels and skip its queued work; the decoder stays connected.
     #[cfg(test)]
     pub fn clear_page(&mut self) {
@@ -275,11 +245,6 @@ impl Images {
             return;
         }
         self.clock += 1;
-        if loaded.image.is_some() {
-            if let Some((prefix, _)) = loaded.key.rsplit_once('|') {
-                self.slots.retain(|key, _| !key.starts_with(&format!("{prefix}|")) || !key.ends_with(":stale"));
-            }
-        }
         let slot = match loaded.image {
             Some(image) => Slot::Ready(image, self.clock, loaded.source_size),
             None => Slot::Failed,
@@ -576,27 +541,6 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../themes/spring-forest/loop.mp4");
         let image = shell_thumbnail(&path, (640, 360)).expect("shell video poster");
         assert!(image.width > 32 && image.height > 32);
-    }
-
-    #[test]
-    fn live_reload_queues_without_a_paint_and_keeps_pixels_until_success() {
-        let mut images = Images::default();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon-32.png");
-        let old = images.get(&path, (64, 64)).unwrap();
-        let (tx, rx) = channel();
-        images.worker = Some(tx);
-        assert!(images.reload(&path));
-        let Job::Decode(_, key, _, _) = rx.try_recv().unwrap() else { panic!("expected live decode") };
-        images.arrived(Loaded { key: key.clone(), image: None, source_size: None, received: None });
-        assert!(Arc::ptr_eq(&old, &images.get(&path, (64, 64)).unwrap()));
-        assert!(images.reload(&path));
-        let Job::Decode(_, key, _, _) = rx.try_recv().unwrap() else { panic!("expected retry") };
-        let next = Arc::new(Image { width: 32, height: 32, pixels: vec![255; 32 * 32 * 4] });
-        images.arrived(Loaded { key, image: Some(next.clone()), source_size: Some((32, 32)), received: None });
-        images.begin_frame();
-        assert!(Arc::ptr_eq(&next, &images.get(&path, (64, 64)).unwrap()));
-        assert!(!images.finish_frame(), "a frame replacement must not trigger page heap reclamation");
-        assert_eq!(images.slots.len(), 1);
     }
 
     #[test]

@@ -39,7 +39,11 @@ fn collapsed(app: &App) -> bool {
         .unwrap_or(false)
 }
 
+/// Zero while a wallpaper is edited: the canvas has the room, and Back leads out.
 fn sidebar_width(app: &App) -> f32 {
+    if crate::builder::is_page(crate::panel::current_page(app)) {
+        return 0.0;
+    }
     if (app.size.0 as f32) < app.px(1100.0) {
         return 56.0;
     }
@@ -211,7 +215,7 @@ pub fn regions(app: &App) -> Regions {
     let page = crate::panel::current_page(app);
     let strip = tabs(page).map_or(0.0, |_| app.px(TAB_STRIP));
     let body = Rect::new(side, bar.bottom + strip, main.width(), h - bar.bottom - strip);
-    let staged = has_stage(page);
+    let staged = has_stage(page) && !(crate::builder::is_page(page) && crate::builder::starting(app));
     let inspector = staged.then(|| {
         Rect::new(
             main.right - inspector_width(app),
@@ -294,8 +298,11 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
     let workspace = if app.frost.is_some() { crate::panel::tokens::lift(p.dark) } else { p.bg };
     b.fill(r.main, 0.0, workspace);
     // Crisp 1px structural divider between sidebar and main workspace.
-    b.vline(r.sidebar.right - 1.0, 0.0, r.sidebar.bottom, p.line);
-    sidebar(app, &mut b, r);
+    let has_sidebar = r.sidebar.width() > 0.0;
+    if has_sidebar {
+        b.vline(r.sidebar.right - 1.0, 0.0, r.sidebar.bottom, p.line);
+        sidebar(app, &mut b, r);
+    }
     let mut chrome = vec![
         (r.bar, Chrome::Caption),
         (
@@ -408,7 +415,7 @@ pub fn build(app: &App, ui: &mut glaze_ui::Ui) -> Built {
         }
         _ => {}
     }
-    if r.rail && app.overlay.is_none() { sidebar_tooltip(app, &mut b, r); }
+    if r.rail && has_sidebar && app.overlay.is_none() { sidebar_tooltip(app, &mut b, r); }
     crate::panel::choosers::finish(app);
     Built {
         list: b.list,
@@ -964,16 +971,18 @@ fn page_bar(app: &App, b: &mut B, r: Regions, chrome: &mut Vec<(Rect, Chrome)>) 
     b.announce(status, app.docs.version);
     let end = right - b.px(12.0);
     let mut x = bar.left + b.px(12.0);
-    let toggle = Rect::new(x, y, b.px(28.0), b.px(28.0));
-    let k = key("sidebar-toggle");
-    b.wash(k, toggle, b.px(radius::CONTROL));
-    let icon = Rect::new(x + b.px(6.0), y + b.px(7.0), b.px(16.0), b.px(14.0));
-    let ink = if b.hovered(k) { p.ink1 } else { p.ink3 };
-    b.stroke(icon, b.px(2.0), b.px(1.75), ink);
-    b.vline(icon.left + b.px(5.0), icon.top, icon.bottom, ink);
-    b.hit(k, toggle, Role::Button, if collapsed(app) { "Expand sidebar (Ctrl+B)" } else { "Collapse sidebar (Ctrl+B)" }, Action::Panel(Command::Sidebar), Behavior::Click);
-    b.focus_ring(k, toggle, b.px(radius::CONTROL));
-    x += b.px(36.0);
+    if r.sidebar.width() > 0.0 {
+        let toggle = Rect::new(x, y, b.px(28.0), b.px(28.0));
+        let k = key("sidebar-toggle");
+        b.wash(k, toggle, b.px(radius::CONTROL));
+        let icon = Rect::new(x + b.px(6.0), y + b.px(7.0), b.px(16.0), b.px(14.0));
+        let ink = if b.hovered(k) { p.ink1 } else { p.ink3 };
+        b.stroke(icon, b.px(2.0), b.px(1.75), ink);
+        b.vline(icon.left + b.px(5.0), icon.top, icon.bottom, ink);
+        b.hit(k, toggle, Role::Button, if collapsed(app) { "Expand sidebar (Ctrl+B)" } else { "Collapse sidebar (Ctrl+B)" }, Action::Panel(Command::Sidebar), Behavior::Click);
+        b.focus_ring(k, toggle, b.px(radius::CONTROL));
+        x += b.px(36.0);
+    }
     if header_back(app) {
         b.icon_button(key("window-back"), Rect::new(x, y, b.px(28.0), b.px(28.0)), glyph::CHEVRON_LEFT, "Back", false, true, Action::Panel(Command::Back));
         x += b.px(32.0);

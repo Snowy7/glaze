@@ -8,6 +8,9 @@
 //! reader built before it simply doesn't touch it, and a stamp that doesn't match the snapshot
 //! reads as default styles, so either end can be older than the other.
 
+mod frames;
+pub use frames::Frames;
+
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use anyhow::{Result, bail, ensure};

@@ -629,7 +629,7 @@ pub fn on_key(app: &mut App, vk: u16, (ctrl, shift, alt): (bool, bool, bool)) ->
         app.dirty = true;
         return true;
     }
-    if !ctrl && !alt && crate::builder::on_key(app, vk) { return true; }
+    if !ctrl && !alt && crate::builder::on_key(app, vk, shift) { return true; }
     if pick_client::on_key(app, vk) {
         return true;
     }

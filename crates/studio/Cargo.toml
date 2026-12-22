@@ -14,6 +14,7 @@ glaze-app = { path = "../app" }
 glaze-telemetry = { path = "../telemetry" }
 glaze-bars.workspace = true
 glaze-config.workspace = true
+glaze-glass-ipc.workspace = true
 glaze-desktop.workspace = true
 glaze-theme = { workspace = true, features = ["check"] }
 glaze-ui.workspace = true

@@ -415,6 +415,24 @@ impl Offscreen {
             .with_pixels(|data| write_jpeg(factory, &self.readback, data, path))?
     }
 
+    /// Hands the drawn picture to another program, as BGRA.
+    pub fn copy_to(&self, frames: &mut glaze_glass_ipc::Frames) -> Result<()> {
+        let width = self.readback.size.0 as usize * 4;
+        self.readback.with_pixels(|data| {
+            frames.write(|out| {
+                for (to, from) in out.chunks_exact_mut(width).zip(data.chunks_exact(self.readback.row_bytes)) {
+                    to.copy_from_slice(&from[..width]);
+                    for pixel in to.as_chunks_mut::<4>().0 {
+                        if !self.readback.bgra {
+                            pixel.swap(0, 2);
+                        }
+                        pixel[3] = 255;
+                    }
+                }
+            })
+        })
+    }
+
     #[cfg(test)]
     pub fn packed(&self) -> Result<Vec<u8>> {
         let texel = self.texture.format().block_copy_size(None).unwrap_or(4);

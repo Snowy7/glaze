@@ -596,7 +596,7 @@ fn editor(c: &mut Ctx, r: Rect) {
         if draft.color == i {
             c.icon(at, Icon::Check, 13.0, Rgba::rgb8([255; 3], 1.0));
         }
-        c.f.hit(id, at, Role::RadioButton, &format!("Event colour {}", i + 1), true, Some(draft.color == i));
+        c.f.hit(id, at, Role::RadioButton, &format!("Event color {}", i + 1), true, Some(draft.color == i));
     }
     let (buttons, _) = rest.take_bottom(control, 0.0);
     let (save, cancel) = buttons.take_left((buttons.width() - gap) / 2.0, gap);

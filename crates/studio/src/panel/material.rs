@@ -103,14 +103,14 @@ pub fn block(
     text(
         b,
         Rect::new(c.x, c.y, c.w, height(b, 28.0)),
-        "Glass colour",
+        "Glass color",
         13.0,
         400,
         b.p.ink1,
         Align::Start,
     );
     c.y += height(b, 28.0);
-    super::controls::notice(b, c, "Colours the surface behind text and controls.");
+    super::controls::notice(b, c, "Colors the surface behind text and controls.");
     super::colors::swatches(app, b, c, &tint, current, auto, true, &SWATCHES);
 }
 

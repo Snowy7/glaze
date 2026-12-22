@@ -53,7 +53,7 @@ fn matches_filter(app: &App, w: &crate::library::Wallpaper, query: &str) -> bool
 fn filters(app: &App) -> Vec<(Filter, String)> {
     let mut all = vec![(Filter::All, "All".to_owned())];
     if app.library.items.iter().any(|w| !w.hidden && is_favourite(app, w)) {
-        all.push((Filter::Favourites, "Favourites".into()));
+        all.push((Filter::Favourites, "Favorites".into()));
     }
     if app.library.items.iter().any(|w| !w.hidden && w.origin != crate::library::Origin::Bundled) {
         all.push((Filter::Yours, "Yours".into()));
@@ -88,7 +88,7 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
         MenuItem::new("Edit", Action::Panel(Command::Builder(crate::builder::Command::Edit(i))))
             .enabled(crate::builder::cannot_edit(w).is_none()),
         MenuItem::new("Duplicate", Action::CopyWallpaper(i)).enabled(usable),
-        MenuItem::new(if is_favourite(app, w) { "Remove from favourites" } else { "Add to favourites" }, Action::Favourite(i)),
+        MenuItem::new(if is_favourite(app, w) { "Remove from favorites" } else { "Add to favorites" }, Action::Favourite(i)),
         MenuItem::Separator,
         MenuItem::new("Details", Action::Panel(Command::Wallpaper(i))),
         MenuItem::new("Show in folder", Action::Reveal(w.dir.clone())),
@@ -121,7 +121,11 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     };
     crate::ui::text_field(app, b, search, FieldId::WallpaperSearch, Some(glyph::SEARCH), "Search", "", "Search wallpapers");
     b.stroke(search, b.control_radius(search), b.px(1.0), b.p.edge);
-    chips(app, b, c);
+    if let Some(name) = crate::builder::parked(app) {
+        unfinished(b, c, &name);
+    }
+    let choices = filters(app).into_iter().map(|(filter, label)| (label, app.nav.filter == filter, Action::WallpaperFilter(filter))).collect();
+    crate::panel::controls::chips(b, c, "panel-wallpaper-filter", choices);
     let query = app.text(&FieldId::WallpaperSearch).to_lowercase();
     let shown: Vec<_> = app.library.items.iter().enumerate()
         .filter(|(_, w)| matches_filter(app, w, &query)).map(|(i, _)| i).collect();
@@ -139,32 +143,19 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     }
 }
 
-fn chips(app: &App, b: &mut B, c: &mut Col) {
-    let (h, gap) = (height(b, 28.0), b.px(4.0));
-    let (mut x, mut y) = (c.x, c.y);
-    b.group(key("panel-wallpaper-filters"), |b| {
-        for (filter, label) in filters(app) {
-            let on = app.nav.filter == filter;
-            let style = crate::panel::controls::font(b, 13.0, 500);
-            let w = b.measure(&label, &style).0 + b.px(24.0);
-            if x > c.x && x + w > c.right() {
-                x = c.x;
-                y += h + gap;
-            }
-            let r = Rect::new(x, y, w, h);
-            let k = key(("panel-wallpaper-filter", &label));
-            if on {
-                b.fill(r, h / 2.0, b.p.fill);
-            } else {
-                b.wash(k, r, h / 2.0);
-            }
-            text(b, r, &label, 13.0, 500, if on { b.p.ink1 } else { b.p.ink2 }, Align::Center);
-            b.hit_checked(k, r, Role::RadioButton, &label, Some(on), Action::WallpaperFilter(filter), Behavior::Click);
-            b.focus_ring(k, r, h / 2.0);
-            x += w + gap;
-        }
-    });
-    c.y = y + h + b.px(14.0);
+/// The wallpaper that was left before it was saved, with the way back to it.
+fn unfinished(b: &mut B, c: &mut Col, name: &str) {
+    let r = Rect::new(c.x, c.y, c.w, height(b, 48.0));
+    b.fill(r, b.px(radius::CARD), b.p.panel);
+    b.stroke(r, b.px(radius::CARD), b.px(1.0), b.p.line);
+    let (h, y) = (height(b, 30.0), r.top + height(b, 9.0));
+    let go = Rect::new(r.right - b.px(116.0), y, b.px(104.0), h);
+    let drop = Rect::new(go.left - b.px(96.0), y, b.px(88.0), h);
+    text(b, Rect::new(r.left + b.px(14.0), r.top, drop.left - r.left - b.px(22.0), r.height()),
+        &format!("\u{201c}{name}\u{201d} isn't saved yet."), 13.0, 500, b.p.ink1, Align::Start);
+    button(b, drop, "Discard", None, false, true, Action::Panel(Command::Builder(crate::builder::Command::Discard)));
+    button(b, go, "Keep editing", None, true, true, Action::Panel(Command::Open(Page::Create)));
+    c.y = r.bottom + b.px(14.0);
 }
 
 /// Wallpaper cards, shared with search: a click puts one on the desktop, "\u{2026}" does the rest.
@@ -262,7 +253,7 @@ fn card(app: &App, b: &mut B, r: Rect, i: usize) {
     let heart = Rect::new(r.left + b.px(6.0), r.top + b.px(6.0), size, size);
     if near || loved {
         corner_button(b, heart_key, heart, glaze_ui::icons::Icon::Heart, loved,
-            &format!("{} {}", if loved { "Remove from favourites:" } else { "Add to favourites:" }, w.name), Action::Favourite(i));
+            &format!("{} {}", if loved { "Remove from favorites:" } else { "Add to favorites:" }, w.name), Action::Favourite(i));
     }
     if near {
         let more = Rect::new(r.right - size - b.px(6.0), heart.top, size, size);
@@ -343,7 +334,7 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
     }
     let loved = is_favourite(app, w);
     b.icon_button(key("panel-wallpaper-favourite"), heart, glaze_ui::controls::Glyph::from(glaze_ui::icons::Icon::Heart),
-        if loved { "Remove from favourites" } else { "Add to favourites" }, loved, true, Action::Favourite(i));
+        if loved { "Remove from favorites" } else { "Add to favorites" }, loved, true, Action::Favourite(i));
     let menu = card_menu(app, i).into_iter().filter(|row| !matches!(row, MenuItem::Item { action: Action::UseWallpaper(_) | Action::Favourite(_) | Action::Panel(_), .. })
         || matches!(row, MenuItem::Item { action: Action::Panel(Command::WallpaperLook(_)), .. })).collect();
     b.icon_button(key("panel-wallpaper-more"), more, glaze_ui::controls::Glyph::from(glaze_ui::icons::Icon::More), "More actions", false, true, Action::Menu(menu));

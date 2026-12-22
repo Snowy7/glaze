@@ -348,7 +348,7 @@ impl App {
     // --- Input --------------------------------------------------------------------------------
 
     /// The target under `p`, topmost first.
-    fn target_at(&self, p: Point) -> Option<&Target<Action>> {
+    pub(crate) fn target_at(&self, p: Point) -> Option<&Target<Action>> {
         self.frame
             .targets
             .iter()
@@ -1123,7 +1123,7 @@ impl App {
                 // "#ff8800" or "ff8800".
                 let hex = format!("#{}", text.trim().trim_start_matches('#'));
                 if let Some(color) = glaze_config::Color::parse(&hex) {
-                    self.apply("Colour", vec![Op {
+                    self.apply("Color", vec![Op {
                         doc: DocId::Config,
                         path: path.to_string(),
                         value: Some(json!(color.hex())),
@@ -1201,7 +1201,9 @@ impl App {
                 // Draw every move locally. Bound desktop reloads and coalesce input
                 // while retaining the final pointer position for the release commit.
                 if !self.fixture {
-                    self.slider_preview_due.get_or_insert_with(|| Instant::now() + Duration::from_millis(125));
+                    // A draft's preview is one small file away; the desktop reloads more than that.
+                    let wait = if matches!(edit.doc, DocId::Theme(_)) { 40 } else { 125 };
+                    self.slider_preview_due.get_or_insert_with(|| Instant::now() + Duration::from_millis(wait));
                 }
             }
             Err(e) => self.alert(format!("{e:#}")),

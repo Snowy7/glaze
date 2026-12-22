@@ -258,7 +258,7 @@ fn favourite(app: &mut App, i: usize) {
     if !on {
         all.push(json!(name));
     }
-    app.apply("Favourite", vec![Op {
+    app.apply("Favorite", vec![Op {
         doc: DocId::Studio,
         path: FAVOURITES.into(),
         value: (!all.is_empty()).then_some(Value::Array(all)),

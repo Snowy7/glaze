@@ -133,7 +133,7 @@ pub fn edit(
     };
     if change == Change::All
         || old.dir != next.dir
-        || before.base != after.base
+        || !stack::keeps_base(&before.base, &after.base)
         || before.fps != after.fps
     {
         return Ok(false);

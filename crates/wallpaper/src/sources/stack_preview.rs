@@ -1,9 +1,13 @@
-//! `glaze-wallpaper --preview <theme dir> --out <file.jpg> [--size WxH] [--fps N]`: Studio's
-//! live preview of a draft theme. A headless child that never touches the desktop: it renders
-//! the theme offscreen at `size`, writes `<out>.tmp` and renames it over `out` (so a reader
-//! never sees half a file), and renders again whenever a file in the theme folder or a used
+//! `glaze-wallpaper --preview <theme dir> --out <file.jpg> [--size WxH] [--fps N] [--frames NAME]`:
+//! Studio's live preview of a draft theme. A headless child that never touches the desktop: it
+//! renders the theme offscreen at `size`, and again whenever a file in the theme folder or a used
 //! effect folder changes. While the wallpaper moves it renders at `fps` (default 10); a still
 //! one costs nothing between changes. Studio stops it by ending the process.
+//!
+//! With `--frames` every picture goes to Studio through shared memory
+//! ([`glaze_glass_ipc::Frames`]) and `out`, which becomes the wallpaper's own thumbnail, is
+//! written at most every [`THUMBNAIL`]. Without it `out` is written for every picture. Either way
+//! `<out>.tmp` is renamed over it, so a reader never sees half a file.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -28,7 +32,11 @@ pub struct PreviewArgs {
     pub out: PathBuf,
     pub size: (u32, u32),
     pub fps: u32,
+    pub frames: Option<String>,
 }
+
+/// How long the thumbnail may trail behind the preview.
+const THUMBNAIL: Duration = Duration::from_millis(700);
 
 impl PreviewArgs {
     /// Parses the flags after `--preview <dir>`.
@@ -38,6 +46,7 @@ impl PreviewArgs {
             out: PathBuf::new(),
             size: (1280, 720),
             fps: 10,
+            frames: None,
         };
         while let Some(flag) = rest.next() {
             let value = rest
@@ -49,6 +58,7 @@ impl PreviewArgs {
                     let (w, h) = value.split_once('x').context("--size is WxH")?;
                     args.size = (w.parse()?, h.parse()?);
                 }
+                "--frames" => args.frames = Some(value),
                 "--fps" => args.fps = value.parse::<u32>()?.clamp(1, 60),
                 _ => bail!("unknown preview flag {flag}"),
             }
@@ -93,6 +103,10 @@ pub fn run(args: PreviewArgs) -> Result<()> {
     })?;
     let factory = crate::snapshot::wic_factory()?;
     let mut target = Offscreen::new(&gpu, args.size)?;
+    let mut frames = args.frames.as_deref()
+        .map(|name| glaze_glass_ipc::Frames::open(name, args.size)).transpose()?;
+    // When the next picture and the next thumbnail are due.
+    let (mut next, mut thumbnail) = (None::<Instant>, None::<Instant>);
     let center = [args.size.0 as f32 / 2.0, args.size.1 as f32 / 2.0];
     let started = Instant::now();
     let mut current: Option<(LoadedTheme, Box<dyn Source>)> = None;
@@ -114,34 +128,45 @@ pub fn run(args: PreviewArgs) -> Result<()> {
                 Ok(())
             });
             if let Err(e) = result {
+                // A failed edit keeps the last picture and waits for the repair.
                 log::error!("preview: {e:#}");
                 change = change.max(Change::Effects);
+                next = None;
             } else {
                 change = Change::Manifest;
+                next = Some(Instant::now());
             }
         }
-        let wait = match &mut current {
-            // A failed edit keeps the last JPEG and waits for the repair.
-            Some((_, source)) if change == Change::Manifest => {
-                let clock = started.elapsed();
-                frame = frame.wrapping_add(1);
-                source.update(&gpu, clock);
-                target.draw(&gpu, source.as_mut(), None, center, clock, frame);
-                if let Err(e) = target.save(&factory, &args.out) {
-                    log::error!("preview: {e:#}");
-                }
-                match source.redraw(clock) {
-                    Redraw::Every(interval) => interval.max(Duration::from_secs(1) / args.fps),
-                    Redraw::At(at) => at.saturating_sub(clock),
-                    Redraw::OnChange => Duration::MAX,
-                }
+        let now = Instant::now();
+        if let Some((_, source)) = &mut current
+            && next.is_some_and(|due| due <= now)
+        {
+            let clock = started.elapsed();
+            frame = frame.wrapping_add(1);
+            source.update(&gpu, clock);
+            target.draw(&gpu, source.as_mut(), None, center, clock, frame);
+            next = match source.redraw(clock) {
+                Redraw::Every(interval) => Some(now + interval.max(Duration::from_secs(1) / args.fps)),
+                Redraw::At(at) => Some(now + at.saturating_sub(clock)),
+                Redraw::OnChange => None,
+            };
+            let first = frame == 1;
+            thumbnail.get_or_insert(if frames.is_some() && !first { now + THUMBNAIL } else { now });
+            if let Some(frames) = &mut frames
+                && let Err(e) = target.copy_to(frames)
+            {
+                log::error!("preview: {e:#}");
             }
-            _ => Duration::MAX,
-        };
-        let ms = if wait == Duration::MAX {
-            INFINITE
-        } else {
-            wait.as_millis().min(u128::from(INFINITE - 1)) as u32
+        }
+        if thumbnail.is_some_and(|due| due <= now) {
+            thumbnail = None;
+            if let Err(e) = target.save(&factory, &args.out) {
+                log::error!("preview: {e:#}");
+            }
+        }
+        let ms = match [next, thumbnail].into_iter().flatten().min() {
+            Some(due) => due.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000).min(u128::from(INFINITE - 1)) as u32,
+            None => INFINITE,
         };
         // SAFETY: waits only on this thread's posted messages.
         unsafe { MsgWaitForMultipleObjects(None, false, ms, QS_POSTMESSAGE) };

@@ -55,22 +55,77 @@ fn canvas_move_is_one_undo_step_and_capture_loss_cancels() {
     let canvas = canvas::geometry(&app, crate::view::regions(&app).stage.unwrap());
     let pointer = |x, y| Pointer { at: Point { x: canvas.left + canvas.width() * x, y: canvas.top + canvas.height() * y }, screen: (0, 0) };
     let before = raw(&app);
-    app.event(Event::Press(pointer(0.2, 0.2), Button::Left));
-    app.event(Event::Move(pointer(0.3, 0.4)));
+    // The square icon stands in the middle, half the screen high.
+    app.event(Event::Press(pointer(0.5, 0.5), Button::Left));
+    app.event(Event::Move(pointer(0.6, 0.6)));
     let during = raw(&app);
     assert_ne!(during, before);
-    app.event(Event::Move(pointer(0.4, 0.5)));
-    app.event(Event::Release(pointer(0.4, 0.5), Button::Left));
+    app.event(Event::Move(pointer(0.62, 0.65)));
+    app.event(Event::Release(pointer(0.62, 0.65), Button::Left));
     let after = raw(&app);
-    assert!((after["wallpaper"]["layers"][3]["rect"][0].as_f64().unwrap() - 0.3).abs() < 0.0001);
+    let rect = |i: usize| after["wallpaper"]["layers"][3]["rect"][i].as_f64().unwrap();
+    assert!((rect(0) + rect(2) / 2.0 - 0.62).abs() < 0.001 && (rect(1) + rect(3) / 2.0 - 0.65).abs() < 0.001);
+    assert!((rect(2) - 0.28125).abs() < 0.01, "the rect is the picture's own shape: {}", rect(2));
     app.run(Action::Undo);
     assert_eq!(raw(&app), before);
     app.run(Action::Redo);
     assert_eq!(raw(&app), after);
-    app.event(Event::Press(pointer(0.4, 0.5), Button::Left));
-    app.event(Event::Move(pointer(0.6, 0.7)));
+    app.event(Event::Press(pointer(0.62, 0.65), Button::Left));
+    app.event(Event::Move(pointer(0.7, 0.75)));
     app.event(Event::CaptureLost);
     assert_eq!(raw(&app), after);
+
+    // Arrow keys nudge it, and quick repeats undo together.
+    for _ in 0..3 {
+        app.key_with(0x27, (false, false, false));
+    }
+    assert!((raw(&app)["wallpaper"]["layers"][3]["rect"][0].as_f64().unwrap() - rect(0) - 0.015).abs() < 0.0001);
+    app.run(Action::Undo);
+    assert_eq!(raw(&app), after);
+    // A click beside it lets go of it.
+    app.event(Event::Press(pointer(0.05, 0.05), Button::Left));
+    app.event(Event::Release(pointer(0.05, 0.05), Button::Left));
+    assert_eq!(active(&app).unwrap().selected, None);
+    assert_eq!(raw(&app), after, "a click alone moves nothing");
+}
+
+#[test]
+fn a_layer_row_selects_on_a_click_and_moves_on_a_drag() {
+    use glaze_ui::{Button, Event, Point, Pointer};
+    let mut ui = glaze_ui::Ui::new().unwrap();
+    let mut app = fixture(true, &ui);
+    crate::goldens::shot(&mut app, &mut ui);
+    let row = |app: &App, i: usize| {
+        let r = app.frame.targets.iter()
+            .find(|t| t.action == Action::Panel(crate::panel::Command::Builder(Command::Select(Some(i))))).unwrap().rect;
+        Pointer { at: Point { x: r.left + 30.0, y: r.top + r.height() / 2.0 }, screen: (0, 0) }
+    };
+    let (top, bottom) = (row(&app, 2), row(&app, 0));
+    app.event(Event::Press(top, Button::Left));
+    app.event(Event::Release(top, Button::Left));
+    assert_eq!(active(&app).unwrap().selected, Some(2));
+    let before = layers(&app);
+    app.event(Event::Press(top, Button::Left));
+    app.event(Event::Move(bottom));
+    crate::goldens::shot(&mut app, &mut ui);
+    app.event(Event::Release(bottom, Button::Left));
+    let after = layers(&app);
+    assert_eq!([&after[0], &after[1], &after[2]], [&before[2], &before[0], &before[1]]);
+}
+
+#[test]
+fn leaving_keeps_unsaved_changes_and_drops_an_untouched_draft() {
+    let ui = glaze_ui::Ui::new().unwrap();
+    let mut app = fixture(true, &ui);
+    assert!(changed(&app));
+    // `tick` parks only a real window's draft; its rule is what decides here.
+    state(&mut app).parked = true;
+    app.run(Action::Panel(crate::panel::Command::Open(Page::Wallpapers)));
+    assert_eq!(parked(&app).as_deref(), Some("After the rain"));
+    assert!(deadline(&app).is_none(), "a parked draft never wakes Studio");
+    let mut untouched = crate::goldens::window_app(true, &ui, (1440, 960));
+    begin(&mut untouched, None).unwrap();
+    assert!(!changed(&untouched));
 }
 
 #[test]
@@ -602,7 +657,7 @@ fn cost_counts_only_what_runs_every_frame() {
         );
         estimate(&serde_json::from_str(&json).unwrap(), &effects, 1920.0 * 1080.0)
     };
-    let line = |ms: f64| format!("Moving: about {:.1}% GPU at 30 fps", ms * 30.0 / 10.0);
+    let line = |ms: f64| format!("Moving: about {:.0}% GPU at 30 fps", ms * 30.0 / 10.0);
     assert_eq!(
         estimate_of(&[fx("looks"), fx("bloom"), fx("drizzle")]),
         line(cost("drizzle")),

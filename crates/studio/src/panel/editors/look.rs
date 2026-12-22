@@ -132,7 +132,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
             text(
                 b,
                 Rect::new(c.x, c.y, c.w, height(b, 28.0)),
-                "Highlight colour",
+                "Highlight color",
                 13.0,
                 400,
                 b.p.ink1,

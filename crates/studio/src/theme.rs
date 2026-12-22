@@ -148,6 +148,7 @@ pub mod glyph {
     pub const HOME: Glyph = i(Icon::Home);
     pub const WALLPAPERS: Glyph = i(Icon::Photo);
     pub const LOOK: Glyph = i(Icon::Palette);
+    pub const COLOR: Glyph = i(Icon::Droplet);
     pub const WIDGETS: Glyph = i(Icon::Apps);
     pub const BARS: Glyph = i(Icon::PanelTop);
     pub const INTEGRATIONS: Glyph = i(Icon::Plug);

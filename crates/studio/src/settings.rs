@@ -596,7 +596,7 @@ pub static SETTINGS: &[Setting] = &[
         LOOK,
     )
     .words("shine specular rim"),
-    custom("tint", "Tint", "The glass colour", LOOK).words("color colour surface"),
+    custom("tint", "Tint", "The glass color", LOOK).words("color colour surface"),
     ch(
         "appearance",
         "Appearance",

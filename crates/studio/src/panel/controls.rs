@@ -500,6 +500,33 @@ pub fn section(b: &mut B, c: &mut Col, heading: &str) {
     c.y += b.paragraph(c.x, c.y, c.w, heading, &font(b, 12.0, 600), height(b, 18.0), b.p.ink3) + b.px(8.0);
 }
 
+/// One choice that narrows a list, as round chips that wrap: (label, chosen, action) each.
+pub fn chips(b: &mut B, c: &mut Col, id: &'static str, choices: Vec<(String, bool, Action)>) {
+    let (h, gap) = (height(b, 28.0), b.px(4.0));
+    let (mut x, mut y) = (c.x, c.y);
+    b.group(key(id), |b| {
+        for (label, on, action) in choices {
+            let w = b.measure(&label, &font(b, 13.0, 500)).0 + b.px(24.0);
+            if x > c.x && x + w > c.right() {
+                x = c.x;
+                y += h + gap;
+            }
+            let r = Rect::new(x, y, w, h);
+            let k = key((id, &label));
+            if on {
+                b.fill(r, h / 2.0, b.p.fill);
+            } else {
+                b.wash(k, r, h / 2.0);
+            }
+            text(b, r, &label, 13.0, 500, if on { b.p.ink1 } else { b.p.ink2 }, Align::Center);
+            b.hit_checked(k, r, Role::RadioButton, &label, Some(on), action, Behavior::Click);
+            b.focus_ring(k, r, h / 2.0);
+            x += w + gap;
+        }
+    });
+    c.y = y + h + b.px(14.0);
+}
+
 /// Picture cards under a heading, straight on the page: cards bring no plate of their own.
 pub fn cards_section(b: &mut B, c: &mut Col, heading: &str, content: impl FnOnce(&mut B, &mut Col)) {
     section(b, c, heading);
@@ -592,31 +619,17 @@ pub fn button(
     } else {
         b.p.ink1
     };
-    let left = if let Some(g) = icon {
-        b.icon(
-            Rect::new(r.left + b.px(9.0), r.top, b.px(14.0), r.height()),
-            g,
-            13.0,
-            ink,
-        );
-        r.left + b.px(27.0)
+    // An icon sits right before its label, the two centred together.
+    let (inner, align) = if let Some(g) = icon {
+        let lead = b.px(20.0);
+        let label_w = b.measure(label, &font(b, 13.0, 500)).0;
+        let left = r.left + ((r.width() - lead - label_w) / 2.0).max(b.px(9.0)).round();
+        b.icon(Rect::new(left, r.top, b.px(14.0), r.height()), g, 13.0, ink);
+        (Rect::new(left + lead, r.top, r.right - b.px(6.0) - left - lead, r.height()), Align::Start)
     } else {
-        r.left
+        (r, Align::Center)
     };
-    text(
-        b,
-        Rect::new(
-            left,
-            r.top,
-            r.right - left - if icon.is_some() { b.px(8.0) } else { 0.0 },
-            r.height(),
-        ),
-        label,
-        13.0,
-        500,
-        ink,
-        Align::Center,
-    );
+    text(b, inner, label, 13.0, 500, ink, align);
     if enabled {
         b.hit(k, r, Role::Button, label, action, Behavior::Click);
         b.focus_ring(k, r, b.control_radius(r));

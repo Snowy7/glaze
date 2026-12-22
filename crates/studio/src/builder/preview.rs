@@ -7,18 +7,40 @@ use std::{
     time::SystemTime,
 };
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Preview {
     child: Option<Child>,
     attempted: Option<(PathBuf, Option<SystemTime>)>,
     pub error: Option<String>,
     options: Option<((u32, u32), u32)>,
+    /// Where the engine's pictures arrive, and the name it was given for that.
+    frames: Option<(glaze_glass_ipc::Frames, String)>,
+}
+impl std::fmt::Debug for Preview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Preview").field("options", &self.options).field("error", &self.error).finish_non_exhaustive()
+    }
 }
 impl Preview {
+    /// The engine's newest picture, once.
+    pub fn picture(&mut self) -> Option<glaze_ui::Image> {
+        let ((width, height), _) = self.options?;
+        let pixels = self.frames.as_mut()?.0.read()?;
+        Some(glaze_ui::Image { width, height, pixels })
+    }
     /// Match the canvas, bucketed by the caller so resizing does not churn children.
     pub fn configure(&mut self, size: (u32, u32), fps: u32) {
         if self.options == Some((size, fps)) { return; }
         self.stop();
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let name = format!("Local\\glaze.draft.{}.{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.frames = match glaze_glass_ipc::Frames::open(&name, size) {
+            Ok(frames) => Some((frames, name)),
+            Err(error) => {
+                self.error = Some(format!("Engine preview: {error:#}"));
+                None
+            }
+        };
         self.options = Some((size, fps));
         self.attempted = None;
     }
@@ -56,7 +78,8 @@ impl Preview {
         }
         self.attempted = Some((exe.clone(), stamp));
         let (size, fps) = self.options.unwrap_or(((1280, 720), 10));
-        match spawn(&exe, dir, size, fps) {
+        let frames = self.frames.as_ref().map(|(_, name)| name.as_str());
+        match spawn(&exe, dir, size, fps, frames) {
             Ok(child) => {
                 self.child = Some(child);
                 self.error = None;
@@ -92,7 +115,7 @@ fn engine_exe() -> Option<PathBuf> {
     paths.into_iter().find(|p| p.is_file())
 }
 
-fn spawn(exe: &Path, dir: &Path, size: (u32, u32), fps: u32) -> Result<Child> {
+fn spawn(exe: &Path, dir: &Path, size: (u32, u32), fps: u32, frames: Option<&str>) -> Result<Child> {
     let log = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .context("LOCALAPPDATA is unavailable")?
@@ -106,6 +129,7 @@ fn spawn(exe: &Path, dir: &Path, size: (u32, u32), fps: u32) -> Result<Child> {
         .arg("--out")
         .arg(dir.join("preview.jpg"))
         .args(["--size", &format!("{}x{}", size.0, size.1), "--fps", &fps.to_string()])
+        .args(frames.into_iter().flat_map(|name| ["--frames", name]))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr)

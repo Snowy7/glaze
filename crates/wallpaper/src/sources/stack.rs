@@ -225,6 +225,27 @@ enum BaseDraw {
     },
 }
 
+/// True when `after` needs nothing loaded that `before` doesn't already hold, so the layers over
+/// it stay compiled while a photo is moved or a color is picked.
+pub(super) fn keeps_base(before: &Base, after: &Base) -> bool {
+    match (before, after) {
+        (Base::Image(a), Base::Image(b)) => a.source == b.source && a.fit == b.fit,
+        (Base::Color(_), Base::Color(_)) | (Base::Gradient(_), Base::Gradient(_)) => true,
+        _ => before == after,
+    }
+}
+
+/// True when a model was only moved, resized or blended differently.
+fn only_placed(before: &stack::ModelLayer, after: &stack::ModelLayer) -> bool {
+    stack::ModelLayer {
+        id: after.id.clone(),
+        rect: after.rect,
+        mix: after.mix,
+        blend: after.blend,
+        ..before.clone()
+    } == *after
+}
+
 enum LayerDraw {
     Effect(EffectDraw),
     Image {
@@ -469,7 +490,8 @@ impl StackSource {
         Ok(())
     }
 
-    /// The previous source remains drawable until all replacement layers compile.
+    /// The previous source remains drawable until all replacement layers compile. The caller has
+    /// checked that the base can stay ([`keeps_base`]).
     pub(super) fn edit(
         &mut self,
         gpu: &Gpu,
@@ -478,6 +500,9 @@ impl StackSource {
         after: &StackWallpaper,
         manifest_only: bool,
     ) -> Result<()> {
+        if before.base != after.base {
+            self.rebase(gpu, &after.base)?;
+        }
         if manifest_only && self.update_params(gpu, before, after) {
             return Ok(());
         }
@@ -500,6 +525,21 @@ impl StackSource {
         self.layers = layers;
         self.targets.clear();
         self.configure(after);
+        Ok(())
+    }
+
+    /// Moves, recolors or rebuilds a base that [`keeps_base`] allows, without decoding again.
+    fn rebase(&mut self, gpu: &Gpu, base: &Base) -> Result<()> {
+        match (&mut self.base, base) {
+            (BaseDraw::Picture(_, _, focus), Base::Image(b)) => *focus = b.focus,
+            (BaseDraw::Color(color), Base::Color(b)) => *color = display(b.color),
+            (old @ BaseDraw::Gradient { .. }, Base::Gradient(b)) => *old = gradient(gpu, b)?,
+            _ => {}
+        }
+        for target in &mut self.targets {
+            target.base_ready = false;
+            target.prefix_ready = false;
+        }
         Ok(())
     }
 
@@ -534,9 +574,11 @@ impl StackSource {
                     }
                 }
                 (Layer::Image(a), Layer::Image(b)) if a.source == b.source => {}
+                (Layer::Model(a), Layer::Model(b)) if only_placed(a, b) => {}
                 _ => return false,
             }
         }
+        let mut resized = false;
         for (i, (a, b)) in pairs.enumerate() {
             if a == b || !b.active() {
                 continue;
@@ -568,6 +610,17 @@ impl StackSource {
                     *flags = CONTAIN | blend_bits(layer.blend);
                     *mix = layer.mix;
                 }
+                (
+                    LayerDraw::Model {
+                        rect, flags, mix, ..
+                    },
+                    Layer::Model(layer),
+                ) => {
+                    resized |= rect[2..] != layer.rect[2..];
+                    *rect = layer.rect;
+                    *flags = PREMULTIPLIED | blend_bits(layer.blend);
+                    *mix = layer.mix;
+                }
                 _ => unreachable!(),
             }
             if i < self.split {
@@ -575,6 +628,10 @@ impl StackSource {
                     target.prefix_ready = false;
                 }
             }
+        }
+        if resized {
+            // A model draws into a texture of its own size.
+            self.targets.clear();
         }
         true
     }
@@ -1709,6 +1766,17 @@ mod tests {
             actual == expected,
             "edited uniforms must match a fresh compile"
         );
+
+        // A background colour leaves the layers compiled over it alone.
+        let mut recolored = next.clone();
+        recolored.base = serde_json::from_str(r##"{"kind":"color","color":"#a04020"}"##).unwrap();
+        assert!(keeps_base(&next.base, &recolored.base));
+        source.edit(&gpu, &theme, &next, &recolored, true).unwrap();
+        assert!(
+            render(&gpu, &mut source, size, 2.0)
+                == render(&gpu, &mut make(&recolored), size, 2.0)
+        );
+        source.edit(&gpu, &theme, &recolored, &next, true).unwrap();
 
         let mut broken = next.clone();
         broken.layers = vec![

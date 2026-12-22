@@ -1891,6 +1891,7 @@ dependencies = [
  "glaze-bars",
  "glaze-config",
  "glaze-desktop",
+ "glaze-glass-ipc",
  "glaze-integrations",
  "glaze-plugin-weather",
  "glaze-shell",

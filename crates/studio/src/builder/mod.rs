@@ -35,12 +35,17 @@ pub struct Editor {
     pending_code: Option<Instant>,
     next_poll: Instant,
     version: u64,
-    preview_stamp: Option<std::time::SystemTime>,
+    /// When the engine's last picture arrived.
+    live: Option<Instant>,
     /// Keep one decoded frame for this draft, even across cache eviction and page changes.
     canvas_frame: std::cell::RefCell<Option<std::sync::Arc<glaze_ui::Image>>>,
     validation_key: Option<u64>,
-    drag: Option<usize>,
+    drag: Option<RowDrag>,
+    /// The layer list's first row as drawn: its top and a row's height.
+    rows: std::cell::Cell<Option<(f32, f32)>>,
     canvas_drag: Option<canvas::Drag>,
+    canvas_hover: Option<canvas::Grab>,
+    nudge: Option<canvas::Nudge>,
     /// Your own stack being edited: Save writes back here. `None` saves a new theme.
     pub origin: Option<PathBuf>,
     /// The draft as opened, for Revert.
@@ -56,7 +61,26 @@ pub struct Editor {
     hover_since: Option<Instant>,
     hover_shown: Option<String>,
     owns_folder: bool,
+    /// Left with changes that aren't saved: kept as it is, without its preview, to come back to.
+    parked: bool,
     pub preview: preview::Preview,
+}
+
+/// A row of the layer list on its way up or down; a press alone selects it.
+#[derive(Debug, Clone, Copy)]
+struct RowDrag {
+    from: usize,
+    start: glaze_ui::Point,
+    moved: bool,
+}
+
+impl Editor {
+    /// The layer whose place a row dropped at `y` takes, of `count`. The top one comes last.
+    fn drop_at(&self, y: f32, count: usize) -> Option<usize> {
+        let (top, height) = self.rows.get()?;
+        let last = count.checked_sub(1)?;
+        Some(last - (((y - top) / height).max(0.0) as usize).min(last))
+    }
 }
 
 impl Drop for Editor {
@@ -125,7 +149,6 @@ pub enum Command {
     Duplicate,
     Remove,
     Move(i32),
-    Drag(usize),
     Shader,
     External,
     Save(bool),
@@ -149,6 +172,13 @@ pub enum Command {
     DuplicateAt(usize),
     RemoveAt(usize),
     MoveAt(usize, i32),
+    ShaderAt(usize),
+    /// One of the nine places for the picture or model at this index: column, then row.
+    Place(usize, u8, u8),
+    /// As big as the screen allows.
+    Fill(usize),
+    /// Frames a second, and sharpness in percent.
+    Motion(u32, u8),
 }
 
 pub fn active(app: &App) -> Option<&Editor> {
@@ -172,6 +202,43 @@ fn state(app: &mut App) -> &mut Editor {
 /// The draft differs from what was last saved, or was never saved.
 pub fn unsaved(app: &App) -> bool {
     active(app).is_some_and(|editor| editor.saved.as_ref() != Some(&raw(app)))
+}
+/// Changes that would be lost with the draft.
+fn changed(app: &App) -> bool {
+    unsaved(app) && active(app).is_some_and(|editor| editor.initial != raw(app))
+}
+/// The wallpaper that was left unsaved, by name, while another page is open.
+pub fn parked(app: &App) -> Option<String> {
+    active(app)?.parked.then(|| raw(app)["name"].as_str().unwrap_or("Untitled wallpaper").to_owned())
+}
+/// Puts unsaved changes in the library as a wallpaper of their own, before the draft goes.
+pub fn keep(app: &mut App) {
+    if !changed(app) {
+        return;
+    }
+    if active(app).unwrap().origin.is_some() {
+        let name = raw(app)["name"].as_str().unwrap_or("Wallpaper").to_owned();
+        app.set(&edit(app, "/name", "Name"), json!(format!("{name} (edited)")));
+        state(app).origin = None;
+    }
+    if let Err(error) = save(app, false) {
+        log::error!("keeping an unsaved wallpaper: {error:#}");
+    }
+}
+/// Ends editing and deletes the draft's folder.
+fn close(app: &mut App) {
+    let Some(editor) = app.panel.as_mut().and_then(|panel| panel.builder.take()) else { return };
+    if let Some(budget) = editor.images_budget {
+        app.images.borrow_mut().set_budget(budget);
+    }
+    let doc = editor.doc;
+    drop(editor);
+    // Reloading the removed transient file also retires its undo/redo steps.
+    app.docs.reload(doc);
+}
+/// A new wallpaper with nothing chosen yet: the page is its choices, with no canvas.
+pub fn starting(app: &App) -> bool {
+    active(app).is_some_and(|editor| editor.fresh)
 }
 pub fn is_page(page: Page) -> bool {
     matches!(page, Page::Create | Page::Effects | Page::Shader)
@@ -236,6 +303,14 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 }
 
 fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
+    // Keeping the last draft adds it to the library, which moves the others along.
+    let dir = from.and_then(|index| Some(app.library.items.get(index)?.dir.clone()));
+    keep(app);
+    close(app);
+    let from = match dir {
+        Some(dir) => app.library.items.iter().position(|w| w.dir == dir),
+        None => from,
+    };
     let root = glaze_config::user_themes_dir()?;
     std::fs::create_dir_all(&root)?;
     let stamp = std::time::SystemTime::now()
@@ -301,11 +376,14 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
             pending_code: None,
             next_poll: Instant::now(),
             version: u64::MAX,
-            preview_stamp: None,
+            live: None,
             canvas_frame: Default::default(),
             validation_key: None,
             drag: None,
+            rows: Default::default(),
             canvas_drag: None,
+            canvas_hover: None,
+            nudge: None,
             images_budget: app.images.borrow().budget(),
             origin: origin.clone(),
             initial: app.docs.doc(doc).raw.clone(),
@@ -315,6 +393,7 @@ fn begin(app: &mut App, from: Option<usize>) -> Result<()> {
             hover_since: None,
             hover_shown: None,
             owns_folder: true,
+            parked: false,
             preview: preview::Preview::default(),
         })
     })();
@@ -432,6 +511,7 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
                 )],
             ) {
                 import(app, &path, layer)?;
+                app.run(Action::Panel(crate::panel::Command::Open(Page::Create)));
             }
         }
         Command::Duplicate => {
@@ -465,7 +545,6 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
                 reorder(app, i, to);
             }
         }
-        Command::Drag(_) => {}
         Command::Shader => {
             let value = raw(app);
             let source = if let Some(i) = active(app).unwrap().selected {
@@ -555,7 +634,7 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
             state(app).selected = None;
         }
         Command::Discard => {
-            // Leaving the builder pages drops the draft (see `tick`).
+            close(app);
             app.run(Action::Panel(crate::panel::Command::Open(Page::Wallpapers)));
         }
         Command::Fit(fit) => app.set(&edit(app, "/wallpaper/base/fit", "Fit"), json!(fit)),
@@ -583,12 +662,26 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
                 state(app).fresh = false;
             }
         }
-        Command::DuplicateAt(i) | Command::RemoveAt(i) | Command::MoveAt(i, _) => {
+        Command::Place(i, column, row) => canvas::put(app, i, column, row),
+        Command::Fill(i) => app.set(
+            &edit(app, format!("/wallpaper/layers/{i}/rect"), "Resize layer"),
+            json!([0.0, 0.0, 1.0, 1.0]),
+        ),
+        Command::Motion(fps, percent) => {
+            let doc = active(app).unwrap().doc;
+            let op = |path: &str, value| crate::docs::Op { doc, path: path.into(), value: Some(value) };
+            app.apply("Smoothness", vec![
+                op("/wallpaper/fps", json!(fps)),
+                op("/wallpaper/scale", json!(f64::from(percent) / 100.0)),
+            ]);
+        }
+        Command::DuplicateAt(i) | Command::RemoveAt(i) | Command::MoveAt(i, _) | Command::ShaderAt(i) => {
             state(app).selected = Some(i);
             let then = match command {
                 Command::DuplicateAt(_) => Command::Duplicate,
                 Command::RemoveAt(_) => Command::Remove,
                 Command::MoveAt(_, by) => Command::Move(by),
+                Command::ShaderAt(_) => Command::Shader,
                 _ => unreachable!(),
             };
             execute(app, then)?;
@@ -625,13 +718,20 @@ pub fn base_choices(app: &App) -> Vec<usize> {
         .collect()
 }
 
+/// Pictures a second in the editor's canvas while the wallpaper moves.
+const PREVIEW_FPS: u32 = 30;
+
 /// Decoded-picture budget while the editor is open (Studio keeps 2 MB otherwise).
 const EDITOR_IMAGES: usize = 24 << 20;
 
-/// Delete, Escape: the editor's own keys. Ctrl+Z / Ctrl+Y are Studio's undo and redo.
-pub fn on_key(app: &mut App, vk: u16) -> bool {
+/// Delete, Escape and the canvas's arrows. Ctrl+Z / Ctrl+Y are Studio's undo and redo.
+pub fn on_key(app: &mut App, vk: u16, shift: bool) -> bool {
     if active(app).is_none() || app.field.is_some() {
         return false;
+    }
+    if canvas::on_key(app, vk, shift) {
+        app.dirty = true;
+        return true;
     }
     match (vk, crate::panel::current_page(app)) {
         (0x1B, Page::Effects | Page::Shader) => run(app, Command::CloseGallery),
@@ -777,7 +877,7 @@ pub fn import(app: &mut App, path: &Path, layer: bool) -> Result<()> {
     }
     let value = if layer {
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Layer");
-        let mut layer = json!({"id":layer_label(&layers(app),name),"kind":kind,"source":relative,"rect":[0.1,0.1,0.5,0.5],"mix":1.0,"blend":"normal","enabled":true});
+        let mut layer = json!({"id":layer_label(&layers(app),name),"kind":kind,"source":relative,"rect":[0.25,0.25,0.5,0.5],"mix":1.0,"blend":"normal","enabled":true});
         if kind == "model" {
             layer["rotation"] = json!([0.0, 0.0, 0.0]);
             layer["light"] = json!([0.4, 0.8, 0.5]);
@@ -939,7 +1039,7 @@ fn sync_code(app: &mut App) -> Result<()> {
     Ok(())
 }
 pub fn deadline(app: &App) -> Option<Instant> {
-    let editor = active(app)?;
+    let editor = active(app).filter(|editor| !editor.parked)?;
     Some(
         editor
             .pending_code
@@ -953,8 +1053,10 @@ pub fn drop_files(app: &mut App, files: &[PathBuf], at: glaze_ui::Point) -> bool
     if active(app).is_none() || !is_page(crate::panel::current_page(app)) {
         return false;
     }
-    let layer = crate::view::regions(app).inspector.is_some_and(|r| r.contains(at));
-    for path in files {
+    let list = crate::view::regions(app).inspector.is_some_and(|r| r.contains(at));
+    for (n, path) in files.iter().enumerate() {
+        // Several pictures at once: the first is the background, the others lie on it.
+        let layer = list || (n > 0 && crate::library::is_image(path));
         if let Err(error) = import(app, path, layer) {
             app.alert(format!("Import: {error:#}"));
         }
@@ -968,15 +1070,25 @@ pub fn tick(app: &mut App) {
         return;
     }
     if !is_page(crate::panel::current_page(app)) {
-        let doc = active(app).unwrap().doc;
-        let budget = active(app).unwrap().images_budget;
-        app.panel.as_mut().unwrap().builder.take();
-        if let Some(budget) = budget {
+        if active(app).unwrap().parked {
+            return;
+        }
+        if !changed(app) {
+            close(app);
+            return;
+        }
+        let editor = state(app);
+        editor.preview.stop();
+        editor.live = None;
+        editor.parked = true;
+        if let Some(budget) = editor.images_budget {
             app.images.borrow_mut().set_budget(budget);
         }
-        // Reloading the removed transient file also retires its undo/redo steps.
-        app.docs.reload(doc);
+        app.dirty = true;
         return;
+    }
+    if std::mem::take(&mut state(app).parked) {
+        app.images.borrow_mut().set_budget(EDITOR_IMAGES);
     }
     let now = Instant::now();
     let due = active(app).unwrap().pending_code.is_some_and(|t| t <= now);
@@ -993,7 +1105,10 @@ pub fn tick(app: &mut App) {
         return;
     }
     let version = app.docs.version;
-    state(app).next_poll = now + Duration::from_millis(100);
+    // A moving wallpaper is followed at the engine's pace, a still one is looked at now and then.
+    let moving = active(app).unwrap().live.is_some_and(|at| now - at < Duration::from_secs(1))
+        || active(app).unwrap().canvas_drag.is_some();
+    state(app).next_poll = now + Duration::from_millis(if moving { 1000 / u64::from(PREVIEW_FPS) } else { 100 });
     if app.window.is_some_and(|window| {
         // SAFETY: read-only queries of our own window.
         unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(window).as_bool()
@@ -1046,22 +1161,18 @@ pub fn tick(app: &mut App) {
     let canvas = canvas::geometry(app, area);
     let width = ((canvas.width().ceil() as u32 + 127) / 128 * 128).clamp(320, 1280);
     let height = (width as f32 * canvas.height() / canvas.width().max(1.0)).round().max(1.0) as u32;
-    let fps = if canvas.width() < 960.0 { 5 } else { 10 };
     let editor = state(app);
-    editor.preview.configure((width, height), fps);
+    editor.preview.configure((width, height), PREVIEW_FPS);
     let old_error = editor.preview.error.clone();
     editor.preview.tick(&editor.dir);
     if editor.preview.error != old_error {
         app.dirty = true;
     }
-    let snapshot = active(app).unwrap().dir.join("preview.jpg");
-    if let Ok(stamp) = std::fs::metadata(&snapshot).and_then(|m| m.modified())
-        && Some(stamp) != active(app).unwrap().preview_stamp
-    {
-        state(app).preview_stamp = Some(stamp);
-        // Only the canvas picture is decoded again; it stays on screen until the new one lands.
-        // (Clearing the whole cache here blanked every picture at the engine's 10 fps.)
-        if !app.images.borrow_mut().reload(&snapshot) { app.dirty = true; }
+    let editor = state(app);
+    if let Some(picture) = editor.preview.picture() {
+        editor.canvas_frame.replace(Some(std::sync::Arc::new(picture)));
+        editor.live = Some(now);
+        app.dirty = true;
     }
     validate_code(app);
 }
@@ -1139,6 +1250,7 @@ fn save(app: &mut App, apply: bool) -> Result<()> {
     Ok(())
 }
 
+pub use canvas::cursor;
 pub use view::{page, stage};
 
 pub fn shader_params(source: &str) -> Vec<Value> {
@@ -1272,6 +1384,12 @@ fn collect_engine_errors(value: &Value, errors: &mut Vec<Diagnostic>) {
     }
 }
 
+/// True when something in the wallpaper is drawn on every frame.
+pub fn moves(app: &App) -> bool {
+    let stack = serde_json::from_value::<glaze_theme::StackWallpaper>(raw(app)["wallpaper"].clone());
+    stack.ok().zip(active(app)).is_some_and(|(stack, editor)| matches!(runs_from(&stack, &editor.effects), Some(Some(_))))
+}
+
 pub fn cost_line(app: &App) -> String {
     let value = raw(app);
     let Ok(stack) =
@@ -1294,22 +1412,10 @@ pub fn cost_line(app: &App) -> String {
 fn estimate(stack: &glaze_theme::StackWallpaper, effects: &[Effect], pixels: f64) -> String {
     use glaze_theme::Layer;
     let find = |id: &str| effects.iter().find(|e| e.id == id);
-    let mut moves = Vec::with_capacity(stack.layers.len());
-    for layer in &stack.layers {
-        moves.push(
-            layer.active()
-                && match layer {
-                    Layer::Effect(l) => match find(&l.effect) {
-                        Some(effect) => effect.animated,
-                        None => return "Cost unavailable · missing effect".into(),
-                    },
-                    Layer::Model(l) => l.moves(),
-                    Layer::Image(_) => false,
-                },
-        );
-    }
-    let Some(from) = glaze_theme::stack::per_frame_from(stack.base.moves(), moves) else {
-        return "Still: no cost at rest".into();
+    let from = match runs_from(stack, effects) {
+        None => return "Cost unavailable · missing effect".into(),
+        Some(None) => return "Still: no cost at rest".into(),
+        Some(Some(from)) => from,
     };
     let ms: f64 = stack.layers[from..]
         .iter()
@@ -1325,79 +1431,72 @@ fn estimate(stack: &glaze_theme::StackWallpaper, effects: &[Effect], pixels: f64
     }
     let resolution = pixels / (1920.0 * 1080.0);
     let percent = ms * f64::from(stack.fps) * f64::from(stack.scale).powi(2) * resolution / 10.0;
-    format!("Moving: about {percent:.1}% GPU at {} fps", stack.fps)
+    format!("Moving: about {percent:.0}% GPU at {} fps", stack.fps)
 }
 
-/// Reordering consumes only events addressed to our own layer handles.
+/// The first layer drawn on every frame (`Some(None)` when nothing is); `None` when an effect
+/// is missing.
+fn runs_from(stack: &glaze_theme::StackWallpaper, effects: &[Effect]) -> Option<Option<usize>> {
+    use glaze_theme::Layer;
+    let moves: Option<Vec<bool>> = stack.layers.iter().map(|layer| {
+        let moves = match layer {
+            Layer::Effect(l) => effects.iter().find(|e| e.id == l.effect).map(|e| e.animated),
+            Layer::Model(l) => Some(l.moves()),
+            Layer::Image(_) => Some(false),
+        };
+        if layer.active() { moves } else { Some(false) }
+    }).collect();
+    Some(glaze_theme::stack::per_frame_from(stack.base.moves(), moves?))
+}
+
+/// The canvas's drags, then the layer list's: a press on a row selects it, a drag moves it.
 pub fn event(app: &mut App, event: &glaze_ui::Event) -> bool {
-    if canvas::event(app, event) { return true; }
     use glaze_ui::{Button, Event};
-    if active(app).is_none() {
-        return false;
-    }
-    match event {
-        Event::Press(pointer, Button::Left) => {
-            let from = app
-                .frame
-                .targets
-                .iter()
-                .rev()
-                .find_map(|t| match &t.action {
-                    Action::Panel(crate::panel::Command::Builder(Command::Drag(i)))
-                        if t.visible.is_some_and(|r| r.contains(pointer.at)) =>
-                    {
-                        Some(*i)
-                    }
-                    _ => None,
-                });
-            if let Some(from) = from {
-                state(app).drag = Some(from);
-                app.blur_field();
-                if let Some(window) = app.window {
-                    // SAFETY: capture belongs only to this Studio window and this drag.
-                    unsafe {
-                        windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(window);
-                    }
+    if canvas::event(app, event) { return true; }
+    let Some(editor) = active(app) else { return false };
+    match (event, editor.drag) {
+        (Event::Press(pointer, Button::Left), None) => {
+            let Some((key, from)) = app.target_at(pointer.at).and_then(|t| match t.action {
+                Action::Panel(crate::panel::Command::Builder(Command::Select(Some(i)))) => Some((t.key, i)),
+                _ => None,
+            }) else { return false };
+            app.blur_field();
+            app.input.focus = Some(key);
+            app.input.focus_visible = false;
+            state(app).drag = Some(RowDrag { from, start: pointer.at, moved: false });
+            if let Some(window) = app.window {
+                // SAFETY: capture belongs only to this Studio window and this drag.
+                unsafe {
+                    windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(window);
                 }
+            }
+        }
+        (Event::Move(pointer), Some(drag)) => {
+            app.input.pointer = Some(pointer.at);
+            if !drag.moved && (pointer.at.y - drag.start.y).abs() < app.px(4.0) {
                 return true;
             }
+            state(app).drag = Some(RowDrag { moved: true, ..drag });
         }
-        Event::Move(pointer) if active(app).unwrap().drag.is_some() => {
-            app.input.pointer = Some(pointer.at);
-            return true;
-        }
-        Event::Release(pointer, Button::Left) if active(app).unwrap().drag.is_some() => {
-            let from = state(app).drag.take().unwrap();
-            let to = app
-                .frame
-                .targets
-                .iter()
-                .rev()
-                .find_map(|t| match &t.action {
-                    Action::Panel(crate::panel::Command::Builder(
-                        Command::Drag(i) | Command::Select(Some(i)),
-                    )) if t.visible.is_some_and(|r| r.contains(pointer.at)) => Some(*i),
-                    _ => None,
-                });
-            if app.window.is_some() {
-                let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
+        (Event::Release(pointer, Button::Left), Some(drag)) => {
+            let to = active(app).unwrap().drop_at(pointer.at.y, layers_len(app)).filter(|_| drag.moved);
+            end_row_drag(app);
+            match to {
+                Some(to) => reorder(app, drag.from, to),
+                None => state(app).selected = Some(drag.from),
             }
-            if let Some(to) = to {
-                reorder(app, from, to);
-            }
-            app.dirty = true;
-            return true;
         }
-        Event::CaptureLost | Event::Key(0x1B) if active(app).unwrap().drag.is_some() => {
-            state(app).drag = None;
-            if app.window.is_some() {
-                // SAFETY: this editor acquired the capture above; cancellation releases it.
-                let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
-            }
-            app.dirty = true;
-            return true;
-        }
-        _ => {}
+        (Event::CaptureLost | Event::Key(0x1B), Some(_)) => end_row_drag(app),
+        _ => return false,
     }
-    false
+    app.dirty = true;
+    true
+}
+
+fn end_row_drag(app: &mut App) {
+    state(app).drag = None;
+    if app.window.is_some() {
+        // SAFETY: this editor acquired the capture when the drag began.
+        let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
+    }
 }

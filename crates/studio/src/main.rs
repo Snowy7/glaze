@@ -192,7 +192,7 @@ impl Studio {
             .is_some_and(|t| matches!(t.behavior, glaze_ui::controls::Behavior::Field));
         let resize = matches!(app.drag, Some(crate::app::Drag::Inspector { .. }))
             || app.input.hover == Some(glaze_ui::controls::key("inspector-resize"));
-        surface.set_cursor(if resize { glaze_ui::Cursor::ResizeHorizontal } else if over_field { glaze_ui::Cursor::Text } else { glaze_ui::Cursor::Arrow });
+        surface.set_cursor(if let Some(cursor) = builder::cursor(app) { cursor } else if resize { glaze_ui::Cursor::ResizeHorizontal } else if over_field { glaze_ui::Cursor::Text } else { glaze_ui::Cursor::Arrow });
     }
 
     /// Asks for display frames while something moves on its own, and for none otherwise.
@@ -653,6 +653,7 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
         s.drain();
         s.app.tick();
         if s.app.quit {
+            builder::keep(&mut s.app);
             return Ok(());
         }
         s.render();
