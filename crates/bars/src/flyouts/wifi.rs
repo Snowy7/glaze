@@ -18,7 +18,7 @@ use windows::Win32::NetworkManagement::WiFi::{
     DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_SAE, DOT11_AUTH_ALGORITHM,
     L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
     WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
-    WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle, WlanConnect,
+    WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle, WlanConnect, WlanDeleteProfile,
     WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList,
     WlanOpenHandle, WlanRegisterNotification, WlanScan, WlanSetProfile,
     dot11_BSS_type_infrastructure, wlan_connection_mode_profile,
@@ -61,6 +61,11 @@ impl Security {
             DOT11_AUTH_ALGO_80211_SHARED_KEY | DOT11_AUTH_ALGO_OWE => Self::Other,
             _ => Self::Other,
         }
+    }
+
+    /// Whether [`WifiLane::connect`] can join a new one.
+    pub fn joins(self) -> bool {
+        self.profile().is_some()
     }
 
     /// The profile's `<authentication>` and `<encryption>`, for the kinds the flyout can join.
@@ -358,6 +363,21 @@ impl WifiLane {
         match unsafe { WlanConnect(handle, &interface, &parameters, None) } {
             0 => Ok(()),
             status => Err(format!("connecting failed (error {status})")),
+        }
+    }
+
+    /// Deletes the saved profile, password and all.
+    pub fn forget(&self, ssid: &str) -> Result<(), String> {
+        let (Some(handle), Some(interface)) = (self.handle, self.interface()) else {
+            return Err("no Wi-Fi adapter".into());
+        };
+        let state = self.read();
+        let network = state.networks.iter().find(|n| n.ssid == ssid && n.known).ok_or("that network isn't saved")?;
+        let name = HSTRING::from(&network.profile);
+        // SAFETY: our handle and an interface it listed; the name outlives the call.
+        match unsafe { WlanDeleteProfile(handle, &interface, &name, None) } {
+            0 => Ok(()),
+            status => Err(format!("forgetting it failed (error {status})")),
         }
     }
 

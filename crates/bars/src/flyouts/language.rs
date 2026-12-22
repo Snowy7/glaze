@@ -209,6 +209,56 @@ pub fn layouts() -> Vec<Layout> {
         .collect()
 }
 
+/// A layout Windows can add.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spare {
+    /// `0401:00000401`: what [`install`] takes.
+    pub id: String,
+    /// "Arabic (Saudi Arabia), Arabic (101)".
+    pub name: String,
+}
+
+/// Every layout the person doesn't have, by name.
+pub fn spare(used: &[Layout]) -> Vec<Spare> {
+    let mut spare: Vec<_> = Registry::read()
+        .names
+        .into_iter()
+        .filter_map(|(klid, layout)| {
+            let language = u32::from_str_radix(&klid, 16).ok()? & 0xFFFF;
+            let name = locale_info(&locale_name(language)?, LOCALE_SLOCALIZEDDISPLAYNAME)?;
+            let have = used.iter().any(|own| own.language == name && own.layout == layout);
+            (!have).then(|| Spare {
+                id: format!("{language:04X}:{klid}"),
+                name: if name.contains(&layout) { name } else { format!("{name}, {layout}") },
+            })
+        })
+        .collect();
+    spare.sort_by(|a, b| a.name.cmp(&b.name));
+    spare
+}
+
+/// Adds a layout to the person's own (`InstallLayoutOrTip`).
+pub fn install(id: &str) -> Result<(), String> {
+    change(id, 0).then_some(()).ok_or_else(|| "Windows did not add this keyboard.".into())
+}
+
+/// Takes one of the person's layouts away.
+pub fn uninstall(layout: &Layout) -> Result<(), String> {
+    const TAKE_AWAY: u32 = 1;
+    let hkl = u32::from_str_radix(&layout.id, 16).map_err(|e| e.to_string())?;
+    let klid = klid(hkl, |id| Registry::read().ids.get(&id).cloned());
+    change(&format!("{:04X}:{klid}", hkl & 0xFFFF), TAKE_AWAY)
+        .then_some(())
+        .ok_or_else(|| "Windows did not remove this keyboard.".into())
+}
+
+fn change(id: &str, flags: u32) -> bool {
+    windows::core::link!("input.dll" "system" fn InstallLayoutOrTip(layouts: PCWSTR, flags: u32) -> windows::core::BOOL);
+    let id = HSTRING::from(id);
+    // SAFETY: the documented export; the text outlives the call.
+    unsafe { InstallLayoutOrTip(PCWSTR(id.as_ptr()), flags) }.as_bool()
+}
+
 /// The layout the window's thread uses.
 pub fn current(window: Option<isize>) -> Option<String> {
     let window = HWND(window? as *mut _);

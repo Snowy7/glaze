@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use glaze_bars::flyouts::index::epoch_ms;
 use glaze_bars::flyouts::notifications::{Notification, NotificationList};
+use glaze_bars::flyouts::toggles;
 use glaze_bars::system;
 use glaze_integrations::{Action, Availability, Data, Lease, Provider};
 use glaze_ui::icons::Icon;
@@ -30,7 +31,6 @@ use glaze_ui::{Entry, HitId, Image, Op, Rect, Role, Scroll, TextRole};
 
 use super::calendar::Calendar;
 use super::kit::{Kit, header_button};
-use super::toggles;
 use super::{Cx, Effect, LIST, Panel, PanelCommand, Reply};
 
 const CLEAR_ALL: HitId = 10;

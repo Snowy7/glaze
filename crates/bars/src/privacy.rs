@@ -83,7 +83,7 @@ fn busy(store: HKEY, device: &str) -> Vec<String> {
 
 /// `C:#Program Files#Zoom#Zoom.exe` is Zoom, `Microsoft.WindowsCamera_8wekyb3d8bbwe` is
 /// WindowsCamera.
-fn name(key: &str) -> String {
+pub fn name(key: &str) -> String {
     if let Some(file) = key.rsplit('#').next().filter(|_| key.contains('#')) {
         let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
         let mut letters = stem.chars();

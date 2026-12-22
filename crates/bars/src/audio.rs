@@ -31,7 +31,7 @@ pub enum Side {
 }
 
 impl Side {
-    fn flow(self) -> EDataFlow {
+    pub(crate) fn flow(self) -> EDataFlow {
         match self {
             Self::Output => eRender,
             Self::Microphone => eCapture,

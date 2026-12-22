@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::services::{aligned, take_due};
-use crate::flyouts::toggles::{Toggle, dnd};
+use glaze_bars::flyouts::toggles::{Toggle, dnd};
 
 /// Past readings a graph shows: a minute, at one every two seconds.
 pub const PAST: usize = 30;

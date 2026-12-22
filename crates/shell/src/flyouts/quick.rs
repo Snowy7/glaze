@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 
 use glaze_bars::audio::Volume;
 use super::slider::{self, Latest, Readback};
+use glaze_bars::flyouts::controls;
 use glaze_bars::flyouts::mixer::Device;
 use glaze_bars::flyouts::quick::{PowerMode, RadioKind};
+use glaze_bars::flyouts::toggles::Toggle;
 use glaze_bars::network::{self, Kind as Link, NetworkInfo};
 use glaze_bars::system::{self, Battery};
 use glaze_bars::wake::Msg;
@@ -24,11 +26,9 @@ use glaze_ui::icons::Icon;
 use glaze_ui::layout::{self, Align, Stack};
 use glaze_ui::{Entry, Frame, HitId, Image, MenuIcon, Op, Rect, Role, TextRole, Tile};
 
-use super::controls;
 use super::kit::{
     Kit, device_icon, header, header_button, slider_card_height, slider_card_labeled, volume_icon,
 };
-use super::toggles::Toggle;
 use super::{Cx, Effect, Kind, Panel, PanelCommand, Reply};
 
 const WIFI: HitId = 1;

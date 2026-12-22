@@ -16,7 +16,6 @@
 
 mod ask;
 pub(crate) mod calendar;
-mod controls;
 mod dismiss;
 mod filter;
 #[cfg(test)]
@@ -35,7 +34,6 @@ mod settings_pages;
 mod slider;
 #[cfg(test)]
 mod tests;
-pub(crate) mod toggles;
 mod tray;
 mod weather;
 mod wifi;
@@ -50,6 +48,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use glaze_bars::actions::Topic;
 use glaze_bars::audio::Audio;
+use glaze_bars::flyouts::controls;
 use glaze_bars::flyouts::index::Builder;
 use glaze_bars::flyouts::mixer::MixerLane;
 use glaze_bars::flyouts::quick::QuickLane;

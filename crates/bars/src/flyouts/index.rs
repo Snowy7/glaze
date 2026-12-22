@@ -443,7 +443,7 @@ fn display(item: &IShellItem, how: windows::Win32::UI::Shell::SIGDN) -> Option<S
 }
 
 /// Every entry of `shell:AppsFolder`: its parsing name, display name and item.
-fn apps_folder() -> Vec<(String, String, IShellItem)> {
+pub fn apps_folder() -> Vec<(String, String, IShellItem)> {
     let mut out = Vec::new();
     // SAFETY: COM calls on objects we own; `next` gets one item at a time.
     unsafe {

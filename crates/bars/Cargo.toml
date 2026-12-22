@@ -34,6 +34,8 @@ features = [
   "Foundation_Numerics",
   "Graphics_Effects",
   "Media_Control",
+  "Networking_Connectivity",
+  "Networking_NetworkOperators",
   "Storage_Streams",
   "System",
   "UI",

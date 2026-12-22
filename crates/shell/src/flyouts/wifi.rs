@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use glaze_bars::flyouts::controls;
 use glaze_bars::flyouts::quick::RadioKind;
 use glaze_bars::flyouts::wifi::{Network, Security, WifiError, WifiState};
 use glaze_bars::flyouts::{Done, Watched};
@@ -21,7 +22,7 @@ use glaze_ui::{
 
 use super::filter::TypeFilter;
 use super::kit::{CARD_INSET, HEADER_HEIGHT, Kit, footer, header_button, row_separator};
-use super::{Cx, Effect, LIST, Panel, PanelCommand, Reply, controls};
+use super::{Cx, Effect, LIST, Panel, PanelCommand, Reply};
 
 /// How often the open panel reads the radio again (a change is read back at once).
 const POLL: Duration = Duration::from_secs(5);

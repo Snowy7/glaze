@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 
 use super::Scope;
 use super::item::{companion, launch};
-use crate::flyouts::toggles::{Toggle, dnd, night_light};
+use glaze_bars::flyouts::toggles::{Toggle, dnd, night_light};
 use crate::flyouts::{Cx, Reply};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

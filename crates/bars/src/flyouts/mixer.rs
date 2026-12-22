@@ -31,6 +31,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::SHLoadIndirectString;
 use windows::core::{BOOL, GUID, Interface, PCWSTR, PWSTR, implement};
 
+use crate::audio::Side;
 use crate::flyouts::{Done, Watched};
 use crate::wake::{Msg, Waker};
 
@@ -288,16 +289,20 @@ impl MixerLane {
     }
 
     pub fn devices(&self) -> Vec<Device> {
+        self.devices_of(Side::Output)
+    }
+
+    pub fn devices_of(&self, side: Side) -> Vec<Device> {
         let Some(enumerator) = &self.enumerator else {
             return Vec::new();
         };
         // SAFETY: COM calls on live objects; strings are freed after copying.
         unsafe {
             let default = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .GetDefaultAudioEndpoint(side.flow(), eConsole)
                 .ok()
                 .and_then(|d| device_id(&d));
-            let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            let Ok(collection) = enumerator.EnumAudioEndpoints(side.flow(), DEVICE_STATE_ACTIVE) else {
                 return Vec::new();
             };
             (0..collection.GetCount().unwrap_or(0))
@@ -468,7 +473,7 @@ impl MixerLane {
         Err("that app isn't playing any more".into())
     }
 
-    /// Makes `id` the default output for every role (what Sound settings does).
+    /// Makes `id` the default output, or microphone, for every role (what Sound settings does).
     pub fn set_output(&self, id: &str) -> Result<(), String> {
         policy::set_default(id).map_err(|e| e.to_string())
     }

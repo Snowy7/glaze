@@ -4,6 +4,7 @@
 
 use glaze_bars::audio::Volume;
 use glaze_bars::flyouts::clipboard::{Entry as ClipEntry, History as ClipHistory, Kind as ClipKind};
+use glaze_bars::flyouts::controls;
 use glaze_bars::flyouts::index::App;
 use glaze_bars::flyouts::language::Layout;
 use glaze_bars::flyouts::mixer::{Device, MixerState, Session};
@@ -18,7 +19,6 @@ use glaze_ui::{Kind as SurfaceKind, Point, Role, Surface, TextField, Ui, render}
 use windows::Win32::Foundation::SYSTEMTIME;
 
 use super::calendar::Calendar;
-use super::controls;
 use super::language::Language;
 use super::ask::Asked;
 use super::launcher::{self, Launcher, Scope};
