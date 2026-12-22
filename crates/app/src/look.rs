@@ -66,7 +66,9 @@ pub fn resolve(config: &Config, bars: &glaze_bars::BarsConfig, override_scheme: 
             glaze_bars::style::NativeStyle::Fluent => Style::Fluent,
             glaze_bars::style::NativeStyle::Mono => Style::Mono,
         });
-    let scheme = override_scheme.unwrap_or_else(|| match config.look.appearance {
+    let wallpaper_color = palette.as_ref().map(|p| p.dominant);
+    let wanted = config.look.scheme_over(family, wallpaper_color);
+    let scheme = override_scheme.unwrap_or_else(|| match wanted {
         Some(look::Scheme::Dark) => Scheme::Dark,
         Some(look::Scheme::Light) => Scheme::Light,
         Some(look::Scheme::Auto) => {
@@ -166,6 +168,7 @@ pub fn resolve(config: &Config, bars: &glaze_bars::BarsConfig, override_scheme: 
     }
     // The fallback frame must be opaque even when a panel preset has a translucent fill.
     theme.color.surface = theme.color.surface.with_alpha(1.0);
+    theme.accent_on(theme.color.surface);
     // Windows composites the blur and tint. App windows don't capture the desktop.
     if theme.glass.is_some() {
         let base = glaze_ui::GlassMaterial {

@@ -593,14 +593,23 @@ pub fn material(app: &App, b: &mut B, r: Rect, style: Style) {
     material_sample(app, b, r, MaterialSample::defaults(app, style), None);
 }
 
-/// The same explicit highlight as the shell; automatic follows the wallpaper palette.
-pub fn highlight_color(app: &App) -> Rgba {
-    app.get(DocId::Config, "/look/accent")
+/// The same explicit highlight as the shell; automatic follows the wallpaper palette. Like the
+/// shell, it is lightened or darkened until it stands out from `surface`.
+pub fn highlight_color(app: &App, surface: Rgba) -> Rgba {
+    let chosen = app
+        .get(DocId::Config, "/look/accent")
         .and_then(serde_json::Value::as_str)
         .and_then(glaze_config::Color::parse)
         .map(|color| Rgba::rgb8(color.0, 1.0))
         .or_else(|| wallpaper_color(app))
-        .unwrap_or(hex(0x8b9eb7))
+        .unwrap_or(hex(0x8b9eb7));
+    glaze_ui::theme::readable_accent(chosen, surface)
+}
+
+/// The opaque color a sample's surface comes out as over the current wallpaper.
+pub fn surface_color(app: &App, sample: MaterialSample) -> Rgba {
+    let under = wallpaper_color(app).unwrap_or(hex(0x26262a));
+    glaze_ui::theme::over(sample.tint.with_alpha(1.0 - sample.clarity), under)
 }
 
 /// Optical details need pixel coverage even in a 130-pixel card. The material values
@@ -1033,14 +1042,20 @@ fn window_at(app: &App, b: &mut B, r: Rect, look: Option<usize>, thumbnail: bool
 
 /// Specimens follow the desktop, independently of Studio's own appearance.
 pub fn desktop_dark(app: &App) -> bool {
-    match app
-        .get(DocId::Config, "/look/appearance")
-        .and_then(serde_json::Value::as_str)
-    {
-        Some("light") => false,
-        Some("dark") => true,
+    use glaze_config::look::{Look, Scheme};
+    let look: Look = app
+        .get(DocId::Config, "/look")
+        .and_then(|look| serde_json::from_value(look.clone()).ok())
+        .unwrap_or_default();
+    match look.scheme_over(None, wallpaper_color(app).map(config_color)) {
+        Some(Scheme::Light) => false,
+        Some(Scheme::Dark) => true,
         _ => windows_dark(app),
     }
+}
+
+fn config_color(c: Rgba) -> glaze_config::Color {
+    glaze_config::Color([c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8))
 }
 
 fn windows_dark(app: &App) -> bool {

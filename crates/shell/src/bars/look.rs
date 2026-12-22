@@ -240,6 +240,8 @@ impl Tokens {
         if appearance.tint.is_some() || appearance.opacity.is_some() {
             theme.color.surface =
                 tint.with_alpha(appearance.opacity.unwrap_or(theme.color.surface.a));
+            let under = Rgba::rgb8(if dark { [38, 38, 42] } else { [220, 220, 224] }, 1.0);
+            theme.accent_on(glaze_ui::theme::over(theme.color.surface, under));
         }
         let body = theme.font.style(TextRole::Body, 1.0);
         let size = look.font.size.unwrap_or(body.size);
@@ -875,6 +877,47 @@ mod tests {
                     let face = tokens.fill.unwrap();
                     let label = glaze_ui::theme::over(tokens.theme.color.label, face);
                     assert!(glaze_ui::theme::contrast(label, face) >= 4.5, "{name} {scheme:?}");
+                }
+            }
+        }
+    }
+
+    /// Any glass color with any highlight color, in light and dark: text and highlights read.
+    #[test]
+    fn a_chosen_color_never_hides_text_or_the_highlight() {
+        use crate::{glass::Family, look::settings::appearance};
+        use glaze_config::{Paint, look};
+        let system = crate::flyouts::look::fixed_system();
+        let color = |hex: &str| glaze_config::Color::parse(hex).unwrap();
+        for style in look::Style::ALL {
+            for scheme in [look::Scheme::Light, look::Scheme::Dark] {
+                for tint in ["#101418", "#1e2a5a", "#777c86", "#c88d3c", "#f0ead8", "#ffffff"] {
+                    for accent in ["#101418", "#1e2a5a", "#c88d3c", "#f5f5f5"] {
+                        let user = glaze_config::Look {
+                            style: Some(style),
+                            appearance: Some(scheme),
+                            accent: Some(Paint::Color(color(accent))),
+                            material: look::Material {
+                                tint: Some(Paint::Color(color(tint))),
+                                clarity: Some(0.2),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        };
+                        let appearance = appearance(&user, Family::Menus, &Appearance::default(), false, &system);
+                        let style = crate::look::settings::style(&user, Family::Menus);
+                        let bar = Look { style, ..Default::default() };
+                        let theme = Tokens::resolve(&bar, &appearance, &system).theme;
+                        // Without a wallpaper; `glass_tone` measures the real one while running.
+                        let under = if theme.scheme == glaze_ui::Scheme::Dark { [38, 38, 42] } else { [220, 220, 224] };
+                        let c = &theme.color;
+                        let face = glaze_ui::theme::over(c.surface, Rgba::rgb8(under, 1.0));
+                        let read = |ink: Rgba, on: Rgba| glaze_ui::theme::contrast(glaze_ui::theme::over(ink, on), on);
+                        let case = format!("{style:?} {scheme:?} tint {tint} accent {accent}");
+                        assert!(read(c.label, face) >= 4.5, "label {case}: {}", read(c.label, face));
+                        assert!(read(c.accent, face) >= 3.0, "accent {case}: {}", read(c.accent, face));
+                        assert!(read(c.on_accent, c.accent) >= 3.0, "on accent {case}");
+                    }
                 }
             }
         }

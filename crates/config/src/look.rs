@@ -267,6 +267,40 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 impl Look {
+    /// Whether surfaces of `family` need the dark scheme (light text) or the light one. A glass
+    /// color of the person's own decides as far as it covers the wallpaper: light text on cream
+    /// glass can't be read, whatever `appearance` says. `wallpaper` is what shows through.
+    pub fn scheme_over(
+        &self,
+        family: Option<&FamilyLook>,
+        wallpaper: Option<Color>,
+    ) -> Option<Scheme> {
+        let material = family.map_or(self.material, |f| f.material.over(&self.material));
+        let Some(Paint::Color(tint)) = material.tint else {
+            return self.appearance;
+        };
+        let style = family.and_then(|f| f.style).or(self.style);
+        let clarity = match style.unwrap_or_default() {
+            Style::Solid => 0.0,
+            style => material.clarity.unwrap_or(match style {
+                Style::Liquid => 0.55,
+                Style::Oneui => 0.35,
+                _ => 0.2,
+            }),
+        };
+        let under = wallpaper.unwrap_or(Color(match self.appearance {
+            Some(Scheme::Light) => [220, 220, 224],
+            _ => [38, 38, 42],
+        }));
+        // Black and white text have equal contrast at 0.179.
+        let light = tint.over(under, 1.0 - clarity).luminance() > 0.179;
+        // Nearly clear glass shows the wallpaper, not its color, so the choice stands.
+        if clarity > 0.8 {
+            return self.appearance;
+        }
+        Some(if light { Scheme::Light } else { Scheme::Dark })
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -346,6 +380,39 @@ mod tests {
             cursors: Some("glaze-dark".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_glass_color_decides_between_light_and_dark_text() {
+        let look = |style, appearance, tint: &str, clarity| Look {
+            style: Some(style),
+            appearance: Some(appearance),
+            material: Material {
+                tint: Color::parse(tint).map(Paint::Color),
+                clarity,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let night = Some(Color([30, 34, 60]));
+        for style in Style::ALL {
+            // The dark-on-dark and light-on-light combinations that couldn't be read.
+            let dark = look(style, Scheme::Light, "#101418", None);
+            assert_eq!(dark.scheme_over(None, night), Some(Scheme::Dark), "{style:?}");
+            let light = look(style, Scheme::Dark, "#f0ead8", None);
+            assert_eq!(light.scheme_over(None, night), Some(Scheme::Light), "{style:?}");
+        }
+        // Clear glass shows the wallpaper, and no color at all leaves the choice alone.
+        let clear = look(Style::Liquid, Scheme::Dark, "#f0ead8", Some(0.95));
+        assert_eq!(clear.scheme_over(None, night), Some(Scheme::Dark));
+        let plain = Look { appearance: Some(Scheme::Light), ..Default::default() };
+        assert_eq!(plain.scheme_over(None, night), Some(Scheme::Light));
+        // A family's own glass counts for that family only.
+        let family = FamilyLook {
+            style: Some(Style::Solid),
+            material: Material { tint: Some(Paint::Color(Color([250; 3]))), ..Default::default() },
+        };
+        assert_eq!(plain.scheme_over(Some(&family), None), Some(Scheme::Light));
     }
 
     #[test]

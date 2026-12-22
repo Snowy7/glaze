@@ -142,14 +142,15 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
             crate::ui::anchor(app, "accent", c.view, c.y);
             c.y += height(b, 28.0);
             notice(b, c, "Selections, enabled toggles and progress in bars and widgets.");
-            let accent = crate::panel::specimens::highlight_color(app);
+            let accent = crate::panel::specimens::highlight_color(app, glaze_ui::theme::over(b.p.panel, b.p.bg));
+            let on_accent = glaze_ui::theme::on(accent);
             let sample = Rect::new(c.x, c.y + b.px(4.0), c.w, b.px(28.0));
             let chip = Rect::new(sample.left, sample.top, b.px(86.0), sample.height());
             b.fill(chip, b.px(7.0), accent.with_alpha(0.18));
-            text(b, chip, "Selected", 12.0, 500, accent, Align::Center);
+            text(b, chip, "Selected", 12.0, 500, b.p.ink1, Align::Center);
             let toggle = Rect::new(chip.right + b.px(14.0), sample.top + b.px(4.0), b.px(34.0), b.px(20.0));
             b.fill(toggle, b.px(10.0), accent);
-            b.fill(Rect::new(toggle.right - b.px(18.0), toggle.top + b.px(2.0), b.px(16.0), b.px(16.0)), b.px(8.0), b.p.bg);
+            b.fill(Rect::new(toggle.right - b.px(18.0), toggle.top + b.px(2.0), b.px(16.0), b.px(16.0)), b.px(8.0), on_accent);
             let track = Rect::new(toggle.right + b.px(14.0), sample.top + b.px(11.0), (sample.right - toggle.right - b.px(14.0)).max(0.0), b.px(5.0));
             b.fill(track, b.px(3.0), b.p.well);
             b.fill(Rect::new(track.left, track.top, track.width() * 0.65, track.height()), b.px(3.0), accent);

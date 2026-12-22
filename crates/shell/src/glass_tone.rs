@@ -161,6 +161,7 @@ pub fn apply(theme: &mut Theme, surface: Rgba) {
     theme.color.label = ink(surface, 4.5, 0.88);
     theme.color.secondary = ink(surface, 3.0, 0.72);
     theme.color.tertiary = ink(surface, 3.0, 0.56);
+    theme.accent_on(surface);
 }
 
 fn to_lab(c: Rgba) -> [f32; 3] {

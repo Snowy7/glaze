@@ -603,17 +603,14 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     if two_up {
         let card2 = Rect::new(card1.right + gap, cards_y, card_w, card_h);
         let dark_desktop = specimens::desktop_dark(app);
-        let accent = specimens::highlight_color(app);
+        let accent = specimens::highlight_color(app, specimens::surface_color(app, sample));
+        let on_accent = glaze_ui::theme::on(accent);
         let ink1 = if dark_desktop {
             hex(0xf5f7fa)
         } else {
             hex(0x111318)
         };
-        let ink2 = if dark_desktop {
-            hex(0xc5cbd6)
-        } else {
-            hex(0x4b5263)
-        };
+        let ink2 = ink1.with_alpha(0.78);
         let track_bg = if dark_desktop {
             Rgba::new(1.0, 1.0, 1.0, 0.16)
         } else {
@@ -660,7 +657,7 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
             b.fill(
                 Rect::new(sw.right - b.px(18.0), sw.top + b.px(2.0), b.px(16.0), b.px(16.0)),
                 b.px(8.0),
-                hex(0xffffff),
+                on_accent,
             );
             y += b.px(38.0);
 
@@ -670,7 +667,8 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
             let fill_w = w * 0.68;
             b.fill(Rect::new(track.left, track.top, fill_w, track.height()), b.px(3.0), accent);
             let knob = Rect::new(track.left + fill_w - b.px(7.0), track.top - b.px(4.0), b.px(14.0), b.px(14.0));
-            b.fill(knob, b.px(7.0), hex(0xffffff));
+            b.fill(knob, b.px(7.0), accent);
+            b.fill(knob.inflate(-b.px(3.0)), b.px(4.0), on_accent);
             y += b.px(24.0);
 
             // Secondary quiet metadata line.

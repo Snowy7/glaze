@@ -34,6 +34,12 @@ pub fn style(look: &Look, surface: Family) -> Option<NativeStyle> {
         })
 }
 
+/// Light or dark, as the family's own glass color over the current wallpaper needs it.
+pub fn scheme(look: &Look, surface: Family) -> Option<Scheme> {
+    let wallpaper = glaze_tweaks::palette::read().map(|p| p.palette.dominant);
+    look.scheme_over(family(look, surface), wallpaper)
+}
+
 /// An installed family, with a deterministic system fallback for empty or missing names.
 pub fn font(name: &str, installed: impl Fn(&str) -> bool) -> String {
     let name = name.trim();
@@ -117,7 +123,9 @@ pub fn appearance(
         ..Default::default()
     }
     .over(base);
-    let tone = match look.appearance {
+    // Text straight on the wallpaper has no glass color under it.
+    let wanted = if bare { look.appearance } else { scheme(look, surface) };
+    let tone = match wanted {
         Some(Scheme::Light) => Some(TextTone::Dark),
         Some(Scheme::Dark) => Some(TextTone::Light),
         Some(Scheme::Auto) => Some(if system.scheme == accent::Scheme::Light {
@@ -212,7 +220,15 @@ pub fn bar(
     if let Some(name) = bar.font.family.as_mut().or(base.font.as_mut()) {
         *name = font(name, |f| text.has_family(f));
     }
-    if look.appearance.is_some() && !own("/scheme") {
+    // Studio writes the chosen appearance into bars.json too; only another scheme there is the
+    // bar's own.
+    let projected = match look.appearance {
+        Some(Scheme::Light) => Some(glaze_bars::style::Scheme::Light),
+        Some(Scheme::Dark) => Some(glaze_bars::style::Scheme::Dark),
+        Some(Scheme::Auto) => Some(glaze_bars::style::Scheme::Auto),
+        None => None,
+    };
+    if scheme(look, surface).is_some() && (!own("/scheme") || bar.scheme == projected) {
         bar.scheme = None;
     }
     // Bare labels use their own tone, independently of the material's appearance.

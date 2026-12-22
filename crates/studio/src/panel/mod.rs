@@ -17,6 +17,8 @@ mod lists;
 mod measure;
 #[cfg(test)]
 mod headless_review;
+#[cfg(test)]
+mod look_review;
 pub(crate) use measure::{idle, optimize_heap, prepare_frame};
 mod options;
 pub(crate) mod pages;

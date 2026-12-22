@@ -23,6 +23,21 @@ impl Color {
         Some(Self([channel(0)?, channel(2)?, channel(4)?]))
     }
 
+    /// WCAG relative luminance, 0 (black) to 1 (white).
+    pub fn luminance(self) -> f32 {
+        let [r, g, b] = self.0.map(|v| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    /// This color at strength `alpha` over `under`.
+    pub fn over(self, under: Color, alpha: f32) -> Color {
+        let mix = |i: usize| f32::from(self.0[i]) * alpha + f32::from(under.0[i]) * (1.0 - alpha);
+        Color([0, 1, 2].map(|i| mix(i).round() as u8))
+    }
+
     /// `"#rrggbb"`.
     pub fn hex(self) -> String {
         let [r, g, b] = self.0;
