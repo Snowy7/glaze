@@ -267,8 +267,10 @@ You can also use **Check for updates** in the tray menu. See the
 
 ## Agent controls and compatibility
 
-The installer includes [glaze-ctl](docs/agent-control.md). Preview a change to settings or
-widgets, apply it against the version you inspected, and undo it later. Setup also includes
+Connect Claude Code, Codex, OpenCode, Gemini CLI, Cursor or VS Code in **Settings → AI & agents**, and
+your agent can change settings, make wallpapers, arrange widgets, find what fills a drive and more. It
+works over MCP and as the [glaze-ctl](docs/agent-control.md) command line. Glaze asks you before files go
+to the Recycle Bin or a program ends, and changes can be undone. Setup also includes
 [glaze-compat](docs/compatibility.md) for testing fullscreen transitions
 and observing ordinary apps. Real games and anti-cheat environments still need verification.
 

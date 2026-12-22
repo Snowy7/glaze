@@ -1,7 +1,8 @@
 # Assistant
 
-Optional help inside Glaze's apps. It is off until you choose who answers in
-**Settings → Assistant**, and while it is off nothing is asked, sent or shown.
+Optional help inside Glaze's apps. To let your own Claude Code, Codex or another agent use Glaze
+instead, see [agent-control.md](agent-control.md). The assistant is off until you choose who answers in
+**Settings → AI & agents**, and while it is off nothing is asked, sent or shown.
 
 | Who answers | What it needs | Where questions go |
 |---|---|---|

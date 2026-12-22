@@ -1,7 +1,87 @@
-# Control Glaze from a local agent
+# Use Glaze from your own agent
 
-`glaze-ctl` reads and edits the same four configuration files as Studio. Changes start
-as a preview. Applying them requires a state token, and each applied patch has an undo record.
+Claude Code, Codex, OpenCode, Gemini CLI, Cursor, VS Code and any other MCP client can run Glaze:
+change settings, make wallpapers, place widgets, find files, free up space, end programs, play music
+and edit pictures. They do it through `glaze-ctl.exe`, which is both an MCP server and a command
+line. Nothing listens on the network, and nothing stays running once the agent is closed.
+
+## Connect one
+
+In Studio, open **Settings → AI & agents** and choose **Connect** beside the agent. Or in PowerShell:
+
+```powershell
+$ctl = Join-Path $env:LOCALAPPDATA 'Programs\Glaze\glaze-ctl.exe'
+& $ctl connect                  # which agents are on this PC, and whether they are connected
+& $ctl connect claude codex     # also: opencode, gemini, cursor, vscode
+& $ctl connect terminal         # puts glaze-ctl on your PATH
+```
+
+Glaze asks each agent's own command to add the server and never edits an agent's settings file. An
+agent that is already open sees it after a restart. `glaze-ctl disconnect claude` takes it out again.
+
+Any other MCP client takes this:
+
+```json
+{ "mcpServers": { "glaze": { "command": "C:\\Users\\you\\AppData\\Local\\Programs\\Glaze\\glaze-ctl.exe", "args": ["mcp"] } } }
+```
+
+## What it can do
+
+| Part | Tools |
+| --- | --- |
+| Desktop | `glaze`, `desktop_picture`, `open` |
+| Settings | `settings_find`, `settings_change`, `config_read`, `config_change`, `changes`, `undo_change` |
+| Wallpapers | `wallpapers`, `wallpaper_show`, `wallpaper_use`, `wallpaper_add`, `wallpaper_guide`, `wallpaper_make`, `wallpaper_remove` |
+| Widgets | `widgets`, `widgets_change` |
+| Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle` |
+| Programs | `programs`, `program_end`, `startup_programs`, `startup_change` |
+| Music and pictures | `playing`, `play`, `music_find`, `playlist_save`, `photo_edit` |
+
+Work that takes longer than a few seconds answers with a `job`; the MCP tool `wait` returns the rest.
+
+Every tool is a command too, for agents without MCP and for scripts. Each prints one JSON object:
+
+```powershell
+glaze-ctl settings_find "dock size"
+glaze-ctl settings_change dock_size=52 top_clock_seconds=true
+glaze-ctl wallpaper_use "Snowfall" --display 2
+glaze-ctl desktop_picture                    # a picture is saved, and the answer names its file
+glaze-ctl changes                            # what agents changed, and which agent did
+glaze-ctl undo_change
+glaze-ctl help wallpaper_make                # what a tool takes
+```
+
+A tool that takes more than a few words takes a JSON object. In PowerShell 5.1, pipe it in, as that
+version drops the quotes inside an argument:
+
+```powershell
+'{"ops": [{"op": "widget_add", "widget": "weather", "monitor": "main", "at": "top right"}]}' |
+  glaze-ctl widgets_change --stdin
+```
+
+## What stays with you
+
+- **Glaze asks you first**, in a window on your screen, before it moves files or wallpapers to the
+  Recycle Bin or ends a program. **Ask me first** in Settings → AI & agents switches that off.
+- **Changes can be taken back** with `undo_change`: settings go back to what they were, and files
+  come back from the Recycle Bin. Older changes can go back while later ones stay, unless both
+  changed the same thing. Edited pictures are always new copies.
+- **Some things are not theirs to change:** what you share, the assistant, and the rules for agents.
+  They cannot set commands to run, and credentials never leave the PC's credential store.
+- `desktop_picture` is Glaze's own drawing of the desktop. No window of yours is ever in it.
+
+These rules guard against mistakes. They are no wall: an agent that can run commands on your PC can
+do whatever you can, with or without Glaze.
+
+What a tool answers goes to the agent, and so to the model behind it: names of files and programs,
+settings, and the pictures you ask it to edit. Glaze sends nothing itself. Private settings such as
+webhooks and pinned paths are hidden.
+
+# Settings files in detail
+
+The commands below work on the files themselves, for scripts that want full control. They read and
+edit the same four configuration files as Studio. Changes start as a preview. Applying them requires
+a state token, and each applied patch has an undo record.
 
 ## Installed copy
 
@@ -40,8 +120,8 @@ For the commands below, run `glaze-ctl.exe` from a directory on PATH or substitu
 | `integrations` | `integrations.json` | `glaze_integrations::config::Config::parse` | Safe boolean preference toggles only (`notifications`, `media`, `launcher`, `calendar`, `discord`) |
 
 Running Glaze processes (`glaze-core`, `glaze-wallpaper`, `glaze-shell`) watch these JSON files
-independently. `glaze-ctl` never opens network listeners, never starts daemons, never executes
-commands or webhooks, and never mutates the Windows registry directly.
+independently. These commands never open network listeners, start daemons, execute commands or
+webhooks, or change the Windows registry.
 
 ## Commands
 
