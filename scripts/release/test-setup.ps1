@@ -59,6 +59,13 @@ if ((Find-Update '0.1.2') -ne [version]'0.1.2') { throw 'Selected a draft.' }
 $release.draft = $false
 $release.assets = @($assets[0])
 if ((Find-Update '0.1.2') -ne [version]'0.1.2') { throw 'Selected a release without a signature.' }
+$failing = "$TestRoot\it's failing"
+New-Item -ItemType Directory -Path $failing | Out-Null
+[IO.File]::WriteAllText("$failing\install.ps1", "throw 'Plain words.'")
+$message = ''
+try { $assembly.GetType('Glaze.Installer').GetMethod('Install', $flags).Invoke($null, @($failing.psobject.BaseObject)) }
+catch { $message = $_.Exception.GetBaseException().Message }
+if ($message -ne "Setup could not finish.`n`nPlain words.") { throw "Setup shows a failure badly: $message" }
 Write-Host 'PASS setup contents, feed selection and signed updates'
 if ($CheckGitHub) {
     # A PowerShell-hosted assembly may negotiate a different protocol than the actual EXE.
@@ -76,6 +83,22 @@ if ($PreviousArchive) {
     $source = (Get-ChildItem -LiteralPath $old -Directory | Select-Object -First 1).FullName
     & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
     $previous = (Read-InstallState $install).version
+    # An open app stops the update until Setup has closed it, here the previous version's Studio.
+    $setup = $assembly.GetType('Glaze.Installer')
+    $studio = Start-Process -FilePath "$install\glaze-studio.exe" -ArgumentList '--no-activate' -WindowStyle Hidden -PassThru
+    try {
+        $null = $studio.Handle
+        for ($i = 0; $i -lt 150 -and !$studio.HasExited -and $studio.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 200; $studio.Refresh() }
+        if ($setup.GetMethod('OpenNames', $flags).Invoke($null, @($install.psobject.BaseObject)) -ne 'Studio') { throw 'Setup did not see the open Studio.' }
+        $refused = $false
+        try { & "$root\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } catch { $refused = $_.Exception.Message -match 'glaze-studio' }
+        if ($studio.HasExited) { throw 'Studio was closed during the test. Run it again and leave its window alone.' }
+        if (-not $refused) { throw 'The update ran while Studio was open.' }
+        if ($setup.GetMethod('CloseApps', $flags).Invoke($null, @($install.psobject.BaseObject, 15000)) -ne '' -or !$studio.WaitForExit(1000) -or $studio.ExitCode -ne 0) {
+            throw 'Setup did not close Studio cleanly.'
+        }
+    } finally { if (!$studio.HasExited) { $studio.Kill() } }
+    Write-Host 'PASS Setup closes an open Studio before the update'
     $data = "$profile\Roaming\glaze"
     $settings = @{'studio.json'='{"first_run_done":true}';'bars.json'='{"dock":{"enabled":true}}';'widgets.json'='{"version":2,"instances":[]}'}
     foreach ($name in $settings.Keys) { [IO.File]::WriteAllText("$data\$name", $settings[$name]) }

@@ -23,7 +23,8 @@ is unavailable. Both point to the installed executable, never a build folder. An
 Uninstall entry makes **Glaze 0.4.0** available in Windows Settings > Apps. Launching after
 install opens core and Studio; `install.ps1 -NoLaunch` leaves them stopped.
 
-Save your work in Studio and Files first. Running setup over a previous release updates
+Save your work in Studio and Files first. If a Glaze app is still open, Setup names it and
+offers to close it. Running setup over a previous release updates
 Glaze in place. It stages the new files before stopping Glaze, keeps startup preferences,
 the optional Windows identity, shortcuts and settings, and rolls back a failed swap.
 Glaze refuses to overwrite an unrelated installation or install an older version.
