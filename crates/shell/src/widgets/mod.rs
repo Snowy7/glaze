@@ -31,7 +31,7 @@ use coverage::WindowEvents;
 #[cfg(test)]
 use model::Timer;
 use model::{Model, Task, Widget};
-use glaze_bars::config::{self as bars_config, BarsConfig};
+use glaze_bars::config::{self as bars_config, BarsConfig, WebSearch};
 use glaze_config::Config;
 use glaze_desktop::hold::{Fact, Holds, Reason};
 use glaze_desktop::{DesktopEvents, DesktopHost, Monitor, covered_monitors, monitor_infos};
@@ -4952,18 +4952,21 @@ fn search_url(query: &str, settings: &serde_json::Map<String, Value>) -> Option<
             return Some(format!("https://{query}"));
         }
     }
-    let template = match model::string(settings, "engine", "duckduckgo") {
-        "google" => "https://www.google.com/search?q={q}",
-        "bing" => "https://www.bing.com/search?q={q}",
-        "brave" => "https://search.brave.com/search?q={q}",
-        "ecosia" => "https://www.ecosia.org/search?q={q}",
-        "startpage" => "https://www.startpage.com/do/search?q={q}",
-        "custom" => model::string(settings, "customUrl", ""),
-        _ => "https://duckduckgo.com/?q={q}",
+    let engine = match model::string(settings, "engine", "duckduckgo") {
+        "google" => WebSearch::Google,
+        "bing" => WebSearch::Bing,
+        "brave" => WebSearch::Brave,
+        "ecosia" => WebSearch::Ecosia,
+        "startpage" => WebSearch::Startpage,
+        "custom" => {
+            let template = model::string(settings, "customUrl", "");
+            let web = template.starts_with("https://") || template.starts_with("http://");
+            let query = glaze_plugin_weather::http::encode(query);
+            return (template.contains("{q}") && web).then(|| template.replace("{q}", &query));
+        }
+        _ => WebSearch::Duckduckgo,
     };
-    (template.contains("{q}")
-        && (template.starts_with("https://") || template.starts_with("http://")))
-    .then(|| template.replace("{q}", &glaze_plugin_weather::http::encode(query)))
+    crate::web::search(engine, query)
 }
 
 fn ctrl_down() -> bool {

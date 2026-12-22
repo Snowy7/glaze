@@ -10,6 +10,7 @@ Download **GlazeSetup-0.4.0-x64.exe** for Windows x64. Close Studio, Files and t
 - **Dragging and scrolling are quicker** in Studio, and a widget you carry stays under the pointer.
 - **Files shows what takes space.** Storage draws a drive as boxes inside boxes, suggests what to clear and sends it to the Recycle Bin after you confirm. Files also has two panes, columns, groups, batch rename, a command palette and copies you can pause.
 - **Photos, Capture, Media and Task Manager are native apps** that wear your theme. Capture records the screen, reads text and pins pictures. Media has a music library, an equalizer and three small sizes. Task Manager has history, a process tree and what holds a file or a port. Desktop Preview searches windows, apps and files.
+- **The launcher searches the web** when nothing on your PC fits, with the search engine you choose.
 - **An assistant, off until you turn it on.** Use Claude with your own API key, or a model on your PC through Ollama. Ask a question in the launcher, say what to change in Studio's search box, describe a wallpaper, name many files at once or ask what a folder is for. It answers only when you ask. [What each action sends](https://github.com/Snowy7/glaze/blob/v0.4.0/docs/assistant.md).
 - **Time your way:** 12 or 24 hours, the first day of the week and a Hijri calendar, everywhere Glaze shows a date.
 - **Widgets** for Steam, Epic Games, and Discord calls, recent chats and pinned chats.

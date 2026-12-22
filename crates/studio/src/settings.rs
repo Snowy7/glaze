@@ -1382,6 +1382,25 @@ pub static SETTINGS: &[Setting] = &[
         Place::BarsPanel(Panel::Start),
     )
     .words("start search files"),
+    sel(
+        "start_web",
+        "Search the web",
+        "The last result, for what is typed",
+        B,
+        "/launcher/web",
+        &[
+            (r#""off""#, "Off"),
+            (r#""duckduckgo""#, "DuckDuckGo"),
+            (r#""google""#, "Google"),
+            (r#""bing""#, "Bing"),
+            (r#""brave""#, "Brave"),
+            (r#""ecosia""#, "Ecosia"),
+            (r#""startpage""#, "Startpage"),
+        ],
+        r#""duckduckgo""#,
+        Place::BarsPanel(Panel::Start),
+    )
+    .words("launcher start internet browser engine google bing"),
     sw(
         "start_win_key",
         "The Windows key opens it",

@@ -17,4 +17,5 @@ pub mod overlay_client;
 pub mod preview;
 pub mod reports;
 pub mod studio_pick;
+mod web;
 pub mod widgets;

@@ -20,6 +20,8 @@ pub struct LauncherConfig {
     pub pinned: Option<Vec<Pinned>>,
     /// Search recent files (`%APPDATA%\Microsoft\Windows\Recent`) too.
     pub files: bool,
+    /// Who answers the last result, which searches the web for what is typed.
+    pub web: WebSearch,
 }
 
 impl Default for LauncherConfig {
@@ -29,6 +31,34 @@ impl Default for LauncherConfig {
             layout: LauncherLayout::Win11,
             pinned: None,
             files: true,
+            web: WebSearch::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebSearch {
+    Off,
+    #[default]
+    Duckduckgo,
+    Google,
+    Bing,
+    Brave,
+    Ecosia,
+    Startpage,
+}
+
+impl WebSearch {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Duckduckgo => "DuckDuckGo",
+            Self::Google => "Google",
+            Self::Bing => "Bing",
+            Self::Brave => "Brave",
+            Self::Ecosia => "Ecosia",
+            Self::Startpage => "Startpage",
         }
     }
 }

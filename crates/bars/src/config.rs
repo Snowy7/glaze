@@ -16,7 +16,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 pub use crate::flyout_config::{
-    AudioConfig, CalendarConfig, LauncherConfig, LauncherLayout, TrayConfig, Weekday, Zone,
+    AudioConfig, CalendarConfig, LauncherConfig, LauncherLayout, TrayConfig, WebSearch, Weekday,
+    Zone,
 };
 
 pub use crate::presets::{DockDesign, Preset, TopDesign};

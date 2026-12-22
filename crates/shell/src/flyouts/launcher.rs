@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use glaze_bars::config::{LauncherLayout, Pinned};
+use glaze_bars::config::{LauncherLayout, Pinned, WebSearch};
 use glaze_bars::files;
 use glaze_bars::flyouts::clipboard::Kind as ClipKind;
 use glaze_bars::flyouts::index::{self, App, History};
@@ -27,6 +27,8 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
 };
+
+use crate::web;
 
 use super::ask::{self, Asked};
 use super::calc::{self, Answer};
@@ -410,6 +412,12 @@ pub struct Launcher {
     provider: Option<&'static str>,
     /// The row that offers to ask what is typed.
     ask: Option<App>,
+    engine: WebSearch,
+    /// The row that opens or searches the web for what is typed, after every other result.
+    web: Option<App>,
+    /// Whether files were searched for what is typed. Only then is the web row the first one
+    /// when nothing matches, so a quick Enter after a file's name does not search the web.
+    searched: bool,
     /// The question on screen, in place of the results.
     asked: Option<Asked>,
 }
@@ -521,6 +529,9 @@ impl Launcher {
             scope: Scope::All,
             provider: glaze_assist::ready(),
             ask: None,
+            engine: config.web,
+            web: None,
+            searched: true,
             asked: None,
         };
         launcher.resolve_pins();
@@ -575,6 +586,9 @@ impl Launcher {
             scope: Scope::All,
             provider: None,
             ask: None,
+            engine: WebSearch::Off,
+            web: None,
+            searched: true,
             asked: None,
         }
     }
@@ -622,6 +636,9 @@ impl Launcher {
             scope: Scope::All,
             provider: None,
             ask: None,
+            engine: WebSearch::Off,
+            web: None,
+            searched: true,
             asked: None,
         };
         l.restart();
@@ -634,6 +651,8 @@ impl Launcher {
         let mut l = Self::with_query(apps, &asked.question);
         l.provider = Some("Claude");
         l.ask = ask::row(l.provider, &asked.question);
+        l.web = web_row(WebSearch::Duckduckgo, &asked.question);
+        l.engine = WebSearch::Duckduckgo;
         l.asked = (!offered).then_some(asked);
         l
     }
@@ -802,6 +821,7 @@ impl Launcher {
             // In Compact mode with no query, surface recent files under their own section.
             found.extend(self.recent_files.iter().take(4));
         }
+        found.extend(self.web.iter().filter(|_| self.searched));
         found
     }
 
@@ -859,6 +879,7 @@ impl Launcher {
         let generation = self.index_generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.indexed_files = None;
         self.file_details.clear();
+        self.searched = true;
         if !self.files
             || self.query.trim().is_empty()
             || self.clipboard_open
@@ -866,6 +887,7 @@ impl Launcher {
         {
             return;
         }
+        self.searched = false;
         let query = self.query.clone();
         let latest = self.index_generation.clone();
         super::Lanes::run(
@@ -903,6 +925,9 @@ impl Launcher {
             if !launch_tool(key) {
                 return Effect::None;
             }
+        } else if app.id == WEB {
+            system::open(app.path.clone());
+            return Effect::Close;
         } else {
             open_with_native_files(app);
         }
@@ -930,7 +955,8 @@ impl Launcher {
     fn restore_selection(&mut self, previous: Option<String>, scale: f32) {
         let Some(id) = previous else { return };
         let offset = usize::from(self.answer.is_some());
-        let index = self.shown().iter().position(|a| a.id == id);
+        // The web row is chosen only while there is nothing better.
+        let index = self.shown().iter().position(|a| a.id == id && id != WEB);
         if let Some(index) = index {
             if self.chosen != index + offset {
                 self.chosen = index + offset;
@@ -1060,11 +1086,13 @@ impl Launcher {
             None
         };
         self.asked = None;
-        self.ask = if self.answer.is_none() && !self.clipboard_open && self.scope == Scope::All {
-            ask::row(self.provider, &self.query)
-        } else {
-            None
-        };
+        let everything = !self.clipboard_open && self.scope == Scope::All;
+        self.ask = (everything && self.answer.is_none())
+            .then(|| ask::row(self.provider, &self.query))
+            .flatten();
+        self.web = everything
+            .then(|| web_row(self.engine, &self.query))
+            .flatten();
         self.search_files(cx);
         self.restart();
         self.load_icons(cx);
@@ -1321,6 +1349,29 @@ fn shortcut(f: &mut Frame, id: HitId, rect: Rect, label: &str, key: &str, active
     );
 }
 
+/// The web row's id, beside `settings:` and `file:`.
+const WEB: &str = "web:";
+
+fn web_row(engine: WebSearch, query: &str) -> Option<App> {
+    let query = query.trim();
+    let (name, path) = if engine == WebSearch::Off || query.is_empty() {
+        return None;
+    } else if let Some(address) = web::address(query) {
+        (format!("Open {query}"), address)
+    } else {
+        let page = web::search(engine, query)?;
+        (format!("Search the web for “{query}”"), page)
+    };
+    Some(App {
+        path,
+        id: WEB.into(),
+        name,
+        icon: None,
+        packaged: false,
+        keywords: vec![],
+    })
+}
+
 fn initial(app: &App) -> char {
     app.name
         .chars()
@@ -1331,7 +1382,7 @@ fn initial(app: &App) -> char {
 
 fn has_actions(app: &App) -> bool {
     !app.id.starts_with("settings:")
-        && app.id != ask::ID
+        && ![ask::ID, WEB].contains(&app.id.as_str())
         && (tool_icon(app).is_none() || std::path::Path::new(&app.path).is_absolute())
 }
 
@@ -1342,6 +1393,8 @@ fn kind(app: &App) -> &'static str {
         "Files"
     } else if app.id == ask::ID {
         "Assistant"
+    } else if app.id == WEB {
+        "Web"
     } else {
         "Apps"
     }
@@ -1456,6 +1509,9 @@ impl Panel for Launcher {
                     "Filter clipboard history…"
                 } else {
                     match self.scope {
+                        Scope::All if self.provider.is_some() => {
+                            "Search, calculate, or ask with a ?…"
+                        }
                         Scope::All if self.files => "Search apps, files, settings, or calculate…",
                         Scope::All => "Search apps, settings, or calculate…",
                         Scope::Apps => "Search applications…",
@@ -1739,6 +1795,7 @@ impl Panel for Launcher {
                             let lead = match kind(app) {
                                 "Settings" => Lead::Icon(Icon::Settings),
                                 "Assistant" => Lead::Icon(Icon::Sparkles),
+                                "Web" => Lead::Icon(Icon::Globe),
                                 "Files" => self.icon(&app.id).map_or(
                                     Lead::Icon(
                                         if self.file_details.get(&app.id).is_some_and(|d| d.1) {
@@ -1767,6 +1824,12 @@ impl Panel for Launcher {
                                 "Windows settings"
                             } else if app.id == ask::ID {
                                 "Sends this question"
+                            } else if app.id == WEB {
+                                if web::address(&self.query).is_some() {
+                                    "Website"
+                                } else {
+                                    self.engine.name()
+                                }
                             } else if app.id.starts_with("file:") {
                                 self.file_details
                                     .get(&app.id)
@@ -1874,6 +1937,8 @@ impl Panel for Launcher {
                             "Open settings"
                         } else if app.id == ask::ID {
                             "Ask"
+                        } else if app.id == WEB {
+                            "Open browser"
                         } else if tool_icon(app).is_some() {
                             "Run"
                         } else {
@@ -2140,6 +2205,7 @@ impl Panel for Launcher {
                 return false;
             }
             let previous = self.selected_id();
+            self.searched = true;
             self.file_details.clear();
             self.indexed_files = hits.as_ref().map(|hits| {
                 hits.iter()
