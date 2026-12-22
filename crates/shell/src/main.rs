@@ -13,6 +13,7 @@
 use glaze_shell::{bars, desktop_menu, flyouts, inbox, integrations, jiggle, look, overlay_client, reports, studio_pick, widgets};
 
 mod consent;
+mod file_picker;
 mod game;
 mod wakes;
 
@@ -95,6 +96,7 @@ fn run() -> Result<()> {
         pending_widget_facts: Vec::new(),
         game_active: false,
         game_enabled: true,
+        file_picker: file_picker::Picker::new(),
         studio: studio_pick::StudioPick::new()?,
         consent: consent::Card::open(&mut ui)
             .inspect_err(|e| log::warn!("privacy question not shown: {e:#}"))
@@ -350,6 +352,7 @@ struct Shell {
     pending_widget_facts: Vec<(usize, isize)>,
     game_active: bool,
     game_enabled: bool,
+    file_picker: file_picker::Picker,
     /// The one-time question about usage and error reports, while it is open.
     consent: Option<consent::Card>,
 }
@@ -518,6 +521,7 @@ impl Shell {
             }
         };
         self.game_enabled = config.system.game_activity.unwrap_or(true);
+        self.file_picker.follow(config.replace, self.game_active);
         if !config.desktop_menu.enabled || self.game_active {
             if self.menu.take().is_some() {
                 log::info!("desktop right-click menu off");

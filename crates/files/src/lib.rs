@@ -4,6 +4,7 @@ mod archive;
 mod backend;
 mod batch_rename;
 mod columns;
+mod dialog;
 mod model;
 mod native;
 mod order;
@@ -25,9 +26,11 @@ pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }
-    glaze_desktop::init_logging();
-    glaze_telemetry::init(glaze_telemetry::Process::Files);
-    glaze_desktop::health::watch();
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--pick")) {
+        glaze_desktop::init_logging();
+        glaze_telemetry::init(glaze_telemetry::Process::Files);
+        glaze_desktop::health::watch();
+    }
     // Glaze's window names, as the shell and Studio set them.
     let _ = glaze_ui::set_identity(glaze_ui::Identity {
         prefix: "glaze.ui",
@@ -60,8 +63,18 @@ fn run() -> anyhow::Result<()> {
     let mut scheme = None;
     let mut no_activate = false;
     let mut carried = None;
+    let mut picking = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--pick" => {
+                let window = args
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .filter(|n| *n != 0)
+                    .ok_or_else(|| anyhow::anyhow!("Missing dialog"))?;
+                picking = Some((HWND(window as _), dialog::connect(window)?));
+                break;
+            }
             "--light" => scheme = Some(Scheme::Light),
             "--dark" => scheme = Some(Scheme::Dark),
             "--no-activate" => no_activate = true,
@@ -95,7 +108,21 @@ fn run() -> anyhow::Result<()> {
     }
     let mut ui = glaze_ui::Ui::new()?;
     ui.text.grow_to(640);
-    let mut app = app::App::new(path, scheme)?;
+    let dialog = picking.as_ref().map(|p| p.0);
+    let mut selection_list = None;
+    let mut app = if let Some((target, rx)) = picking {
+        let app = app::App::create(scheme, (640, 420), || {
+            let start = rx.recv_timeout(std::time::Duration::from_secs(4))?;
+            if start.request.mode == app::picker::Mode::Open {
+                selection_list = Some(start.list);
+            }
+            Ok((start.path, Some(start.request)))
+        })?;
+        dialog::place(app.surface.hwnd(), target, app.surface.scale())?;
+        app
+    } else {
+        app::App::new(path, scheme)?
+    };
     glaze_app::native::set_icon(app.surface.hwnd(), app.surface.scale());
     let hwnd = app.surface.hwnd().0 as usize;
     let reload = WM_APP + 172;
@@ -108,10 +135,24 @@ fn run() -> anyhow::Result<()> {
     }
     app.no_activate = no_activate;
     app.carried_from = carried;
-    tab_drag::accept_tabs(app.surface.hwnd());
+    if dialog.is_none() {
+        tab_drag::accept_tabs(app.surface.hwnd());
+    }
     view::draw(&mut app, &mut ui)?;
+    if let Some(target) = dialog
+        && !glaze_desktop::file_dialogs::ready(target, app.surface.hwnd())
+    {
+        return Ok(());
+    }
     if carried.is_none() {
         app.show(no_activate);
+    }
+    if let Some(list) = selection_list {
+        app.backend.ask_shell(move |_| {
+            Ok(Some(backend::Reply::Picker(app::picker::Update::Several(
+                dialog::several(list).unwrap_or(false),
+            ))))
+        });
     }
     // The first, opaque frame is drawn while hidden. Only request the compositor
     // plate once Windows can actually show it, even on a quiet, empty folder.
@@ -242,6 +283,19 @@ fn run() -> anyhow::Result<()> {
         redraw |= app.replies()?;
         let (moving, mut next) = app.tick();
         redraw |= moving;
+        if let Some(target) = dialog {
+            if !glaze_desktop::file_dialogs::claimed(target) {
+                break;
+            }
+            let wait = std::time::Duration::from_millis(
+                if app.picker.as_ref().is_some_and(|p| p.pending) {
+                    40
+                } else {
+                    400
+                },
+            );
+            next = Some(next.map_or(wait, |d| d.min(wait)));
+        }
         if let Some(source) = app.carried_from.filter(|_| carried.is_some()) {
             // Ready once the folder is in. Gone with the window the tab came from.
             if !announced && !app.loading {

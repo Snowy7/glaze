@@ -133,6 +133,10 @@ impl Default for Config {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Replace {
+    /// Older readers reject unknown keys in config.json, even under replace.
+    /// Studio keeps this switch in its extensible settings document.
+    #[serde(skip)]
+    pub file_dialogs: bool,
     /// Ctrl+Shift+Esc opens Task Manager.
     pub tasks: bool,
     /// Win+I opens Settings.
@@ -148,6 +152,13 @@ pub struct Replace {
 }
 
 impl Replace {
+    pub fn read_studio(&mut self, studio: &serde_json::Value) {
+        self.file_dialogs = studio
+            .pointer("/replace/file_dialogs")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    }
+
     /// Whether Windows is offered `app` for its files or keys.
     pub fn offers(&self, app: programs::Program) -> bool {
         use programs::Program;

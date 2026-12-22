@@ -9,6 +9,7 @@ pub mod desktop_view;
 pub mod desktop_wallpaper;
 pub mod display_gpu;
 mod explorer;
+pub mod file_dialogs;
 mod fullscreen;
 pub mod health;
 pub mod hold;

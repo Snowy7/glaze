@@ -1,0 +1,459 @@
+//! One worker per picker. All calls that wait for the other application, including
+//! reading the name and the filters, stay on this worker.
+use crate::app::picker::{Answer, Filter, Mode, RECENT, Request};
+use anyhow::{Context, Result, ensure};
+use glaze_desktop::file_dialogs as lease;
+use std::{
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{Com::*, Variant::VARIANT},
+        UI::{Accessibility::*, WindowsAndMessaging::*},
+    },
+    core::{BOOL, HSTRING},
+};
+
+struct Dialog {
+    window: HWND,
+    edit: HWND,
+    ok: HWND,
+    types: Option<HWND>,
+    current: usize,
+    mode: Mode,
+    list: HWND,
+}
+
+pub struct Start {
+    pub request: Request,
+    pub path: String,
+    pub list: usize,
+}
+
+pub fn connect(window: usize) -> Result<mpsc::Receiver<Start>> {
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("picker".into())
+        .spawn(move || {
+            let h = HWND(window as _);
+            let _ = serve(h, tx);
+            lease::release(h);
+        })?;
+    Ok(rx)
+}
+
+fn serve(h: HWND, tx: mpsc::Sender<Start>) -> Result<()> {
+    let _com = crate::shell::Apartment::new()?;
+    let started = Instant::now();
+    while !lease::claimed(h) && started.elapsed() < Duration::from_millis(400) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    ensure!(lease::claimed(h), "Not our dialog");
+    let mut hidden = false;
+    let (answers, rx) = mpsc::channel();
+    let (dialog, start) = loop {
+        ensure!(
+            lease::claimed(h) && started.elapsed() < Duration::from_secs(3),
+            "Dialog unavailable"
+        );
+        // SAFETY: only testing visibility of an externally owned window.
+        let visible = unsafe { IsWindowVisible(h) }.as_bool();
+        if visible {
+            ensure!(hidden, "Windows is already visible");
+            break Dialog::read(h, answers)?;
+        }
+        if !hidden
+            && children(h)
+                .iter()
+                .any(|&c| class(c) == "DUIViewWndClassName")
+        {
+            ensure!(lease::conceal(h), "Can’t hide dialog");
+            hidden = true;
+        }
+        if hidden && let Ok(ready) = Dialog::read(h, answers.clone()) {
+            break ready;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    tx.send(start)
+        .map_err(|_| anyhow::anyhow!("Picker closed"))?;
+    let Ok(answer) = rx.recv() else { return Ok(()) };
+    ensure!(lease::claimed(h), "Dialog closed");
+    match answer {
+        Answer::Windows => return Ok(()),
+        Answer::Cancel => {
+            // SAFETY: a pointer-free cancellation request to the claimed dialog.
+            unsafe { PostMessageW(Some(h), WM_COMMAND, WPARAM(2), LPARAM(0))? }
+        }
+        Answer::Choose {
+            paths,
+            filter,
+            replace,
+        } => dialog.submit(&paths, filter, replace)?,
+    }
+    wait_for_close(h, None)
+}
+
+fn children(h: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: EnumChildWindows calls synchronously with our borrowed vector.
+        unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(h);
+        true.into()
+    }
+    let mut items = Vec::new();
+    // SAFETY: items outlives every callback.
+    let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM((&raw mut items) as isize)) };
+    items
+}
+
+fn class(h: HWND) -> String {
+    let mut buf = [0; 80];
+    // SAFETY: GetClassNameW receives the length of this buffer.
+    let n = unsafe { GetClassNameW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+fn send(h: HWND, msg: u32, w: usize, l: isize) -> Result<usize> {
+    let mut result = 0;
+    // SAFETY: only system-marshalled messages. Text buffers live until the
+    // synchronous call returns; the receiving application is another process.
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            h,
+            msg,
+            WPARAM(w),
+            LPARAM(l),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+            400,
+            Some(&mut result),
+        )
+    };
+    ensure!(ok.0 != 0, "Dialog did not respond");
+    Ok(result)
+}
+
+fn text(h: HWND, item: Option<usize>) -> Result<String> {
+    let mut buf = vec![0u16; 32768];
+    let ptr = buf.as_mut_ptr() as isize;
+    let n = if let Some(index) = item {
+        ensure!(
+            send(h, CB_GETLBTEXTLEN, index, 0)? < buf.len() - 1,
+            "Invalid file type"
+        );
+        send(h, CB_GETLBTEXT, index, ptr)?
+    } else {
+        send(h, WM_GETTEXT, buf.len(), ptr)?
+    };
+    ensure!(n < buf.len() - 1, "Invalid text");
+    Ok(String::from_utf16(&buf[..n])?)
+}
+
+impl Dialog {
+    fn read(h: HWND, answers: mpsc::Sender<Answer>) -> Result<(Self, Start)> {
+        let mut edit = None;
+        let mut ok = None;
+        let mut cancel = false;
+        let mut types = None;
+        let mut combos = Vec::new();
+        let mut address = None;
+        let mut list = None;
+        let mut view = false;
+        for c in children(h) {
+            // SAFETY: these are queries on enumerated child handles.
+            let (id, style) = unsafe { (GetDlgCtrlID(c), GetWindowLongW(c, GWL_STYLE) as u32) };
+            if style & WS_VISIBLE.0 == 0 {
+                continue;
+            }
+            match (class(c).as_str(), id) {
+                ("Edit", 1148 | 1001 | 1152) if edit.is_none() => {
+                    edit = Some((
+                        c,
+                        match id {
+                            1148 => Mode::Open,
+                            1001 => Mode::Save,
+                            _ => Mode::Folder,
+                        },
+                    ))
+                }
+                ("Button", 1) => ok = Some(c),
+                ("Button", 2) => cancel = true,
+                ("ComboBox", 1136) => types = Some(c),
+                ("ComboBox", 0) => combos.push(c),
+                ("ComboBox" | "ComboBoxEx32", 1148) => {}
+                ("ToolbarWindow32", 1001) => address = Some(c),
+                ("DUIViewWndClassName", _) => view = true,
+                ("SHELLDLL_DefView", 1121) => list = Some(c),
+                ("Static", 1089 | 1090) => {}
+                (
+                    "Edit" | "Button" | "ComboBox" | "ComboBoxEx32" | "Static" | "ListBox"
+                    | "SysLink" | "SysDateTimePick32",
+                    _,
+                ) => anyhow::bail!("Custom controls"),
+                _ => {}
+            }
+        }
+        let (edit, mode) = edit.context("No file name")?;
+        let ok = ok.context("No action")?;
+        let list = list.context("No file list")?;
+        ensure!(view && cancel && lease::claimed(h), "Not a common dialog");
+        if mode == Mode::Save {
+            ensure!(
+                types.is_none() && matches!(combos.len(), 1 | 2),
+                "Custom file type"
+            );
+            types = combos.get(1).copied();
+        } else {
+            ensure!(combos.is_empty(), "Custom control")
+        }
+        let place = text(address.context("Missing address")?, None)?;
+        ensure!(!place.is_empty(), "Address not ready");
+        let mut filters = vec![];
+        let mut current = 0;
+        if let Some(combo) = types {
+            let count = send(combo, CB_GETCOUNT, 0, 0)?;
+            ensure!(count <= 128, "Too many types");
+            if count > 0 {
+                current = send(combo, CB_GETCURSEL, 0, 0)?;
+                ensure!(current < count, "Unknown type");
+                for i in 0..count {
+                    filters.push(Filter::parse(text(combo, Some(i))?).context("Unknown pattern")?);
+                }
+            }
+        }
+        let title = text(h, None)?;
+        let button = text(ok, None)?.replace('&', "");
+        let name = text(edit, None)?;
+        let place = place
+            .split_once(": ")
+            .map_or(place.as_str(), |(_, p)| p)
+            .trim();
+        let path = if Path::new(place).is_absolute() {
+            place.to_owned()
+        } else if mode == Mode::Open {
+            RECENT.into()
+        } else {
+            use windows::Win32::UI::Shell::*;
+            [
+                FOLDERID_Desktop,
+                FOLDERID_Documents,
+                FOLDERID_Downloads,
+                FOLDERID_Pictures,
+                FOLDERID_Videos,
+                FOLDERID_Music,
+            ]
+            .iter()
+            .filter_map(crate::shell::known_folder)
+            .find(|path| {
+                Path::new(path)
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(std::ffi::OsStr::new(place)))
+            })
+            .context("Unknown save folder")?
+        };
+        ensure!(!title.is_empty() && !button.is_empty(), "Incomplete dialog");
+        let request = Request {
+            mode,
+            title,
+            button,
+            name,
+            filters,
+            current,
+            answers,
+        };
+        Ok((
+            Self {
+                window: h,
+                edit,
+                ok,
+                types,
+                current,
+                mode,
+                list,
+            },
+            Start {
+                request,
+                path,
+                list: list.0 as usize,
+            },
+        ))
+    }
+
+    fn submit(&self, paths: &[String], filter: usize, replace: bool) -> Result<()> {
+        let h = self.window;
+        // SAFETY: check that every target still belongs to the marked window.
+        ensure!(
+            lease::claimed(h)
+                && unsafe {
+                    IsChild(h, self.edit).as_bool()
+                        && IsChild(h, self.ok).as_bool()
+                        && IsChild(h, self.list).as_bool()
+                },
+            "Dialog changed"
+        );
+        if filter != self.current
+            && let Some(combo) = self.types
+        {
+            // SAFETY: this is the combo's own parent and control id.
+            let (parent, id) = unsafe { (GetParent(combo)?, GetDlgCtrlID(combo)) };
+            ensure!(
+                send(combo, CB_SETCURSEL, filter, 0)? == filter,
+                "Type unavailable"
+            );
+            send(
+                parent,
+                WM_COMMAND,
+                id as usize | ((CBN_SELCHANGE as usize) << 16),
+                combo.0 as isize,
+            )?;
+        }
+        ensure!(
+            !paths.is_empty()
+                && paths
+                    .iter()
+                    .all(|s| Path::new(s).is_absolute() && !s.contains('"')),
+            "Invalid path"
+        );
+        let value = if paths.len() == 1 {
+            paths[0].clone()
+        } else {
+            format!("\"{}\"", paths.join("\" \""))
+        };
+        let wide = HSTRING::from(&value);
+        ensure!(
+            send(self.edit, WM_SETTEXT, 0, wide.as_ptr() as isize)? != 0
+                && text(self.edit, None)? == value
+                && lease::claimed(h),
+            "Name not accepted"
+        );
+        // SAFETY: pointer-free, posted because Windows may now ask a question.
+        unsafe { PostMessageW(Some(self.ok), BM_CLICK, WPARAM(0), LPARAM(0))? }
+        if replace && self.mode == Mode::Save {
+            wait_for_close(h, Some(&value))?
+        }
+        Ok(())
+    }
+}
+
+fn wait_for_close(h: HWND, mut replace: Option<&str>) -> Result<()> {
+    let start = Instant::now();
+    while lease::claimed(h) && start.elapsed() < Duration::from_secs(2) {
+        // SAFETY: only consider a newly visible modal child owned by this dialog.
+        if let Ok(popup) = unsafe { GetWindow(h, GW_ENABLEDPOPUP) }
+            && popup != h
+            && unsafe { IsWindowVisible(popup) }.as_bool()
+        {
+            let Some(path) = replace.take() else { break };
+            confirm(h, popup, path)?;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn automation() -> Result<IUIAutomation> {
+    // SAFETY: the calling worker has initialized COM.
+    Ok(unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?)
+}
+
+pub fn several(list: usize) -> Result<bool> {
+    let ui = automation()?;
+    // SAFETY: only query the list inside this dialog's shell view.
+    unsafe {
+        let root = ui.ElementFromHandle(HWND(list as _))?;
+        let condition = ui.CreatePropertyCondition(
+            UIA_ControlTypePropertyId,
+            &VARIANT::from(UIA_ListControlTypeId.0),
+        )?;
+        let items = root.FindFirst(TreeScope_Descendants, &condition)?;
+        let selection: IUIAutomationSelectionPattern =
+            items.GetCurrentPatternAs(UIA_SelectionPatternId)?;
+        Ok(selection.CurrentCanSelectMultiple()?.as_bool())
+    }
+}
+
+fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
+    let name = Path::new(path)
+        .file_name()
+        .context("Missing name")?
+        .to_string_lossy();
+    let expected = format!("{name} already exists.\nDo you want to replace it?");
+    let ui = automation()?;
+    // SAFETY: never send a generic Yes. Match the owner, thread, question and
+    // both task-dialog buttons, then invoke that particular automation element.
+    unsafe {
+        ensure!(
+            GetWindow(popup, GW_OWNER)? == dialog
+                && GetWindowThreadProcessId(dialog, None) == GetWindowThreadProcessId(popup, None)
+                && class(popup) == "#32770"
+                && text(popup, None)? == "Confirm Save As",
+            "Other prompt"
+        );
+        let root = ui.ElementFromHandle(popup)?;
+        let items = root.FindAll(TreeScope_Descendants, &ui.CreateTrueCondition()?)?;
+        let mut yes = None;
+        let mut no = false;
+        let mut question = false;
+        for i in 0..items.Length()? {
+            let item = items.GetElement(i)?;
+            match item.CurrentAutomationId()?.to_string().as_str() {
+                "ContentText" => {
+                    question = item.CurrentName()?.to_string().replace("\r\n", "\n") == expected
+                }
+                "CommandButton_6" => yes = Some(item),
+                "CommandButton_7" => no = true,
+                "MainIcon" | "TitleBar" => {}
+                _ => anyhow::bail!("Unexpected control"),
+            }
+        }
+        ensure!(
+            no && question
+                && lease::claimed(dialog)
+                && GetWindow(dialog, GW_ENABLEDPOPUP)? == popup,
+            "Other question"
+        );
+        let invoke: IUIAutomationInvokePattern = yes
+            .context("Missing Yes")?
+            .GetCurrentPatternAs(UIA_InvokePatternId)?;
+        invoke.Invoke()?;
+    }
+    Ok(())
+}
+
+pub fn place(window: HWND, dialog: HWND, scale: f32) -> Result<()> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: place our own still-hidden window on the original dialog's monitor.
+    unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(dialog, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        )
+        .ok()?;
+        let r = info.rcWork;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let (width, height) = ((960. * scale) as i32, (640. * scale) as i32);
+        let style = GetWindowLongW(window, GWL_EXSTYLE) as u32;
+        SetWindowLongW(
+            window,
+            GWL_EXSTYLE,
+            ((style | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0) as i32,
+        );
+        SetWindowPos(
+            window,
+            None,
+            r.left + (w - width).max(0) / 2,
+            r.top + (h - height).max(0) / 2,
+            width.min(w),
+            height.min(h),
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        )?;
+    }
+    Ok(())
+}
