@@ -166,6 +166,7 @@ pub struct Book {
     pub dirty: bool,
     pub error: String,
     pub closing: bool,
+    pub requested: u32,
 }
 impl Book {
     fn load(id: u32) -> Result<Self> {
@@ -215,6 +216,7 @@ impl App {
         if self.book.loading || self.book.saving || self.book.dirty {
             return;
         }
+        self.book.requested = id;
         self.book.loading = true;
         self.handle.spawn("sheet-read", move |h| {
             h.send(Message::Sheet(Book::load(id)))
@@ -346,13 +348,19 @@ pub fn view(m: &App) -> glaze_app::glaze_ui::el::El<App> {
                 .align(Align::Center)
                 .child(text(book.error.clone()).grow(1.).wrap(2))
                 .child(small("Retry", |m| {
-                    if m.book.id == 0 {
-                        m.open_sheet(0)
+                    if !m.book.dirty {
+                        m.open_sheet(m.book.requested)
                     } else {
                         m.save_sheet()
                     }
                 })),
         )
+    }
+    if book.closing && book.dirty && !book.saving {
+        page = page.child(small("Close without saving", |m| {
+            m.book.dirty = false;
+            m.window.close()
+        }))
     }
     let mut lines = col().h(0.).grow(1.).scroll(Axis::Vertical).gap(3.);
     for (i, s) in book.lines.iter().enumerate() {

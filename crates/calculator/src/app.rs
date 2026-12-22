@@ -456,6 +456,11 @@ impl Model for App {
         }
     }
     fn may_close(&mut self) -> bool {
+        if self.book.dirty && !self.book.saving {
+            self.mode = Sheet;
+            self.book.closing = true;
+            return false;
+        }
         self.book.closing = self.book.saving;
         !self.book.saving
     }

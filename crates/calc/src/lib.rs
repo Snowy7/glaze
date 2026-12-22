@@ -737,3 +737,16 @@ pub fn format_number(v: f64) -> String {
     let s = s.trim_end_matches('0').trim_end_matches('.');
     s.to_owned()
 }
+
+#[test]
+fn graph_letters_are_local_to_curves() {
+    assert_eq!(eval_raw("3 x 4"), Some(12.));
+    assert!(number("x").is_none());
+    assert!(number("2026").is_none());
+    let mut v = [0.; 26];
+    v[0] = 2.;
+    v[1] = 0.5;
+    v[23] = std::f64::consts::PI;
+    let curve = Curve::parse("a*sin(b*x)").unwrap();
+    assert_eq!(curve.at(&v), Some(2.));
+}

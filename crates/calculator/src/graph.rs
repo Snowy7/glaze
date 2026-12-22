@@ -31,6 +31,11 @@ impl Default for Graph {
     }
 }
 impl Graph {
+    pub fn reset_view(&mut self) {
+        self.center = (0., 0.);
+        self.scale = 32.;
+        self.cursor = None;
+    }
     fn zoom(&mut self, factor: f64) {
         self.scale = (self.scale * factor).clamp(1., 2000.);
         self.cursor = None
@@ -170,19 +175,31 @@ pub fn view(m: &App) -> El<App> {
     let span = (width as f64 / scale, height as f64 / scale);
     let mut letters = BTreeSet::new();
     let mut curves = vec![];
+    let mut colors = vec![];
     let mut fields = col().gap(3.).h(0.).grow(1.).scroll(Axis::Vertical);
     for (i, s) in g.equations.iter().enumerate() {
         let expr = m.format.normalize(s);
         let expr = expr.split_once('=').map_or(expr.as_str(), |(_, rhs)| rhs);
         if let Some(c) = Curve::parse(expr) {
             letters.extend(c.letters().filter(|k| *k != X));
+            colors.push(i);
             curves.push(c)
         }
         fields = fields.child(
             row()
                 .gap(6.)
                 .align(Align::Center)
-                .child(text(format!("{}", i + 1)).color(token::SECONDARY))
+                .child(
+                    el::paint(move |f, r, _| {
+                        let c = f.theme.color;
+                        f.fill(
+                            r,
+                            r.width() / 2.,
+                            [c.accent, c.success, c.label, c.warning][i],
+                        )
+                    })
+                    .size(9.),
+                )
                 .child(
                     el::text_input(format!("curve/{i}"))
                         .label(format!("Equation {}", i + 1))
@@ -323,7 +340,7 @@ pub fn view(m: &App) -> El<App> {
                         from: a,
                         to: b,
                         width: f.px(2.),
-                        color: [color.accent, color.success, color.label, color.warning][i],
+                        color: [color.accent, color.success, color.label, color.warning][colors[i]],
                     })
                 }
                 prev = p;
@@ -392,11 +409,7 @@ pub fn controls(m: &App) -> El<App> {
     row()
         .child(small("−", |m| m.graph.zoom(0.8)).label("Zoom out"))
         .child(small("+", |m| m.graph.zoom(1.25)).label("Zoom in"))
-        .child(small("Reset", |m| {
-            m.graph.center = (0., 0.);
-            m.graph.scale = 32.;
-            m.graph.cursor = None
-        }))
+        .child(small("Reset", |m| m.graph.reset_view()))
         .child(
             small("Add", add)
                 .label("Add equation")

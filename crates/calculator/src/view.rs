@@ -337,7 +337,7 @@ pub fn page(m: &App) -> View {
             )
             .child(text(format!("{}", m.book.id.max(1))))
             .child(
-                small("›", |m| m.open_sheet(m.book.id + 1))
+                small("›", |m| m.open_sheet(m.book.id.saturating_add(1)))
                     .label("Next sheet")
                     .disabled(m.book.id >= m.book.last),
             )
@@ -487,6 +487,10 @@ pub fn page(m: &App) -> View {
             if m.menu.is_some() {
                 return Handled::No;
             }
+            if m.mode == Graph && key == KeyCode(0x74) {
+                m.graph.reset_view();
+                return Handled::Yes;
+            }
             if m.mode == Graph && !tx.modifiers().alt {
                 return Handled::No;
             }
@@ -504,6 +508,21 @@ pub fn page(m: &App) -> View {
                     return Handled::Yes;
                 }
                 return Handled::No;
+            }
+            if tx.modifiers().ctrl
+                && key != KeyCode::of('C')
+                && matches!(m.mode, Standard | Scientific)
+            {
+                match key.0 {
+                    72 if m.window.size().0 < 620. => m.panel = !m.panel,
+                    77 => m.press("MS"),
+                    82 => m.press("MR"),
+                    76 => m.press("MC"),
+                    80 => m.press("M+"),
+                    81 => m.press("M−"),
+                    _ => return Handled::No,
+                }
+                return Handled::Yes;
             }
             if key == KeyCode::ESCAPE {
                 if m.panel {
