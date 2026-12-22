@@ -215,8 +215,16 @@ pub fn connect(names: &[String]) -> Result<Value> {
     Ok(json!({"connected": done, "note": "Agents that are open now see it after a restart."}))
 }
 
+/// `everything` is all that is connected to this copy of Glaze, for the uninstaller.
 pub fn disconnect(names: &[String]) -> Result<Value> {
     ensure!(!names.is_empty(), "Which one? See `glaze-ctl connect`.");
+    if names == ["everything"] {
+        let ours = Agent::ALL.into_iter().filter(|a| a.status() == Status::On);
+        let (gone, left): (Vec<_>, Vec<_>) = ours.partition(|a| a.can_disconnect() && a.disconnect().is_ok());
+        terminal::set(false)?;
+        let ids = |agents: Vec<Agent>| agents.into_iter().map(Agent::id).collect::<Vec<_>>();
+        return Ok(json!({"disconnected": ids(gone), "remove_glaze_yourself_in": ids(left)}));
+    }
     for name in names {
         match (name.as_str(), Agent::by_id(name)) {
             ("terminal", _) => terminal::set(false)?,

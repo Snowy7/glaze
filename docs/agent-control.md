@@ -17,7 +17,9 @@ $ctl = Join-Path $env:LOCALAPPDATA 'Programs\Glaze\glaze-ctl.exe'
 ```
 
 Glaze asks each agent's own command to add the server and never edits an agent's settings file. An
-agent that is already open sees it after a restart. `glaze-ctl disconnect claude` takes it out again.
+agent that is already open sees it after a restart. `glaze-ctl disconnect claude` takes it out again,
+and so does uninstalling Glaze. OpenCode, Cursor and VS Code have no command for that: remove
+`glaze` in their own MCP settings.
 
 Any other MCP client takes this:
 

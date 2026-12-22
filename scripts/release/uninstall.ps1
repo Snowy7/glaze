@@ -26,6 +26,9 @@ function Uninstall-Glaze {
     }
     Stop-InstallProcesses $directory
     if (-not $state.isolated) {
+        # Otherwise coding agents would keep a server that is gone, and PATH a folder.
+        try { Invoke-GlazeCommand (Join-Path $directory 'glaze-ctl.exe') @('disconnect','everything') | Out-Host }
+        catch { Write-Warning "Could not disconnect every agent from Glaze. $($_.Exception.Message)" }
         $installed = @(Get-AppxPackage -Name 'glaze.Desktop')
         if ($installed.Count) {
             [Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime] | Out-Null

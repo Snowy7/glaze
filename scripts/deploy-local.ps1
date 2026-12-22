@@ -13,12 +13,14 @@ $lock = (Join-Path $env:LOCALAPPDATA "Temp\glaze-tools\desktop.lock")
 $installed = Get-GlazeInstallDirectory
 $destination = if ($installed) { $installed } else { Join-Path $repo 'target\release' }
 Write-Host "Deploying to $destination"
-$names = "glaze-core", "glaze-guard", "glaze-ctl", "glaze-compat", "glaze-wallpaper", "glaze-shell", "glaze-studio"
+$names = "glaze-core", "glaze-guard", "glaze-compat", "glaze-wallpaper", "glaze-shell", "glaze-studio"
 if ($Only -contains 'glaze-core' -and $Only -notcontains 'glaze-guard') {
   $Only += 'glaze-guard'
 }
 $apps = "glaze-files", "glaze-photos", "glaze-capture", "glaze-media", "glaze-tasks", "glaze-desktop"
-$optional = $apps + "glaze-index", "glaze-assistant", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
+# glaze-ctl runs for as long as an agent that uses Glaze is open: like an open app, it finishes on
+# its old image.
+$optional = $apps + "glaze-ctl", "glaze-index", "glaze-assistant", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
 # `powershell -File` passes "a,b" as one string.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 function Test-Selected([string]$Name) { -not $Only -or $Only -contains $Name }
@@ -106,7 +108,7 @@ function Copy-CheckoutBuild {
     }
   }
   # Optional native services and on-demand apps ship beside core; none starts at deployment.
-  foreach ($exe in $apps + "glaze-index", "glaze-assistant") {
+  foreach ($exe in $apps + "glaze-ctl", "glaze-index", "glaze-assistant") {
     if ((Test-Selected $exe) -and (Test-Path -LiteralPath "$From\$exe.exe") -and
         [IO.Path]::GetFullPath("$From\$exe.exe") -ne [IO.Path]::GetFullPath("$destination\$exe.exe")) {
       if (Get-Process $exe -ErrorAction SilentlyContinue) {
