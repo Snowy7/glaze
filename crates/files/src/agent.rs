@@ -96,8 +96,13 @@ fn map(input: &Map, so_far: SoFar) -> Result<Answer> {
     let root = place(&input.path)?;
     let depth = input.depth.unwrap_or(2).clamp(1, 4);
     let report = data::measure(&root, Mode::Map, &AtomicBool::new(false), &|update| {
-        if let Update::Progress(files) = update {
-            so_far(json!({"files_read": files}));
+        match update {
+            Update::Progress(files) => so_far(json!({"files_read": files})),
+            Update::Partial(ref report) if let Some(tree) = &report.tree => so_far(json!({
+                "size_so_far": size(tree.entry.size),
+                "inside_so_far": inside(tree, 1, report),
+            })),
+            _ => {}
         }
     })?;
     let tree = report.tree.as_ref().context("Nothing could be read there.")?;
@@ -153,7 +158,7 @@ fn suggestions(input: &Suggest, so_far: SoFar) -> Result<Answer> {
     let report = data::measure(&root, mode, &AtomicBool::new(false), &|update| {
         match update {
             Update::Progress(n) => files.set(n),
-            Update::Suggestions(rows) => *groups.borrow_mut() = grouped(&rows),
+            Update::Partial(report) => *groups.borrow_mut() = grouped(&report.suggestions),
             _ => return,
         }
         so_far(json!({"files_read": files.get(), "groups": *groups.borrow()}));

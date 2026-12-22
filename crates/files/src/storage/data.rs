@@ -8,7 +8,11 @@ use std::{
     io::Read,
     os::windows::fs::MetadataExt,
     path::PathBuf,
-    sync::{Mutex, atomic::AtomicUsize},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, AtomicUsize},
+        mpsc,
+    },
     time::{Duration, SystemTime},
 };
 use windows::{
@@ -217,56 +221,32 @@ pub fn plain(p: &Path) -> Result<()> {
     Ok(())
 }
 
-fn old_tree(path: String, depth: usize, left: &mut usize, cancel: &AtomicBool) -> Option<SizeTree> {
-    if cancel.load(Ordering::Relaxed) || *left == 0 {
-        return None;
-    }
-    *left -= 1;
-    let mut hits = pipe::request(&Request::Sizes { path, limit: 100 }, 250)
-        .ok()?
-        .hits
-        .into_iter();
-    let mut tree = leaf(hits.next()?);
-    for hit in hits {
-        if tree.children.len() >= 18 {
-            tree.remaining += 1;
-            tree.remaining_bytes += hit.size;
-            continue;
-        }
-        let expanded = (depth > 1 && hit.directory && !hit.excluded)
-            .then(|| old_tree(hit.path.clone(), depth - 1, left, cancel))
-            .flatten();
-        tree.children.push(expanded.unwrap_or_else(|| leaf(hit)));
-    }
-    tree.remaining_bytes = tree
-        .entry
-        .size
-        .saturating_sub(tree.children.iter().map(|n| n.entry.size).sum());
-    Some(tree)
-}
+/// How long the index may take, in milliseconds. It knows every drive, but reads what it knows
+/// back from disk when nobody has asked for a while, and that can take ten seconds.
+const PATIENCE: u32 = 45_000;
+/// How long it has before the folders themselves are read as well.
+const HEAD_START: Duration = Duration::from_millis(900);
 
-fn indexed(root: &str, cancel: &AtomicBool) -> Option<Report> {
+fn indexed(root: &str) -> Option<Report> {
     let path = root.to_owned();
-    let tree = match pipe::request(
-        &Request::Tree {
-            path: path.clone(),
-            depth: 4,
-            limit: 20,
-        },
-        550,
-    ) {
-        Ok(r) => r.tree?,
-        Err(_) => old_tree(path.clone(), 4, &mut 48, cancel)?,
+    let top = Request::Largest {
+        path: path.clone(),
+        limit: 64,
     };
+    let largest = std::thread::spawn(move || pipe::request(&top, PATIENCE));
+    let ask = Request::Tree {
+        path,
+        depth: 4,
+        limit: 20,
+    };
+    let tree = pipe::request(&ask, PATIENCE).ok()?.tree?;
     if tree.entry.excluded || tree.entry.size == 0 && tree.entry.size_unknown {
         return None;
     }
-    let largest = pipe::request(&Request::Largest { path, limit: 64 }, 450)
-        .map(|r| r.hits)
-        .unwrap_or_default();
+    let largest = largest.join().ok().and_then(Result::ok);
     Some(Report {
         tree: Some(tree),
-        largest,
+        largest: largest.map(|r| r.hits).unwrap_or_default(),
         ..Report::default()
     })
 }
@@ -277,6 +257,7 @@ pub struct Report {
     pub largest: Vec<Hit>,
     pub suggestions: Vec<Suggestion>,
     pub kinds: [u64; 9],
+    #[cfg(test)]
     pub guard: Guard,
     pub space: Option<crate::model::DriveSpace>,
     pub bin: u64,
@@ -344,6 +325,7 @@ pub struct Suggestion {
 /// Folders are read on up to this many threads, all below normal priority.
 const THREADS: usize = 8;
 
+/// Everything the threads find is shared, so it can be shown while they still read.
 struct Scan<'a> {
     guard: Guard,
     now: u32,
@@ -351,34 +333,98 @@ struct Scan<'a> {
     temp: PathBuf,
     count: AtomicUsize,
     stop: &'a AtomicBool,
+    /// The index answered after all, so reading on would be for nothing.
+    answered: AtomicBool,
     /// Files kept to look for duplicates among.
     kept: AtomicUsize,
     duplicates: bool,
     /// Threads that may still start.
     free: AtomicUsize,
-    /// Shared, unlike [`Found`], so they can be shown while the scan runs.
     suggestions: Mutex<Vec<Suggestion>>,
+    largest: Mutex<Vec<Hit>>,
+    /// The smallest size that still gets among the largest.
+    floor: AtomicU64,
+    kinds: [AtomicU64; 9],
+    same_size: Mutex<HashMap<u64, Vec<PathBuf>>>,
 }
 
-/// What one thread came across.
-#[derive(Default)]
-struct Found {
-    largest: Vec<Hit>,
-    kinds: [u64; 9],
-    same_size: HashMap<u64, Vec<PathBuf>>,
+/// How many items the map holds in a folder, by how deep that folder is.
+const WIDEST: [usize; 4] = [32, 14, 7, 4];
+
+/// A folder of the map while it is read.
+struct Live {
+    depth: usize,
+    /// What is finished in it.
+    tree: Mutex<SizeTree>,
+    /// The folders in it that are being read. Locked before `tree`.
+    open: Mutex<Vec<Arc<Live>>>,
 }
 
-impl Found {
-    fn merge(&mut self, other: Self) {
-        for hit in other.largest {
-            keep(&mut self.largest, hit, 64, |h| h.size);
+fn total(folder: &mut Hit, item: &Hit) {
+    folder.modified = folder.modified.max(item.modified);
+    folder.size += item.size;
+    folder.files = folder.files.saturating_add(item.files);
+    folder.size_unknown |= item.size_unknown;
+}
+
+/// Puts an item in a folder of the map, and what no longer fits among the rest.
+fn place(tree: &mut SizeTree, depth: usize, item: SizeTree) {
+    let Some(&limit) = WIDEST.get(depth) else {
+        return;
+    };
+    if let Some(small) = keep(&mut tree.children, item, limit, |n| n.entry.size) {
+        tree.remaining += 1;
+        tree.remaining_bytes += small.entry.size;
+    }
+}
+
+impl Live {
+    fn new(folder: Hit, depth: usize) -> Self {
+        Self {
+            depth,
+            tree: Mutex::new(leaf(folder)),
+            open: Mutex::default(),
         }
-        for (sum, bytes) in self.kinds.iter_mut().zip(other.kinds) {
-            *sum += bytes;
+    }
+    fn add(&self, item: &Hit, branch: impl FnOnce() -> SizeTree) {
+        let mut tree = self.tree.lock().unwrap();
+        total(&mut tree.entry, item);
+        if self.depth < WIDEST.len() {
+            place(&mut tree, self.depth, branch());
         }
-        for (size, paths) in other.same_size {
-            self.same_size.entry(size).or_default().extend(paths);
+    }
+    /// Something in here can't be read.
+    fn unknown(&self) {
+        self.tree.lock().unwrap().entry.size_unknown = true;
+    }
+    /// The finished folder as the map holds it.
+    fn finish(&self, entry: Hit) -> SizeTree {
+        let mut tree = self.tree.lock().unwrap();
+        SizeTree {
+            entry,
+            children: std::mem::take(&mut tree.children),
+            ..*tree
         }
+    }
+    fn close(&self, folder: &Arc<Self>, read: Option<&Hit>) {
+        let mut open = self.open.lock().unwrap();
+        open.retain(|f| !Arc::ptr_eq(f, folder));
+        match read {
+            Some(entry) => self.add(entry, || folder.finish(entry.clone())),
+            None => self.unknown(),
+        }
+    }
+    /// What is known by now. Folders that are still being read have an unknown size.
+    fn so_far(&self) -> SizeTree {
+        let open = self.open.lock().unwrap();
+        let mut tree = self.tree.lock().unwrap().clone();
+        for folder in open.iter() {
+            let branch = folder.so_far();
+            total(&mut tree.entry, &branch.entry);
+            place(&mut tree, self.depth, branch);
+        }
+        tree.entry.size_unknown = true;
+        tree
     }
 }
 
@@ -390,6 +436,20 @@ impl Drop for Permit<'_> {
     }
 }
 
+fn found(path: &Path, directory: bool, modified: u32) -> Result<Hit> {
+    let full = path.to_str().context("Unsupported name")?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(full);
+    Ok(Hit {
+        name: name.into(),
+        path: full.into(),
+        directory,
+        size: 0,
+        files: 0,
+        modified,
+        size_unknown: false,
+        excluded: false,
+    })
+}
 fn leaf(entry: Hit) -> SizeTree {
     SizeTree {
         entry,
@@ -441,11 +501,21 @@ fn project(dir: &Path) -> bool {
 }
 
 impl Scan<'_> {
-    /// The largest suggestions so far, the safe ones first.
-    fn suggested(&self) -> Vec<Suggestion> {
-        let mut rows = self.suggestions.lock().unwrap().clone();
-        rows.sort_by_key(|s| !s.reason.safe);
-        rows
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || self.answered.load(Ordering::Relaxed)
+    }
+    /// What is found by now, with the safe suggestions first.
+    fn report(&self, tree: SizeTree) -> Report {
+        let mut suggestions = self.suggestions.lock().unwrap().clone();
+        suggestions.sort_by_key(|s| !s.reason.safe);
+        Report {
+            tree: Some(tree),
+            largest: self.largest.lock().unwrap().clone(),
+            suggestions,
+            kinds: std::array::from_fn(|k| self.kinds[k].load(Ordering::Relaxed)),
+            scanned: true,
+            ..Report::default()
+        }
     }
     fn offer(&self, hit: &Hit, reason: Reason, like: Option<String>) {
         if hit.size > 0 && !hit.size_unknown && self.guard.reason(&hit.path).is_none() {
@@ -529,80 +599,66 @@ impl Scan<'_> {
     }
 
     /// `m` comes from the listing of the folder above: asking for each file by itself makes a
-    /// whole drive take many minutes.
-    fn visit(
-        &self,
-        path: &Path,
-        m: &fs::Metadata,
-        depth: usize,
-        found: &mut Found,
-    ) -> Result<SizeTree> {
-        ensure!(!self.stop.load(Ordering::Relaxed), "Canceled");
+    /// whole drive take many minutes. `around` is the closest folder that the map shows.
+    fn visit(&self, path: &Path, m: &fs::Metadata, depth: usize, around: &Live) -> Result<Hit> {
+        ensure!(!self.stopped(), "Canceled");
         ensure!(
             m.file_attributes() & 0x400 == 0 && depth < 96,
             "Skipped link or deep folder"
         );
-        let full = path.to_str().context("Unsupported name")?;
         let modified = m.modified().map(seconds).unwrap_or(self.now);
-        let mut tree = leaf(Hit {
-            name: path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(full)
-                .into(),
-            path: full.into(),
-            directory: m.is_dir(),
-            size: 0,
-            files: 0,
-            modified,
-            size_unknown: false,
-            excluded: false,
-        });
-        let h = &mut tree.entry;
-        if !m.is_dir() {
-            h.files = 1;
-            h.size = m.len();
-            self.count.fetch_add(1, Ordering::Relaxed);
-            found.kinds[kind(&h.name)] += h.size;
-            if found.largest.len() < 64 || found.largest.last().is_some_and(|e| e.size < h.size) {
-                keep(&mut found.largest, h.clone(), 64, |e| e.size);
+        let mut h = found(path, m.is_dir(), modified)?;
+        if m.is_dir() {
+            if depth > WIDEST.len() {
+                return self.folder(path, h, depth, around);
             }
-            if self.duplicates
-                && h.size > 0
-                && m.file_attributes() & (0x1000 | 0x40000 | 0x400000) == 0
-                && self.kept.fetch_add(1, Ordering::Relaxed) < DUPLICATES
-            {
-                found.same_size.entry(h.size).or_default().push(path.into());
-            }
-            self.suggest(h, modified, false);
-            return Ok(tree);
+            let live = Arc::new(Live::new(h.clone(), depth));
+            around.open.lock().unwrap().push(live.clone());
+            let read = self.folder(path, h, depth, &live);
+            around.close(&live, read.as_ref().ok());
+            return read;
         }
+        h.files = 1;
+        h.size = m.len();
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.kinds[kind(&h.name)].fetch_add(h.size, Ordering::Relaxed);
+        if h.size > self.floor.load(Ordering::Relaxed) {
+            let mut largest = self.largest.lock().unwrap();
+            if keep(&mut largest, h.clone(), 64, |e| e.size).is_some() {
+                self.floor
+                    .store(largest.last().map_or(0, |e| e.size), Ordering::Relaxed);
+            }
+        }
+        if self.duplicates
+            && h.size > 0
+            && m.file_attributes() & (0x1000 | 0x40000 | 0x400000) == 0
+            && self.kept.fetch_add(1, Ordering::Relaxed) < DUPLICATES
+        {
+            let mut same = self.same_size.lock().unwrap();
+            same.entry(h.size).or_default().push(path.into());
+        }
+        self.suggest(&h, modified, false);
+        around.add(&h, || leaf(h.clone()));
+        Ok(h)
+    }
+
+    /// Reads what is in the folder `h`. `live` is that folder, or the closest one the map shows.
+    fn folder(&self, path: &Path, mut h: Hit, depth: usize, live: &Live) -> Result<Hit> {
         let mut builds = Vec::new();
-        let mut add = |branch: Result<SizeTree>| {
-            let Ok(branch) = branch else {
+        let mut add = |item: Result<Hit>| {
+            let Ok(item) = item else {
                 h.size_unknown = true;
+                live.unknown();
                 return;
             };
-            let item = &branch.entry;
-            h.modified = h.modified.max(item.modified);
-            h.size += item.size;
-            h.files = h.files.saturating_add(item.files);
-            h.size_unknown |= item.size_unknown;
+            total(&mut h, &item);
             if item.directory
                 && matches!(
                     item.name.to_ascii_lowercase().as_str(),
                     "node_modules" | "target" | "bin" | "obj" | ".next" | "dist"
                 )
             {
-                builds.push(item.clone());
-            }
-            if depth < 4
-                && let Some(small) = keep(&mut tree.children, branch, [32, 14, 7, 4][depth], |n| {
-                    n.entry.size
-                })
-            {
-                tree.remaining += 1;
-                tree.remaining_bytes += small.entry.size;
+                builds.push(item);
             }
         };
         // Nearly every suggestion is in the person's own folder, so read that first, with every
@@ -619,7 +675,7 @@ impl Scan<'_> {
         std::thread::scope(|scope| -> Result<()> {
             let mut others = Vec::new();
             for entry in listing {
-                ensure!(!self.stop.load(Ordering::Relaxed), "Canceled");
+                ensure!(!self.stopped(), "Canceled");
                 let Ok(e) = entry else {
                     add(Err(anyhow::anyhow!("unreadable")));
                     continue;
@@ -645,18 +701,15 @@ impl Scan<'_> {
                         move || {
                             let _permit = permit;
                             background();
-                            let mut found = Found::default();
-                            (self.visit(&child, &m, depth + 1, &mut found), found)
+                            self.visit(&child, &m, depth + 1, live)
                         },
                     )?);
                 } else {
-                    add(self.visit(&child, &m, depth + 1, found));
+                    add(self.visit(&child, &m, depth + 1, live));
                 }
             }
             for other in others {
-                let (branch, more) = other.join().map_err(|_| anyhow::anyhow!("Scan stopped"))?;
-                found.merge(more);
-                add(branch);
+                add(other.join().map_err(|_| anyhow::anyhow!("Scan stopped"))?);
             }
             Ok(())
         })?;
@@ -665,8 +718,8 @@ impl Scan<'_> {
                 self.suggest(&b, h.modified, true);
             }
         }
-        self.suggest(h, h.modified, false);
-        Ok(tree)
+        self.suggest(&h, h.modified, false);
+        Ok(h)
     }
 
     fn permit(&self) -> Option<Permit<'_>> {
@@ -676,8 +729,8 @@ impl Scan<'_> {
             .map(|_| Permit(&self.free))
     }
 
-    fn duplicates(&self, found: &mut Found) -> Result<()> {
-        let groups = std::mem::take(&mut found.same_size);
+    fn duplicates(&self) -> Result<()> {
+        let groups = std::mem::take(&mut *self.same_size.lock().unwrap());
         self.count.store(0, Ordering::Relaxed);
         for (size, paths) in groups.into_iter().filter(|(_, g)| g.len() > 1) {
             let mut prefixes: HashMap<_, Vec<_>> = HashMap::new();
@@ -756,141 +809,161 @@ fn background() {
 pub fn measure(root: &str, mode: Mode, stop: &AtomicBool, send: &dyn Fn(Update)) -> Result<Report> {
     background();
     plain(Path::new(root))?;
-    let mut report = if mode == Mode::Map {
-        indexed(root, stop)
-    } else {
-        None
-    }
-    .unwrap_or_default();
-    report.guard = Guard::current();
-    report.space = shell::drive_space(root);
+    let index = (mode == Mode::Map).then(|| {
+        let (answer, index) = mpsc::channel();
+        let root = root.to_owned();
+        std::thread::spawn(move || answer.send(indexed(&root)));
+        index
+    });
+    let guard = Guard::current();
+    let space = shell::drive_space(root);
     let mut bin = SHQUERYRBINFO {
         cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: ask for the current person's bin across all drives, as in the Empty dialog.
-    if unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut bin) }.is_ok() {
-        report.bin = bin.i64Size.max(0) as u64;
+    let bin = match unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut bin) } {
+        Ok(()) => bin.i64Size.max(0) as u64,
+        Err(_) => 0,
+    };
+    // What has been looked up for the map, kept from one update to the next.
+    let (mut accessed, mut blocked) = (HashMap::new(), HashMap::new());
+    let mut complete = |mut report: Report, guard: &Guard| {
+        if let Some(tree) = &report.tree {
+            times(tree, &mut accessed, stop, guard, &mut blocked);
+        }
+        for h in &report.largest {
+            if let Some(reason) = guard.reason(&h.path) {
+                blocked.insert(h.path.clone(), reason);
+            }
+        }
+        report.accessed = accessed.clone();
+        report.blocked = blocked.clone();
+        (report.space, report.bin) = (space, bin);
+        report
+    };
+    let known = index
+        .as_ref()
+        .and_then(|index| index.recv_timeout(HEAD_START).ok()?);
+    if let Some(report) = known {
+        return Ok(complete(tallied(report), &guard));
     }
-    if report.tree.is_none() {
-        let norm = |p: PathBuf| {
-            let p = fs::canonicalize(&p)
-                .map(|c| PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")))
-                .unwrap_or(p);
-            lower(&p)
-        };
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(THREADS));
-        let scan = Scan {
-            guard: std::mem::take(&mut report.guard),
-            now: seconds(SystemTime::now()),
-            downloads: shell::known_folder(&FOLDERID_Downloads)
-                .map(|p| norm(PathBuf::from(p)))
-                .unwrap_or_else(|| PathBuf::from(r"?:\")),
-            temp: norm(std::env::temp_dir()),
-            count: AtomicUsize::new(0),
-            stop,
-            kept: AtomicUsize::new(0),
-            duplicates: mode == Mode::Duplicates,
-            free: AtomicUsize::new(threads - 1),
-            suggestions: Mutex::default(),
-        };
-        let caller = std::thread::current();
-        let (tree, found) = std::thread::scope(|scope| {
-            let work = || {
-                let mut found = Found::default();
-                let tree = fs::symlink_metadata(root)
-                    .map_err(Into::into)
-                    .and_then(|m| scan.visit(Path::new(root), &m, 0, &mut found))
-                    .and_then(|tree| {
+
+    let norm = |p: PathBuf| {
+        let p = fs::canonicalize(&p)
+            .map(|c| PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\")))
+            .unwrap_or(p);
+        lower(&p)
+    };
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(THREADS));
+    let scan = Scan {
+        guard,
+        now: seconds(SystemTime::now()),
+        downloads: shell::known_folder(&FOLDERID_Downloads)
+            .map(|p| norm(PathBuf::from(p)))
+            .unwrap_or_else(|| PathBuf::from(r"?:\")),
+        temp: norm(std::env::temp_dir()),
+        count: AtomicUsize::new(0),
+        stop,
+        answered: AtomicBool::new(false),
+        kept: AtomicUsize::new(0),
+        duplicates: mode == Mode::Duplicates,
+        free: AtomicUsize::new(threads - 1),
+        suggestions: Mutex::default(),
+        largest: Mutex::default(),
+        floor: AtomicU64::new(0),
+        kinds: Default::default(),
+        same_size: Mutex::default(),
+    };
+    let top = found(Path::new(root), true, 0)?;
+    let live = Live::new(top.clone(), 0);
+    let caller = std::thread::current();
+    let read = std::thread::scope(|scope| {
+        let (scan, live) = (&scan, &live);
+        let worker =
+            std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(scope, move || {
+                    background();
+                    let read = scan.folder(Path::new(root), top, 0, live);
+                    let read = read.and_then(|h| {
                         if scan.duplicates {
-                            scan.duplicates(&mut found)?;
+                            scan.duplicates()?;
                         }
-                        Ok(tree)
+                        Ok(h)
                     });
-                caller.unpark();
-                tree.map(|tree| (tree, found))
-            };
-            let worker =
-                std::thread::Builder::new()
-                    .stack_size(STACK)
-                    .spawn_scoped(scope, move || {
-                        background();
-                        work()
-                    })?;
-            // Often enough to be of use at once, and seldom enough to read rows between two updates.
-            let (mut sent, mut bytes) = (Instant::now(), 0);
-            while !worker.is_finished() {
-                send(Update::Progress(scan.count.load(Ordering::Relaxed)));
-                if sent.elapsed() > Duration::from_secs(2) {
-                    let rows = scan.suggested();
-                    let total = rows.iter().map(|s| s.hit.size).sum();
-                    if total != bytes {
-                        send(Update::Suggestions(rows));
-                    }
-                    (sent, bytes) = (Instant::now(), total);
-                }
-                std::thread::park_timeout(Duration::from_millis(150));
+                    caller.unpark();
+                    read
+                })?;
+        // Soon at first, then seldom enough to read rows between two updates.
+        let (mut sent, mut wait) = (Instant::now(), Duration::from_millis(300));
+        while !worker.is_finished() {
+            if let Some(Ok(Some(report))) = index.as_ref().map(|index| index.try_recv()) {
+                scan.answered.store(true, Ordering::Relaxed);
+                return Ok(Err(report));
             }
-            worker.join().map_err(|_| anyhow::anyhow!("Scan stopped"))?
-        })?;
-        if scan.kept.load(Ordering::Relaxed) > DUPLICATES {
-            report.note = "Compared the first 150,000 files. Zoom in for more.".into();
-        }
-        report.suggestions = scan.suggested();
-        report.guard = scan.guard;
-        report.largest = found.largest;
-        report.kinds = found.kinds;
-        report.tree = Some(tree);
-        report.scanned = true;
-    } else if let Some(tree) = &report.tree {
-        fn tally(n: &SizeTree, kinds: &mut [u64; 9]) {
-            if !n.entry.directory {
-                kinds[kind(&n.entry.name)] += n.entry.size;
-            } else {
-                for c in &n.children {
-                    tally(c, kinds);
-                }
+            send(Update::Progress(scan.count.load(Ordering::Relaxed)));
+            if sent.elapsed() > wait {
+                let report = complete(scan.report(live.so_far()), &scan.guard);
+                send(Update::Partial(Box::new(report)));
+                (sent, wait) = (Instant::now(), Duration::from_secs(1));
             }
+            std::thread::park_timeout(Duration::from_millis(150));
         }
+        let read = worker.join().map_err(|_| anyhow::anyhow!("Scan stopped"))?;
+        read.map(Ok)
+    })?;
+    let mut report = match read {
+        Ok(entry) => complete(scan.report(live.finish(entry)), &scan.guard),
+        Err(known) => complete(tallied(known), &scan.guard),
+    };
+    if scan.kept.load(Ordering::Relaxed) > DUPLICATES {
+        report.note = "Compared the first 150,000 files. Zoom in for more.".into();
+    }
+    Ok(report)
+}
+
+/// The index doesn't count kinds, so add up the files that its map names.
+fn tallied(mut report: Report) -> Report {
+    fn tally(n: &SizeTree, kinds: &mut [u64; 9]) {
+        if !n.entry.directory {
+            kinds[kind(&n.entry.name)] += n.entry.size;
+        }
+        for c in &n.children {
+            tally(c, kinds);
+        }
+    }
+    if let Some(tree) = &report.tree {
         tally(tree, &mut report.kinds);
     }
-    fn times(
-        n: &SizeTree,
-        map: &mut HashMap<String, u32>,
-        stop: &AtomicBool,
-        guard: &Guard,
-        blocked: &mut HashMap<String, &'static str>,
-    ) {
-        if stop.load(Ordering::Relaxed) {
-            return;
-        }
+    report
+}
+
+/// When each item of the map was last opened, and why it can't be cleared. What is known already
+/// isn't looked up again.
+fn times(
+    n: &SizeTree,
+    accessed: &mut HashMap<String, u32>,
+    stop: &AtomicBool,
+    guard: &Guard,
+    blocked: &mut HashMap<String, &'static str>,
+) {
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    if !accessed.contains_key(&n.entry.path) {
         if let Some(reason) = guard.reason(&n.entry.path) {
             blocked.insert(n.entry.path.clone(), reason);
         }
         if let Ok(m) = fs::symlink_metadata(&n.entry.path)
             && let Ok(t) = m.accessed()
         {
-            map.insert(n.entry.path.clone(), seconds(t));
-        }
-        for child in &n.children {
-            times(child, map, stop, guard, blocked);
+            accessed.insert(n.entry.path.clone(), seconds(t));
         }
     }
-    if let Some(tree) = &report.tree {
-        times(
-            tree,
-            &mut report.accessed,
-            stop,
-            &report.guard,
-            &mut report.blocked,
-        );
+    for child in &n.children {
+        times(child, accessed, stop, guard, blocked);
     }
-    for h in &report.largest {
-        if let Some(reason) = report.guard.reason(&h.path) {
-            report.blocked.insert(h.path.clone(), reason);
-        }
-    }
-    Ok(report)
 }
 
 #[cfg(test)]
@@ -957,6 +1030,45 @@ mod tests {
         fs::remove_dir(&link)?;
         fs::remove_dir_all(&root)?;
         Ok(())
+    }
+
+    #[test]
+    fn a_folder_shows_what_is_read_before_it_is_complete() {
+        let hit = |name: &str, directory, size| Hit {
+            size,
+            files: !directory as u32,
+            ..found(Path::new(name), directory, 1).unwrap()
+        };
+        let root = Live::new(hit(r"C:\", true, 0), 0);
+        let file = |live: &Live, name: &str, size| {
+            let item = hit(name, false, size);
+            live.add(&item, || leaf(item.clone()));
+        };
+        file(&root, r"C:\big.iso", 50);
+        let users = Arc::new(Live::new(hit(r"C:\Users", true, 0), 1));
+        root.open.lock().unwrap().push(users.clone());
+        file(&users, r"C:\Users\film.mp4", 70);
+        // Folders that are still being read show too, at the size they have by now.
+        let tree = root.so_far();
+        assert_eq!((tree.entry.size, tree.entry.files), (120, 2));
+        let shown = tree.children.iter().map(|c| (c.entry.name.as_str(), c.entry.size));
+        let shown: Vec<_> = shown.collect();
+        assert_eq!(shown, [("Users", 70), ("big.iso", 50)]);
+        assert!(tree.children[0].entry.size_unknown && !tree.children[1].entry.size_unknown);
+        // Finished, it counts once and its size is certain.
+        root.close(&users, Some(&hit(r"C:\Users", true, 70)));
+        let tree = root.so_far();
+        assert_eq!(tree.entry.size, 120);
+        assert_eq!(tree.children[0].children.len(), 1);
+        assert!(!tree.children[0].entry.size_unknown);
+        // More than fits goes with the smaller ones, and no byte is lost.
+        for i in 0..40 {
+            file(&root, &format!(r"C:\{i}.bin"), 1);
+        }
+        let tree = root.so_far();
+        assert_eq!((tree.children.len(), tree.remaining), (32, 10));
+        let shown: u64 = tree.children.iter().map(|c| c.entry.size).sum();
+        assert_eq!(shown + tree.remaining_bytes, tree.entry.size);
     }
 
     #[test]

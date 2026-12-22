@@ -57,8 +57,8 @@ pub enum Mode {
 }
 pub enum Update {
     Progress(usize),
-    /// What a running scan would clear so far.
-    Suggestions(Vec<data::Suggestion>),
+    /// What a running scan has found so far.
+    Partial(Box<data::Report>),
     Ready(Box<data::Report>),
     Answer(String),
     Failed(String),
@@ -143,6 +143,8 @@ pub struct Storage {
     boxes: Vec<(usize, Rect)>,
     pub area: Rect,
     pub measuring: bool,
+    /// The map covers only what a scan has read so far.
+    partial: bool,
     mode: Mode,
     pub notice: String,
     explanation: Option<String>,
@@ -166,10 +168,33 @@ impl Storage {
             ..Default::default()
         };
     }
+    /// The list beside the map needs more than the index knows.
+    pub fn wants_scan(&self) -> bool {
+        self.list > 0 && !self.report.scanned && !self.measuring
+    }
     fn action(&self, id: u32) -> Option<Action> {
         self.actions.get(id.checked_sub(BASE)? as usize).copied()
     }
+    /// Shows what a scan has found so far. A complete map stays until there is a newer one.
+    fn preview(&mut self, mut report: data::Report) {
+        if self.report.tree.is_some() && !self.partial {
+            report = data::Report {
+                suggestions: report.suggestions,
+                ..std::mem::take(&mut self.report)
+            };
+        } else {
+            self.partial = true;
+        }
+        self.show(report);
+    }
     fn install(&mut self, report: data::Report) {
+        self.measuring = false;
+        self.partial = false;
+        self.notice = report.note.clone();
+        self.show(report);
+    }
+    fn show(&mut self, report: data::Report) {
+        let first = self.report.tree.is_none();
         fn collect(n: &SizeTree, items: &mut Vec<Hit>) {
             for child in &n.children {
                 items.push(child.entry.clone());
@@ -218,31 +243,10 @@ impl Storage {
             .items
             .extend(selected.iter().filter_map(|path| ids.get(path)));
         self.selected.focus = self.selected.items.first().copied();
-        self.notice = report.note.clone();
         self.report = report;
-        self.measuring = false;
-        if let Some((_, start)) = &mut self.zoom {
+        if first && let Some((_, start)) = &mut self.zoom {
             *start = Instant::now();
         }
-    }
-    /// Rows from a scan that still runs. The rows there keep their places, and so does the selection.
-    fn suggest(&mut self, rows: Vec<data::Suggestion>) {
-        let mut ids: HashMap<_, _> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, h)| (h.path.clone(), i))
-            .collect();
-        self.suggestions = rows
-            .iter()
-            .map(|s| {
-                *ids.entry(s.hit.path.clone()).or_insert_with(|| {
-                    self.items.push(s.hit.clone());
-                    self.items.len() - 1
-                })
-            })
-            .collect();
-        self.report.suggestions = rows;
     }
     /// The items of the suggestions `among` that are not in the basket yet.
     fn addable(&self, among: impl Fn(&data::Reason) -> bool) -> Vec<usize> {
@@ -321,8 +325,11 @@ impl Storage {
     }
     fn blocked(&self, h: &Hit) -> Option<&'static str> {
         self.blocked_paths.get(&h.path).copied().or_else(|| {
-            (h.excluded || h.size_unknown)
-                .then_some("Measure this folder first · some items aren’t visible")
+            (h.excluded || h.size_unknown).then_some(if self.partial {
+                "Still being measured"
+            } else {
+                "Measure this folder first · some items aren’t visible"
+            })
         })
     }
     fn hidden(&self, path: &str) -> bool {
@@ -384,7 +391,7 @@ impl Storage {
         }
     }
     pub fn animating(&self) -> bool {
-        !self.measuring
+        self.report.tree.is_some()
             && self
                 .zoom
                 .is_some_and(|(_, t)| t.elapsed().as_millis() < 180)
@@ -458,7 +465,7 @@ impl Storage {
                     }
                 )
             }
-            Update::Suggestions(rows) => self.suggest(rows),
+            Update::Partial(r) => self.preview(*r),
             Update::Ready(r) => self.install(*r),
             Update::Failed(error) => {
                 self.notice = error;
@@ -599,7 +606,12 @@ impl App {
                 } else if st.measuring {
                     st.stop.store(true, Ordering::Relaxed);
                     st.measuring = false;
-                    st.notice = "Stopped · Refresh to measure again".into();
+                    st.notice = if st.partial {
+                        "Stopped · This is what was read by then. Refresh to measure again"
+                    } else {
+                        "Stopped · Refresh to measure again"
+                    }
+                    .into();
                 } else {
                     st.filter = None;
                     st.selected.clear();
@@ -677,7 +689,7 @@ impl App {
             List(n) => {
                 st.list = n;
                 self.scroll.reset();
-                if n > 0 && !st.report.scanned && !st.measuring {
+                if st.wants_scan() {
                     self.measure(Mode::Scan)?;
                 }
             }
@@ -1052,7 +1064,14 @@ mod tests {
             cache(r"C:\Apps\Cache\Code Cache", 40),
         ];
         rows.extend(st.report.suggestions.clone());
-        st.receive(Update::Suggestions(rows));
+        let suggestions = std::mem::take(&mut rows);
+        let map = st.report.tree.as_ref().map(|t| t.entry.size);
+        st.receive(Update::Partial(Box::new(data::Report {
+            suggestions,
+            ..data::Report::default()
+        })));
+        let now = st.report.tree.as_ref().map(|t| t.entry.size);
+        assert_eq!(now, map, "a complete map stays while its drive is read again");
         let focus = st.selected.focus.unwrap();
         assert_eq!(st.items[focus].path, known);
         let safe = st.clearable(|r| r.safe);
@@ -1066,6 +1085,24 @@ mod tests {
         st.receive(Update::Ready(Box::new(fixture(8, 0).report)));
         let focus = st.selected.focus.unwrap();
         assert_eq!(st.items[focus].path, known);
+    }
+
+    #[test]
+    fn the_map_fills_in_while_a_drive_is_read_and_keeps_the_selection() {
+        let mut st = Storage {
+            root: r"C:\".into(),
+            measuring: true,
+            ..Storage::default()
+        };
+        st.receive(Update::Partial(Box::new(fixture(3, 0).report)));
+        assert!(st.measuring && st.partial && !st.largest.is_empty());
+        let media = st.items.iter().position(|h| h.name == "Media").unwrap();
+        st.choose(media, false, false, false);
+        st.receive(Update::Partial(Box::new(fixture(8, 0).report)));
+        assert_eq!(st.items[st.selected.focus.unwrap()].name, "Media");
+        assert!(st.items.iter().any(|h| h.name == "Library.zip"));
+        st.receive(Update::Ready(Box::new(fixture(8, 0).report)));
+        assert!(!st.measuring && !st.partial);
     }
 
     #[test]

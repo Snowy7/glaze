@@ -5,36 +5,32 @@ pub const KINDS: [&str; 9] = [
 ];
 const AGES: [&str; 5] = ["This week", "Month", "Year", "Over a year", "Unknown"];
 
+/// A kind or an age keeps its color whatever the theme's own is: mixed from an orange one, half
+/// of them were the same brown. Those the sidebar shows too have the color they have there.
 fn tint(f: &Frame<'_>, k: usize, age: bool) -> Rgba {
-    let c = f.theme.color;
-    let mix = |x: Rgba, y: Rgba, t: f32| {
-        Rgba::new(
-            x.r + (y.r - x.r) * t,
-            x.g + (y.g - x.g) * t,
-            x.b + (y.b - x.b) * t,
-            1.,
-        )
+    const PURPLE: ([u8; 3], [u8; 3]) = ([197, 160, 255], [120, 64, 193]);
+    const PINK: ([u8; 3], [u8; 3]) = ([255, 128, 158], [196, 42, 88]);
+    const ORANGE: ([u8; 3], [u8; 3]) = ([255, 163, 92], [190, 88, 0]);
+    const BLUE: ([u8; 3], [u8; 3]) = ([104, 178, 255], [22, 107, 195]);
+    const TEAL: ([u8; 3], [u8; 3]) = ([72, 214, 208], [0, 122, 128]);
+    const YELLOW: ([u8; 3], [u8; 3]) = ([250, 214, 92], [150, 112, 0]);
+    const GREEN: ([u8; 3], [u8; 3]) = ([124, 216, 122], [38, 132, 52]);
+    let (dark, light) = match (age, k) {
+        (false, 0) => PURPLE,
+        (false, 1) => PINK,
+        (false, 2) => ORANGE,
+        (false, 3) => BLUE,
+        (false, 4) => TEAL,
+        (false, 5) => YELLOW,
+        (false, 6) => GREEN,
+        (false, 7) => return f.theme.color.secondary,
+        (true, 0) => GREEN,
+        (true, 1) => TEAL,
+        (true, 2) => YELLOW,
+        (true, 3) => PINK,
+        _ => return f.theme.color.tertiary,
     };
-    if age {
-        return match k {
-            0 => c.accent,
-            1 => mix(c.accent, c.secondary, 0.45),
-            2 => c.warning,
-            3 => mix(c.destructive, c.warning, 0.32),
-            _ => c.tertiary,
-        };
-    }
-    match k {
-        0 => c.accent,
-        1 => mix(c.accent, c.destructive, 0.52),
-        2 => c.warning,
-        3 => c.success,
-        4 => mix(c.accent, c.success, 0.54),
-        5 => mix(c.warning, c.destructive, 0.5),
-        6 => mix(c.accent, c.label, 0.42),
-        7 => c.secondary,
-        _ => mix(c.tertiary, c.accent, 0.14),
-    }
+    Rgba::rgb8(if f.theme.dark() { dark } else { light }, 1.)
 }
 fn date(h: &Hit) -> String {
     if h.modified == 0 {
@@ -286,7 +282,7 @@ pub fn draw(
         let mut summary = st.report.space.map(|d| d.label()).unwrap_or_default();
         if let Some(d) = st.report.space {
             let missing = d.total.saturating_sub(d.free).saturating_sub(total);
-            if shell::drive_root(&st.root) && missing > 0 {
+            if shell::drive_root(&st.root) && missing > 0 && !st.partial {
                 summary.push_str(&format!("  ·  Can’t see {}", size_label(missing)));
             }
             f.progress(bar.take_top(px(5.), 0.).0, d.used(), None);
@@ -299,6 +295,8 @@ pub fn draw(
         f.text_in(info, &summary, TextRole::Callout, c.secondary, Align::End);
         let title = if st.report.tree.is_none() {
             st.notice.clone()
+        } else if st.partial {
+            format!("{} so far", size_label(total))
         } else {
             format!("{} measured", size_label(total))
         };
@@ -453,6 +451,7 @@ pub fn draw(
                     };
                     let h = &st.items[i];
                     let blocked = st.blocked(h);
+                    let system = st.blocked_paths.contains_key(&h.path);
                     let k = if st.age {
                         st.report.accessed.get(&h.path).map_or(4, |t| {
                             match now.saturating_sub(*t) / data::DAY {
@@ -462,7 +461,7 @@ pub fn draw(
                                 _ => 3,
                             }
                         })
-                    } else if blocked.is_some() {
+                    } else if system {
                         7
                     } else if h.directory {
                         8
@@ -543,7 +542,7 @@ pub fn draw(
                     if inner.height() < f.line(role) || inner.width() < px(48.) {
                         continue;
                     }
-                    let bytes = if blocked.is_some() {
+                    let bytes = if system {
                         format!("System · {}", size_label(tile.size))
                     } else {
                         size_label(tile.size)
@@ -558,7 +557,7 @@ pub fn draw(
                     } else if !tile.header && inner.height() > px(48.) {
                         let sub = if inner.width() >= width {
                             bytes.as_str()
-                        } else if blocked.is_some() {
+                        } else if system {
                             "System"
                         } else {
                             ""

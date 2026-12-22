@@ -2515,7 +2515,7 @@ impl App {
                 } else if let Some(br) = &mut self.batch_rename {
                     br.scroll.wheel(delta, self.surface.scale(), Instant::now());
                 } else if self.storage.active() && self.storage.area.contains(pointer.at) {
-                    if !self.storage.measuring && !self.storage.animating() {
+                    if !self.storage.animating() {
                         if delta > 0 {
                             if let Some(id) = hit(self, pointer.at) {
                                 self.storage_point(id, true)?;
@@ -2962,7 +2962,17 @@ impl App {
                     if Arc::ptr_eq(&stop, &self.storage.stop)
                         && !stop.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
+                    // A press belongs to what was under it, so nothing moves until it ends.
+                    if matches!(update, storage::Update::Partial(_))
+                        && self.interaction.pressed.is_some()
+                    {
+                        continue;
+                    }
+                    let ready = matches!(update, storage::Update::Ready(_));
                     self.storage.receive(update);
+                    if ready && self.storage.wants_scan() {
+                        self.measure(storage::Mode::Scan)?;
+                    }
                     changed = true;
                 }
                 Reply::Bin(action, moved, result) => {
@@ -3940,6 +3950,49 @@ mod tests {
             let image = glaze_ui::render(&mut ui, &list, w, h)?;
             glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
         }
+        Ok(())
+    }
+
+    /// The page at the first updates of a real scan of GLAZE_FILES_SCAN.
+    #[test]
+    #[ignore = "reads GLAZE_FILES_SCAN and writes PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_a_running_scan() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        let root = std::env::var("GLAZE_FILES_SCAN")?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        app.tabs = vec![crate::tabs::Tab::new(storage::address(&root))];
+        app.location = Some(storage::location(&root));
+        app.loading = false;
+        app.theme = Theme::new(Style::Liquid, Scheme::Dark, glaze_ui::theme::SYSTEM_BLUE);
+        app.storage.root = root.clone();
+        app.storage.measuring = true;
+        let (out, updates) = std::sync::mpsc::channel();
+        let stop = app.storage.stop.clone();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            storage::data::measure(&root, storage::Mode::Scan, &stop, &|u| drop(out.send(u)))
+        });
+        let mut shots = 0;
+        for update in updates {
+            let shown = matches!(update, storage::Update::Partial(_));
+            app.storage.receive(update);
+            if !shown {
+                continue;
+            }
+            println!("update {shots} after {:?}", started.elapsed());
+            std::thread::sleep(Duration::from_millis(if shots == 1 { 60 } else { 300 }));
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (1280, 800), 12., false, 1.);
+            let image = glaze_ui::render(&mut ui, &list, 1280, 800)?;
+            glaze_ui::golden::write(&image, &output.join(format!("scan-{shots}.png")))?;
+            shots += 1;
+            if shots == 4 {
+                break;
+            }
+        }
+        app.storage.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        anyhow::ensure!(shots > 1, "the scan was over before it showed anything");
         Ok(())
     }
 
