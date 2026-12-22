@@ -17,8 +17,8 @@ use crate::app::App;
 use crate::builder::{self, make};
 use crate::describe;
 use crate::docs::{DocId, Op};
-use crate::editing::wallpapers;
-use crate::library::{self, Library, NewWallpaper, Wallpaper};
+use crate::editing::{wallpapers, workshop};
+use crate::library::{self, NewWallpaper, Origin, Wallpaper};
 use crate::panel::{controls, themes};
 use crate::request::{self, Knob, Takes};
 use crate::settings::Setting;
@@ -38,11 +38,18 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
         "themes" => Ok(themes(app)),
         "theme_use" => theme(app, &call.read()?),
         "wallpapers" => {
+            workshop::look_now(app);
             let Find { words, limit } = call.read()?;
             Ok(list(app, words.as_deref().unwrap_or_default(), limit.unwrap_or(60)).into())
         }
-        "wallpaper_show" => show(app, &call.read()?),
-        "wallpaper_use" => put(app, &call.read()?),
+        "wallpaper_show" => {
+            workshop::look_now(app);
+            show(app, &call.read()?)
+        }
+        "wallpaper_use" => {
+            workshop::look_now(app);
+            put(app, &call.read()?)
+        }
         "wallpaper_add" => add(app, &call.read()?),
         "wallpaper_guide" => Ok(describe::guide(&builder::effects(Path::new(""))).into()),
         "wallpaper_make" => make(app, call.read()?, so_far),
@@ -368,7 +375,17 @@ fn show(app: &App, Which { wallpaper }: &Which) -> Result<Answer> {
         value["license"] = json!(credit.license);
         value["source"] = json!(credit.source);
     }
-    value["made_of"] = made_of(w)?;
+    if w.workshop {
+        let about = workshop::about(app, &w.dir);
+        value["page"] = json!(about.page);
+        value["not_shown"] = json!(about.missing);
+        value["settings"] = workshop::told(&w.dir);
+    }
+    if w.origin == Origin::Workshop {
+        value["note"] = json!("It is in the person's Wallpaper Engine library. wallpaper_use makes it a wallpaper of Glaze; then it has its settings here.");
+    } else {
+        value["made_of"] = made_of(w)?;
+    }
     Ok(Answer { value, pictures: still(w).into_iter().collect(), then: Vec::new() })
 }
 
@@ -402,10 +419,20 @@ fn still(w: &Wallpaper) -> Option<Picture> {
 struct Put {
     wallpaper: String,
     display: Option<String>,
+    settings: Option<Map<String, Value>>,
 }
 
-fn put(app: &mut App, Put { wallpaper, display }: &Put) -> Result<Answer> {
-    let i = named(app, wallpaper)?;
+fn put(app: &mut App, Put { wallpaper, display, settings }: &Put) -> Result<Answer> {
+    let mut i = named(app, wallpaper)?;
+    let w = &app.library.items[i];
+    ensure!(settings.is_none() || w.workshop, "Only wallpapers from Wallpaper Engine have `settings` here.");
+    if w.origin == Origin::Workshop && w.error.is_none() {
+        let dir = w.dir.clone();
+        i = workshop::bring_in_now(app, &dir)?;
+    }
+    if let Some(settings) = settings {
+        workshop::set_now(app, &app.library.items[i].dir, settings)?;
+    }
     if let Some(asked) = display {
         app.nav.wallpaper_display = Some(display_named(app, asked)?);
     }
@@ -425,6 +452,9 @@ fn use_it(app: &App, i: usize, answer: &mut Answer) -> Result<()> {
         ops.push(Op { doc: DocId::Config, path: "/wallpaper_enabled".into(), value: Some(json!(true)) });
     }
     answer.value["using"] = json!(w.name);
+    if w.workshop {
+        answer.value["not_shown"] = json!(workshop::about(app, &w.dir).missing);
+    }
     if w.brings_look {
         answer.value["note"] = json!("It brings a look of its own for the windows, widgets or bars.");
     }
@@ -437,7 +467,7 @@ fn use_it(app: &App, i: usize, answer: &mut Answer) -> Result<()> {
 
 /// The library again, with what was just made: its place in it.
 fn rescan(app: &mut App, dir: &Path) -> Result<usize> {
-    app.library = Library::scan(crate::app::theme_name(&app.docs).as_deref());
+    app.rescan();
     app.library.by_dir(dir).context("The new wallpaper is not in the library.")
 }
 
@@ -453,6 +483,14 @@ fn add(app: &mut App, Add { source, name, r#use }: &Add) -> Result<Answer> {
     let source = source.trim();
     ensure!(!source.to_lowercase().starts_with("http://"), "Web pages need an https:// address.");
     ensure!(source.contains("://") || Path::new(source).is_absolute(), "`source` is a full path or an https:// address.");
+    if glaze_workshop::at(Path::new(source)).is_some() {
+        let i = workshop::bring_in_now(app, Path::new(source))?;
+        let mut answer = Answer::from(json!({"added": about(app, i)}));
+        if r#use.unwrap_or(true) {
+            use_it(app, i, &mut answer)?;
+        }
+        return Ok(answer);
+    }
     let (kind, _) = library::resolve(source)?;
     ensure!(kind != library::Kind::App, "Programs become wallpapers only by the person's own hand, in Studio.");
     let name = name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| library::suggested_name(source), str::to_owned);
@@ -540,6 +578,7 @@ struct Remove {
 fn remove(app: &App, Remove { wallpaper, why }: Remove) -> Result<Answer> {
     let i = named(app, &wallpaper)?;
     let w = &app.library.items[i];
+    ensure!(w.origin != Origin::Workshop, "{} is in the Wallpaper Engine library; it is removed there.", w.name);
     ensure!(w.editable(), "{} came with Glaze, so it stays.", w.name);
     ensure!(!wallpapers::in_use(app, i), "{} is on the desktop. Use another one first.", w.name);
     let mut answer = Answer::from(json!({"wallpaper": w.name}));
@@ -632,7 +671,7 @@ mod tests {
     #[test]
     fn a_wallpaper_goes_on_one_display_or_all() {
         let mut app = app();
-        let give = |app: &mut App, display: Option<&str>| put(app, &Put { wallpaper: "snowfall".into(), display: display.map(str::to_owned) });
+        let give = |app: &mut App, display: Option<&str>| put(app, &Put { wallpaper: "snowfall".into(), display: display.map(str::to_owned), settings: None });
         let all = give(&mut app, None).unwrap();
         assert_eq!(ops(&all)[0].0, "config/theme");
         let one = give(&mut app, Some("2")).unwrap();

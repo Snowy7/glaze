@@ -69,7 +69,12 @@ pub enum Origin {
     Bundled,
     /// The active one lives elsewhere (an absolute path in the config).
     External,
+    /// In the Wallpaper Engine library and not made a theme yet: using it does that.
+    Workshop,
 }
+
+/// The section of what comes from the Wallpaper Engine library.
+pub const WORKSHOP: &str = "Wallpaper Engine";
 
 /// A bundled wallpaper's record in `themes/catalog.json`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -104,12 +109,15 @@ pub struct Wallpaper {
     pub credit: Option<Credit>,
     pub interactive: Option<bool>,
     pub hidden: bool,
+    /// It is in the Wallpaper Engine library, or was made from one there.
+    pub workshop: bool,
 }
 
 impl Wallpaper {
     pub fn category(&self) -> &str {
         match self.origin {
-            Origin::User | Origin::External => "Yours",
+            _ if self.workshop => WORKSHOP,
+            Origin::User | Origin::External | Origin::Workshop => "Yours",
             Origin::Bundled => self
                 .credit
                 .as_ref()
@@ -122,16 +130,26 @@ impl Wallpaper {
         self.origin == Origin::User
     }
 
+    /// What it is, in a word. What Wallpaper Engine calls a scene is drawn by a shader here.
+    pub fn kind_label(&self) -> &'static str {
+        match self.kind {
+            Some(Kind::Shader) if self.workshop => "Scene",
+            Some(Kind::App) if self.workshop => "Program",
+            Some(kind) => kind.label(),
+            None => "Can\u{2019}t load",
+        }
+    }
+
     /// "Shader · Live · City & rain".
     pub fn detail(&self) -> String {
         let mut parts = Vec::new();
         if let Some(kind) = self.kind {
-            parts.push(kind.label());
+            parts.push(self.kind_label());
             if kind.live() {
                 parts.push("Live");
             }
         } else {
-            parts.push("Can't load");
+            parts.push(self.kind_label());
         }
         parts.join(" · ")
     }
@@ -141,7 +159,7 @@ impl Wallpaper {
         format!(
             "{} {} {} {}",
             self.name,
-            self.kind.map_or("", Kind::label),
+            self.kind.map_or("", |_| self.kind_label()),
             self.category(),
             self.credit
                 .as_ref()
@@ -153,8 +171,8 @@ impl Wallpaper {
 }
 
 /// The library's sections, in order.
-pub const CATEGORIES: [&str; 9] =
-    ["Yours", "Illustrated", "Nature", "Abstract", "Classic art", "City & rain", "Space", "Cozy", "More"];
+pub const CATEGORIES: [&str; 10] =
+    ["Yours", "Illustrated", "Nature", "Abstract", "Classic art", "City & rain", "Space", "Cozy", "More", WORKSHOP];
 
 #[derive(Debug, Clone, Default)]
 pub struct Library {
@@ -220,6 +238,41 @@ impl Library {
         let mut library = Self { items };
         library.sort();
         library
+    }
+
+    /// Adds what is in the Wallpaper Engine library and isn't among your own yet.
+    pub fn offer(&mut self, found: &[glaze_workshop::Item]) {
+        for item in found {
+            let id = glaze_workshop::folder(item);
+            if self.items.iter().any(|w| w.origin == Origin::User && w.id == id) {
+                continue;
+            }
+            let program = item.kind == glaze_workshop::Kind::Program;
+            self.items.push(Wallpaper {
+                name: item.title.clone(),
+                dir: item.dir.clone(),
+                // What it will be called, so that a favorite stays one.
+                apply_as: id.clone(),
+                id,
+                origin: Origin::Workshop,
+                kind: Some(match item.kind {
+                    glaze_workshop::Kind::Video => Kind::Video,
+                    glaze_workshop::Kind::Web => Kind::Web,
+                    glaze_workshop::Kind::Scene => Kind::Shader,
+                    glaze_workshop::Kind::Program => Kind::App,
+                }),
+                error: program.then(|| "It is a program. Glaze doesn\u{2019}t run programs from the Workshop.".to_owned()),
+                preview: item.preview.clone(),
+                video: None,
+                active: false,
+                brings_look: false,
+                credit: None,
+                interactive: None,
+                hidden: false,
+                workshop: true,
+            });
+        }
+        self.sort();
     }
 
     fn sort(&mut self) {
@@ -346,12 +399,13 @@ fn entry(dir: &Path, origin: Origin, catalog: &Catalog, active: Option<&Path>) -
             _ => None,
         }),
         hidden: ok.is_some_and(|t| t.theme.hidden) || record.is_some_and(|r| r.hidden),
+        workshop: origin == Origin::User && dir.join(glaze_workshop::ORIGIN).is_file(),
     }
 }
 
 /// `preview.*` in the folder, else the picture itself or a slideshow's first.
 fn preview(dir: &Path, loaded: Option<&LoadedTheme>) -> Option<PathBuf> {
-    ["preview.png", "preview.jpg", "preview.jpeg", "preview.webp"]
+    ["preview.png", "preview.jpg", "preview.jpeg", "preview.webp", "preview.gif"]
         .iter()
         .map(|name| dir.join(name))
         .find(|p| p.is_file())

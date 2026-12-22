@@ -6,6 +6,7 @@ Download **GlazeSetup-0.4.0-x64.exe** for Windows x64. Close Studio, Files and t
 
 - **Themes for the whole PC.** One click changes the wallpaper, bars, widgets, windows and apps: Catppuccin, Tokyo Night, Nord, Dracula, Gruvbox, Rosé Pine and more, clear glass ones, and two made from your own wallpaper. Point at one to see it on your desktop first.
 - **29 new wallpapers** from KDE, GNOME, Pop!_OS and The Met, ten of them with snow, stars or moving water.
+- **Your Wallpaper Engine library is in Glaze.** Videos, web wallpapers and flat scenes from Steam show up in Studio next to Glaze's own, with their settings. [What works](https://github.com/Snowy7/glaze/blob/v0.4.0/docs/wallpaper-engine.md).
 - **Colors open in a floating card** with ready colors, your wallpaper's, recent ones, and any color on the screen.
 - **Wallpapers are one grid.** A click puts a wallpaper on the desktop, and its menu does the rest. Drop a picture, a video or a folder on Studio to use it. The wallpaper can change by itself on a schedule, and tiles at the top choose one for each display.
 - **Creating a wallpaper happens on the picture.** Move and resize layers where they are, drag them into order in one list, and keep unsaved work when you leave.

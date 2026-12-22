@@ -321,6 +321,21 @@ pub struct WebWallpaper {
     /// is over the bare desktop. Off by default: no input is read at all.
     #[serde(default)]
     pub interactive: bool,
+    /// The page was made for Wallpaper Engine: what that would give it.
+    #[serde(default)]
+    pub wallpaper_engine: Option<EnginePage>,
+}
+
+/// What a page made for Wallpaper Engine is given (docs/wallpaper-engine.md).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnginePage {
+    /// It may listen to what the PC is playing.
+    #[serde(default)]
+    pub audio: bool,
+    /// Its settings by id, as its `project.json` has them: `{ "type": "slider", "value": 1, ... }`.
+    #[serde(default)]
+    pub properties: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

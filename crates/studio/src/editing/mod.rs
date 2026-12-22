@@ -9,6 +9,7 @@ pub mod plugins;
 pub mod settings;
 pub mod wallpapers;
 pub mod widgets;
+pub mod workshop;
 
 
 
@@ -93,7 +94,7 @@ pub fn intercept(app: &mut App, path: &str, value: Option<serde_json::Value>) ->
         app.edit_theme("Wallpaper look", &dir, &pointer, value);
         return true;
     }
-    if look::intercept_null(app, path) || integrations::intercept(app, path) {
+    if workshop::intercept(app, path, value.clone()) || look::intercept_null(app, path) || integrations::intercept(app, path) {
         return true;
     }
     let text = value

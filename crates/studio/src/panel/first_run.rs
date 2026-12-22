@@ -364,7 +364,7 @@ fn fact(b: &mut B, c: &mut Col, icon: Glyph, label: &str, value: &str) {
 fn wallpapers(app: &App) -> Vec<usize> {
     let items = &app.library.items;
     let mut shown: Vec<usize> = (0..items.len())
-        .filter(|&i| items[i].active || (!items[i].hidden && items[i].error.is_none()))
+        .filter(|&i| items[i].active || (!items[i].hidden && items[i].error.is_none() && items[i].origin != crate::library::Origin::Workshop))
         .collect();
     // Your own active wallpaper leads; the bundled ones keep their curated order.
     shown.sort_by_key(|&i| {

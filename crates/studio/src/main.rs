@@ -487,6 +487,7 @@ fn run() -> Result<()> {
     app.inbox = Some(tx.clone());
     app.thread = thread;
     app.images.borrow_mut().connect(tx.clone(), thread);
+    editing::workshop::look(&app);
     set_window_icons(surface.hwnd(), scale)?;
     let (bounds, maximized) = if panel_mode { (panel::placement(&app), false) } else { placement(&app, scale) };
     // (First run moves the window over the whole main display once the curtains are down.)

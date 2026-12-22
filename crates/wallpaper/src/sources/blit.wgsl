@@ -5,9 +5,9 @@ struct Blit {
     scale: vec2f,
     offset: vec2f,
     opacity: f32,
-    // Scalars, not a vec3f: a vec3f would align to 16 and make the struct 48
-    // bytes, but `Params` in blit.rs is 32.
-    _pad0: f32,
+    // 1 to make the next smaller version of a texture that is clear in places.
+    halve: f32,
+    // Scalars, not a vec2f, as `Params` in blit.rs has them.
     _pad1: f32,
     _pad2: f32,
 }
@@ -30,8 +30,24 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
     return out;
 }
 
+// Four texels as one: what is clear has no say in the color, unless all of it is.
+fn halved(at: vec2i) -> vec4f {
+    let last = vec2i(textureDimensions(tex)) - 1;
+    var seen = vec4f(0.0);
+    var plain = vec3f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let c = textureLoad(tex, min(at * 2 + vec2i(i & 1, i >> 1u), last), 0);
+        seen += vec4f(c.rgb * c.a, c.a);
+        plain += c.rgb * 0.25;
+    }
+    return vec4f(select(plain, seen.rgb / max(seen.a, 0.001), seen.a > 0.0), seen.a * 0.25);
+}
+
 @fragment
 fn fs(in: Out) -> @location(0) vec4f {
+    if blit.halve > 0.0 {
+        return halved(vec2i(in.pos.xy));
+    }
     let uv = in.uv * blit.scale + blit.offset;
     let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0));
     let color = textureSampleLevel(tex, samp, uv, 0.0).rgb;

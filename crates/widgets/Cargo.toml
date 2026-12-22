@@ -12,6 +12,7 @@ path = "src/lib.rs"
 glaze-config.workspace = true
 glaze-theme.workspace = true
 glaze-integrations = { path = "../integrations" }
+glaze-sound.workspace = true
 glaze-plugin-sdk = { path = "../plugin-sdk" }
 glaze-plugin-api = { path = "../plugin-api" }
 

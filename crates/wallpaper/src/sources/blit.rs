@@ -14,7 +14,8 @@ struct Params {
     scale: [f32; 2],
     offset: [f32; 2],
     opacity: f32,
-    _pad: [f32; 3],
+    halve: f32,
+    _pad: [f32; 2],
 }
 
 pub struct Blitter {
@@ -176,8 +177,18 @@ impl BlitQuad {
             scale,
             offset,
             opacity,
-            _pad: [0.0; 3],
+            ..Zeroable::zeroed()
         };
+        self.write(queue, params);
+    }
+
+    /// Makes [`cover`](Self::cover) write the next smaller version of the texture, with the
+    /// parts of it that are clear.
+    pub fn halve(&self, queue: &wgpu::Queue) {
+        self.write(queue, Params { halve: 1.0, ..Zeroable::zeroed() });
+    }
+
+    fn write(&self, queue: &wgpu::Queue, params: Params) {
         if self.written.replace(Some(params)) != Some(params) {
             queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         }

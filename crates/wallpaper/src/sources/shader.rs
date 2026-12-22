@@ -42,6 +42,8 @@ pub struct ShaderSource {
     /// The theme's code never names the cursor (`paper.mouse`), so every screen of one size
     /// draws the same frame: time and resolution are all it reads.
     shared: bool,
+    /// Every frame is the same, so one is enough until something else asks for another.
+    still: bool,
     bakes: Bakes,
 }
 
@@ -179,6 +181,7 @@ impl ShaderSource {
             images,
             sampler,
             shared: !code.contains("mouse"),
+            still: stands_still(code),
             bakes: Bakes {
                 layers: baked
                     .iter()
@@ -265,6 +268,12 @@ impl ShaderSource {
     }
 }
 
+/// Whether every frame of a shader is the same: it reads nothing that changes. One that only
+/// has such a word in it is taken to move, which costs frames but never shows a wrong one.
+fn stands_still(code: &str) -> bool {
+    !["time", "frame", "mouse"].iter().any(|input| code.contains(input))
+}
+
 /// A texture at `binding` and the shared filtering sampler at `binding + 1`.
 fn image_entries<'a>(
     binding: u32,
@@ -320,7 +329,7 @@ impl Source for ShaderSource {
     }
 
     fn redraw(&self, _clock: Duration) -> Redraw {
-        Redraw::Every(self.interval)
+        if self.still { Redraw::OnChange } else { Redraw::Every(self.interval) }
     }
 
     fn shared(&self) -> bool {
@@ -358,6 +367,7 @@ fn image_texture(
         view_formats: &[],
     });
     gpu.write_texture(&texture, &decoded.bgra);
+    let clear = decoded.bgra.iter().skip(3).step_by(4).any(|alpha| *alpha < 255);
     let blit = super::blit::Blitter::new(&gpu.device, wgpu::TextureFormat::Bgra8Unorm);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     for level in 1..levels {
@@ -371,13 +381,18 @@ fn image_texture(
         let source = view(level - 1);
         let target = view(level);
         let quad = blit.quad(&gpu.device, &source);
-        quad.set(&gpu.queue, (1, 1), (1, 1), glaze_theme::Fit::Stretch, 1.0);
         let mut pass = begin(
             &mut encoder,
             &target,
             wgpu::LoadOp::Clear(wgpu::Color::BLACK),
         );
-        quad.draw(&blit, &mut pass);
+        if clear {
+            quad.halve(&gpu.queue);
+            quad.cover(&blit, &mut pass);
+        } else {
+            quad.set(&gpu.queue, (1, 1), (1, 1), glaze_theme::Fit::Stretch, 1.0);
+            quad.draw(&blit, &mut pass);
+        }
     }
     gpu.queue.submit([encoder.finish()]);
     if let Some((code, effect)) = effect {
@@ -593,6 +608,13 @@ fn compile<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shader_that_reads_nothing_that_changes_is_drawn_once() {
+        assert!(super::stands_still("fn wallpaper(frag: vec2f) -> vec4f { return vec4f(frag / paper.resolution, 0.0, 1.0); }"));
+        assert!(!super::stands_still("fn wallpaper(frag: vec2f) -> vec4f { return vec4f(sin(paper.time)); }"));
+        assert!(!super::stands_still("let p = paper; let m = p.mouse;"));
+    }
+
     #[test]
     fn uniforms_match_the_wgsl_layout() {
         // vec2f, vec2f, f32, u32, vec2f padding: 32 bytes, a 16-byte multiple.

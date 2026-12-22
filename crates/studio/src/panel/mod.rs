@@ -253,6 +253,8 @@ pub enum Command {
     /// Which display a wallpaper is chosen for, or all of them.
     WallpaperDisplay(Option<usize>),
     WallpaperLook(usize),
+    /// Every setting of a Wallpaper Engine wallpaper as its maker chose it.
+    ResetWorkshop(usize),
     Connection(usize),
     Scope(bool),
     Category(Option<String>),
@@ -382,6 +384,9 @@ pub fn run(app: &mut App, command: Command) {
                 app.nav.scroll.remove(&key("window-stage"));
             }
             app.panel.as_mut().unwrap().page = page;
+            if page == Page::Wallpapers {
+                crate::editing::workshop::look(app);
+            }
             app.nav.page = Some(match page {
                 Page::Wallpapers | Page::Wallpaper | Page::AddWallpaper | Page::Create | Page::Effects | Page::Shader => {
                     crate::actions::Page::Wallpapers
@@ -473,6 +478,11 @@ pub fn run(app: &mut App, command: Command) {
         Command::Disconnect(id) => editors::disconnect(app, &id),
         Command::Connect(id) => editors::connect(app, &id),
         Command::MoveModuleTo(bar, zone) => editors::move_module(app, bar, zone),
+        Command::ResetWorkshop(i) => {
+            if let Some(dir) = app.library.items.get(i).map(|w| w.dir.clone()) {
+                crate::editing::workshop::reset(app, &dir);
+            }
+        }
         Command::WallpaperDisplay(display) => {
             app.nav.wallpaper_display = display;
             app.nav.wallpaper = None;

@@ -118,6 +118,11 @@ pub fn intercept_page_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
 }
 
 pub fn field_initial(app: &App, id: &FieldId) -> Option<String> {
+    if let FieldId::Text(DocId::Studio, path) = id
+        && let Some(text) = crate::editing::workshop::text(app, path)
+    {
+        return Some(text);
+    }
     bars::field_initial(app, id)
 }
 

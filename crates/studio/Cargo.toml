@@ -23,6 +23,7 @@ glaze-ui.workspace = true
 glaze-shell = { path = "../shell" }
 glaze-widgets = { path = "../widgets" }
 glaze-integrations = { path = "../integrations" }
+glaze-workshop.workspace = true
 glaze-plugin-weather = { path = "../../plugins/weather" }
 
 anyhow.workspace = true

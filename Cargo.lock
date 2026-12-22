@@ -1904,6 +1904,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-sound"
+version = "0.3.0"
+dependencies = [
+ "log",
+ "windows",
+]
+
+[[package]]
 name = "glaze-studio"
 version = "0.3.0"
 dependencies = [
@@ -1921,6 +1929,7 @@ dependencies = [
  "glaze-telemetry",
  "glaze-theme",
  "glaze-widgets",
+ "glaze-workshop",
  "log",
  "notify",
  "serde",
@@ -1994,6 +2003,7 @@ dependencies = [
  "glaze-desktop",
  "glaze-fswatch",
  "glaze-glass-ipc",
+ "glaze-sound",
  "glaze-telemetry",
  "glaze-theme",
  "glaze-tweaks",
@@ -2021,6 +2031,7 @@ dependencies = [
  "glaze-integrations",
  "glaze-plugin-api",
  "glaze-plugin-sdk",
+ "glaze-sound",
  "glaze-theme",
  "log",
  "png 0.18.1",
@@ -2029,6 +2040,17 @@ dependencies = [
  "serde_json",
  "windows",
  "zip",
+]
+
+[[package]]
+name = "glaze-workshop"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "glaze-theme",
+ "log",
+ "png 0.18.1",
+ "serde_json",
 ]
 
 [[package]]

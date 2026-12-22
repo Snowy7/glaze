@@ -214,7 +214,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "wallpapers",
         title: "List wallpapers",
-        about: "The wallpapers in the library, and which display shows which.",
+        about: "The wallpapers in the library, and which display shows which. Those the person has in Wallpaper Engine are listed too.",
         program: Studio,
         effect: Reads,
         first: "words",
@@ -223,7 +223,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "wallpaper_show",
         title: "Look at a wallpaper",
-        about: "A wallpaper's picture and what it is made of: background, effect layers, their settings, and its shader code.",
+        about: "A wallpaper's picture and what it is made of: background, effect layers, their settings, and its shader code. For one from Wallpaper Engine, its own settings and what of it isn't shown.",
         program: Studio,
         effect: Reads,
         first: "wallpaper",
@@ -232,19 +232,20 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "wallpaper_use",
         title: "Use a wallpaper",
-        about: "Puts a wallpaper on the desktop. undo_change brings the last one back.",
+        about: "Puts a wallpaper on the desktop. undo_change brings the last one back. One from the Wallpaper Engine library becomes a wallpaper of Glaze first.",
         program: Studio,
         effect: Changes,
         first: "wallpaper",
         input: || object(&["wallpaper"], json!({
             "wallpaper": text("Its id or name"),
             "display": text("Only on this display, as `glaze` names it; every display when left out"),
+            "settings": {"type": "object", "description": "For one from Wallpaper Engine: its own settings to change, by id, as wallpaper_show lists them; null is its maker's choice"},
         })),
     },
     Tool {
         name: "wallpaper_add",
         title: "Add a wallpaper",
-        about: "Adds a picture, video, folder of pictures, 3D scene, WGSL shader or web page to the library, and puts it on the desktop. Pictures are copied in; videos, folders and scenes are played from where they are.",
+        about: "Adds a picture, video, folder of pictures, 3D scene, WGSL shader, web page or the folder of a Wallpaper Engine project to the library, and puts it on the desktop. Pictures are copied in; videos, folders and scenes are played from where they are.",
         program: Studio,
         effect: Changes,
         first: "source",

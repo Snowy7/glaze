@@ -51,6 +51,9 @@ forests, the Milky Way, seascapes. Each keeps its own licence and credit in
 locked PC pause the engine. The GPU (`auto`, integrated or high-performance) and frame rate are
 settings, per wallpaper too; `auto` renders on the card that drives your screens.
 
+Videos, web wallpapers and flat scenes from your own Wallpaper Engine library work too, with their
+settings: see [docs/wallpaper-engine.md](docs/wallpaper-engine.md).
+
 Each display can have a wallpaper of its own, and the wallpaper can change by itself: every few
 minutes, hours or days, from your favorites or everything you have, in order or shuffled. It
 waits while a game or another fullscreen app is in front.
@@ -242,6 +245,8 @@ glaze-studio       the settings app (software Direct2D); runs only while open
 |---|---|
 | `crates/core` | Supervisor, tray, panic hotkey, styling lifecycle |
 | `crates/wallpaper` | The engine: sources, frame pacing, glass passes, overlays |
+| `crates/workshop` | Reads a [Wallpaper Engine library](docs/wallpaper-engine.md) and makes its wallpapers themes |
+| `crates/sound` | What is playing, as a spectrum, for widgets, bars and web wallpapers |
 | [stillkit](https://github.com/Snowy7/stillkit) | The UI library (as `glaze-ui`) and its Liquid Glass renderer, `stillkit-glass` |
 | `crates/shell` | Bars, dock, flyouts, desktop menu, widget views, integrations views |
 | `crates/widgets` · `crates/bars` · `crates/integrations` | Services: catalog, layout, storage, plugins; app bars and tray; integration providers |

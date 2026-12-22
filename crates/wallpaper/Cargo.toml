@@ -15,6 +15,7 @@ glaze-glass-ipc.workspace = true
 glaze-config.workspace = true
 glaze-desktop.workspace = true
 glaze-fswatch.workspace = true
+glaze-sound.workspace = true
 glaze-theme = { workspace = true, features = ["check"] }
 glaze-tweaks.workspace = true
 # All Liquid Glass (plates and overlays): stillkit-glass, stillkit's copy of al1h3n/liquid-rust.

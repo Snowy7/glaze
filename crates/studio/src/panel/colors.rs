@@ -271,7 +271,7 @@ pub(super) fn color_value(app: &App, edit: &Edit, current: &str, rgb: [u8; 3]) -
 }
 
 fn current_color(app: &App, edit: &Edit) -> Hsv {
-    if edit.path.starts_with("/theme:")
+    if (edit.path.starts_with("/theme:") || edit.path.starts_with(crate::editing::workshop::PATH))
         && let Some((_, hsv)) = app
             .panel
             .as_ref()

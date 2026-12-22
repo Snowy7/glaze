@@ -134,6 +134,7 @@ pub enum Msg {
     Files(Vec<crate::watch::Change>),
     Image(crate::images::Loaded),
     Places(u64, Result<Vec<serde_json::Value>, String>),
+    Workshop(crate::editing::workshop::Done),
     PeekEnded,
     /// The wallpaper has new colours.
     Look,
@@ -146,6 +147,7 @@ pub struct App {
     /// Shared page state; `windowed` selects the standalone host instead of docking.
     pub panel: Option<crate::panel::State>,
     pub plugins: crate::editing::plugins::State,
+    pub workshop: crate::editing::workshop::State,
     pub docs: Docs,
     pub theme: Theme,
     /// The window's surface while Windows blurs what is behind it; opaque without it.
@@ -267,6 +269,7 @@ impl App {
         Self {
             panel: None,
             plugins: Default::default(),
+            workshop: Default::default(),
             docs,
             theme,
             frost: None,
@@ -1276,11 +1279,19 @@ impl App {
         self.dirty = true;
     }
 
+    /// Reads the wallpaper folders again. The one being looked at stays that.
+    pub fn rescan(&mut self) {
+        let selected = self.nav.wallpaper.and_then(|i| self.library.items.get(i)).map(|w| w.dir.clone());
+        self.library = Library::scan(theme_name(&self.docs).as_deref());
+        crate::editing::workshop::offer(self);
+        self.nav.wallpaper = selected.and_then(|dir| self.library.items.iter().position(|w| w.dir == dir));
+    }
+
     fn refresh_themes(&mut self, dirs: &[std::path::PathBuf]) {
         let selected = self.nav.wallpaper.and_then(|i| self.library.items.get(i)).map(|w| w.dir.clone());
         for dir in dirs {
             let Some(key) = self.library.refresh_user(dir) else {
-                self.library = Library::scan(theme_name(&self.docs).as_deref());
+                self.rescan();
                 if let Some(panel) = &self.panel {
                     *panel.theme_data.borrow_mut() = Default::default();
                 }
@@ -1575,6 +1586,7 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Msg::Workshop(done) => crate::editing::workshop::done(self, done),
             Msg::Look => self.retheme(),
             Msg::PeekEnded => {
                 crate::peek::end(self);
@@ -1674,6 +1686,7 @@ impl App {
             Action::Set(edit, value) => self.set(&edit, value),
             Action::Toggle(edit, on) => self.set(&edit, json!(!on)),
             Action::Slider(_) => {}
+            Action::Unset(edit) if edit.path.starts_with(crate::editing::workshop::PATH) => self.set(&edit, Value::Null),
             Action::Unset(edit) => self.apply(&edit.label, vec![Op {
                 doc: edit.doc,
                 path: edit.path.to_string(),

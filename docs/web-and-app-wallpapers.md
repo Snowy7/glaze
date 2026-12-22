@@ -57,6 +57,9 @@ and draws at 1/8 of the screen's resolution. WebView2 composites and presents on
 Glaze cannot pace a page for you. A visible web page is the heaviest wallpaper type (see
 [Measurements](#measurements)), so prefer low frame rates and mostly static content.
 
+A page made for Wallpaper Engine also gets that program's web interface: see
+[wallpaper-engine.md](wallpaper-engine.md).
+
 ### What a page can't do
 
 - **No input, unless asked.** Wallpaper windows sit *behind* the desktop icons, so clicks and keys

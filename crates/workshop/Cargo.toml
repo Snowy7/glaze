@@ -1,0 +1,18 @@
+[package]
+name = "glaze-workshop"
+description = "Reads the Wallpaper Engine library on this PC and turns its wallpapers into Glaze themes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glaze-theme = { workspace = true, features = ["check"] }
+
+anyhow.workspace = true
+log.workspace = true
+# Layers and masks a scene is made of, written beside its shader (already in the lockfile).
+png = "0.18"
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -694,8 +694,10 @@ fn execute(app: &mut App, command: Command) -> Result<()> {
 
 /// Why `wallpaper` can't open in the editor, or `None` when it can.
 pub fn cannot_edit(wallpaper: &crate::library::Wallpaper) -> Option<&'static str> {
-    use crate::library::Kind;
+    use crate::library::{Kind, Origin};
     match wallpaper.kind {
+        Some(Kind::App) if wallpaper.origin == Origin::Workshop => Some("Glaze doesn\u{2019}t run programs from the Workshop."),
+        Some(_) if wallpaper.origin == Origin::Workshop => Some("Use it, and it becomes one of yours that you can change."),
         None => Some("This wallpaper doesn't load, so it can't be edited."),
         Some(Kind::Web | Kind::App) => {
             Some("Web pages and apps draw in their own window, so they can't be edited.")
@@ -1247,7 +1249,7 @@ fn save(app: &mut App, apply: bool) -> Result<()> {
     // Later saves update this theme rather than making another.
     state(app).origin = Some(target.clone());
     state(app).saved = Some(raw(app));
-    app.library = crate::library::Library::scan(crate::app::theme_name(&app.docs).as_deref());
+    app.rescan();
     if apply {
         app.set(
             &Edit::new(DocId::Config, "/theme", "Apply wallpaper"),

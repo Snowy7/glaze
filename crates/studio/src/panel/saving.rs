@@ -449,8 +449,7 @@ pub fn reset_theme(app: &mut App, dir: &Path) {
     match result {
         Ok(backup) => {
             theme_saved(app, dir);
-            app.library =
-                crate::library::Library::scan(crate::app::theme_name(&app.docs).as_deref());
+            app.rescan();
             app.docs.saved = crate::docs::Saved::Done(std::time::Instant::now());
             app.toast(
                 format!(

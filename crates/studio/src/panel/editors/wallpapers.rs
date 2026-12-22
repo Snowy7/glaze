@@ -8,13 +8,13 @@ use crate::actions::{Filter, MenuItem, Source, menu_icon};
 use crate::app::Overlay;
 use crate::docs::token;
 use crate::editing::wallpapers::{is_favourite, is_shown, shown_where};
-use crate::library::Kind;
+use crate::library::{Kind, Origin, WORKSHOP};
 
 /// A wallpaper's picture filling `r`, or a mark while it loads.
 pub(in crate::panel) fn thumbnail(app: &App, b: &mut B, r: Rect, i: usize) {
     let wallpaper = &app.library.items[i];
     b.fill(r, b.px(radius::CONTROL), b.p.fill);
-    if wallpaper.error.is_some() {
+    if wallpaper.error.is_some() && wallpaper.origin != Origin::Workshop {
         b.icon(r, glyph::ALERT, 22.0, b.p.ink3);
         return;
     }
@@ -44,7 +44,7 @@ fn matches_filter(app: &App, w: &crate::library::Wallpaper, query: &str) -> bool
         && match &app.nav.filter {
             Filter::All => true,
             Filter::Favourites => is_favourite(app, w),
-            Filter::Yours => w.origin != crate::library::Origin::Bundled,
+            Filter::Yours => w.category() == "Yours",
             Filter::Category(name) => w.category() == name,
         }
         && format!("{} {} {}", w.name, w.category(), w.detail()).to_lowercase().contains(query)
@@ -56,10 +56,12 @@ fn filters(app: &App) -> Vec<(Filter, String)> {
     if app.library.items.iter().any(|w| !w.hidden && is_favourite(app, w)) {
         all.push((Filter::Favourites, "Favorites".into()));
     }
-    if app.library.items.iter().any(|w| !w.hidden && w.origin != crate::library::Origin::Bundled) {
-        all.push((Filter::Yours, "Yours".into()));
+    for (category, filter) in [("Yours", Filter::Yours), (WORKSHOP, Filter::Category(WORKSHOP.into()))] {
+        if app.library.items.iter().any(|w| !w.hidden && w.category() == category) {
+            all.push((filter, category.into()));
+        }
     }
-    for w in app.library.items.iter().filter(|w| !w.hidden && w.origin == crate::library::Origin::Bundled) {
+    for w in app.library.items.iter().filter(|w| !w.hidden && w.origin == Origin::Bundled) {
         if !all.iter().any(|(_, name)| name == w.category()) {
             all.push((Filter::Category(w.category().into()), w.category().into()));
         }
@@ -95,10 +97,15 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
         }));
         rows.push(MenuItem::Separator);
     }
+    // Only yours once it has been used.
+    if w.origin != Origin::Workshop {
+        rows.extend([
+            MenuItem::new("Edit", Action::Panel(Command::Builder(crate::builder::Command::Edit(i))))
+                .enabled(crate::builder::cannot_edit(w).is_none()),
+            MenuItem::new("Duplicate", Action::CopyWallpaper(i)).enabled(usable),
+        ]);
+    }
     rows.extend([
-        MenuItem::new("Edit", Action::Panel(Command::Builder(crate::builder::Command::Edit(i))))
-            .enabled(crate::builder::cannot_edit(w).is_none()),
-        MenuItem::new("Duplicate", Action::CopyWallpaper(i)).enabled(usable),
         MenuItem::new(if is_favourite(app, w) { "Remove from favorites" } else { "Add to favorites" }, Action::Favourite(i)),
         MenuItem::Separator,
         MenuItem::new("Details", Action::Panel(Command::Wallpaper(i))),
@@ -353,7 +360,7 @@ fn card(app: &App, b: &mut B, r: Rect, i: usize) {
     if applied {
         crate::panel::controls::card_selection(b, r);
     }
-    let kind = if w.error.is_some() { "Can\u{2019}t load" } else { shown_kind(w).map_or("", Kind::label) };
+    let kind = if crate::editing::workshop::making(app, w) { "Getting ready\u{2026}" } else { shown_kind(w) };
     card_label(b, r, &w.name, shown_where(app, i).as_deref().unwrap_or(kind));
     let loved = is_favourite(app, w);
     let near = app.input.pointer.is_some_and(|point| hit.contains(point))
@@ -384,14 +391,11 @@ fn corner_button(b: &mut B, k: glaze_ui::controls::Key, r: Rect, icon: glaze_ui:
     b.focus_ring(k, r, round);
 }
 
-fn shown_kind(w: &crate::library::Wallpaper) -> Option<Kind> {
-    if [".mp4", ".mkv", ".webm", ".mov", ".m4v"]
-        .iter()
-        .any(|ext| w.name.to_lowercase().ends_with(ext))
-    {
-        Some(Kind::Video)
+fn shown_kind(w: &crate::library::Wallpaper) -> &'static str {
+    if w.error.is_none() && [".mp4", ".mkv", ".webm", ".mov", ".m4v"].iter().any(|ext| w.name.to_lowercase().ends_with(ext)) {
+        Kind::Video.label()
     } else {
-        w.kind
+        w.kind_label()
     }
 }
 
@@ -420,7 +424,7 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
     };
     let w = &app.library.items[i];
     let applied = is_shown(app, i) && app.wallpaper_enabled();
-    let kind = shown_kind(w).map_or("Can\u{2019}t load", Kind::label);
+    let kind = shown_kind(w);
     heading(app, b, c, &w.name, &if let Some(displays) = shown_where(app, i) {
         format!("{kind} \u{b7} {displays}")
     } else if applied { format!("{kind} \u{b7} On your desktop") } else { format!("{kind} \u{b7} {}", w.category()) }, windowed);
@@ -453,7 +457,10 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
     if let Some(why) = blocked {
         notice(b, c, why);
     }
-    if w.error.is_none() {
+    if w.workshop {
+        workshop(app, b, c, i);
+    }
+    if w.error.is_none() && w.origin != Origin::Workshop {
         let theme = crate::panel::saving::theme_value(app, w);
         let mouse = w.interactive.map(|fallback| {
             theme.pointer("/wallpaper/interactive").and_then(Value::as_bool).unwrap_or(fallback)
@@ -501,7 +508,7 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
             None => notice(b, c, &who),
         });
     }
-    if w.error.is_none() {
+    if w.error.is_none() && w.origin != Origin::Workshop {
         crate::ui::anchor(app, "per_wallpaper", c.view, c.y);
         group(b, c, "Performance", |b, c| {
             let base = format!("/engine/wallpapers/{}", token(&w.id));
@@ -518,6 +525,54 @@ pub fn details(app: &App, b: &mut B, c: &mut Col) {
             super::settings::frame_cap(app, b, c, &format!("{base}/fps"), "Same as Settings");
         });
     }
+}
+
+/// What its maker lets you set, what of it isn't shown, and the way to its page.
+fn workshop(app: &App, b: &mut B, c: &mut Col, i: usize) {
+    use glaze_workshop::Control;
+    let w = &app.library.items[i];
+    let settings = crate::editing::workshop::settings(app, &w.dir);
+    if !settings.is_empty() {
+        group(b, c, "Its own settings", |b, c| {
+            for setting in &settings {
+                let edit = crate::editing::workshop::edit(w, setting);
+                let label = &setting.label;
+                let value = app.pending_value.as_ref().filter(|(pending, _)| pending.path == edit.path).map_or(&setting.value, |(_, value)| value);
+                match &setting.control {
+                    Control::Switch => {
+                        let on = value.as_bool().unwrap_or(false);
+                        toggle(b, c, label, "", on, Action::Toggle(edit, on));
+                    }
+                    Control::Slider { min, max, step } => {
+                        let value = value.as_f64().unwrap_or(*min);
+                        let places = if *step >= 1.0 { 0 } else { 2 };
+                        crate::panel::material::row(b, c, label, value, (*min, *max, *step), &format!("{value:.places$}"), edit);
+                    }
+                    Control::Choice(options) => select(b, c, label, value.clone(), edit, options.clone()),
+                    Control::Color => {
+                        let r = Rect::new(c.x, c.y, c.w, height(b, 28.0));
+                        text(b, r, label, 13.0, 400, b.p.ink1, Align::Start);
+                        c.y = r.bottom;
+                        crate::ui::swatches(app, b, c, &edit, Some(value), None, &crate::panel::colors::HIGHLIGHTS);
+                    }
+                    Control::Text => field(app, b, c, FieldId::Text(DocId::Studio, edit.path.clone()), label, "", value.as_str().unwrap_or("")),
+                }
+            }
+            action_button(b, c, "Reset to its maker\u{2019}s settings", Action::Panel(Command::ResetWorkshop(i)));
+        });
+    }
+    let about = crate::editing::workshop::about(app, &w.dir);
+    if about.page.is_none() && about.missing.is_empty() {
+        return;
+    }
+    group(b, c, WORKSHOP, |b, c| {
+        if !about.missing.is_empty() {
+            crate::panel::controls::info_row(b, c, glyph::ALERT, "Not shown", &about.missing.join(", "));
+        }
+        if let Some(page) = &about.page {
+            row(b, c, None, "Its page in the Workshop", "", "", None, Action::Open(page.clone()));
+        }
+    });
 }
 
 /// The details' name: a page title of its own in the docked panel, quieter beside the grid.

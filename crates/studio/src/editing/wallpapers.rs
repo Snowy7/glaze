@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::{Action, FieldId, Page, Source};
 use crate::app::{App, Overlay};
 use crate::docs::{DocId, Op};
-use crate::library::NewWallpaper;
+use crate::library::{NewWallpaper, Origin};
 
 pub fn run(app: &mut App, action: Action) {
     match action {
@@ -192,6 +192,12 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
         app.alert(format!("{} can't load", w.name));
         return;
     }
+    if w.origin == Origin::Workshop {
+        return match glaze_workshop::at(&w.dir) {
+            Some(item) => super::workshop::bring_in(app, item, app.nav.wallpaper_display),
+            None => app.alert(format!("{} isn\u{2019}t in the Wallpaper Engine library any more", w.name)),
+        };
+    }
     if app.wallpaper_enabled() && is_shown(app, i) && (app.nav.wallpaper_display.is_some() || own_themes(app).is_empty()) {
         app.nav.wallpaper = None;
         return;
@@ -226,7 +232,10 @@ pub fn use_wallpaper(app: &mut App, i: usize) {
             value: Some(Value::Array(recent)),
         }],
     );
-    let text = if w.brings_look {
+    let missing = if w.workshop { glaze_workshop::origin(&w.dir).unwrap_or_default().missing } else { Vec::new() };
+    let text = if !missing.is_empty() {
+        format!("Using {}, without {}", w.name, missing.join(", "))
+    } else if w.brings_look {
         format!("Using {} and its look", w.name)
     } else {
         format!("Using {}", w.name)
@@ -277,8 +286,7 @@ fn add(app: &mut App, use_it: bool) {
     };
     match crate::library::create_in(&root, &new) {
         Ok(dir) => {
-            app.library =
-                crate::library::Library::scan(crate::app::theme_name(&app.docs).as_deref());
+            app.rescan();
             app.overlay = None;
             app.blur_field();
             for id in [FieldId::AddUrl, FieldId::AddName, FieldId::AddArgs] {
@@ -308,6 +316,10 @@ pub fn add_files(app: &mut App, files: Vec<std::path::PathBuf>) {
     let mut added = Vec::new();
     let mut failed = None;
     for file in files {
+        if let Some(item) = glaze_workshop::at(&file) {
+            super::workshop::bring_in(app, item, app.nav.wallpaper_display);
+            continue;
+        }
         let source = file.display().to_string();
         let name = crate::library::suggested_name(&source);
         match crate::library::create_in(&root, &NewWallpaper { source, name, fit: Fit::Cover, args: String::new() }) {
@@ -316,7 +328,7 @@ pub fn add_files(app: &mut App, files: Vec<std::path::PathBuf>) {
         }
     }
     if !added.is_empty() {
-        app.library = crate::library::Library::scan(crate::app::theme_name(&app.docs).as_deref());
+        app.rescan();
         app.nav.filter = Default::default();
         app.overlay = None;
         if let Some(i) = app.library.by_dir(&added[0]) {
@@ -381,8 +393,7 @@ fn copy(app: &mut App, i: usize) {
     };
     match crate::library::duplicate_into(&root, &w.dir) {
         Ok(dir) => {
-            app.library =
-                crate::library::Library::scan(crate::app::theme_name(&app.docs).as_deref());
+            app.rescan();
             app.nav.wallpaper = app.library.by_dir(&dir);
             app.toast(format!("Made {} (copy): yours to change", w.name), None);
         }
@@ -399,8 +410,7 @@ fn remove(app: &mut App, i: usize) {
     }
     match crate::library::recycle(&w.dir) {
         Ok(()) => {
-            app.library =
-                crate::library::Library::scan(crate::app::theme_name(&app.docs).as_deref());
+            app.rescan();
             app.nav.wallpaper = None;
             app.toast(
                 format!("Moved {} to the Recycle Bin", w.name),

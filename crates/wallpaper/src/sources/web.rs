@@ -20,12 +20,14 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use glaze_desktop::desktop_hit::{Under, under};
 use glaze_desktop::raw_input::{Button, Event, Gate, Kind, RawMouse};
-use glaze_theme::{Fit, LoadedTheme, WebWallpaper};
+use glaze_sound::Capture;
+use glaze_theme::{EnginePage, Fit, LoadedTheme, WebWallpaper};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_COLOR,
     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, CreateCoreWebView2EnvironmentWithOptions,
@@ -34,20 +36,22 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Settings5, ICoreWebView2Settings6,
 };
 use webview2_com::{
-    CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CapturePreviewCompletedHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetClientRect, GetWindowRect, IsWindow, PostMessageW,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_RBUTTONUP,
+    PostThreadMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
 use super::wic::{Budget, Decoded, Decoder, Picture};
 use super::{Frame, Redraw, Source, Visibility, begin};
@@ -148,10 +152,36 @@ pub struct WebSource {
     state: Rc<RefCell<State>>,
     /// Mouse forwarding for `interactive` pages; `None` (and nothing listening) otherwise.
     input: Option<RawMouse>,
+    /// What the PC is playing, while a live page listens to it.
+    sound: Option<Sound>,
+}
+
+/// The newest spectrum, left by the capture thread for the engine's.
+struct Sound {
+    _capture: Capture,
+    latest: Arc<Mutex<Option<Box<glaze_sound::Frame>>>>,
+}
+
+impl Sound {
+    /// Each spectrum wakes this thread's message loop, which then asks the source for news.
+    fn start() -> std::io::Result<Self> {
+        let latest = Arc::new(Mutex::new(None));
+        // SAFETY: just reads this thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        let slot = latest.clone();
+        let capture = Capture::spawn(move |frame| {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+            // SAFETY: posting to a thread fails harmlessly once it is gone.
+            let _ = unsafe { PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0)) };
+        })?;
+        Ok(Self { _capture: capture, latest })
+    }
 }
 
 struct State {
     page: Page,
+    /// Runs in the page before its own scripts: what Wallpaper Engine would give it.
+    script: Option<String>,
     /// Set once the environment exists; kept so it outlives the controllers.
     environment: Option<ICoreWebView2Environment>,
     /// The source was dropped: late completions must clean up and do nothing.
@@ -165,6 +195,8 @@ struct ScreenView {
     visibility: Visibility,
     view: Option<View>,
     still: Still,
+    /// The page has asked to hear what is playing.
+    listening: bool,
 }
 
 /// What a paused screen shows instead of the live page.
@@ -220,6 +252,7 @@ impl WebSource {
         };
         let state = Rc::new(RefCell::new(State {
             page,
+            script: config.wallpaper_engine.as_ref().map(engine_script),
             environment: None,
             closed: false,
             screens: screens
@@ -229,6 +262,7 @@ impl WebSource {
                     visibility: Visibility::Live,
                     view: None,
                     still: Still::None,
+                    listening: false,
                 })
                 .collect(),
         }));
@@ -264,7 +298,40 @@ impl WebSource {
             .transpose()
             .inspect_err(|e| log::warn!("web: no mouse input for the page: {e:#}"))
             .unwrap_or(None);
-        Ok(Self { state, input })
+        Ok(Self { state, input, sound: None })
+    }
+
+    /// Listens to what is playing only while a live page does, and hands that page the newest.
+    fn sync_sound(&mut self) {
+        let live: Vec<ICoreWebView2_3> = {
+            let state = self.state.borrow();
+            let hearing = |s: &&ScreenView| s.listening && s.visibility == Visibility::Live;
+            state.screens.iter().filter(hearing).filter_map(|s| Some(s.view.as_ref()?.webview.clone())).collect()
+        };
+        if live.is_empty() {
+            self.sound = None;
+            return;
+        }
+        if self.sound.is_none() {
+            match Sound::start() {
+                Ok(sound) => self.sound = Some(sound),
+                Err(e) => {
+                    log::warn!("web: the page can't hear what is playing: {e}");
+                    self.state.borrow_mut().screens.iter_mut().for_each(|s| s.listening = false);
+                    return;
+                }
+            }
+        }
+        let newest = self.sound.as_ref().and_then(|sound| sound.latest.lock().unwrap_or_else(|e| e.into_inner()).take());
+        if let Some(frame) = newest {
+            let levels = HSTRING::from(levels(&frame));
+            for view in live {
+                // SAFETY: a COM call on the thread that created the WebView.
+                if let Err(e) = unsafe { view.PostWebMessageAsJson(&levels) } {
+                    log::debug!("web: sound: {e}");
+                }
+            }
+        }
     }
 
     /// Listens for the mouse only while some screen is live: while the wallpaper is held
@@ -321,6 +388,9 @@ impl Source for WebSource {
     }
 
     fn take_dirty(&mut self, screen: usize) -> bool {
+        if screen == 0 {
+            self.sync_sound();
+        }
         let mut state = self.state.borrow_mut();
         match state.screens.get_mut(screen).map(|s| &mut s.still) {
             Some(Still::Ready { fresh, .. }) => std::mem::take(fresh),
@@ -497,7 +567,7 @@ fn controller_ready(
         let _ = unsafe { controller.Close() };
         return;
     };
-    let (hwnd, visibility, page) = {
+    let (hwnd, visibility, page, script) = {
         let state = state.borrow();
         if state.closed {
             // SAFETY: as above.
@@ -505,9 +575,9 @@ fn controller_ready(
             return;
         }
         let slot = &state.screens[screen];
-        (slot.hwnd, slot.visibility, state.page.clone())
+        (slot.hwnd, slot.visibility, state.page.clone(), state.script.clone())
     };
-    match setup(weak, screen, controller.clone(), hwnd, &page) {
+    match setup(weak, screen, controller.clone(), hwnd, &page, script) {
         Ok(view) => {
             // A paused but seen screen keeps its page visible while it loads:
             // `navigation_done` captures a still, then hides it.
@@ -529,6 +599,7 @@ fn setup(
     controller: ICoreWebView2Controller,
     hwnd: HWND,
     page: &Page,
+    script: Option<String>,
 ) -> Result<View> {
     // SAFETY: COM calls on objects owned by this thread.
     unsafe {
@@ -571,6 +642,7 @@ fn setup(
             }
         };
 
+        let message_weak = weak.clone();
         let weak = weak.clone();
         let handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
             navigation_done(&weak, screen);
@@ -578,9 +650,22 @@ fn setup(
         }));
         let mut token = 0;
         webview.add_NavigationCompleted(&handler, &mut token)?;
-        webview
-            .Navigate(&HSTRING::from(url.as_str()))
-            .with_context(|| format!("navigating to {url}"))?;
+        let url = HSTRING::from(url.as_str());
+        match script {
+            None => webview.Navigate(&url).with_context(|| format!("navigating to {url}"))?,
+            // The page opens once its script is in place.
+            Some(script) => {
+                webview.add_WebMessageReceived(&hearing(message_weak, screen), &mut token)?;
+                let then = webview.clone();
+                let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
+                    if let Err(e) = result {
+                        log::warn!("web: the page goes without Wallpaper Engine's interface: {e}");
+                    }
+                    then.Navigate(&url)
+                }));
+                webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &added)?;
+            }
+        }
 
         Ok(View {
             controller,
@@ -588,6 +673,35 @@ fn setup(
             loaded: false,
         })
     }
+}
+
+/// The script for a page made for Wallpaper Engine, with its settings in it.
+fn engine_script(page: &EnginePage) -> String {
+    let settings = serde_json::json!({ "properties": page.properties, "audio": page.audio });
+    include_str!("wallpaper_engine.js").replacen("= SETTINGS;", &format!("= {settings};"), 1)
+}
+
+/// The one thing such a page can ask of the engine: to hear what is playing.
+fn hearing(weak: Weak<RefCell<State>>, screen: usize) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebMessageReceivedEventHandler {
+    WebMessageReceivedEventHandler::create(Box::new(move |_, message| {
+        let mut said = PWSTR::null();
+        let asks = message.is_some_and(|message| {
+            // SAFETY: `said` receives a string that `take_pwstr` frees.
+            unsafe { message.TryGetWebMessageAsString(&mut said) }.is_ok() && take_pwstr(said) == "audio"
+        });
+        if let Some(state) = weak.upgrade().filter(|_| asks) {
+            state.borrow_mut().screens[screen].listening = true;
+        }
+        Ok(())
+    }))
+}
+
+/// A spectrum as the page's script takes it: 64 numbers. Wallpaper Engine's levels are as loud as
+/// the sound is, ours as loud as it seems, so they are squared.
+fn levels(frame: &glaze_sound::Frame) -> String {
+    let levels = glaze_sound::resample(frame, 64);
+    let text: Vec<String> = levels.iter().map(|level| format!("{:.3}", level * level)).collect();
+    format!("[{}]", text.join(","))
 }
 
 /// The page finished loading. A screen paused in the meantime can only be
@@ -971,6 +1085,75 @@ mod tests {
             "away from the user scrolls the page up"
         );
         assert!(wheel_script(0, 0, -240).contains("deltaY:200"));
+    }
+
+    #[test]
+    fn a_page_for_wallpaper_engine_gets_its_settings_and_sound() {
+        let page: EnginePage = serde_json::from_str(r#"{ "audio": true, "properties": { "speed": { "type": "slider", "value": 3 } } }"#).unwrap();
+        let script = engine_script(&page);
+        assert!(script.contains(r#"= {"audio":true,"properties":{"speed":{"type":"slider","value":3}}};"#), "{script}");
+        assert!(!script.contains("SETTINGS;"));
+        let mut frame = [0.0; glaze_sound::BINS];
+        frame[0] = 0.5;
+        let sent: Vec<f32> = serde_json::from_str(&levels(&frame)).unwrap();
+        assert_eq!((sent.len(), sent[0], sent[1]), (64, 0.25, 0.0));
+    }
+
+    /// A page in a real WebView2 (in a window nobody sees) is told its settings and may ask to
+    /// hear. The profile is `LOCALAPPDATA`'s.
+    #[test]
+    #[ignore = "starts WebView2"]
+    fn a_real_page_is_told_its_settings() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        crate::window::init_com_apartment().unwrap();
+        let dir = std::env::temp_dir().join(format!("glaze-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // As pages for Wallpaper Engine are written: a listener, and a callback for sound.
+        std::fs::write(dir.join("index.html"), r#"<script>
+            window.wallpaperPropertyListener = { applyUserProperties(p) { document.title += " speed " + p.speed.value } };
+            window.wallpaperRegisterAudioListener(levels => { document.title = document.title.replace(/ heard.*/, "") + " heard " + levels.length });
+        </script>"#).unwrap();
+        std::fs::write(dir.join("theme.json"), r#"{ "name": "Page", "wallpaper": { "kind": "web", "url": "index.html",
+            "wallpaper_engine": { "audio": true, "properties": { "speed": { "type": "slider", "value": 3 } } } } }"#).unwrap();
+        let theme = LoadedTheme::load(&dir).unwrap();
+        let glaze_theme::Wallpaper::Web(config) = &theme.theme.wallpaper else { unreachable!() };
+        // SAFETY: a plain window of a system class, far off every screen; destroyed below.
+        let hwnd = unsafe {
+            CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("Static"), None, WS_POPUP, -30000, -30000, 320, 200, None, None, None, None)
+        }
+        .unwrap();
+        let mut source = WebSource::new(&theme, config, &[hwnd]).unwrap();
+        let mut title = String::new();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !(title.contains("speed 3") && source.sound.is_some()) && std::time::Instant::now() < until {
+            let mut message = MSG::default();
+            // SAFETY: this thread's own queue.
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                // SAFETY: a message just taken from it.
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            source.take_dirty(0);
+            if let Some(view) = &source.state.borrow().screens[0].view {
+                let mut now = PWSTR::null();
+                // SAFETY: `now` receives a string that `take_pwstr` frees.
+                if unsafe { view.webview.DocumentTitle(&mut now) }.is_ok() {
+                    title = take_pwstr(now);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        println!("the page says{title}");
+        let hears = source.sound.is_some();
+        drop(source);
+        // SAFETY: the window made above.
+        let _ = unsafe { DestroyWindow(hwnd) };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(title.contains("speed 3") && hears, "{title:?}, hears: {hears}");
     }
 
     #[test]
