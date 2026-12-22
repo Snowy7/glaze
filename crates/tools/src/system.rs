@@ -22,9 +22,16 @@ pub struct Entry {
     pub summary: String,
     pub detail: String,
     pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub timings: Vec<Timing>,
     pub folders: Vec<Folder>,
     pub original: String,
     pub kind: u32,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Timing {
+    pub date: String,
+    pub seconds: f32,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Folder {
@@ -78,23 +85,51 @@ impl Change {
     pub fn description(&self) -> String {
         let i = &self.item;
         match self.page {
-            Page::Variables if self.action == Action::Clean => {
-                format!("Remove these folders from {}.\n{}", i.id, self.value)
+            Page::Variables => {
+                let scope = if i.summary == "PC" {
+                    "this PC"
+                } else {
+                    "your account"
+                };
+                match self.action {
+                    Action::Clean => format!(
+                        "Remove these entries from {} for {scope}. Files and folders stay in place.\n{}",
+                        i.name, self.value
+                    ),
+                    Action::Up | Action::Down => format!(
+                        "New order for {} on {scope}\n{}",
+                        i.name,
+                        self.value
+                            .split(';')
+                            .enumerate()
+                            .map(|(n, p)| format!("{}.   {p}", n + 1))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                    _ => format!(
+                        "{} {} for {scope}.\n{}",
+                        self.action.label(),
+                        i.name,
+                        self.value
+                    ),
+                }
             }
-            Page::Variables => format!("{} {}.\n{}", self.action.label(), i.id, self.value),
             Page::Hosts => format!(
-                "{} {} {}.\nA copy of the hosts file will be kept beside it.",
+                "{} the entry for {} ({}).\nA copy of the hosts file will be kept beside it.",
                 self.action.label(),
-                self.value,
-                i.name
+                i.name,
+                self.value
             ),
             Page::Fonts => format!(
                 "{} {} for your account. Reopen other apps to see the change.",
                 self.action.label(),
                 i.name
             ),
+            Page::Scheduled if self.action == Action::Run => {
+                format!("Run “{}” now.\n{}\n{}", i.name, i.summary, i.detail)
+            }
             _ => format!(
-                "{} {}.\n{}\n{}",
+                "{} “{}”.\n{}\n{}",
                 self.action.label(),
                 i.name,
                 i.summary,
@@ -471,7 +506,12 @@ pub fn plan(
             }
             matches!(action, Enable | Disable | Save | Remove)
         }
-        Page::Scheduled => matches!(action, Run | Stop | Disable | Enable),
+        Page::Scheduled => match action {
+            Run => item.enabled == Some(true) && item.kind != 4,
+            Stop => item.kind == 4,
+            Disable | Enable => true,
+            _ => false,
+        },
         Page::Startup => matches!(action, Enable | Disable) && item.enabled.is_some(),
         Page::Fonts => {
             if action == Install {
@@ -504,6 +544,13 @@ pub fn list(page: Page) -> Result<Vec<Entry>> {
         Page::Variables => variables(),
         Page::Connections => connections(),
         Page::Hosts => Ok(hosts(&fs::read_to_string(hosts_path()?)?)),
+        Page::Fonts => {
+            let mut fonts = provider(page, None)?;
+            if let Some(i) = fonts.iter().position(|f| f.name == "Segoe UI") {
+                fonts[..=i].rotate_right(1);
+            }
+            Ok(fonts)
+        }
         _ => provider(page, None),
     }
 }
@@ -629,7 +676,6 @@ fn connections() -> Result<Vec<Entry>> {
             .rsplit_once(':')
             .filter(|(_, port)| *port != "0")
             .map_or("", |(addr, _)| addr.trim_matches(['[', ']']));
-        let destination = if ip.is_empty() { "Listening" } else { remote };
         let port = local.rsplit(':').next().unwrap_or("");
         let state = match state {
             "ESTABLISHED" => "Connected",
@@ -642,9 +688,13 @@ fn connections() -> Result<Vec<Entry>> {
         rows.push(Entry {
             id: format!("{protocol}/{id}/{local}/{remote}"),
             name: name.clone(),
-            summary: format!("{protocol} {port}  ·  {destination}"),
+            summary: if ip.is_empty() {
+                format!("{protocol} {port}  ·  Listening")
+            } else {
+                format!("{protocol} {port}  →  {remote}")
+            },
             original: ip.into(),
-            detail: format!("{state}  ·  Process {id}\nThis PC  {local}\n{destination}"),
+            detail: format!("{state}  ·  Process {id}\nThis PC  {local}"),
             ..Default::default()
         })
     }

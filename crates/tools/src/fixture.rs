@@ -182,7 +182,7 @@ pub fn disks() -> Vec<Disk> {
 pub fn system(page: crate::app::Page) -> Vec<crate::system::Entry> {
     use crate::{
         app::Page,
-        system::{Entry, Folder},
+        system::{Entry, Folder, Timing},
     };
     let row = |name: &str, summary: &str, detail: &str, enabled| Entry {
         id: name.into(),
@@ -228,12 +228,15 @@ pub fn system(page: crate::app::Page) -> Vec<crate::system::Entry> {
                 "Photos.exe /backup\nLast run yesterday at 8:00 PM  ·  Finished successfully\nNext run today at 8:00 PM",
                 Some(true),
             ),
-            row(
-                "Sync calendar",
-                "Running  ·  At sign-in",
-                "Calendar.exe",
-                Some(true),
-            ),
+            Entry {
+                kind: 4,
+                ..row(
+                    "Sync calendar",
+                    "Running  ·  At sign-in",
+                    "Calendar.exe",
+                    Some(true),
+                )
+            },
             row(
                 "Archive downloads",
                 "Off  ·  Weekly",
@@ -266,18 +269,24 @@ pub fn system(page: crate::app::Page) -> Vec<crate::system::Entry> {
                 "Cloud.exe",
                 Some(true),
             ),
-            row(
-                "Today at 8:04 AM",
-                "18.2 seconds",
-                "Includes background work.",
-                None,
-            ),
-            row(
-                "Yesterday at 9:10 AM",
-                "14.8 seconds",
-                "Includes background work.",
-                None,
-            ),
+            Entry {
+                timings: [
+                    ("Today at 8:04 AM", 18.2),
+                    ("Yesterday at 9:10 AM", 14.8),
+                    ("Monday at 8:30 AM", 16.9),
+                ]
+                .map(|(date, seconds)| Timing {
+                    date: date.into(),
+                    seconds,
+                })
+                .to_vec(),
+                ..row(
+                    "Recent starts",
+                    "18.2 seconds",
+                    "Windows includes background work in its start-up time.",
+                    None,
+                )
+            },
             row("Messages", "No delay reported", "Messages.exe", Some(true)),
         ],
         Page::Fonts => [

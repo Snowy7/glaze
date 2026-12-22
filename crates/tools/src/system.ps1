@@ -21,7 +21,7 @@ function Get-Jobs {
                     if ($_.Type -eq 0) { "$($_.Path) $($_.Arguments)" } else { 'Windows background action' }
                 }) -join ' / '
                 if ($request) {
-                    if ($runs -cne $item.original -or [bool]$task.Enabled -ne $item.enabled) { throw 'This task changed. Refresh first.' }
+                    if ($runs -cne $item.original -or [bool]$task.Enabled -ne $item.enabled -or [int]$task.State -ne $item.kind) { throw 'This task changed. Refresh first.' }
                     switch ($action) {
                         'run' { $null = $task.Run($null) }
                         'stop' { $task.Stop(0) }
@@ -50,7 +50,7 @@ function Get-Jobs {
                 }
                 $next = if ($task.NextRunTime.Year -ge 2000) { "Next run $($task.NextRunTime.ToString('g'))" }
                 @{id=$task.Path;name=$task.Name;summary="$state  -  $when";enabled=[bool]$task.Enabled
-                  original=$runs;detail="$runs`n$last`n$next`n$($task.Path)"}
+                  kind=[int]$task.State;original=$runs;detail="$runs`n$last`n$next`n$($task.Path)"}
             }
         } catch [System.UnauthorizedAccessException] { if ($request) { exit 5 } }
     }
@@ -64,19 +64,44 @@ function Get-Starts {
     if (!$request) {
         $log = 'Microsoft-Windows-Diagnostics-Performance/Operational'
         $events = @(Get-WinEvent -FilterHashtable @{LogName=$log;Id=100,101} -MaxEvents 100 -ErrorAction SilentlyContinue)
-        $count = 0
+        $times = @()
         foreach ($event in $events) {
             $data = @{}
             foreach ($d in ([xml]$event.ToXml()).Event.EventData.Data) { $data[$d.Name] = $d.'#text' }
-            if ($event.Id -eq 100) {
-                if (++$count -gt 5) { break }
+            if ($event.Id -eq 100 -and $data.BootTime) {
+                if ($times.Count -eq 5) { break }
                 $seconds = [math]::Round([double]$data.BootTime / 1000,1)
-                @{id="boot/$count";name=$event.TimeCreated.ToString('g');summary="$seconds seconds";detail="Windows took $seconds seconds to start, including background work."}
-            } elseif ($data.Name) {
+                $times += @{date=$event.TimeCreated.ToString('g');seconds=$seconds}
+            } elseif ($data.Name -and !$delays.ContainsKey([string]$data.Name)) {
                 $delays[[string]$data.Name] = "Added $([math]::Round([double]$data.DegradationTime / 1000,2)) seconds at start-up"
             }
         }
-        if (!$count) { @{id='boot/none';name='No recent timings';summary='Windows start-up log';detail='Windows has no readable start-up times for this account.'} }
+        $full = $times.Count -gt 0
+        if (!$full) {
+            # The system log has two useful milestones even without Diagnostics-Performance access.
+            $starts = @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-General';Id=12} -MaxEvents 5 -ErrorAction SilentlyContinue)
+            $ready = @(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='EventLog';Id=6005} -MaxEvents 16 -ErrorAction SilentlyContinue)
+            $until = [datetime]::MaxValue
+            foreach ($start in $starts) {
+                $end = $ready | Where-Object { $_.TimeCreated -gt $start.TimeCreated -and $_.TimeCreated -lt $until } | Select-Object -Last 1
+                $until = $start.TimeCreated
+                if (!$end) { continue }
+                $elapsed = ($end.TimeCreated - $start.TimeCreated).TotalSeconds
+                if ($elapsed -gt 600) { continue }
+                $times += @{date=$start.TimeCreated.ToString('g');seconds=[math]::Round($elapsed,1)}
+            }
+        }
+        if ($times.Count) {
+            $summary = "$($times[0].seconds) seconds"
+            $detail = 'Windows includes background work in its start-up time.'
+            if (!$full) {
+                $summary += ' to event logging'
+                $detail = 'Time until the Windows event log service started. Full start-up times and app delays are unavailable for this account.'
+            }
+            @{id='boot/recent';name='Recent starts';summary=$summary;detail=$detail;timings=$times}
+        } else {
+            @{id='boot/none';name='No recent timings';summary='Windows start-up log';detail='Windows has no readable start-up times for this account.'}
+        }
     }
     foreach ($scope in 'You','PC') {
         $hive = if ($scope -eq 'You') { [Microsoft.Win32.Registry]::CurrentUser } else { [Microsoft.Win32.Registry]::LocalMachine }
@@ -102,7 +127,7 @@ function Get-Starts {
                 return
             }
             $exe = if ($cmd -match '(?i)^"?(.+?\.exe)(?:"|\s|$)') { [IO.Path]::GetFileName($Matches[1]) }
-            $summary = if ($exe -and $delays.ContainsKey($exe)) { $delays[$exe] } else { "$scope  -  No delay reported" }
+            $summary = if ($exe -and $delays.ContainsKey($exe)) { $delays[$exe] } elseif (!$full) { "$scope  -  Delay unknown" } else { "$scope  -  No delay reported" }
             if ($exe) { $delays.Remove($exe) }
             @{id=$id;name=$name;summary=$summary;original=$cmd;detail=$cmd;enabled=$on}
         }

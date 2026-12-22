@@ -106,7 +106,10 @@ fn empty(m: &App) -> View {
             ),
             Page::Disks => ("No disks found", "Connect a drive and refresh."),
             _ if !m.query.is_empty() => ("No matches", "Try another name or clear the search."),
-            Page::Variables => ("No variables", "Choose New to add one."),
+            Page::Variables => (
+                "No variables",
+                "Choose New for me or New for PC to add one.",
+            ),
             Page::Hosts => ("No entries", "Choose Add to give an address a name."),
             Page::Scheduled => ("No scheduled tasks", "Refresh to check again."),
             Page::Connections => ("No connections", "New connections will appear here."),
@@ -145,7 +148,8 @@ pub fn page(m: &App) -> View {
             m.ask(Prompt::History)
         }))
     }
-    let mut side = parts::sidebar(if narrow { 56. } else { 188. }).gap(5.);
+    let mut side = parts::sidebar(if narrow { 56. } else { 188. })
+        .gap(if m.window.size().1 < 510. { 1. } else { 5. });
     for (i, p) in Page::ALL.into_iter().enumerate() {
         let hint = format!("{} (Ctrl+{})", p.title(), (i + 1) % 10);
         let g = glyph(p);
@@ -1148,7 +1152,11 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
             "Disk actions"
         }
         Prompt::Confirm(title, detail, task, _) => {
-            submit = "Apply";
+            submit = if let crate::admin::Task::System(c) = task {
+                c.action.label()
+            } else {
+                "Apply"
+            };
             if matches!(task, crate::admin::Task::System(_)) {
                 for line in detail.lines() {
                     extra = extra.child(text(line.to_string()).wrap(60).tooltip(line.to_string()))
@@ -1287,7 +1295,14 @@ fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
             Page::Connections if m.selected_entry().is_some_and(|e| !e.original.is_empty()) => {
                 m.lookup()
             }
-            Page::Scheduled => m.act(Action::Run, 0),
+            Page::Scheduled => m.act(
+                if m.selected_entry().is_some_and(|i| i.kind == 4) {
+                    Action::Stop
+                } else {
+                    Action::Run
+                },
+                0,
+            ),
             Page::Startup if m.selected_entry().is_some_and(|e| e.enabled.is_some()) => m.act(
                 if m.selected_entry().is_some_and(|i| i.enabled == Some(true)) {
                     Action::Disable
@@ -1394,11 +1409,40 @@ fn system_page(m: &App) -> View {
     .w(0.)
     .grow(if m.page == Page::Fonts { 1.25 } else { 0.84 })
     .h_full();
+    let short = m.window.size().1 < 540.;
     let mut info = detail()
+        .gap(if short { 6. } else { 12. })
+        .pad(if short { 12. } else { 18. })
         .child(heading(item.name.clone()).wrap(5))
         .child(quiet(item.summary.clone()).wrap(5));
+    if !item.timings.is_empty() {
+        let longest = item.timings.iter().map(|t| t.seconds).fold(1., f32::max);
+        for t in &item.timings {
+            let fraction = t.seconds / longest;
+            info = info.child(
+                line()
+                    .child(quiet(t.date.clone()).tooltip(t.date.clone()).w(126.))
+                    .child(
+                        row()
+                            .w(0.)
+                            .grow(1.)
+                            .h(6.)
+                            .child(
+                                el::el()
+                                    .w(0.)
+                                    .grow(fraction)
+                                    .h_full()
+                                    .radius(3.)
+                                    .fill(token::ACCENT),
+                            )
+                            .child(el::el().w(0.).grow(1. - fraction)),
+                    )
+                    .child(text(format!("{} s", t.seconds)).w(48.)),
+            );
+        }
+    }
     if item.folders.is_empty() && !item.detail.is_empty() {
-        for line in item.detail.lines() {
+        for line in item.detail.lines().filter(|s| !s.trim().is_empty()) {
             info = info.child(text(line.to_owned()).wrap(12).tooltip(line.to_owned()))
         }
     }
@@ -1409,10 +1453,10 @@ fn system_page(m: &App) -> View {
         Page::Variables | Page::Hosts => {
             actions = actions.child(edit).child(remove);
             if !item.folders.is_empty() {
-                actions = actions.child(
-                    button("Clean up", |m| m.act(Action::Clean, 0))
-                        .disabled(system::removed(&item.folders).is_empty()),
-                );
+                actions = actions.child(parts::enabled(
+                    button("Clean up", |m| m.act(Action::Clean, 0)),
+                    !system::removed(&item.folders).is_empty(),
+                ));
                 info = info.child(actions);
                 actions = line();
                 for (i, folder) in item.folders.iter().enumerate() {
@@ -1427,18 +1471,18 @@ fn system_page(m: &App) -> View {
                     info = info.child(
                         line()
                             .child(path)
-                            .child(
+                            .child(parts::enabled(
                                 tool(Icon::ArrowUp, "Move up", move |m| m.act(Action::Up, i))
-                                    .key(format!("up/{i}"))
-                                    .disabled(i == 0),
-                            )
-                            .child(
+                                    .key(format!("up/{i}")),
+                                i != 0,
+                            ))
+                            .child(parts::enabled(
                                 tool(Icon::ArrowDown, "Move down", move |m| {
                                     m.act(Action::Down, i)
                                 })
-                                .key(format!("down/{i}"))
-                                .disabled(i + 1 == item.folders.len()),
-                            ),
+                                .key(format!("down/{i}")),
+                                i + 1 < item.folders.len(),
+                            )),
                     )
                 }
             }
@@ -1450,12 +1494,14 @@ fn system_page(m: &App) -> View {
             actions = actions.child(button("Look up name", App::lookup))
         }
         Page::Scheduled => {
-            actions = actions
-                .child(
-                    button("Run now", |m| m.act(Action::Run, 0))
-                        .disabled(item.enabled != Some(true)),
+            actions = actions.child(if item.kind == 4 {
+                button("Stop", |m| m.act(Action::Stop, 0))
+            } else {
+                parts::enabled(
+                    button("Run now", |m| m.act(Action::Run, 0)),
+                    item.enabled == Some(true),
                 )
-                .child(button("Stop", |m| m.act(Action::Stop, 0)))
+            })
         }
         Page::Fonts => {
             info = info.child(
@@ -1465,8 +1511,8 @@ fn system_page(m: &App) -> View {
                     m.sentence.clone()
                 })
                 .family(item.name.clone())
-                .text_size(28.)
-                .wrap(16),
+                .text_size(if compact(m) { 23. } else { 30. })
+                .wrap(24),
             );
             if !item.original.is_empty() {
                 actions = actions.child(remove)
