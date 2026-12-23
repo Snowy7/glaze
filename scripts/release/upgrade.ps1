@@ -31,10 +31,7 @@ function Update-GlazeInstallation {
             -not $entry.InstallLocation -or (Get-FullPath $entry.InstallLocation) -ne $Directory) {
             throw 'Windows lists a different Glaze installation.'
         }
-        $other = @(Get-Process -Name 'glaze-*' -ErrorAction SilentlyContinue | Where-Object {
-            -not $_.Path -or -not $_.Path.StartsWith($Directory + '\', [StringComparison]::OrdinalIgnoreCase)
-        })
-        if ($other.Count) { throw 'Close the other running copy of Glaze before updating.' }
+        if (@(Get-OtherGlaze $Directory).Count) { throw 'Close the other running copy of Glaze before updating.' }
     }
 
     $parent = Split-Path $Directory -Parent

@@ -27,10 +27,7 @@ if (-not $KeepUserData -and (Test-Path -LiteralPath $data)) {
 
 function Uninstall-Glaze {
     if (-not $state.isolated) {
-        $other = @(Get-Process -Name 'glaze-*' -ErrorAction SilentlyContinue | Where-Object {
-            -not $_.Path -or -not $_.Path.StartsWith($directory + '\', [StringComparison]::OrdinalIgnoreCase)
-        })
-        if ($other.Count) { throw 'Another Glaze installation is running. Quit it before uninstalling this copy.' }
+        if (@(Get-OtherGlaze $directory).Count) { throw 'Another Glaze installation is running. Quit it before uninstalling this copy.' }
         # Restore first. Do not unregister, kill or delete anything if recovery fails.
         Invoke-GlazeRestore $directory
         Invoke-GlazeCommand (Join-Path $directory 'glaze-core.exe') @('--autostart','off') | Out-Host

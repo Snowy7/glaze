@@ -178,6 +178,15 @@ try {
     Remove-Item -LiteralPath $core -Force
     Move-Item -LiteralPath $savedCore -Destination $core
 }
+# The sign-in without Explorer runs from beside the settings: part of this installation, not another copy.
+function Get-Process { param($Name, $ErrorAction) @(
+    [pscustomobject]@{ Path = "$install\glaze-core.exe" }
+    [pscustomobject]@{ Path = "$env:LOCALAPPDATA\glaze\logon\glaze-logon.exe" }
+    [pscustomobject]@{ Path = "$profile\elsewhere\glaze-core.exe" }
+) }
+try { $others = @(Get-OtherGlaze $install) } finally { Remove-Item Function:Get-Process }
+if ($others.Count -ne 1 -or $others[0].Path -notlike '*\elsewhere\*') { throw "Took these for another copy: $($others.Path -join ', ')" }
+Write-Host 'PASS the sign-in without Explorer is no other copy of Glaze'
 function Read-Host { param($Prompt) ''; }
 # Legacy helpers are named weather/rss, so shutdown must use executable location, not a
 # glaze-* name filter. This helper has no children and does nothing except wait.

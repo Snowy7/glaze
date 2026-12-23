@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
-$GlazeVersion = '0.6.0'
+$GlazeVersion = '0.6.1'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
 # The apps people open. Each program only starts its app from glaze_apps.dll (crates/apps).
 $GlazeApps = 'glaze-studio', 'glaze-files', 'glaze-photos', 'glaze-media', 'glaze-capture', 'glaze-tasks', 'glaze-desktop',
@@ -109,6 +109,16 @@ function Get-InstallProcesses([string]$Directory) {
     # Legacy weather/rss commands do not have a glaze- prefix. Ownership is their exe path.
     @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $_.Path -and $_.Path.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)
+    })
+}
+
+# Running copies of Glaze that don't belong to this installation. The program that signs in without
+# Explorer isn't one: it runs from a copy beside the settings, so that updates needn't wait for it.
+function Get-OtherGlaze([string]$Directory) {
+    $own = @(((Get-FullPath $Directory) + '\'), (Join-Path $env:LOCALAPPDATA 'glaze\logon\'))
+    @(Get-Process -Name 'glaze-*' -ErrorAction SilentlyContinue | Where-Object {
+        $path = $_.Path
+        -not $path -or -not @($own | Where-Object { $path.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count
     })
 }
 
