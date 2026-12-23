@@ -9,16 +9,16 @@
 use std::time::{Duration, Instant};
 
 use glaze_desktop::Monitor;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
+use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
-    GetWindow, GetWindowLongW, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    GetClientRect, GetWindow, GetWindowLongW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
     TranslateMessage, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -46,6 +46,9 @@ impl Session {
             // SAFETY: our own window; documented, correctly sized DWM attributes.
             unsafe {
                 let _ = SetWindowPos(studio, Some(HWND_TOPMOST), r.x, r.y, r.width, r.height, SWP_NOACTIVATE);
+                let (left, top, right, bottom) = frame(studio);
+                let (width, height) = (r.width + left + right, r.height + top + bottom);
+                let _ = SetWindowPos(studio, None, r.x - left, r.y - top, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
                 let corner = DWMWCP_DONOTROUND;
                 let _ = DwmSetWindowAttribute(studio, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corner).cast(), size_of_val(&corner) as u32);
                 // DWMWA_COLOR_NONE: no 1 px border around the full-screen window.
@@ -107,6 +110,20 @@ impl Drop for Session {
             let _ = unsafe { DestroyWindow(curtain) };
         }
     }
+}
+
+/// How far a window reaches past what it shows, on each side: the frame it is sized by, which
+/// nobody sees. Without it the black curtain would show along the edges of a full screen.
+fn frame(window: HWND) -> (i32, i32, i32, i32) {
+    let (mut outer, mut inner, mut at) = (RECT::default(), RECT::default(), POINT::default());
+    // SAFETY: reads of our own window into locals.
+    let read = unsafe {
+        GetWindowRect(window, &mut outer).is_ok() && GetClientRect(window, &mut inner).is_ok() && ClientToScreen(window, &mut at).as_bool()
+    };
+    if !read {
+        return (0, 0, 0, 0);
+    }
+    (at.x - outer.left, at.y - outer.top, outer.right - at.x - inner.right, outer.bottom - at.y - inner.bottom)
 }
 
 /// Whether `above` is somewhere above `window`.

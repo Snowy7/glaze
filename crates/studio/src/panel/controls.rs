@@ -984,8 +984,10 @@ pub fn reset_mark(b: &mut B, c: &Col, top: f32, line: f32, label: &str, reset: A
 pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, caption: &str) {
     let s = Setting::get(id).expect("panel uses known settings");
     crate::ui::anchor(app, id, c.view, c.y);
-    // The stored key, not the Studio-side alias Windows' fields edit through.
-    let own = (!s.path.starts_with("/privacy/") && differs(s.kind, app.docs.doc(s.doc).raw.pointer(s.path))).then(|| Edit::new(s.doc, s.path, format!("Reset {}", label.to_lowercase())));
+    // The stored key, not the Studio-side alias Windows' fields edit through. The first run and
+    // What's new only offer things, so there is nothing to put back there.
+    let offers = matches!(app.overlay, Some(crate::app::Overlay::FirstRun { .. }));
+    let own = (!offers && !s.path.starts_with("/privacy/") && differs(s.kind, app.docs.doc(s.doc).raw.pointer(s.path))).then(|| Edit::new(s.doc, s.path, format!("Reset {}", label.to_lowercase())));
     let value = app.value(s);
     if id == "font" {
         crate::panel::pickers::font(

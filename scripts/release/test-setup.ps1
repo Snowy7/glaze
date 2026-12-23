@@ -107,21 +107,25 @@ if ($PreviousArchive) {
     $source = (Get-ChildItem -LiteralPath $old -Directory | Select-Object -First 1).FullName
     & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
     $previous = (Read-InstallState $install).version
-    # Setup, and then the update itself, close an open app: here the previous version's Studio.
+    # Setup, and then the update itself, close an open app: here the previous version's Calculator,
+    # which also starts when the desktop this runs on has one open.
     $apps = [Activator]::CreateInstance($assembly.GetType('Glaze.OpenApps'), [object[]]@($install.psobject.BaseObject))
     function Invoke-Apps([string]$Method, [object[]]$Arguments = @()) { $apps.GetType().GetMethod($Method).Invoke($apps, $Arguments) }
-    function Start-Studio {
-        $studio = Start-Process -FilePath "$install\glaze-studio.exe" -ArgumentList '--no-activate' -WindowStyle Hidden -PassThru
-        $null = $studio.Handle
-        for ($i = 0; $i -lt 150 -and !$studio.HasExited -and $studio.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 200; $studio.Refresh() }
-        $studio
+    function Start-Calculator {
+        $mine = $env:APPDATA, $env:LOCALAPPDATA
+        $env:APPDATA, $env:LOCALAPPDATA = "$profile\Roaming", "$profile\Local"
+        try { $app = Start-Process -FilePath "$install\glaze-calculator.exe" -ArgumentList '--inactive' -PassThru }
+        finally { $env:APPDATA, $env:LOCALAPPDATA = $mine }
+        $null = $app.Handle
+        for ($i = 0; $i -lt 150 -and !$app.HasExited -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 200; $app.Refresh() }
+        $app
     }
-    $studio = Start-Studio
+    $app = Start-Calculator
     try {
-        if ((Invoke-Apps 'Names') -ne 'Studio') { throw 'Setup did not see the open Studio.' }
-        if ((Invoke-Apps 'Close' 15000) -ne '' -or !$studio.WaitForExit(1000) -or $studio.ExitCode -ne 0) { throw 'Setup did not close Studio cleanly.' }
-    } finally { if (!$studio.HasExited) { $studio.Kill() } }
-    Write-Host 'PASS Setup closes an open Studio before the update'
+        if ((Invoke-Apps 'Names') -ne 'Calculator') { throw 'Setup did not see the open app.' }
+        if ((Invoke-Apps 'Close' 15000) -ne '' -or !$app.WaitForExit(1000) -or $app.ExitCode -ne 0) { throw 'Setup did not close the app cleanly.' }
+    } finally { if (!$app.HasExited) { $app.Kill() } }
+    Write-Host 'PASS Setup closes an open app before the update'
     $data = "$profile\Roaming\glaze"
     $settings = @{'studio.json'='{"first_run_done":true}';'bars.json'='{"dock":{"enabled":true}}';'widgets.json'='{"version":2,"instances":[]}'}
     foreach ($name in $settings.Keys) { [IO.File]::WriteAllText("$data\$name", $settings[$name]) }
@@ -143,14 +147,14 @@ if ($PreviousArchive) {
             throw 'Refused upgrade changed the locally modified shipped file.'
         }
     } finally { [IO.File]::WriteAllBytes($installedDoc, $originalDoc) }
-    # A program started from an older Glaze's dock has its folder as its own, and Studio is open again.
+    # A program started from an older Glaze's dock has its folder as its own, and the app is open again.
     $holder = Start-Process -FilePath "$env:SystemRoot\System32\ping.exe" -ArgumentList '-n','600','127.0.0.1' -WorkingDirectory $install -WindowStyle Hidden -PassThru
-    $studio = Start-Studio
+    $app = Start-Calculator
     try {
         & "$root\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
         if ($holder.HasExited) { throw 'The program that held the folder ended during the test.' }
-        if (!$studio.WaitForExit(1000) -or $studio.ExitCode -ne 0) { throw 'The update did not close Studio cleanly.' }
-    } finally { foreach ($process in $holder, $studio) { if (!$process.HasExited) { $process.Kill() } } }
+        if (!$app.WaitForExit(1000) -or $app.ExitCode -ne 0) { throw 'The update did not close the app cleanly.' }
+    } finally { foreach ($process in $holder, $app) { if (!$process.HasExited) { $process.Kill() } } }
     if (Get-ChildItem -LiteralPath (Split-Path $install -Parent) -Force -Filter '.glaze-update-*') { throw 'The update left files behind.' }
     Write-Host 'PASS an update closes what is open and replaces a folder that is in use'
     if ((Read-InstallState $install).version -ne $GlazeVersion -or !(Test-Path -LiteralPath "$install\GlazeUpdate.exe")) {
