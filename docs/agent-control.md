@@ -38,6 +38,7 @@ Any other MCP client takes this:
 | Widgets | `widgets`, `widgets_change` |
 | Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle`, `recycle_bin`, `files_restore` |
 | Programs | `programs`, `program_end`, `startup_programs`, `startup_change` |
+| Clock | `clock_read`, `clock_set` (for example `timer tea 4 min`, `alarm 7:30`, `focus`, `stop <id>`, `stopwatch` or `pause`) |
 | Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open` |
 | Capture | `capture_read` (text and QR codes in a picture file) |
 | Music and pictures | `playing`, `play`, `music_find`, `playlist_save`, `photo_edit` |

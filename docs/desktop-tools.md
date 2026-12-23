@@ -14,6 +14,7 @@ The apps are native and share one window, one set of controls and one theme with
 | [Glaze Settings](#settings) | The settings of Windows: displays, sound, network, Bluetooth, power, apps, updates and more. |
 | [Glaze Notes](#notes) | Your notes in Markdown, text and code, and a reader for PDFs, documents, books and tables. |
 | [Glaze Calculator](#calculator) | Exact sums, scientific and programmer keys, units, money and dates. |
+| [Glaze Clock](#clock) | Alarms, timers, focus rounds, a stopwatch and clocks around the world. |
 | [Glaze System Tools](#system-tools) | Registry, event logs, devices and disks. |
 | [Glaze Desktop Preview](#desktop-preview) | Experimental: a second Windows desktop with only Glaze on it. |
 
@@ -161,6 +162,17 @@ Choose **Graph** (Alt+8) for up to four equations. Try `y = x^2 - 3` and `a*sin(
 
 Agents can use `calculate` with a sum, multiple sheet lines, or equations beginning with `y =`. Graph answers cover −10 to 10 on both axes with sliders set to one.
 
+## Clock
+
+Type `timer 10 min`, `alarm 7:30` or `stopwatch` in the launcher. In Clock, **Alt+1** through **Alt+4** switch pages.
+
+- **Alarms** uses local 24-hour time. Press **Ctrl+N** to choose a time, name, sound and snooze length. Leave the days clear for a single alarm. On a daylight saving change, a missing time is skipped and a repeated hour rings only once.
+- **Timers** accepts `10m`, `1:30:00` and `tea 4 min`. Start as many as you need. **Focus** alternates 25 minutes of work with a 5-minute break. Every fourth break lasts 15 minutes. Pause or delete the timer to stop the rounds.
+- **Stopwatch** keeps time across window closes. **Space** starts or pauses it, **L** records a lap and **Ctrl+C** copies the times. Pin the stopwatch or a timer above other windows. **Esc** returns to the full window.
+- **World clock** lists cities and time zones from Windows. Move the slider in 15-minute steps to compare local times, then choose **Now**.
+
+Closing Clock leaves no background app. Windows Task Scheduler can wake the PC for a reminder while you're signed in, subject to your power settings. Choose **Stop** or **Snooze** on the card. Sound stops after a minute. Clock shows missed reminders the next time you open it. Removing Glaze removes its scheduled reminders.
+
 ## System Tools
 
 - **Registry** browses, searches, edits, exports and imports, and reviews an import before it is written.
@@ -191,6 +203,7 @@ Agents can read these six pages with `system_list` and request a single change w
 | Search, Run and clipboard history | Win+S, Win+Q, Win+R and Win+V |
 | Screenshots | Print Screen and Win+Shift+S |
 | Calculator | The keyboard's calculator key |
+| Clock | Offers Clock for `ms-clock:` links in Windows default apps |
 | Text and documents, Pictures, Music and video | Offers Notes, Photos and Media as the default. Windows lets only you make that choice, so **Choose…** opens its page |
 
 Turning a switch off gives it back to Windows, and so does removing Glaze. Buttons inside Glaze always open Glaze's own apps.
