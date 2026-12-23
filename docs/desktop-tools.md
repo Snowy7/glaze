@@ -205,7 +205,7 @@ Agents can read these six pages with `system_list` and request a single change w
 | Settings | Win+I |
 | Task Manager | Ctrl+Shift+Esc |
 | Search, Run, clipboard history and emoji | Win+S, Win+Q, Win+R, Win+V and Win+. |
-| Window switcher | [Alt+Tab and Win+Tab](bars.md#window-switcher) |
+| Window switcher | [Alt+Tab](bars.md#window-switcher), without Explorer Win+Tab too |
 | Volume keys | A small panel over the dock instead of Windows' own |
 | Screenshots | Print Screen and Win+Shift+S |
 | Calculator | The keyboard's calculator key |
