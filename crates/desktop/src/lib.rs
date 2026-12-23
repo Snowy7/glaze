@@ -47,8 +47,25 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, PostThreadMessageW, WM_QUIT};
 use windows::core::BOOL;
+
+/// Starts a program that may come to the front, on a thread of its own: Windows' virus check can
+/// hold a file it hasn't seen yet for ten seconds, and nothing on screen may stand still for that.
+pub fn start(mut command: std::process::Command) {
+    // Now, not once it runs: the menu it was chosen from closes in the meantime, and the right to
+    // pass this on goes with it.
+    // SAFETY: a plain call; without the right it does nothing.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    let started = std::thread::Builder::new().name("start".into()).spawn(move || {
+        if let Err(e) = command.spawn() {
+            log::warn!("starting {}: {e}", command.get_program().display());
+        }
+    });
+    if let Err(e) = started {
+        log::warn!("no thread to start a program: {e}");
+    }
+}
 
 /// Debug builds log to the console. Release builds have no console (they
 /// use the Windows subsystem so double-clicking opens no terminal), so they

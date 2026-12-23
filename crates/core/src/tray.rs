@@ -571,10 +571,8 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
             let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NEXT_WALLPAPER, WPARAM(0), LPARAM(0)) };
         }
         Some(Command::OpenStudio) => {
-            if let Some(path) = studio
-                && let Err(e) = Process::new(&path).spawn()
-            {
-                log::error!("could not start {}: {e}", path.display());
+            if let Some(path) = studio {
+                glaze_desktop::start(Process::new(path));
             }
         }
         Some(Command::CheckUpdates) => crate::check_for_updates(false),

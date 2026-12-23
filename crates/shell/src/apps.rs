@@ -25,9 +25,9 @@ pub fn open_studio_setting(id: &str) {
 fn start_studio(args: &[&str]) {
     match studio() {
         Some(path) => {
-            if let Err(e) = Command::new(&path).args(args).spawn() {
-                log::error!("could not start {}: {e}", path.display());
-            }
+            let mut command = Command::new(path);
+            command.args(args);
+            glaze_desktop::start(command);
         }
         None => log::warn!("{STUDIO_EXE} not found"),
     }

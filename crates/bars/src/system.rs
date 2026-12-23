@@ -34,7 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetLastActivePopup, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    GetLastActivePopup, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
     SC_MINIMIZE, SC_RESTORE, SC_TASKLIST, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
     WM_SYSCOMMAND,
 };
@@ -123,17 +123,10 @@ pub fn close(window: HWND) {
 /// Starts one of Glaze's own apps and lets it come to the front. Whether it is installed.
 pub fn open_app(app: Program, args: &[&str]) -> bool {
     let Some(path) = app.path() else { return false };
-    match std::process::Command::new(path).args(args).spawn() {
-        Ok(child) => {
-            // SAFETY: plain call with the id of the process just started.
-            let _ = unsafe { AllowSetForegroundWindow(child.id()) };
-            true
-        }
-        Err(e) => {
-            log::warn!("starting {}: {e}", app.exe());
-            false
-        }
-    }
+    let mut command = std::process::Command::new(path);
+    command.args(args);
+    glaze_desktop::start(command);
+    true
 }
 
 /// Opens a file in the app of Glaze's that is in the place of Windows' own for it. Whether there

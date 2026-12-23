@@ -506,16 +506,15 @@ pub fn companion(key: &str) -> Option<std::path::PathBuf> {
     exe.is_file().then_some(exe)
 }
 
+/// Starts one of them. Whether it is installed.
 pub fn launch(key: &str, args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
     companion(key).is_some_and(|exe| {
-        std::process::Command::new(exe)
-            .args(args)
-            .creation_flags(NO_WINDOW)
-            .spawn()
-            .inspect_err(|e| log::warn!("launching {key}: {e}"))
-            .is_ok()
+        let mut command = std::process::Command::new(exe);
+        command.args(args).creation_flags(NO_WINDOW);
+        glaze_desktop::start(command);
+        true
     })
 }
 

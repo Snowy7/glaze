@@ -95,9 +95,7 @@ fn check_for_updates(background: bool) {
         if background {
             cmd.arg("--background");
         }
-        if let Err(error) = cmd.spawn() {
-            log::warn!("launching update check: {error}");
-        }
+        glaze_desktop::start(cmd);
     }
 }
 
