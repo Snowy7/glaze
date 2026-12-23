@@ -15,6 +15,7 @@ use super::{
 use glaze_bars::{
     BarsConfig, Module, ModuleRef,
     actions::BarKind,
+    appbar::Edge,
     apps::Item,
     config::{
         AppIcons, BarAlign, Dimension, DockPosition, DockStyle, Extra, Graph, IndicatorStyle,
@@ -62,13 +63,66 @@ pub struct Frame {
     pub size: (u32, u32),
     /// The dock's magnifiable slots (apps, then extras): their resting centres along it.
     pub rest: Vec<f32>,
+    /// Where a click means a dock icon although it isn't on it: its half of the gap to its
+    /// neighbour, the plate above and below it, and the space down to the screen's edge.
+    pub slots: Vec<(Rect, u32)>,
 }
 
 impl Frame {
+    /// The item at `at`, or the dock icon whose slot it is in.
+    pub fn hit_at(&self, at: Point) -> Option<&glaze_ui::Hit> {
+        self.list.hit_at(at).or_else(|| {
+            let (_, id) = self.slots.iter().find(|(slot, _)| slot.contains(at))?;
+            self.list.hits.iter().find(|h| h.id == *id)
+        })
+    }
+
     pub fn target(&self, at: Point) -> Option<(u32, Target)> {
-        self.list
-            .hit_at(at)
+        self.hit_at(at)
             .map(|h| (h.id, self.targets[h.id as usize - 1].clone()))
+    }
+
+    /// Lets a dock that floats `margin` px off its screen edge answer there too: a pointer
+    /// thrown against the edge stops below the icon, and that click would go to the window behind.
+    /// `grow` is how much of it the window doesn't cover yet.
+    pub fn reach_edge(&mut self, edge: Edge, margin: f32, grow: f32) {
+        let (x, y) = match edge {
+            Edge::Top => (0.0, grow),
+            Edge::Left => (grow, 0.0),
+            Edge::Bottom | Edge::Right => (0.0, 0.0),
+        };
+        if grow > 0.0 {
+            match edge {
+                Edge::Top | Edge::Bottom => self.size.1 += grow as u32,
+                Edge::Left | Edge::Right => self.size.0 += grow as u32,
+            }
+        }
+        if x + y > 0.0 {
+            self.list = std::mem::take(&mut self.list).translated(x, y);
+            for rect in self.shapes.iter_mut().map(|s| &mut s.0).chain(self.slots.iter_mut().map(|s| &mut s.0)) {
+                *rect = rect.offset(x, y);
+            }
+        }
+        let below = |r: &Rect| match edge {
+            Edge::Top => Rect::new(r.left, r.top - margin, r.width(), margin),
+            Edge::Bottom => Rect::new(r.left, r.bottom, r.width(), margin),
+            Edge::Left => Rect::new(r.left - margin, r.top, margin, r.height()),
+            Edge::Right => Rect::new(r.right, r.top, margin, r.height()),
+        };
+        // Clicks fall through a window's fully transparent pixels.
+        let bodies: Vec<Rect> = if self.shapes.is_empty() {
+            self.slots.iter().map(|s| s.0).collect()
+        } else {
+            self.shapes.iter().map(|s| s.0).collect()
+        };
+        self.list.ops.extend(bodies.iter().map(|body| Op::Fill {
+            rect: below(body),
+            radius: 0.0,
+            color: Rgba::HIT,
+        }));
+        for (slot, _) in &mut self.slots {
+            *slot = slot.union(below(slot));
+        }
     }
 
     /// A cropped island keeps its original hit IDs, with only its own accessible focus node.
@@ -129,6 +183,7 @@ pub use super::icons::Images;
 struct Out {
     targets: Vec<Target>,
     shapes: Vec<(Rect, f32)>,
+    slots: Vec<(Rect, u32)>,
 }
 
 impl Out {
@@ -145,6 +200,7 @@ impl Out {
             shapes: self.shapes,
             size,
             rest: vec![],
+            slots: self.slots,
         }
     }
 }
@@ -2657,6 +2713,31 @@ pub(super) fn dock_with_drag(
             }
         }
     }
+    // What slot `k` answers for: up to halfway to its neighbour. A divider and the plate's ends
+    // stay the dock's own, for its menu.
+    let slot = |k: usize| {
+        let extent = |k: usize| {
+            if taskbar && k < count {
+                let a = along_at(k, zoomed(k).1);
+                (a, a + length)
+            } else {
+                span(k)
+            }
+        };
+        let divided = |k: usize| split == Some(k) || (extras_divider && k == count);
+        let (left, right) = extent(k);
+        let from = if k == 0 || divided(k) { left - gap / 2.0 } else { (extent(k - 1).1 + left) / 2.0 };
+        let to = if k + 1 == rest.len() || divided(k + 1) {
+            right + gap / 2.0
+        } else {
+            (right + extent(k + 1).0) / 2.0
+        };
+        if taskbar {
+            convert(from, 0.0, to - from, across)
+        } else {
+            convert(from, plate_top, to - from, plate_thickness)
+        }
+    };
     let press_opacity = |id, state| {
         let press = tokens
             .interaction
@@ -2922,6 +3003,7 @@ pub(super) fn dock_with_drag(
         } else {
             rect.union(icon_rect)
         };
+        out.slots.push((slot(i), id));
         f.hit(id, hit, Role::Button, label, true, None);
     }
     // Live pin-drag insertion bar between dock pins (only while actively dragging).
@@ -3059,6 +3141,7 @@ pub(super) fn dock_with_drag(
             _ => {}
         }
         f.focus_ring(id, wash, radius);
+        out.slots.push((slot(k), id));
         f.hit(id, rect, Role::Button, label, true, None);
     }
     let mut frame = out.finish(f.list, dimensions);
@@ -3067,6 +3150,9 @@ pub(super) fn dock_with_drag(
     if outset > 0.0 {
         frame.list = frame.list.translated(outset, outset);
         for (rect, _) in &mut frame.shapes {
+            *rect = rect.offset(outset, outset);
+        }
+        for (rect, _) in &mut frame.slots {
             *rect = rect.offset(outset, outset);
         }
         for center in &mut frame.rest {

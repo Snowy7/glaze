@@ -237,6 +237,7 @@ impl Bar {
                 shapes: vec![],
                 size: (1, 1),
                 rest: vec![],
+                slots: vec![],
             },
             items: vec![],
             hover: None,
@@ -1053,7 +1054,7 @@ impl Bar {
                 focus: self.focus,
                 focus_visible: self.focus.is_some(),
             };
-            let frame = if self.kind == BarKind::Top {
+            let mut frame = if self.kind == BarKind::Top {
                 view::top(
                     self.band.width as u32,
                     &self.config,
@@ -1080,6 +1081,10 @@ impl Bar {
                     self.dock_drag.as_ref(),
                 )
             };
+            let (margin, grow) = self.float();
+            if margin > 0 {
+                frame.reach_edge(edge(self.kind, &self.config), margin as f32, grow as f32);
+            }
             if self.presence.value > 0.0 && frame.rest != self.frame.rest {
                 self.zoom_due = true;
                 moving = true;
@@ -1090,7 +1095,7 @@ impl Bar {
                 && self.pressed.is_none()
                 && let Some(at) = self.pointer
             {
-                let hit = self.frame.list.hit_at(at).map(|h| h.id);
+                let hit = self.frame.hit_at(at).map(|h| h.id);
                 if hit != self.hover {
                     self.hover = hit;
                     moving = true;
@@ -1366,14 +1371,21 @@ impl Bar {
         }
     }
 
+    /// How far the dock stands off its screen edge, and how much of that its window covers
+    /// beyond the room for its shadow (px).
+    fn float(&self) -> (i32, i32) {
+        if self.kind != BarKind::Dock {
+            return (0, 0);
+        }
+        let margin = (self.config.dock.margin.unwrap_or(6.0) as f32 * self.scale()).round() as i32;
+        (margin, (margin - self.tokens.shadow_outset(self.scale()) as i32).max(0))
+    }
+
     pub fn origin(&self) -> (i32, i32) {
         let (w, h) = (self.frame.size.0 as i32, self.frame.size.1 as i32);
         let e = edge(self.kind, &self.config);
-        let margin = if self.kind == BarKind::Dock {
-            (self.config.dock.margin.unwrap_or(6.0) as f32 * self.scale()).round() as i32
-        } else {
-            0
-        };
+        let (margin, grow) = self.float();
+        let margin = margin - grow;
         let (mut x, mut y) = match e {
             Edge::Top => (
                 self.band.x + (self.band.width - w) / 2,
@@ -1417,7 +1429,9 @@ impl Bar {
 
     /// Popup geometry from the last presented pixels/hits, including magnification and reveal.
     pub fn menu_attachment(&self,point:(i32,i32))->Option<(glaze_ui::menu::Attachment,Option<u32>)> {
-        self.menu_attachment_for(None,Some(point))
+        let origin=self.origin();
+        let hit=self.frame.hit_at(Point::new((point.0-origin.0) as f32,(point.1-origin.1) as f32)).map(|h|h.id);
+        self.menu_attachment_for(hit,Some(point))
     }
 
     pub fn menu_attachment_for(&self,hit:Option<u32>,point:Option<(i32,i32)>)->Option<(glaze_ui::menu::Attachment,Option<u32>)> {
@@ -1443,7 +1457,7 @@ impl Bar {
             }
         }
         let bar=bounds?;
-        if let Some(p)=point && !bar.contains(Point::new(p.0 as f32,p.1 as f32)){return None;}
+        if let Some(p)=point && item.is_none() && !bar.contains(Point::new(p.0 as f32,p.1 as f32)){return None;}
         let item=item.unwrap_or_else(||point.map_or(bar,|p|Rect::new(p.0 as f32,p.1 as f32,1.0,1.0)));
         let side=match edge(self.kind,&self.config){Edge::Bottom=>Side::Above,Edge::Top=>Side::Below,Edge::Left=>Side::Right,Edge::Right=>Side::Left};
         Some((Attachment{item,bar,side,gap:(6.0*self.scale()).round() as i32},selected))
@@ -1757,6 +1771,49 @@ mod tests {
             ids.sort_unstable();
             assert_eq!(ids, vec![1, 2, 3, 4]);
             assert!(bar.plates().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_click_between_dock_icons_or_against_the_screen_edge_still_reaches_an_icon() {
+        let mut ui = Ui::new().unwrap();
+        let (model, mut images) = (super::super::tests::model(), Images::default());
+        let rect = DesktopRect { x: -30000, y: -30000, width: 1280, height: 720 };
+        let monitor = Monitor { device: "test".into(), dpi: 120, primary: true, rect, work: rect };
+        for position in [DockPosition::Bottom, DockPosition::Top, DockPosition::Left, DockPosition::Right] {
+            for shadow in [false, true] {
+                let mut config = BarsConfig::parse(r#"{"preset":"macos"}"#).unwrap();
+                config.dock.position = position;
+                let mut tokens = Tokens::resolve(&config.dock.look, &Default::default(), &crate::flyouts::look::fixed_system());
+                if shadow {
+                    (tokens.material, tokens.shadow, tokens.styles.outset) = (None, true, 12.0);
+                }
+                let mut bar = Bar::new(BarKind::Dock, config, monitor.clone(), tokens, false).unwrap();
+                bar.items = super::super::tests::apps();
+                bar.slide.target(0.0, false, Instant::now());
+                bar.paint(&mut ui, &model, &mut images, Instant::now(), false).unwrap();
+                let (first, second) = (bar.frame.list.hits[0].rect, bar.frame.list.hits[1].rect);
+                let origin = bar.origin();
+                // The pixel row or column at the screen's edge, in the dock's own coordinates.
+                let (left, top) = ((rect.x - origin.0) as f32 + 0.5, (rect.y - origin.1) as f32 + 0.5);
+                let (right, bottom) = (left + rect.width as f32 - 1.0, top + rect.height as f32 - 1.0);
+                let middle = first.center();
+                let (gap, edge) = match position {
+                    DockPosition::Bottom => (Point::new(first.right + 1.0, middle.y), Point::new(middle.x, bottom)),
+                    DockPosition::Top => (Point::new(first.right + 1.0, middle.y), Point::new(middle.x, top)),
+                    DockPosition::Left => (Point::new(middle.x, first.bottom + 1.0), Point::new(left, middle.y)),
+                    DockPosition::Right => (Point::new(middle.x, first.bottom + 1.0), Point::new(right, middle.y)),
+                };
+                assert!(bar.frame.list.hit_at(gap).is_none() && !second.contains(gap), "{position:?}: not between icons");
+                assert_eq!(bar.frame.target(gap).map(|t| t.0), Some(1), "{position:?}: the gap");
+                assert_eq!(bar.frame.target(edge).map(|t| t.0), Some(1), "{position:?}, shadow {shadow}: the screen edge");
+                // A pixel with no alpha would hand the click to the window behind.
+                assert!(
+                    bar.frame.list.ops.iter().any(|op| matches!(op, glaze_ui::Op::Fill { rect, color, .. } if color.a > 0.0 && rect.contains(edge))),
+                    "{position:?}, shadow {shadow}: the window is see-through at the edge"
+                );
+                assert!(edge.x < bar.frame.size.0 as f32 && edge.y < bar.frame.size.1 as f32 && edge.x >= 0.0 && edge.y >= 0.0);
+            }
         }
     }
 

@@ -133,7 +133,7 @@ fn wanted_taskbar_for(
 
 /// Whether `at` (in bar-local coordinates) lies on any visible surface shape or interactive hit.
 fn bar_contains_point(bar: &Bar, at: Point) -> bool {
-    bar.frame.shapes.iter().any(|(r, _)| r.contains(at)) || bar.frame.list.hit_at(at).is_some()
+    bar.frame.shapes.iter().any(|(r, _)| r.contains(at)) || bar.frame.hit_at(at).is_some()
 }
 use windows::Win32::{
     Foundation::HANDLE,
@@ -1150,7 +1150,7 @@ impl Bars {
         else {
             return;
         };
-        let Some(hit) = b.pointer.and_then(|at| b.frame.list.hit_at(at)) else {
+        let Some(hit) = b.pointer.and_then(|at| b.frame.hit_at(at)) else {
             return;
         };
         let Some(Target::Dock(app)) = b.frame.targets.get(hit.id as usize - 1) else {
@@ -1900,7 +1900,7 @@ impl Bars {
             Event::Move(p) => {
                 let b = &mut self.bars[index];
                 b.enter(p.at);
-                let hit = b.frame.list.hit_at(p.at).map(|h| h.id);
+                let hit = b.frame.hit_at(p.at).map(|h| h.id);
                 if hit != b.hover {
                     b.hover = hit;
                     b.dirty = true;
@@ -2008,9 +2008,9 @@ impl Bars {
             }
             Event::Press(p, Button::Right) => {
                 let b = &mut self.bars[index];
-                if let Some(hit) = b.frame.list.hit_at(p.at) {
-                    b.pressed = Some(hit.id);
-                    b.hover = Some(hit.id);
+                if let Some(hit) = b.frame.hit_at(p.at).map(|h| h.id) {
+                    b.pressed = Some(hit);
+                    b.hover = Some(hit);
                     b.focus = None;
                     b.dirty = true;
                 }
@@ -2278,15 +2278,10 @@ impl Bars {
         let Some(b) = self.bars.get(index) else { return };
         let anchor = b
             .frame
-            .list
-            .hits
-            .iter()
-            .find(|h| {
-                h.rect.contains(Point::new(
-                    (point.0 - b.origin().0) as f32,
-                    (point.1 - b.origin().1) as f32,
-                ))
-            })
+            .hit_at(Point::new(
+                (point.0 - b.origin().0) as f32,
+                (point.1 - b.origin().1) as f32,
+            ))
             .map_or(Rect::new(point.0 as f32, point.1 as f32, 1.0, 1.0), |h| {
                 h.rect.offset(b.origin().0 as f32, b.origin().1 as f32)
             });
