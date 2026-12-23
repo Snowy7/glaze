@@ -18,7 +18,7 @@ closed!(Process {
     Media,
     Tasks,
     Settings,
-    Notepad,
+    Notes,
     Calculator,
     Tools,
     Session,
@@ -51,7 +51,7 @@ closed!(App {
     Tasks,
     Studio,
     Settings,
-    Notepad,
+    Notes,
     Calculator,
     Tools
 });

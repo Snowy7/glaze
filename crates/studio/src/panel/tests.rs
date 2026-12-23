@@ -1296,9 +1296,9 @@ fn one_switch_puts_glaze_in_place_of_windows_and_takes_it_back() {
     assert!(!replace.file_dialogs);
     assert!(app.docs.doc(DocId::Config).raw.pointer("/replace/file_dialogs").is_none());
     replace.read_studio(&app.docs.doc(DocId::Studio).raw);
-    let glaze_config::Replace { tasks, settings, search, notepad, photos, media, calculator, file_dialogs } = replace;
+    let glaze_config::Replace { tasks, settings, search, notes, photos, media, calculator, file_dialogs } = replace;
     assert!(file_dialogs);
-    assert!([tasks, settings, search, notepad, photos, media, calculator].iter().all(|on| *on));
+    assert!([tasks, settings, search, notes, photos, media, calculator].iter().all(|on| *on));
     assert!(config.experimental.files_default && config.capture.shortcuts);
     app.docs.edit("Studio preference", &[crate::docs::Op {
         doc: DocId::Studio, path: "/split_bars".into(), value: Some(json!(true)),

@@ -38,6 +38,7 @@ Any other MCP client takes this:
 | Widgets | `widgets`, `widgets_change` |
 | Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle`, `recycle_bin`, `files_restore` |
 | Programs | `programs`, `program_end`, `startup_programs`, `startup_change` |
+| Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open` |
 | Music and pictures | `playing`, `play`, `music_find`, `playlist_save`, `photo_edit` |
 
 Work that takes longer than a few seconds answers with a `job`; the MCP tool `wait` returns the rest.

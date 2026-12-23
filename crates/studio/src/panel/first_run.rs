@@ -488,7 +488,7 @@ fn extras(app: &App, b: &mut B, c: &mut Col) {
     use crate::actions::Edit;
     use crate::docs::DocId;
     group(b, c, "Apps and search", |b, c| {
-        super::editors::replace_switch(app, b, c, "Files, Settings, Task Manager, Notepad and more, instead of Windows' own");
+        super::editors::replace_switch(app, b, c, "Files, Settings, Task Manager, Notes and more, instead of Windows' own");
         let s = crate::settings::Setting::get("experimental_file_index").unwrap();
         super::controls::setting(app, b, c, s.id, s.label, s.hint);
     });

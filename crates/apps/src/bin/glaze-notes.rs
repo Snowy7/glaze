@@ -3,5 +3,5 @@
 include!("../start.rs");
 
 fn main() -> std::process::ExitCode {
-    start(windows::core::s!("glaze_notepad"))
+    start(windows::core::s!("glaze_notes"))
 }

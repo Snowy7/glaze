@@ -12,7 +12,7 @@ The apps are native and share one window, one set of controls and one theme with
 | [Glaze Task Manager](#task-manager) | Processes, graphs, startup apps, services and what Glaze itself uses. |
 | Glaze Files | Tabs, search, previews and archives. See [Files](files.md). |
 | [Glaze Settings](#settings) | The settings of Windows: displays, sound, network, Bluetooth, power, apps, updates and more. |
-| [Glaze Notepad](#notepad) | Text and Markdown in tabs, with unsaved text kept. |
+| [Glaze Notes](#notes) | Your notes in Markdown, text and code, and a reader for PDFs, documents, books and tables. |
 | [Glaze Calculator](#calculator) | Exact sums, scientific and programmer keys, units, money and dates. |
 | [Glaze System Tools](#system-tools) | Registry, event logs, devices and disks. |
 | [Glaze Desktop Preview](#desktop-preview) | Experimental: a second Windows desktop with only Glaze on it. |
@@ -122,9 +122,34 @@ Sixteen pages do the everyday jobs of Windows Settings and of the old control pa
 - A row with an arrow out of its box opens the page of Windows that alone can do it, such as activation or VPN.
 - `glaze-settings display` opens a page, by our name or by the one after `ms-settings:`.
 
-## Notepad
+## Notes
 
-Open files in tabs, drop them in, or start with `glaze-notepad <file>`. Text you never saved is kept when you close the window. It reads UTF-8, UTF-16 and the older Windows encodings, shows Markdown beside its text, and opens large logs a part at a time.
+Notes is for whatever is written down: your own notes, text and code to edit, and documents, books, tables and PDFs to read. Open files in tabs, drop them in, or start with `glaze-notes <file>`.
+
+**Your notes** are plain Markdown files in **Documents → Notes**, so they are yours in any app. **More → Notes folder…** chooses another folder, such as an Obsidian vault.
+
+- A note saves itself and takes its name from its first line. Delete one and it goes to the Recycle Bin.
+- The sidebar searches every note as you type. Pin the ones you use, or choose a `#tag`. **Ctrl+N** starts a note, **Ctrl+D** opens today's, and **Ctrl+Shift+F** goes to the search.
+- Headings, bold, lists and links take shape as you type them, and the text stays exactly what you wrote. Enter goes on with a list, and Tab moves an item in. Click a box to tick it.
+- `[[Another note]]` links to a note. Ctrl+click follows a link, and a note you read shows which others link to it.
+- Paste from a web page and its formatting comes along as Markdown. **Ctrl+Shift+V** pastes only the words. A picture you paste or drop is kept beside the note.
+- **Ctrl+E** turns between writing and reading. Arabic and Hebrew paragraphs start from the right.
+- Misspelt words get a dotted line, in every language Windows has a dictionary for on your PC. Right-click one for better words, or to add it to your dictionary. **More → Check spelling** turns this off.
+
+**Reading.** Nothing in a document is run, and nothing is fetched from the internet.
+
+| Opens | What you get |
+| --- | --- |
+| PDF | Pages with zoom, dark pages, and passwords. Search and copy work on scans too, because Windows reads the words off the page on your PC |
+| Word, PowerPoint, OpenDocument, rich text, e-books and saved web pages | One clean page with its contents down the side. **Keep as a note** makes it yours to edit |
+| CSV and Excel | A table: click a heading to sort, type to filter, drag to choose cells and copy them. The status bar adds up what you chose |
+| Text and code | An editor with colours for common languages, line numbers, and find and replace with regular expressions. Large logs open a part at a time |
+
+**Printing.** **Ctrl+P** prints anything you can open, and **More → Save as PDF…** turns it into a PDF whose text can still be selected and searched. Headings stay with what follows them, and a table that goes on to the next page repeats its first row.
+
+Text you never saved is kept when you close the window. Notes reads UTF-8, UTF-16 and the older Windows encodings, and saves in the one it found.
+
+Windows can't open PDFs locked with the newest kind of password; Notes says so when it meets one.
 
 ## Calculator
 
@@ -166,7 +191,7 @@ Agents can read these six pages with `system_list` and request a single change w
 | Search, Run and clipboard history | Win+S, Win+Q, Win+R and Win+V |
 | Screenshots | Print Screen and Win+Shift+S |
 | Calculator | The keyboard's calculator key |
-| Text files, Pictures, Music and video | Offers Notepad, Photos and Media as the default. Windows lets only you make that choice, so **Choose…** opens its page |
+| Text and documents, Pictures, Music and video | Offers Notes, Photos and Media as the default. Windows lets only you make that choice, so **Choose…** opens its page |
 
 Turning a switch off gives it back to Windows, and so does removing Glaze. Buttons inside Glaze always open Glaze's own apps.
 
@@ -191,7 +216,7 @@ Some apps open their existing window on your normal desktop instead. There is no
 
 ## For developers
 
-`crates/{photos,capture,media,tasks,settings,notepad,calculator,tools,session}` are the apps, and `crates/app` is their shared frame. Every app can draw itself without a window:
+`crates/{photos,capture,media,tasks,settings,notes,calculator,tools,session}` are the apps, and `crates/app` is their shared frame. Every app can draw itself without a window:
 
 ```powershell
 glaze-tasks.exe --fixture --snap out.png --tree out.json --size 1120x740 --dark --scale 1.5

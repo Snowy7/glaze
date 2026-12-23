@@ -143,8 +143,8 @@ pub struct Replace {
     pub settings: bool,
     /// Win+R, Win+S and Win+Q open the launcher, and Win+V its clipboard history.
     pub search: bool,
-    /// Notepad is a choice for text files (`glaze_tweaks::app_routing`).
-    pub notepad: bool,
+    /// Notes is a choice for text and documents (`glaze_tweaks::app_routing`).
+    pub notes: bool,
     pub photos: bool,
     pub media: bool,
     /// The keyboard's calculator key.
@@ -163,7 +163,7 @@ impl Replace {
     pub fn offers(&self, app: programs::Program) -> bool {
         use programs::Program;
         match app {
-            Program::Notepad => self.notepad,
+            Program::Notes => self.notes,
             Program::Photos => self.photos,
             Program::Media => self.media,
             Program::Calculator => self.calculator,

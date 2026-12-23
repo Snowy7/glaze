@@ -7,12 +7,8 @@ pub enum Panel {
     Replace,
     Line,
     Font,
-    Recent,
     Close,
     Disk,
-    Options,
-    Encoding,
-    Endings,
 }
 #[derive(Default, Clone)]
 pub struct Search {

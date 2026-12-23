@@ -12,7 +12,7 @@ pub enum Program {
     Capture,
     Tasks,
     Settings,
-    Notepad,
+    Notes,
     Calculator,
     /// Registry, events, devices and disks.
     Tools,
@@ -28,7 +28,7 @@ impl Program {
             Self::Capture => "glaze-capture.exe",
             Self::Tasks => "glaze-tasks.exe",
             Self::Settings => "glaze-settings.exe",
-            Self::Notepad => "glaze-notepad.exe",
+            Self::Notes => "glaze-notes.exe",
             Self::Calculator => "glaze-calculator.exe",
             Self::Tools => "glaze-tools.exe",
         }
@@ -57,7 +57,7 @@ impl Program {
         let name = target.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
         Some(match name.strip_suffix(".exe").or_else(|| name.strip_suffix(".msc")).unwrap_or(&name) {
             "taskmgr" => (Self::Tasks, None),
-            "notepad" => (Self::Notepad, None),
+            "notepad" => (Self::Notes, None),
             "calc" | "calculator:" => (Self::Calculator, None),
             "regedit" => (Self::Tools, Some("registry")),
             "eventvwr" => (Self::Tools, Some("events")),

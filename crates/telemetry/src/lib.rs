@@ -280,7 +280,7 @@ pub fn init(process: Process) {
         Process::Media => App::Media,
         Process::Tasks => App::Tasks,
         Process::Settings => App::Settings,
-        Process::Notepad => App::Notepad,
+        Process::Notes => App::Notes,
         Process::Calculator => App::Calculator,
         Process::Tools => App::Tools,
         _ => return,

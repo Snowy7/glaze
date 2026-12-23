@@ -338,7 +338,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/replace/tasks": { "type": "boolean", "default": false },
                 "/replace/settings": { "type": "boolean", "default": false },
                 "/replace/search": { "type": "boolean", "default": false },
-                "/replace/notepad": { "type": "boolean", "default": false },
+                "/replace/notes": { "type": "boolean", "default": false },
                 "/replace/photos": { "type": "boolean", "default": false },
                 "/replace/media": { "type": "boolean", "default": false },
                 "/replace/calculator": { "type": "boolean", "default": false },

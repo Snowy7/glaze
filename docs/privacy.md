@@ -8,7 +8,7 @@ Glaze sends batches to PostHog over HTTPS. Every item has an `event` name in sna
 | --- | --- | --- |
 | Install | upgrade | Usage. First shared version or a change from a previously shared version. |
 | Heartbeat | features, widget_count, plugin_count | Usage. Once per UTC day on activity, with enabled feature categories and counts. |
-| AppOpened | app | Usage. Files, Photos, Capture, Media, Tasks, Settings, Notepad, Calculator, System Tools or Studio. |
+| AppOpened | app | Usage. Files, Photos, Capture, Media, Tasks, Settings, Notes, Calculator, System Tools or Studio. |
 | FeatureUsed | feature | Usage. A Glaze feature category, at most once a run. |
 | Displays | display_count, displays, primary_index, gpu_vendor, gpu_model, moved_widgets, healed_widgets | Usage. Startup and display changes, including layout recovery counts. |
 | Panic | process, message, location, thread, frames | Errors. Glaze process, filtered diagnostic words, Glaze source file and line, known worker name and the places in the code that led there. |

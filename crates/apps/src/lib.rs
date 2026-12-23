@@ -20,7 +20,7 @@ apps! {
     glaze_desktop => glaze_session::main,
     glaze_files => glaze_files::main,
     glaze_media => glaze_media::main,
-    glaze_notepad => glaze_notepad::main,
+    glaze_notes => glaze_notes::main,
     glaze_photos => glaze_photos::main,
     glaze_settings => glaze_settings::main,
     glaze_studio => glaze_studio::main,

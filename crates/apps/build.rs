@@ -4,7 +4,7 @@ include!("resource.rs");
 /// process as small, as when each app had a program of its own.
 const LATER: &[&str] = &[
     "bcrypt", "credui", "d3d11", "dbghelp", "dcomp", "dxva2", "iphlpapi", "mfplat", "mfreadwrite", "pdh", "powrprof",
-    "propsys", "rstrtmgr", "setupapi", "shlwapi", "userenv", "version", "winhttp", "winmm", "wintrust", "wevtapi", "wlanapi", "ws2_32", "wtsapi32",
+    "prntvpt", "propsys", "rstrtmgr", "setupapi", "shlwapi", "userenv", "version", "windows.data.pdf", "winhttp", "winmm", "wintrust", "wevtapi", "wlanapi", "ws2_32", "wtsapi32",
 ];
 
 fn main() {
@@ -14,7 +14,7 @@ fn main() {
         ("glaze-desktop", "Glaze Desktop Preview", "glaze-desktop.ico"),
         ("glaze-files", "Glaze Files", "glaze-files.ico"),
         ("glaze-media", "Glaze Media", "glaze-media.ico"),
-        ("glaze-notepad", "Glaze Notepad", "glaze-notepad.ico"),
+        ("glaze-notes", "Glaze Notes", "glaze-notes.ico"),
         ("glaze-photos", "Glaze Photos", "glaze-photos.ico"),
         ("glaze-settings", "Glaze Settings", "glaze-settings.ico"),
         ("glaze-studio", "Glaze Studio", "glaze.ico"),

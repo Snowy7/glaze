@@ -466,7 +466,7 @@ fn open(input: &Open) -> Result<Value> {
         "media" => ("glaze-media", vec!["--inactive".to_owned()]),
         "tasks" => ("glaze-tasks", vec!["--inactive".to_owned()]),
         "settings" => ("glaze-settings", vec!["--inactive".to_owned()]),
-        "notepad" => ("glaze-notepad", vec!["--inactive".to_owned()]),
+        "notes" => ("glaze-notes", vec!["--inactive".to_owned()]),
         "calculator" => ("glaze-calculator", vec!["--inactive".to_owned()]),
         "tools" => ("glaze-tools", vec!["--inactive".to_owned()]),
         other => bail!("There is no app {other:?}."),

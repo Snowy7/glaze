@@ -72,16 +72,20 @@ pub struct Document {
     pub ending: Ending,
 }
 fn system_decode(bytes: &[u8]) -> Result<String> {
+    decode(CP_ACP, bytes)
+}
+/// Text in one of Windows' code pages.
+pub fn decode(codepage: u32, bytes: &[u8]) -> Result<String> {
     if bytes.is_empty() {
         return Ok(String::new());
     }
     // SAFETY: the API receives the slice lengths and writes only into the second call's buffer.
     unsafe {
-        let n = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes, None);
+        let n = MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS, bytes, None);
         ensure!(n > 0, "This file is not valid text.");
         let mut wide = vec![0; n as usize];
         ensure!(
-            MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes, Some(&mut wide)) == n,
+            MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS, bytes, Some(&mut wide)) == n,
             "Could not read the text."
         );
         Ok(String::from_utf16(&wide)?)
@@ -269,7 +273,7 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn folder() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Local storage is unavailable")?)
-            .join("glaze/notepad"),
+            .join("glaze/notes"),
     )
 }
 

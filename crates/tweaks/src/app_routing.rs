@@ -59,8 +59,9 @@ macro_rules! opener {
     };
 }
 
-const NOTEPAD: Opener = opener!("Notepad", "Text", "Text files, with tabs", types!(
-    "txt" "log" "md" "ini" "cfg" "conf" "json" "xml" "yaml" "yml" "toml" "csv" "srt" "reg" "ps1" "bat" "cmd"
+const NOTES: Opener = opener!("Notes", "Document", "Notes, text, PDFs, documents and books", types!(
+    "txt" "log" "md" "markdown" "ini" "cfg" "conf" "json" "xml" "yaml" "yml" "toml" "srt" "reg" "ps1" "bat" "cmd"
+    "pdf" "epub" "rtf" "docx" "pptx" "xlsx" "odt" "csv" "tsv"
 ));
 const PHOTOS: Opener = opener!("Photos", "Picture", "Pictures, with editing", types!(
     "jpg" "jpeg" "jfif" "png" "webp" "gif" "heic" "heif" "avif" "bmp" "tif" "tiff" "ico"
@@ -73,7 +74,7 @@ const MEDIA: Opener = opener!("Media", "Media", "Music and video", types!(
 const CALCULATOR_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AppKey\18";
 
 /// The apps that can be offered.
-pub const APPS: [Program; 4] = [Program::Notepad, Program::Photos, Program::Media, Program::Calculator];
+pub const APPS: [Program; 4] = [Program::Notes, Program::Photos, Program::Media, Program::Calculator];
 
 /// The name Windows' default apps know `app` by.
 pub fn registered_name(app: Program) -> Option<&'static str> {
@@ -82,7 +83,7 @@ pub fn registered_name(app: Program) -> Option<&'static str> {
 
 fn opener(app: Program) -> Option<Opener> {
     match app {
-        Program::Notepad => Some(NOTEPAD),
+        Program::Notes => Some(NOTES),
         Program::Photos => Some(PHOTOS),
         Program::Media => Some(MEDIA),
         _ => None,
@@ -142,7 +143,7 @@ mod tests {
     fn an_offer_is_taken_back_whole_and_leaves_other_apps_alone() {
         let scratch = Scratch::new("app-routing");
         std::fs::create_dir_all(&scratch.0).unwrap();
-        let exe = scratch.0.join("glaze-notepad.exe");
+        let exe = scratch.0.join("glaze-notes.exe");
         std::fs::write(&exe, []).unwrap();
         let mut registry = Memory::default();
         let openers = r"Software\Classes\.txt\OpenWithProgids";
@@ -151,18 +152,18 @@ mod tests {
             let journal = scratch.0.join(format!("undo-{app:?}.json"));
             apply(registry.clone(), journal, app, on, &exe).unwrap()
         };
-        assert!(!set(Program::Notepad, false), "nothing was offered yet");
-        assert!(set(Program::Notepad, true) && !set(Program::Notepad, true));
+        assert!(!set(Program::Notes, false), "nothing was offered yet");
+        assert!(set(Program::Notes, true) && !set(Program::Notes, true));
         assert!(set(Program::Calculator, true));
-        assert_eq!(registry.read(openers, "Glaze.Notepad").unwrap(), Some(Value::String(String::new())));
+        assert_eq!(registry.read(openers, "Glaze.Notes").unwrap(), Some(Value::String(String::new())));
         assert_eq!(
-            registry.read(r"Software\RegisteredApplications", "Glaze Notepad").unwrap(),
-            Some(Value::String(r"Software\Glaze\Apps\Notepad\Capabilities".into()))
+            registry.read(r"Software\RegisteredApplications", "Glaze Notes").unwrap(),
+            Some(Value::String(r"Software\Glaze\Apps\Notes\Capabilities".into()))
         );
-        assert!(set(Program::Notepad, false));
-        assert_eq!(registry.read(openers, "Glaze.Notepad").unwrap(), None);
+        assert!(set(Program::Notes, false));
+        assert_eq!(registry.read(openers, "Glaze.Notes").unwrap(), None);
         assert_eq!(registry.read(openers, "other.editor").unwrap(), Some(Value::String(String::new())));
-        assert!(!registry.has_key(r"Software\Classes\Glaze.Notepad\shell\open\command"));
+        assert!(!registry.has_key(r"Software\Classes\Glaze.Notes\shell\open\command"));
         assert!(registry.read(CALCULATOR_KEY, "ShellExecute").unwrap().is_some(), "each app has its own journal");
     }
 

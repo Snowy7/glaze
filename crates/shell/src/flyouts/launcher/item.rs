@@ -479,7 +479,7 @@ const TOOLS: &[(&str, &str, &str, Icon)] = &[
     ("photos", "Glaze Photos", "images picture viewer", Icon::Photo),
     ("desktop", "Glaze Desktop Preview", "independent desktop standalone shell", Icon::Desktop),
     ("files", "Glaze Files", "file explorer folders storage", Icon::Folder),
-    ("notepad", "Glaze Notepad", "text editor notes write txt", Icon::Edit),
+    ("notes", "Glaze Notes", "notepad text editor write txt markdown pdf word document reader", Icon::Notes),
     ("calculator", "Glaze Calculator", "calc numbers math convert units", CALCULATOR),
     ("tools", "Glaze System Tools", "registry editor event viewer device manager disk management", Icon::Wrench),
 ];

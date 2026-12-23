@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <title>Glaze Notepad</title>
+  <title>Glaze Notes</title>
   <!-- Same tile, paper, tilt and lift as mark.svg and files.svg; a page of lines, the last one still being written. -->
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">

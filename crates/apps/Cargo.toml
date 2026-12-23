@@ -17,7 +17,7 @@ glaze-calculator = { path = "../calculator" }
 glaze-capture = { path = "../capture" }
 glaze-files = { path = "../files" }
 glaze-media = { path = "../media" }
-glaze-notepad = { path = "../notepad" }
+glaze-notes = { path = "../notes" }
 glaze-photos = { path = "../photos" }
 glaze-session = { path = "../session" }
 glaze-settings = { path = "../settings" }
