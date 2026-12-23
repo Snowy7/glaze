@@ -8,6 +8,10 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
+quircs = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+glaze-agent.workspace = true
 glaze-app.workspace = true
 glaze-assist.workspace = true
 glaze-config.workspace = true
@@ -17,6 +21,7 @@ glaze-telemetry = { path = "../telemetry" }
 [dependencies.windows]
 workspace = true
 features = [
+  "Win32_Security", "Win32_System_Threading",
   "Graphics_Capture","Graphics_DirectX_Direct3D11","Win32_Graphics_Direct3D11",
   "Win32_Graphics_Direct3D","Win32_Graphics_Dxgi_Common","Win32_Graphics_Imaging",
   "Win32_System_WinRT_Graphics_Capture","Win32_System_WinRT_Direct3D11",

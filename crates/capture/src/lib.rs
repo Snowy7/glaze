@@ -5,7 +5,9 @@
 //!
 //! `--fixture picker|card <picture>` draws one of its views from a picture instead of the
 //! screen, with the shared headless flags (see `glaze_app`).
+mod agent;
 mod card;
+mod codes;
 mod encode;
 mod picker;
 mod pin;
@@ -17,6 +19,9 @@ use glaze_app::{Options, Process, picture};
 use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc};
 
 pub fn main() -> ExitCode {
+    if let Some(code) = glaze_agent::serve(agent::answer) {
+        return code;
+    }
     let mut args = std::env::args().skip_while(|arg| arg != "--fixture").skip(1);
     let options = |size| Options {
         single: None,

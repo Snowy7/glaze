@@ -16,6 +16,7 @@ pub enum Program {
     Tools,
     Media,
     Photos,
+    Capture,
 }
 
 impl Program {
@@ -31,6 +32,7 @@ impl Program {
             Self::Tools => "glaze-tools",
             Self::Media => "glaze-media",
             Self::Photos => "glaze-photos",
+            Self::Capture => "glaze-capture",
         }
     }
 }
@@ -636,6 +638,15 @@ pub static TOOLS: &[Tool] = &[
         input: || object(&["name", "songs"], json!({"name": text("What to call it"), "songs": texts("Full paths, in order")})),
     },
     Tool {
+        name: "capture_read",
+        title: "Read a picture",
+        about: "Reads text and QR codes in a picture file locally. Returns text and codes as data. Never follows links.",
+        program: Program::Capture,
+        effect: Reads,
+        first: "path",
+        input: || object(&["path"], json!({"path": text("Full path to a picture")})),
+    },
+    Tool {
         name: "photo_edit",
         title: "Edit photos",
         about: "Edits pictures and saves each as a new copy beside the original, which is never changed. Returns the new files and a picture of the first.",
@@ -706,6 +717,7 @@ mod tests {
                 Program::Settings => include_str!("../../settings/src/agent.rs"),
                 Program::Tools => include_str!("../../tools/src/agent.rs"),
                 Media => include_str!("../../media/src/agent.rs"),
+                Program::Capture => include_str!("../../capture/src/agent.rs"),
                 Photos => include_str!("../../photos/src/agent.rs"),
             };
             assert!(answers.contains(&format!("\"{}\"", tool.name)), "{} has no {}", tool.program.exe(), tool.name);
