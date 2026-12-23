@@ -1,4 +1,4 @@
-# Glaze 0.5.0: ten-minute second-PC check
+# Glaze 0.5.1: ten-minute second-PC check
 
 Before moving to another PC, run the packaged updater in its own process. From the source
 checkout, use a fresh test directory and the previous release ZIP. This fetches GitHub release
@@ -20,7 +20,7 @@ DPI/scaling and whether WebView2 is installed. Do not record private notificatio
    0.4.0 installed and a saved layout. Confirm Setup offers **Update**.
 2. **1–2 min — Installation.** Confirm `%LOCALAPPDATA%\Programs\Glaze` contains apps,
    CRT DLLs, `themes`, `effects`, `plugins`, identity, docs and uninstaller. Confirm Glaze
-   0.5.0 in Settings > Apps and **Glaze Studio** in Start. Record the identity warning,
+   0.5.1 in Settings > Apps and **Glaze Studio** in Start. Record the identity warning,
    `Get-AppxPackage glaze.Desktop`, and `Cert:\CurrentUser\TrustedPeople` leaf added by
    the install. A failed self-signed identity should leave Glaze running with live
    notification access unavailable; it must not request admin or enable Developer Mode.
@@ -28,7 +28,7 @@ DPI/scaling and whether WebView2 is installed. Do not record private notificatio
    choose a starter. Upgrading a profile that completed setup in 0.4.0 should preserve its
    layout without repeating onboarding. Check the dock and
    taskbar on each display. Change the icon size, confirm it applies on both screens and
-   try **Edit displays separately**. Check About says 0.5.0. Confirm that **Check for updates**
+   try **Edit displays separately**. Check About says 0.5.1. Confirm that **Check for updates**
    in the tray reports the current release or offers a newer one without downloading it. Reopen
    Studio from Start. Verify `%APPDATA%\glaze\config.json` parses, the selected theme
    resolves inside the installed content/user theme folder, and settings persist after
