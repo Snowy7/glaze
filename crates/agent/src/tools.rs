@@ -193,7 +193,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "desktop_picture",
         title: "See the desktop",
-        about: "A picture of a display's desktop as it is set now, to check how a change looks: the wallpaper's still, the bars and the widgets. Glaze draws it, so it works behind open windows and shows none of them. The time and what widgets tell are samples.",
+        about: "A picture of a display's desktop as it is set now, to check how a change looks: the wallpaper's still, the bars and the widgets. Glaze draws it, so open windows are neither in the way nor shown. The time and what widgets tell are samples.",
         program: Studio,
         effect: Reads,
         first: "display",
@@ -295,7 +295,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "theme_use",
         title: "Use a theme",
-        about: "Puts a theme on the whole PC as one step that undo_change takes back. Which bars and widgets there are, the font and the icons stay. settings_change fine-tunes it after.",
+        about: "Puts a theme on the whole PC as one step that undo_change takes back. Bars, widgets, font and icons stay. settings_change fine-tunes it after.",
         program: Studio,
         effect: Changes,
         first: "theme",
@@ -339,7 +339,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "wallpaper_add",
         title: "Add a wallpaper",
-        about: "Adds a picture, video, folder of pictures, 3D scene, WGSL shader, web page or the folder of a Wallpaper Engine project to the library, and puts it on the desktop. Pictures are copied in; videos, folders and scenes are played from where they are.",
+        about: "Adds a picture, video, folder of pictures, 3D scene, WGSL shader, web page or the folder of a Wallpaper Engine project to the library, and puts it on the desktop. Pictures are copied in; the rest plays from where it is.",
         program: Studio,
         effect: Changes,
         first: "source",
@@ -453,7 +453,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "storage_suggestions",
         title: "What could be cleared",
-        about: "Reads a drive or folder and suggests what could go, in groups with a reason. `safe` groups are caches and temporary files that programs make again; anything else needs the person's judgment. A whole drive takes minutes: the answer then has a `job` to pass to `wait`, and what it found so far. Clears nothing; files_recycle does that.",
+        about: "Reads a drive or folder and suggests what could go, in groups with a reason. `safe` groups are caches and temporary files that programs make again; anything else needs the person's judgment. A whole drive takes minutes, and then answers with a `job` for `wait` and what it found so far. Clears nothing; files_recycle does that.",
         program: Files,
         effect: Reads,
         first: "path",
