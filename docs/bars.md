@@ -619,6 +619,15 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
 - **Win, Win+N, Win+A** open the launcher, notifications and quick settings, through the existing
   `winkey` hook, installed while `launcher.winKey` is on and the taskbar is hidden; a fullscreen app
   in front keeps the key for Windows. Pressing the same shortcut again closes it.
+- **Win and a number** opens the dock's app at that place, brings its window to the front, goes on to
+  its next one, or minimizes the only one. The same hook does it while the dock stands in for a hidden taskbar.
+- <a id="window-switcher"></a>**Alt+Tab and Win+Tab** open the window switcher while `replace.switcher` in
+  `config.json` is on: every window on this desktop with a live picture, the last used first. It opens after a short
+  hold, so a quick Alt+Tab just changes windows. Tab, Shift+Tab and the arrows choose, letting go of Alt
+  goes there, Delete or the card's button closes a window, Escape leaves. Win+Tab keeps it open for the pointer.
+- **The volume keys** show a small panel over the dock while `replace.volume` is on.
+- **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,
+  Win+M, Win+Home, Win+Space, Win+X and Win+Pause.
 - **Print Screen and Win+Shift+S** open Glaze Capture through the same hook while
   `capture.shortcuts` in `config.json` is on, with or without the launcher. Alt, Ctrl and
   Win+Print Screen stay Windows'.

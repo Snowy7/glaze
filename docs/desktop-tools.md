@@ -204,7 +204,9 @@ Agents can read these six pages with `system_list` and request a single change w
 | Open and save windows | [Choose files, folders and save locations in Files](files.md#open-and-save-windows) |
 | Settings | Win+I |
 | Task Manager | Ctrl+Shift+Esc |
-| Search, Run and clipboard history | Win+S, Win+Q, Win+R and Win+V |
+| Search, Run, clipboard history and emoji | Win+S, Win+Q, Win+R, Win+V and Win+. |
+| Window switcher | [Alt+Tab and Win+Tab](bars.md#window-switcher) |
+| Volume keys | A small panel over the dock instead of Windows' own |
 | Screenshots | Print Screen and Win+Shift+S |
 | Calculator | The keyboard's calculator key |
 | Clock | Offers Clock for `ms-clock:` links in Windows default apps |

@@ -40,7 +40,8 @@ instead of for every window type, building for size what isn't hot, and LZMS in 
 6. **System tools**: registry, events, devices, disks (services and startup are in Task Manager).
 7. **Try without installing**: the desktop for 15 minutes from a temporary folder, then as it was.
 8. **No Explorer**: Glaze as the shell. First a measured spike (what stops working without it: Store
-   apps, notifications, keyboard input panels), then opt-in with an automatic way back.
+   apps, notifications, keyboard input panels), then opt-in with an automatic way back. Built 2026-12-23:
+   about 300 MB less than Windows alone, everyday use works. What doesn't: `docs/no-explorer.md`.
 9. **Languages**, Arabic first, right to left.
 
 ## Reused work

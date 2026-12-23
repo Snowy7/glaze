@@ -64,7 +64,7 @@ impl DesktopExtras {
             if wanted {
                 notify(
                     "Windows runs with Explorer again: without it, the desktop ended twice in a row.\n\n\
-                     You can switch it off again in Studio, Settings, In place of Windows."
+                     To try again, turn on Sign in without Explorer in Studio, Settings, In place of Windows."
                         .into(),
                 );
             }

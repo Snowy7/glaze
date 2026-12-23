@@ -64,6 +64,7 @@ Some cells share a ★ marker:
 | Windows preferences: Game Mode, extensions, hidden files, separate process, power mode (`undo-system.json`) | Restored | Restored | Persists until ★ next start | Restored | **Persists** until ★ next start |
 | Classic context menu, an opt-in HKCU CLSID key (`undo-shell.json`) | Kept on purpose | Restored | Kept | Restored | Kept |
 | Folder and Win+E routing to Glaze Files, experimental (`undo-folders.json`) | Kept on purpose | Restored, unless another app changed it since | Kept | Restored | Kept |
+| Sign-in program: `Winlogon\Shell` in HKCU, with `AltTabSettings`, `SnapAssist` and `IsPrelaunchEnabled` ([no-explorer.md](no-explorer.md), `undo-sign-in.json`) | Kept; Explorer takes the running session | Restored, from the next sign-in on | The desktop is started again; after two early ends Explorer comes back for good | Restored; Explorer starts at once | `glaze-logon` starts, and Explorer where Glaze is gone |
 | Windows wallpaper set to the theme's still (`wallpaper.json`) | Kept on purpose (what Windows shows until Glaze starts) | Restored | Kept | Restored | The still stays |
 | Desktop host: Progman's WorkerW, Glaze's windows behind the icons | Our windows close; the old-style WorkerW is repainted | Not applicable | The windows die with their process | Repainted | Gone |
 | Tray icon takeover: a hidden `Shell_TrayWnd` that forwards to Explorer | Hands back with a `TaskbarCreated` broadcast | Hands back | The window dies, so apps reach Explorer, which already holds their icons | Not applicable | Gone |
