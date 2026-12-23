@@ -340,6 +340,8 @@ pub struct App {
     /// Whether the sidebar shows, and in it the headings of what is read instead of the notes.
     pub side: bool,
     pub contents: bool,
+    /// The first line or page in sight, when the view last ran.
+    top: usize,
     pub zoom: usize,
     pub notice: String,
     pub loading: usize,
@@ -382,6 +384,7 @@ impl App {
             // A file opened from somewhere else has the window to itself.
             side: settings.side && blank,
             contents: false,
+            top: 0,
             zoom: 100,
             notice: String::new(),
             loading: 0,
@@ -1768,8 +1771,14 @@ impl Model for App {
             _ => None,
         }
     }
+    /// The page number and the marked heading change only with the first line in sight.
     fn scrolled(&mut self, _: f32) -> bool {
-        true
+        let top = match &self.tab().show {
+            Show::Pdf(pdf) => pdf.borrow().rows.top(),
+            Show::Page(page) => page.rows.top(),
+            _ => return false,
+        };
+        std::mem::replace(&mut self.top, top) != top
     }
     fn attached(&mut self, parent: HWND) {
         if let Err(e) = editor::attach(parent, self.handle.clone()) {
