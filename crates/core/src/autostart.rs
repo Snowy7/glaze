@@ -165,7 +165,7 @@ fn run_command(command: &str) -> Result<State> {
             }
             Ok(state)
         }
-        "status" => Ok(status(&names)),
+        "status" => status(&names),
         other => bail!("unknown --autostart command {other:?}; use on, off or status"),
     }
 }
@@ -189,7 +189,7 @@ fn enable(names: &Names, user: &str, exe: &Path) -> Result<State> {
                 .context("writing the Run registry value")?;
         }
     }
-    Ok(status(names))
+    status(names)
 }
 
 /// Removes the task and the `Run` value; whatever is already gone is fine.
@@ -198,17 +198,17 @@ fn disable(names: &Names) -> Result<State> {
     let run = delete_run_value(names.run_value);
     task.context("removing the logon task")?;
     run.context("removing the Run registry value")?;
-    Ok(status(names))
+    status(names)
 }
 
-fn status(names: &Names) -> State {
-    let task = Scheduler::connect()
-        .and_then(|scheduler| scheduler.info(names.task))
-        .unwrap_or_else(|e| {
-            log::warn!("cannot read the logon task: {e:#}");
-            None
-        });
-    resolve(task, run_value(names.run_value))
+/// Says so when Windows doesn't answer: "off" would be a guess.
+fn status(names: &Names) -> Result<State> {
+    let run = run_value(names.run_value);
+    let task = match Scheduler::connect().and_then(|scheduler| scheduler.info(names.task)) {
+        Err(e) if run.is_none() => return Err(e.context("reading the logon task")),
+        task => task.unwrap_or_default(),
+    };
+    Ok(resolve(task, run))
 }
 
 /// `DOMAIN\user` of the signed-in user.

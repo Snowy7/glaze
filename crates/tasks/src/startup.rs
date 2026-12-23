@@ -221,7 +221,10 @@ pub fn list() -> Result<Vec<Startup>> {
                         }
                     }
                 }
-                if let Ok(jobs) = folder.GetTasks(0) {
+                // Outside Windows' own folders hidden ones count too: Glaze's is one of them, and
+                // anything else that starts without showing itself is worth knowing about.
+                let own = folder.Path().is_ok_and(|path| path.to_string().starts_with(r"\Microsoft"));
+                if let Ok(jobs) = folder.GetTasks(if own { 0 } else { TASK_ENUM_HIDDEN.0 }) {
                     for i in 1..=jobs.Count().unwrap_or(0) {
                         if let Ok(job) = jobs.get_Item(&i.into())
                             && let Ok(item) = scheduled(job)
