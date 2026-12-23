@@ -127,7 +127,7 @@ mod tests {
             },
         };
         let path = HSTRING::from(format!(
-            r"Software\glaze\tests\desktops-{}",
+            r"Software\Glaze Tests\desktops-{}",
             std::process::id()
         ));
         struct Cleanup(HSTRING);

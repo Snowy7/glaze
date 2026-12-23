@@ -148,7 +148,7 @@ impl Flag {
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::{REG_OPTION_VOLATILE, RegCreateKeyExW};
-    const KEY: &str = r"Software\Glaze\Test\Settings";
+    const KEY: &str = r"Software\Glaze Tests\Settings";
 
     #[test]
     fn values_come_back_as_they_were_written() {
@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(number(Hive::User, KEY, "n"), Some(7));
         assert_eq!(text(Hive::User, KEY, "t").as_deref(), Some("héllo"));
         assert_eq!(number(Hive::User, KEY, "t"), None, "another kind of value");
-        assert!(children(Hive::User, r"Software\Glaze\Test").contains(&"Settings".to_owned()));
+        assert!(children(Hive::User, r"Software\Glaze Tests").contains(&"Settings".to_owned()));
         let flag = Flag::new(KEY, "f", true);
         remove(Hive::User, KEY, "f").unwrap();
         assert!(flag.read(), "what Windows has not written is as Windows has it");
