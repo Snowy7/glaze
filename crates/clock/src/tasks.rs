@@ -49,7 +49,7 @@ fn register(
     at: i64,
     args: &str,
 ) -> Result<()> {
-    let utc = chrono::DateTime::from_timestamp_millis(at).context("Time out of range.")?;
+    let utc = chrono::DateTime::from_timestamp_millis(at + 999).context("Time out of range.")?;
     let start = utc.format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let exe = std::env::current_exe()?;
     // SAFETY: the caller owns these COM interfaces and all strings live through the call.
