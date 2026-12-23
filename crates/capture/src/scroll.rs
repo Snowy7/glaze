@@ -198,6 +198,67 @@ fn settled(source: &mut Source, stop: &AtomicBool, manual: bool) -> Result<()> {
     Ok(())
 }
 
+/// How far to scroll next. A busy PC can show a glide late: a step sent meanwhile would add to
+/// it and jump past everything two pictures have in common.
+#[derive(Default)]
+struct Pace {
+    /// Pixels one wheel step moves, once seen.
+    unit: u32,
+    ticks: i16,
+    /// Pixels asked for but not seen yet.
+    owed: u32,
+    /// Look again without scrolling.
+    hold: bool,
+    /// Pictures in a row that showed no movement, and steps taken back.
+    still: u8,
+    back: u8,
+}
+
+impl Pace {
+    /// Wheel steps to send before the next look: down, up, or none.
+    fn next(&mut self) -> i16 {
+        if self.unit == 0 {
+            return 1;
+        }
+        if self.back > 0 {
+            return -self.ticks;
+        }
+        if std::mem::take(&mut self.hold) {
+            return 0;
+        }
+        self.owed += self.unit * self.ticks as u32;
+        self.ticks
+    }
+
+    /// The page moved `by` pixels in a window `height` tall.
+    fn moved(&mut self, by: u32, height: u32) {
+        if self.unit == 0 {
+            // One step was measured. Take as many as leave half of the window in common.
+            self.unit = by;
+            self.ticks = (height / (2 * by)).clamp(1, 8) as i16;
+        } else {
+            self.owed = self.owed.saturating_sub(by);
+            self.hold = self.owed * 4 > self.unit * self.ticks as u32;
+        }
+        (self.still, self.back) = (0, 0);
+    }
+
+    /// The picture is the last one again (`same`) or shares nothing with it. Whether to go on.
+    fn lost(&mut self, same: bool) -> bool {
+        self.owed = 0;
+        if same {
+            self.still += 1;
+            if std::mem::take(&mut self.back) > 0 {
+                self.ticks = (self.ticks / 2).max(1);
+            }
+            self.still < 3
+        } else {
+            self.back += 1;
+            self.back < 6
+        }
+    }
+}
+
 pub fn run(target: Target, window: isize, stop: &AtomicBool, mut progress: impl FnMut(Progress)) -> Result<(Image, bool)> {
     let center = target.area.center();
     let at = POINT { x: target.at.0 + center.x as i32, y: target.at.1 + center.y as i32 };
@@ -213,32 +274,31 @@ pub fn run(target: Target, window: isize, stop: &AtomicBool, mut progress: impl 
     }
     let mut page = Page::new(source.picture())?;
     let mut manual = false;
-    let mut ticks = 1;
-    let mut moved = false;
+    let mut pace = Pace::default();
     let mut idle = Instant::now();
     progress(Progress::new(page.latest(), page.height(), manual));
     while !page.full() && !stop.load(Ordering::Relaxed) {
         ensure!(check(root, at, whole)? == child, "Keep the chosen window visible.");
         if !manual {
-            wheel(child, at, ticks).context("Windows won’t let Capture scroll this window.")?;
+            let ticks = pace.next();
+            if ticks != 0 {
+                wheel(child, at, ticks).context("Windows won’t let Capture scroll this window.")?;
+            }
         }
         settled(&mut source, stop, manual)?;
         let before = page.height();
         if page.add(source.picture()) {
-            if !moved {
-                // Measure one wheel step first. Leave at least two thirds in common.
-                ticks = (before / (3 * (page.height() - before))).clamp(1, 4) as i16;
-            }
-            moved = true;
+            pace.moved(page.height() - before, page.latest().height);
             idle = Instant::now();
             progress(Progress::new(page.latest(), page.height(), manual));
-        } else if !manual {
-            if moved {
+        } else if !manual && pace.unit > 0 {
+            if !pace.lost(page.shows(&source.picture())) {
                 break;
             }
+        } else if !manual {
             manual = true;
             progress(Progress::new(page.latest(), page.height(), true));
-        } else if idle.elapsed() > Duration::from_secs(if moved { 5 } else { 20 }) {
+        } else if idle.elapsed() > Duration::from_secs(if pace.unit > 0 { 5 } else { 20 }) {
             break;
         } else {
             std::thread::sleep(Duration::from_millis(60));
@@ -246,6 +306,34 @@ pub fn run(target: Target, window: isize, stop: &AtomicBool, mut progress: impl 
     }
     let full = page.full();
     Ok((page.finish(), full))
+}
+
+/// A page whose glides are sometimes seen halfway, and once jump twice as far as asked.
+#[test]
+fn a_stutter_never_skips_part_of_a_page() {
+    let (window, end) = (600, 9000);
+    let (mut target, mut at, mut seen, mut pace) = (0i32, 0i32, 0i32, Pace::default());
+    let mut looks = 0;
+    loop {
+        looks += 1;
+        assert!(looks < 200, "never ends");
+        let double = if looks == 9 { 2 } else { 1 };
+        target = (target + i32::from(pace.next()) * 48 * double).clamp(0, end);
+        // Every fourth look comes early: a third of the glide shows.
+        at = if looks % 4 == 3 { at + (target - at) / 3 } else { target };
+        match at - seen {
+            d if d > 0 && d <= window * 3 / 4 => {
+                pace.moved(d as u32, window as u32);
+                seen = at;
+            }
+            d => {
+                if !pace.lost(d == 0) {
+                    break;
+                }
+            }
+        }
+    }
+    assert_eq!(seen, end, "after {looks} looks");
 }
 
 #[test]

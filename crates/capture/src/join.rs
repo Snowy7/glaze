@@ -136,6 +136,12 @@ impl Page {
         &self.previous
     }
 
+    /// Whether `image` is the last picture again, but for a caret or something small that moves.
+    pub fn shows(&self, image: &Image) -> bool {
+        let changed = sample(image).iter().zip(&self.rows).filter(|(a, b)| a != b).count();
+        changed * 10 < self.rows.len()
+    }
+
     pub fn add(&mut self, next: Image) -> bool {
         let rows = sample(&next);
         let Some(d) = shift(&self.rows, &rows, self.step) else { return false };
@@ -212,6 +218,7 @@ mod tests {
             assert!(page.add(frame(120, 400, y, false)), "at {y}");
             assert_eq!(page.height(), 400 + y as u32);
         }
+        assert!(page.shows(&frame(120, 400, 359, false)) && !page.shows(&frame(120, 400, 400, false)));
         assert!(!page.add(frame(120, 400, 359, false)));
         assert_eq!(page.finish().pixels, frame(120, 759, 0, false).pixels);
         Ok(())
