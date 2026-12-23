@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use glaze_desktop::hold::{WALLPAPER_STATUS_HEADER, WALLPAPER_STATUS_NAME, WallpaperStatus};
+use glaze_desktop::others::{self, Other, processes};
 use serde::Deserialize;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Threading::{
@@ -95,6 +95,8 @@ pub struct System {
     pub parts: [Part; 3],
     // The extra processes contribute to the total but are optional for desktop health.
     helpers: Vec<(String, Part)>,
+    /// Programs that draw a wallpaper, bars or widgets as well.
+    pub others: Vec<&'static Other>,
     polled: Option<Instant>,
     pub autostart: Option<Autostart>,
     /// Graphics cards: (name, integrated?), read on first use.
@@ -135,6 +137,7 @@ impl System {
         Self {
             parts: [part(2.0), part(448.0), part(22.0)],
             helpers: Vec::new(),
+            others: Vec::new(),
             polled: None,
             autostart: Some(Autostart {
                 enabled: true,
@@ -196,6 +199,7 @@ impl System {
                     .unwrap_or(Part { running: true, pid, ..Part::default() }))
                 .unwrap_or_default();
         }
+        self.others = others::among(processes.iter().map(|(_, name)| name.as_str()));
         let previous = std::mem::take(&mut self.helpers);
         if let Some(root) = self.core_path.as_deref().and_then(Path::parent) {
             for (pid, name) in processes {
@@ -270,29 +274,6 @@ fn read_wallpaper_status_from(name: &str, expected_pid: u32) -> Option<Wallpaper
         let _ = CloseHandle(mapping);
         status
     }
-}
-
-fn processes() -> Vec<(u32, String)> {
-    // SAFETY: a snapshot handle closed below.
-    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-        return Vec::new();
-    };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    let mut found = Vec::new();
-    // SAFETY: `entry.dwSize` is set; the snapshot is valid until closed.
-    unsafe {
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            found.push((entry.th32ProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-    }
-    found
 }
 
 /// Private working set and total CPU time (100 ns). Only include optional apps from
@@ -585,6 +566,9 @@ pub fn diagnostics(app: &crate::app::App) -> String {
         );
     }
     out += &format!("wallpapers: {}\n", app.library.items.len());
+    for other in &app.system.others {
+        out += &format!("also running: {} ({:?})\n", other.name, other.part);
+    }
     out
 }
 

@@ -295,6 +295,25 @@ fn window_hover_and_card_clicks_keep_previews_transient_and_undoable() {
 }
 
 #[test]
+fn home_names_the_programs_that_draw_the_same_as_glaze() {
+    let mut ui = Ui::new().unwrap();
+    let mut app = window_app(true, &ui, (1280, 800));
+    let edit = crate::actions::Edit::new(crate::docs::DocId::Config, "/wallpaper_enabled", "Glaze wallpaper");
+    let offers = |app: &App, ui: &mut Ui| {
+        crate::view::build(app, ui).targets.iter().any(|t| t.action == Action::Toggle(edit.clone(), true))
+    };
+    assert!(!offers(&app, &mut ui), "no such program runs");
+    app.system.others = glaze_desktop::others::among(["wallpaper64.exe", "BeWidgets.exe"]);
+    assert!(offers(&app, &mut ui));
+    let image = shot(&mut app, &mut ui);
+    if let Some(out) = std::env::var_os("GLAZE_STUDIO_WINDOW_SHOTS") {
+        golden::write(&image, &PathBuf::from(out).join("headless-home-others.png")).unwrap();
+    }
+    app.set(&edit, serde_json::json!(false));
+    assert!(!offers(&app, &mut ui), "only one of the two draws a wallpaper now");
+}
+
+#[test]
 fn render_window_pages() {
     use crate::panel::{Command, Page};
     let out = std::env::var_os("GLAZE_STUDIO_WINDOW_SHOTS")

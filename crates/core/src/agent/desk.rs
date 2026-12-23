@@ -269,6 +269,7 @@ impl Desk {
             "glaze" => {
                 let Nothing {} = read(tool, input)?;
                 let config = self.config()?;
+                let processes = glaze_desktop::others::processes();
                 let displays: Vec<_> = inspect_displays(&current_grid_spec(&self.paths))
                     .into_iter()
                     .map(|d| {
@@ -278,7 +279,8 @@ impl Desk {
                     .collect();
                 Ok(json!({
                     "version": CLI_VERSION,
-                    "running": running(),
+                    "running": running(&processes),
+                    "other_programs_on_the_desktop": others(&processes),
                     "displays": displays,
                     "wallpaper": {"on": config.wallpaper_enabled, "paused": config.paused,
                         "everywhere": config.theme, "but_on": own_wallpapers(&config.display_themes)},
@@ -530,42 +532,24 @@ fn own_wallpapers(themes: &BTreeMap<String, String>) -> Value {
 }
 
 /// The parts of Glaze that run now. Its apps are none: they come and go, also to answer here.
-fn running() -> Vec<String> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-    let mut found = std::collections::BTreeSet::new();
-    // SAFETY: the entry says its size, lives across the calls, and the snapshot is closed once.
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return Vec::new();
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(snapshot, &mut entry);
-        while more.is_ok() {
-            let name = String::from_utf16_lossy(&entry.szExeFile);
-            let name = name
-                .trim_end_matches('\0')
-                .split('\0')
-                .next()
-                .unwrap_or_default();
-            if let Some(name) = name
-                .strip_prefix("glaze-")
-                .and_then(|n| n.strip_suffix(".exe"))
-                && !matches!(name, "ctl" | "studio" | "files" | "photos" | "media" | "capture" | "tasks" | "assistant")
-            {
-                found.insert(name.to_owned());
-            }
-            more = Process32NextW(snapshot, &mut entry);
-        }
-        let _ = CloseHandle(snapshot);
-    }
-    found.into_iter().collect()
+fn running(processes: &[(u32, String)]) -> std::collections::BTreeSet<&str> {
+    processes.iter()
+        .filter_map(|(_, name)| name.strip_prefix("glaze-")?.strip_suffix(".exe"))
+        .filter(|name| !matches!(*name, "ctl" | "studio" | "files" | "photos" | "media" | "capture" | "tasks" | "assistant"))
+        .collect()
+}
+
+/// Programs that draw a wallpaper, bars or widgets next to Glaze's.
+fn others(processes: &[(u32, String)]) -> Vec<Value> {
+    use glaze_desktop::others::{Part, among};
+    among(processes.iter().map(|(_, name)| name.as_str()))
+        .into_iter()
+        .map(|other| json!({"program": other.name, "draws": match other.part {
+            Part::Wallpaper => "a wallpaper",
+            Part::Bars => "bars",
+            Part::Widgets => "widgets",
+        }}))
+        .collect()
 }
 
 /// Adds a line to an answer. A second one of the same name makes it a list.

@@ -4,7 +4,7 @@ use glaze_ui::{Rect, Role};
 use serde_json::{Value, json};
 
 use super::controls::{
-    self as ui, button, group, height, icon_button, notice, row, setting, text, title,
+    self as ui, action_row, button, group, height, icon_button, notice, row, setting, text, title,
 };
 use super::{Command, Page};
 use crate::actions::{Action, Bar, Edit};
@@ -691,10 +691,46 @@ fn compact_status_card(app: &App, b: &mut B, c: &mut Col) {
     c.y = card.bottom + b.px(6.0);
 }
 
+/// Programs that draw what Glaze draws now, and the way to keep only one of the two.
+fn others(app: &App, b: &mut B, c: &mut Col) {
+    use glaze_desktop::others::Part;
+    let bars = || {
+        ["/top/enabled", "/dock/enabled"].iter().any(|path| {
+            super::editors::bar_value(app, path).and_then(|v| v.as_bool()).unwrap_or(true)
+        })
+    };
+    let twice: Vec<_> = app.system.others.iter()
+        .filter(|other| match other.part {
+            Part::Wallpaper => app.wallpaper_enabled(),
+            Part::Bars => bars(),
+            Part::Widgets => true,
+        })
+        .collect();
+    if twice.is_empty() {
+        return;
+    }
+    group(b, c, "Also changing your desktop", |b, c| {
+        for other in twice {
+            let (says, label, action) = match other.part {
+                Part::Wallpaper => ("Draws a wallpaper too", "Turn off Glaze's",
+                    Action::Toggle(Edit::new(DocId::Config, "/wallpaper_enabled", "Glaze wallpaper"), true)),
+                Part::Bars => ("Has a bar or dock too", "Glaze's bars", open(Page::Bars)),
+                Part::Widgets => ("Shows widgets too", "Glaze's widgets", open(Page::Widgets)),
+            };
+            action_row(b, c, other.name, says, label, true, action);
+        }
+        action_row(b, c, "Or quit it", "And take it out of startup", "Startup apps", true,
+            Action::Open("ms-settings:startupapps".into()));
+        c.y += b.px(6.0);
+        notice(b, c, "Two at once use twice as much and can fight over what's on top.");
+    });
+}
+
 fn root(app: &App, b: &mut B, c: &mut Col) {
     let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
     if windowed {
         compact_status_card(app, b, c);
+        others(app, b, c);
         group(b, c, "Quick switches", |b, c| {
             let top_on = super::editors::bar_value(app, "/top/enabled")
                 .and_then(|v| v.as_bool())
@@ -741,6 +777,7 @@ fn root(app: &App, b: &mut B, c: &mut Col) {
     }
     // Docked panel mode keeps its compact playing card, display switcher, search, and full rows.
     playing_card(app, b, c);
+    others(app, b, c);
     ui::displays(app, b, c);
     ui::search(app, b, c);
     desktop_rows(app, b, c, false);

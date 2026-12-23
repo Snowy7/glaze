@@ -184,7 +184,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "glaze",
         title: "Glaze at a glance",
-        about: "What is on this PC's Glaze desktop now: version, displays, wallpaper on each, running parts, and what agents may do without asking.",
+        about: "What is on this PC's Glaze desktop now: version, displays, wallpaper on each, running parts, other desktop programs, and what agents may do without asking.",
         program: Ctl,
         effect: Reads,
         first: "",
