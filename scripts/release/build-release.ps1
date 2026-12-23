@@ -93,14 +93,11 @@ try {
         if (-not $crt) { throw 'MSVC x64 CRT redistributable directory was not found. Pass -CrtDirectory.' }
         $CrtDirectory = $crt.FullName
     }
-    foreach ($dll in Get-ChildItem -LiteralPath $CrtDirectory -Filter '*.dll' -File) {
-        Copy-Item -LiteralPath $dll.FullName -Destination $payload
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $payload 'vcruntime140.dll'))) { throw 'The x64 CRT redistributables are incomplete.' }
     # A native guest's application directory is its own plugin folder, not the host's.
-    foreach ($native in Get-ChildItem -LiteralPath $plugins -Filter '*.exe' -Recurse -File) {
-        foreach ($dll in Get-ChildItem -LiteralPath $CrtDirectory -Filter '*.dll' -File) {
-            Copy-Item -LiteralPath $dll.FullName -Destination $native.DirectoryName
+    # All that Rust programs import; audit-imports.ps1 stops a release that needs more.
+    foreach ($directory in @($payload) + (Get-ChildItem -LiteralPath $plugins -Filter '*.exe' -Recurse -File).DirectoryName | Select-Object -Unique) {
+        foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item -LiteralPath (Join-Path $CrtDirectory $dll) -Destination $directory
         }
     }
     $identity = Join-Path $payload 'identity'
