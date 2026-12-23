@@ -1050,14 +1050,18 @@ impl Bars {
             self.preview = None;
         }
         if let Some(mut open) = self.switcher.take() {
+            let mut goes_on = true;
             if loaded || changes.apps {
+                goes_on = open.keep(ui, &self.services.open_windows()) == switcher::Outcome::Open;
                 let icons = self.switcher_icons(ui, open.windows(), open.icon_px());
                 open.set_icons(ui, icons);
             }
-            let ticked = open.tick(ui, now);
-            self.switcher = Some(open);
-            if let Err(e) = ticked {
+            if let Err(e) = open.tick(ui, now) {
                 log::warn!("window switcher: {e:#}");
+                goes_on = false;
+            }
+            self.switcher = Some(open);
+            if !goes_on {
                 self.leave_switcher();
             }
         }

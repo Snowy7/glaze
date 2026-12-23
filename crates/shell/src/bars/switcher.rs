@@ -209,6 +209,37 @@ impl Switcher {
         let _ = self.present(ui);
     }
 
+    /// Goes on with those of its windows that are still `there`.
+    pub fn keep(&mut self, ui: &mut Ui, there: &[OpenWindow]) -> Outcome {
+        let gone = |w: &OpenWindow| !there.iter().any(|t| t.hwnd == w.hwnd);
+        while let Some(i) = self.windows.iter().position(gone) {
+            self.remove(i);
+            if !self.windows.iter().any(gone) {
+                return self.go_on(ui);
+            }
+        }
+        Outcome::Open
+    }
+
+    fn remove(&mut self, i: usize) -> OpenWindow {
+        self.icons.remove(i);
+        self.chosen -= usize::from(i < self.chosen);
+        self.windows.remove(i)
+    }
+
+    /// Without a window that was in it.
+    fn go_on(&mut self, ui: &mut Ui) -> Outcome {
+        if self.windows.is_empty() {
+            return Outcome::Closed;
+        }
+        self.chosen = self.chosen.min(self.windows.len() - 1);
+        if let Some(popup) = &mut self.popup {
+            popup.hover = None;
+        }
+        let _ = self.lay_out(ui);
+        Outcome::Open
+    }
+
     pub fn due(&self) -> Option<Instant> {
         self.due
     }
@@ -301,18 +332,9 @@ impl Switcher {
     /// Asks window `i` to close and goes on without it.
     fn end(&mut self, ui: &mut Ui, i: usize) -> Outcome {
         if i < self.windows.len() {
-            system::close(system::hwnd(self.windows.remove(i).hwnd));
-            self.icons.remove(i);
+            system::close(system::hwnd(self.remove(i).hwnd));
         }
-        if self.windows.is_empty() {
-            return Outcome::Closed;
-        }
-        self.chosen = self.chosen.min(self.windows.len() - 1);
-        if let Some(popup) = &mut self.popup {
-            popup.hover = None;
-        }
-        let _ = self.lay_out(ui);
-        Outcome::Open
+        self.go_on(ui)
     }
 
     pub fn owns(&self, id: SurfaceId) -> bool {
@@ -400,6 +422,24 @@ mod tests {
             let (left, right) = (row[0].rect.left, size.0 as f32 - row.last().unwrap().rect.right);
             assert!((left - right).abs() <= 1.0, "{left} {right}");
         }
+    }
+
+    #[test]
+    fn a_window_that_closes_leaves_and_the_chosen_one_stays() {
+        let mut ui = Ui::new().unwrap();
+        let tokens = Tokens::resolve(&Default::default(), &Default::default(), &glaze_bars::accent::read());
+        let window = |hwnd| OpenWindow { hwnd, title: String::new(), app: String::new(), icon: None };
+        let mut open =
+            Switcher::new([1, 2, 3].map(window).into(), Some(1), Switch::Next, tokens, 1.0, (0, 0, 1600, 900))
+                .unwrap();
+        open.key(&mut ui, Switch::Next);
+        assert_eq!(open.windows[open.chosen].hwnd, 3);
+        assert_eq!(open.keep(&mut ui, &[window(3), window(1), window(4)]), Outcome::Open);
+        assert_eq!(open.windows.iter().map(|w| w.hwnd).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!((open.windows[open.chosen].hwnd, open.icons.len()), (3, 2));
+        assert_eq!(open.keep(&mut ui, &[window(1)]), Outcome::Open);
+        assert_eq!(open.windows[open.chosen].hwnd, 1);
+        assert_eq!(open.keep(&mut ui, &[]), Outcome::Closed);
     }
 
     #[test]
