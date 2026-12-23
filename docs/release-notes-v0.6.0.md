@@ -25,6 +25,10 @@ Coming from 0.5.0 or older, the first notice can still take up to 12 hours. **Ch
 
 ## Fixed
 
+- **The dock and the whole PC could stall around games and full-screen windows.** Glaze gave the tray icons back and took them again each time a full-screen window came or went, and every open program had to answer. It keeps them now.
+- **Glaze could keep a processor core busy for no reason.** After Windows corrected its clock, a widget covered by a window made Glaze check the time over and over until you saw the widget again.
+- **The window for opening and saving files came up behind the program that asked for it**, if you use Glaze's own. It belongs to that program now, stays in front of it and comes back with it.
+- **Clicking a program in the dock** brings its question to the front if it is waiting for an answer, instead of the blocked window behind it, and tries again if a minimized window doesn't come back.
 - **Start with Windows always looked off.** Studio never asked Windows, so its switch showed off although Glaze did start with you. It shows the real state now, and the startup lists in Tasks and Settings no longer leave Glaze out.
 - **Switches in Studio looked off right after you turned them on**, for as long as the pointer stayed on them.
 - **A black screen at the first start.** The first run could stay behind its own black cover, so there was nothing to see or click. It always comes to the front now.
@@ -37,6 +41,10 @@ Coming from 0.5.0 or older, the first notice can still take up to 12 hours. **Ch
 - **Programs start in your own folder.** What you opened from the dock, the launcher or Files started in Glaze's installation folder. A file now starts in its own folder, everything else in yours.
 - **"Glaze is busy with another desktop operation".** An update or an uninstall that was cut off no longer blocks the next one, and the uninstaller asks its question before it changes anything.
 - In Arabic and other right-to-left notes, signs such as `**` and `!` stand on the right side of the word they belong to.
+
+## Other programs on your desktop
+
+Wallpaper Engine, Rainmeter, BeWidgets, Seelen UI and others draw a wallpaper, bars or widgets too. Two at once cost twice as much and can fight over what stands on top. **Studio → Your desktop** now names the ones that run and helps you keep one of the two. Glaze no longer keeps fighting for the place behind your windows either.
 
 ## Glaze's apps open by themselves
 
