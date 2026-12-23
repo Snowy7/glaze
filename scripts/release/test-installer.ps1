@@ -13,9 +13,12 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $source = Join-Path $TestRoot $GlazeArchiveName
 $profile = Join-Path $TestRoot 'profile'
 $install = Join-Path $profile 'Local\Programs\Glaze'
-function Must-Refuse([scriptblock]$Action, [string]$Name) {
+function Must-Refuse([scriptblock]$Action, [string]$Name, [string]$Because = '*') {
     $refused = $false
-    try { & $Action } catch { $refused = $true; Write-Host "PASS $Name : $($_.Exception.Message)" }
+    try { & $Action } catch {
+        if ($_.Exception.Message -notlike $Because) { throw "$Name was refused for another reason: $($_.Exception.Message)" }
+        $refused = $true; Write-Host "PASS $Name : $($_.Exception.Message)"
+    }
     if (-not $refused) { throw "Failed to refuse $Name" }
 }
 foreach ($appName in $GlazeApps + $GlazeFormerApps.Replace('.exe', '')) {
@@ -156,7 +159,8 @@ foreach ($file in 'glaze-shell.exe','glaze_apps.dll','plugins\weather\weather.ex
 }
 Write-Host 'PASS partial update and rollback preserved the installation'
 # Exercise the real recovery gate with a controlled command that exits 1. Hide the real
-# process inventory only in this test scope; the fixture never invokes real recovery/registry work.
+# process inventory only in this test scope (the desktop lock still asks for this process by id);
+# the fixture never invokes real recovery/registry work.
 $core = Join-Path $install 'glaze-core.exe'
 $savedCore = Join-Path $install 'glaze-core.original.exe'
 Move-Item -LiteralPath $core -Destination $savedCore
@@ -167,9 +171,9 @@ $stateBytes = [IO.File]::ReadAllBytes($statePath)
 $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
 $state.isolated = $false
 $state | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
-function Get-Process { param($Name, $ErrorAction) @(); }
+function Get-Process { param($Name, $Id, $ErrorAction) if ($Id) { Microsoft.PowerShell.Management\Get-Process -Id $Id } }
 try {
-    Must-Refuse { & "$install\uninstall.ps1" -KeepUserData } 'failed restore command'
+    Must-Refuse { & "$install\uninstall.ps1" -KeepUserData } 'failed restore command' '*--restore failed (1)*'
     if (-not (Test-Path -LiteralPath $config) -or -not (Test-Path -LiteralPath $core)) { throw 'Restore failure deleted files.' }
     Write-Host 'PASS restore exit 1 kept installation and user data'
 } finally {
