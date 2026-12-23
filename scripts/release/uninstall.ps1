@@ -26,6 +26,22 @@ function Uninstall-Glaze {
     }
     Stop-InstallProcesses $directory
     if (-not $state.isolated) {
+        $clock = Join-Path $directory 'glaze-clock.exe'
+        $schedule = New-Object -ComObject Schedule.Service
+        $schedule.Connect()
+        $folder = $null
+        try { $folder = $schedule.GetFolder('\Glaze\Clock') }
+        catch { if (($_.Exception.GetBaseException()).HResult -notin -2147024894, -2147024893) { throw } }
+        if ($folder) {
+            $owner = [Security.Principal.WindowsIdentity]::GetCurrent().Name.Replace('\', '-') + '-'
+            foreach ($task in @($folder.GetTasks(1))) {
+                $actions = $task.Definition.Actions
+                if ($task.Name.StartsWith($owner, [StringComparison]::OrdinalIgnoreCase) -and
+                    $actions.Count -eq 1 -and $actions.Item(1).Path -eq $clock) {
+                    $folder.DeleteTask($task.Name, 0)
+                }
+            }
+        }
         # Otherwise coding agents would keep a server that is gone, and PATH a folder.
         try { Invoke-GlazeCommand (Join-Path $directory 'glaze-ctl.exe') @('disconnect','everything') | Out-Host }
         catch { Write-Warning "Could not disconnect every agent from Glaze. $($_.Exception.Message)" }

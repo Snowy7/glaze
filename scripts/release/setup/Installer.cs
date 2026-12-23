@@ -18,7 +18,7 @@ namespace Glaze {
             { "glaze-studio", "Studio" }, { "glaze-files", "Files" }, { "glaze-photos", "Photos" },
             { "glaze-capture", "Capture" }, { "glaze-media", "Media" }, { "glaze-tasks", "Task Manager" },
             { "glaze-desktop", "Desktop Preview" }, { "glaze-settings", "Settings" },
-            { "glaze-notes", "Notes" }, { "glaze-calculator", "Calculator" }, { "glaze-tools", "System Tools" },
+            { "glaze-notes", "Notes" }, { "glaze-calculator", "Calculator" }, { "glaze-clock", "Clock" }, { "glaze-tools", "System Tools" },
             { "glaze-performance", "Performance" }
         };
 

@@ -4,14 +4,14 @@
 #   Files        files.svg + files-small.svg -> png/files-<px>.png + glaze-files.ico
 # The other apps are named and rendered like Files.
 #   powershell -NoProfile -File scripts/render-logo.ps1 [-Only mark|files|photos|...]
-param([ValidateSet("mark", "files", "photos", "capture", "media", "tasks", "desktop", "settings", "notes", "calculator", "tools")][string[]]$Only)
+param([ValidateSet("mark", "files", "photos", "capture", "media", "tasks", "desktop", "settings", "notes", "calculator", "clock", "tools")][string[]]$Only)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $logo = Join-Path $root "assets\logo"
 $out = Join-Path $logo "png"
 New-Item -ItemType Directory -Force $out | Out-Null
 
-$marks = @("mark", "files", "photos", "capture", "media", "tasks", "desktop", "settings", "notes", "calculator", "tools") | ForEach-Object {
+$marks = @("mark", "files", "photos", "capture", "media", "tasks", "desktop", "settings", "notes", "calculator", "clock", "tools") | ForEach-Object {
   @{ Name = $_; Large = "$_.svg"; Small = "$_-small.svg"; Ico = if ($_ -eq "mark") { "glaze.ico" } else { "glaze-$_.ico" } }
 } | Where-Object { -not $Only -or $Only -contains $_.Name }
 

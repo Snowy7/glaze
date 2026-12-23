@@ -4,7 +4,7 @@ $GlazeVersion = '0.5.0'
 $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
 # The apps people open. Each program only starts its app from glaze_apps.dll (crates/apps).
 $GlazeApps = 'glaze-studio', 'glaze-files', 'glaze-photos', 'glaze-media', 'glaze-capture', 'glaze-tasks', 'glaze-desktop',
-    'glaze-settings', 'glaze-notes', 'glaze-calculator', 'glaze-tools'
+    'glaze-settings', 'glaze-notes', 'glaze-calculator', 'glaze-clock', 'glaze-tools'
 # Programs of older versions that this one replaced: Task Manager has the graphs.
 $GlazeFormerApps = , 'glaze-performance.exe'
 
@@ -33,7 +33,7 @@ function Assert-ChildPath([string]$Path, [string]$Parent) {
 function Sync-GlazeAppShortcuts([string]$Directory, [string]$Menu, [switch]$Remove) {
     $apps = [ordered]@{
         'Desktop Preview'='desktop'; 'Files'='files'; 'Photos'='photos'; 'Media'='media'; 'Capture'='capture'
-        'Task Manager'='tasks'; 'Settings'='settings'; 'Notes'='notes'; 'Calculator'='calculator'; 'System Tools'='tools'
+        'Task Manager'='tasks'; 'Settings'='settings'; 'Notes'='notes'; 'Calculator'='calculator'; 'Clock'='clock'; 'System Tools'='tools'
     }
     $group = Assert-ChildPath (Join-Path $Menu 'Glaze') $Menu
     if (-not $Remove) { [void][IO.Directory]::CreateDirectory($group) }
