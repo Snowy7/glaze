@@ -34,6 +34,10 @@ capture_copy	Copy to clipboard	Capture	screenshot
 capture_save	Save screenshots as PNG	Capture	
 capture_folder	Screenshot folder	Capture	save location path directory
 capture_cursor	Include the pointer	Capture	screenshot mouse cursor
+record_sound	Record PC sound	Capture	screen recording video system audio record
+record_mic	Record the microphone	Capture	screen recording video audio voice mic record
+record_pointer	Record the pointer	Capture	screen recording video mouse cursor record
+record_gif	Also save a GIF	Capture	screen recording video animation record
 usage	Share usage reports	Privacy	tracking analytics telemetry statistics data
 errors	Share error reports	Privacy	tracking diagnostics telemetry data
 agents_ask	Ask before agents clear files or end programs	AI & agents	claude code codex opencode gemini cursor mcp cli agent permission confirm

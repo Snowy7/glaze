@@ -47,13 +47,14 @@ impl Drop for Media {
 pub struct Movie {
     writer: IMFSinkWriter,
     video: u32,
-    sound: Option<u32>,
+    sound: u32,
     size: (u32, u32),
     nv12: Vec<u8>,
 }
 
 impl Movie {
-    pub fn create(path: &Path, (width, height): (u32, u32), sound: bool) -> Result<Self> {
+    /// It always has a sound track, so the microphone can be switched on halfway.
+    pub fn create(path: &Path, (width, height): (u32, u32)) -> Result<Self> {
         ensure!(
             width >= 16 && height >= 16 && width % 2 == 0 && height % 2 == 0,
             "Choose an area at least 16 pixels wide and high."
@@ -89,36 +90,31 @@ impl Movie {
             let video = writer.AddStream(&out)?;
             let input = video_type(&MFVideoFormat_NV12)?;
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width)?;
-            let sound = if sound {
-                let audio_type = |encoded| -> Result<_> {
-                    let ty = MFCreateMediaType()?;
-                    ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                    ty.SetGUID(
-                        &MF_MT_SUBTYPE,
-                        if encoded {
-                            &MFAudioFormat_AAC
-                        } else {
-                            &MFAudioFormat_PCM
-                        },
-                    )?;
-                    ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                    ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
-                    ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                    ty.SetUINT32(
-                        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-                        if encoded { 16000 } else { RATE * 4 },
-                    )?;
-                    if !encoded {
-                        ty.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-                    }
-                    Ok(ty)
-                };
-                let index = writer.AddStream(&audio_type(true)?)?;
-                writer.SetInputMediaType(index, &audio_type(false)?, None)?;
-                Some(index)
-            } else {
-                None
+            let audio_type = |encoded| -> Result<_> {
+                let ty = MFCreateMediaType()?;
+                ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                ty.SetGUID(
+                    &MF_MT_SUBTYPE,
+                    if encoded {
+                        &MFAudioFormat_AAC
+                    } else {
+                        &MFAudioFormat_PCM
+                    },
+                )?;
+                ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+                ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                ty.SetUINT32(
+                    &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                    if encoded { 16000 } else { RATE * 4 },
+                )?;
+                if !encoded {
+                    ty.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+                }
+                Ok(ty)
             };
+            let sound = writer.AddStream(&audio_type(true)?)?;
+            writer.SetInputMediaType(sound, &audio_type(false)?, None)?;
             writer
                 .SetInputMediaType(video, &input, None)
                 .context("Windows could not start the H.264 encoder. Try a smaller area.")?;
@@ -150,12 +146,11 @@ impl Movie {
     }
 
     pub fn audio(&self, stereo: &[i16], start: i64) -> Result<()> {
-        let Some(index) = self.sound else { return Ok(()) };
         let time = |frames: i64| frames * 10_000_000 / i64::from(RATE);
         // SAFETY: i16 is contiguous, little-endian on Windows and has no padding.
         let data = unsafe { std::slice::from_raw_parts(stereo.as_ptr().cast(), std::mem::size_of_val(stereo)) };
         self.sample(
-            index,
+            self.sound,
             data,
             time(start),
             time(start + stereo.len() as i64 / 2) - time(start),
@@ -282,7 +277,7 @@ fn generated_clip_has_h264_sound_and_timed_gif_frames() -> Result<()> {
     std::fs::create_dir(&dir)?;
     let path = dir.join("Colour.mp4");
     let gif = Gif::new()?;
-    let mut video = Movie::create(&path, (320, 180), true)?;
+    let mut video = Movie::create(&path, (320, 180))?;
     for i in 0..30i64 {
         let pixels = [40, 100, (70 + 5 * i) as u8, 255].repeat(320 * 180);
         video.video(&pixels, i * 10_000_000 / 30, 10_000_000 / 30)?;

@@ -46,6 +46,39 @@ pub struct CaptureConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     pub cursor: bool,
+    #[serde(skip_serializing_if = "RecordingConfig::is_default")]
+    pub recording: RecordingConfig,
+}
+
+/// What goes into a screen recording. The switches beside a new recording start this way, and
+/// keep the last choice here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordingConfig {
+    /// What the PC plays.
+    pub sound: bool,
+    /// Nobody's voice is recorded before they switch it on.
+    pub mic: bool,
+    pub pointer: bool,
+    /// Also save the first 15 seconds as a GIF.
+    pub gif: bool,
+}
+
+impl Default for RecordingConfig {
+    fn default() -> Self {
+        Self {
+            sound: true,
+            mic: false,
+            pointer: true,
+            gif: false,
+        }
+    }
+}
+
+impl RecordingConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 impl Default for CaptureConfig {
@@ -56,6 +89,7 @@ impl Default for CaptureConfig {
             save: true,
             folder: None,
             cursor: false,
+            recording: RecordingConfig::default(),
         }
     }
 }

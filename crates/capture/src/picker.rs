@@ -3,12 +3,13 @@
 use glaze_app::{
     Model, Window,
     glaze_ui::{
-        Cursor, Image, Op, Point, Rect, Rgba, ShadowLevel, TextRole,
+        Cursor, Image, Op, Point, Rect, Rgba, Role, ShadowLevel, TextRole,
         el::{self, Align, El, Handled, KeyCode, PointerEvent, PointerPhase, Tx, el, row, text, token},
         icons::Icon,
     },
     parts,
 };
+use glaze_config::RecordingConfig;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use crate::screen::Display;
@@ -45,7 +46,7 @@ pub struct Session {
     pub scroll: bool,
     /// Only a color is wanted: no bar and no areas, the magnifier follows the pointer.
     pub color: bool,
-    pub audio: crate::record::Options,
+    pub recording: RecordingConfig,
     pub window: Option<isize>,
     pub displays: usize,
     pub repeat: bool,
@@ -157,6 +158,17 @@ impl Picker {
         session.text = !session.text;
         session.record = false;
         session.scroll = false;
+    }
+    /// One of the switches under the bar, by its key.
+    fn flip(&self, option: &str) {
+        let on = &mut self.session.borrow_mut().recording;
+        let on = match option {
+            "sound" => &mut on.sound,
+            "mic" => &mut on.mic,
+            "pointer" => &mut on.pointer,
+            _ => &mut on.gif,
+        };
+        *on = !*on;
     }
     fn toggle_record(&self) {
         let mut s = self.session.borrow_mut();
@@ -281,7 +293,10 @@ impl Model for Picker {
         }
         let session = self.session.borrow();
         if session.here == self.index && self.pressed.is_none() && !color {
-            root = root.child(bar(&session, self.window.size().0, self.sizes, self.display.size()));
+            let width = self.window.size().0;
+            root = root
+                .children(session.record.then(|| recording(session.recording, width)))
+                .child(bar(&session, width, self.sizes, self.display.size()));
         }
         root
     }
@@ -431,7 +446,7 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
             .gap(8.0)
             .radius(9.0)
             .align(Align::Center)
-            .role(glaze_app::glaze_ui::Role::Button)
+            .role(Role::Button)
             .label(label.clone())
             .tooltip(hint)
             .cursor(Cursor::Arrow)
@@ -492,7 +507,7 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
             .radius(9.0)
             .align(Align::Center)
             .justify(el::Justify::Center)
-            .role(glaze_app::glaze_ui::Role::Button)
+            .role(Role::Button)
             .label(format!("In {seconds} seconds"))
             .tooltip(format!("Take it in {seconds} seconds"))
             .cursor(Cursor::Arrow)
@@ -505,57 +520,31 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
             .overlay(sizes.then(|| menu.overlay())),
         session.preset != 0,
     ));
-    if session.record {
-        tools = tools
-            .child(parts::chosen(
-                parts::tool(Icon::Speaker, "Include system sound", |m: &mut Picker| {
-                    let mut s = m.session.borrow_mut();
-                    s.audio.sound = !s.audio.sound;
-                })
-                .key("sound"),
-                session.audio.sound,
-            ))
-            .child(parts::chosen(
-                parts::tool(Icon::Mic, "Include microphone", |m: &mut Picker| {
-                    let mut s = m.session.borrow_mut();
-                    s.audio.mic = !s.audio.mic;
-                })
-                .key("mic"),
-                session.audio.mic,
-            ))
-            .child(parts::chosen(
-                labelled(
-                    "gif",
-                    Icon::Images,
-                    "GIF".into(),
-                    "Also save the first 15 seconds as a GIF",
-                )
-                .on_press(|m: &mut Picker| {
-                    let mut s = m.session.borrow_mut();
-                    s.audio.gif = !s.audio.gif;
-                }),
-                session.audio.gif,
-            ));
-    } else if width >= 460. {
+    if !session.record && width >= 460. {
         tools = tools.children(delays);
     }
     tools = tools
         .child(parts::rule())
-        .child(
+        .children((!session.record).then(|| {
             parts::chosen(
                 parts::tool(Icon::Pointer, "Show the pointer", move |m: &mut Picker| {
                     m.choose(Choice::Pointer(!with))
                 }),
                 with,
             )
-            .cursor(Cursor::Arrow),
-        )
+            .cursor(Cursor::Arrow)
+        }))
         .child(
             parts::tool(Icon::Close, "Cancel (Esc)", |m: &mut Picker| m.choose(Choice::Cancel)).cursor(Cursor::Arrow),
         );
+    strip(tools, "bar", width, wide, 24.0)
+}
+
+/// A floating bar in the middle of the display's top edge.
+fn strip(tools: El<Picker>, key: &'static str, width: f32, wide: f32, top: f32) -> El<Picker> {
     tools
-        .key("bar")
-        .absolute((width - wide) / 2.0, 24.0)
+        .key(key)
+        .absolute((width - wide) / 2.0, top)
         .w(wide)
         .h(52.0)
         .pad_x(16.0)
@@ -565,6 +554,45 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
         .cursor(Cursor::Arrow)
         // A press on the bar beside its buttons isn't one on the screen under it.
         .on_pointer(|_, _, _| false)
+}
+
+/// What goes into the recording, under the bar and before it starts.
+fn recording(on: RecordingConfig, width: f32) -> El<Picker> {
+    let compact = width < 720.;
+    let option = |key: &'static str, glyph: Icon, name: &'static str, hint: &'static str, on: bool, wide: f32| {
+        row()
+            .key(key)
+            .w(if compact { 84. } else { wide })
+            .h(36.)
+            .gap(8.)
+            .radius(9.)
+            .align(Align::Center)
+            .justify(el::Justify::Center)
+            .role(Role::Switch)
+            .label(name)
+            .checked(on)
+            .tooltip(hint)
+            .cursor(Cursor::Arrow)
+            .on_press(move |m: &mut Picker| m.flip(key))
+            .child(el::icon(glyph).size(17.).color(if on { token::LABEL } else { token::SECONDARY }))
+            .children((!compact).then(|| text(name).color(if on { token::LABEL } else { token::SECONDARY })))
+            .child(
+                el()
+                    .w(34.)
+                    .h(20.)
+                    .radius(10.)
+                    .fill(if on { token::ACCENT } else { token::FILL })
+                    .child(el().absolute(if on { 16. } else { 2. }, 2.).size(16.).radius(8.).fill(token::KNOB)),
+            )
+    };
+    let tools = row()
+        .align(Align::Center)
+        .justify(el::Justify::Between)
+        .child(option("sound", Icon::Speaker, "PC sound", "Everything you hear (P)", on.sound, 144.))
+        .child(option("mic", Icon::Mic, "Microphone", "Your voice (M)", on.mic, 164.))
+        .child(option("pointer", Icon::Pointer, "Pointer", "Show the pointer", on.pointer, 130.))
+        .child(option("gif", Icon::Images, "GIF", "Also save the first 15 seconds as a GIF", on.gif, 108.));
+    strip(tools, "recording", width, if compact { 368. } else { 596. }, 84.0)
 }
 
 fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
@@ -651,6 +679,8 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
         }
         _ if key == KeyCode::of('L') => m.toggle_scroll(),
         _ if key == KeyCode::of('V') => m.toggle_record(),
+        _ if key == KeyCode::of('P') && m.session.borrow().record => m.flip("sound"),
+        _ if key == KeyCode::of('M') && m.session.borrow().record => m.flip("mic"),
         _ if key == KeyCode::of('S') => m.sizes = !m.sizes,
         _ if key == KeyCode::of('C') => {
             if let Some(pixel) = m.colour() {

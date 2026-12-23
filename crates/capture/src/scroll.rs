@@ -351,7 +351,7 @@ fn scroll_notes() -> Result<()> {
         area: Rect::new(0., 0., (r.right - r.left) as f32, (r.bottom - r.top) as f32),
         window: Some(hwnd),
         pointer: false,
-        options: Default::default(),
+        gif: false,
     };
     let start = Instant::now();
     let stop = AtomicBool::new(false);

@@ -466,6 +466,14 @@ pub static SETTINGS: &[Setting] = &[
         .words("save location path directory"),
     sw("capture_cursor", "Include the pointer", "", C, "/capture/cursor", false, CAPTURE)
         .words("screenshot mouse cursor"),
+    sw("record_sound", "Record PC sound", "Everything you hear while recording", C, "/capture/recording/sound", true, CAPTURE)
+        .words("screen recording video system audio record"),
+    sw("record_mic", "Record the microphone", "Your voice, from the microphone Windows uses", C, "/capture/recording/mic", false, CAPTURE)
+        .words("screen recording video audio voice mic record"),
+    sw("record_pointer", "Record the pointer", "", C, "/capture/recording/pointer", true, CAPTURE)
+        .words("screen recording video mouse cursor record"),
+    sw("record_gif", "Also save a GIF", "The first 15 seconds, without sound", C, "/capture/recording/gif", false, CAPTURE)
+        .words("screen recording video animation record"),
     // Privacy
     sw("usage", "Share usage reports", "Features used and display layout", C, "/privacy/usage", false, PRIVACY)
         .words("tracking analytics telemetry statistics data"),

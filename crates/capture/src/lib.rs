@@ -4,7 +4,7 @@
 //! `--color` picks a color and copies it; `--answer <window>` sends it to a window instead.
 //! Print Screen and Win+Shift+S start it when the person has said so (Studio, Settings, Capture).
 //!
-//! `--fixture picker|card <picture>` draws one of its views from a picture instead of the
+//! `--fixture picker|record|card <picture>` draws one of its views from a picture instead of the
 //! screen, with the shared headless flags (see `glaze_app`).
 mod agent;
 mod card;
@@ -17,6 +17,7 @@ mod record;
 mod screen;
 mod scroll;
 mod session;
+mod sound;
 
 use glaze_app::{Options, Process, picture};
 use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc};
@@ -34,7 +35,7 @@ pub fn main() -> ExitCode {
     };
     let open = |path: &str| -> anyhow::Result<_> { Ok(picture::open(path.as_ref())?.image) };
     match args.next().as_deref() {
-        Some(view @ ("picker" | "color" | "scroll")) => {
+        Some(view @ ("picker" | "record" | "color" | "scroll")) => {
             let color = view == "color";
             glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
@@ -60,6 +61,7 @@ pub fn main() -> ExitCode {
             let session = picker::Session {
                 displays: 2,
                 scroll: view == "scroll",
+                record: view == "record",
                 color,
                 ..Default::default()
             };
@@ -83,8 +85,10 @@ pub fn main() -> ExitCode {
             Ok(strip)
         }),
         Some("recording") => glaze_app::main(Process::Capture, options(record::Pill::SIZE), |_, _| {
-            let mut p = record::Pill::new();
+            let mut p = record::Pill::new(glaze_config::RecordingConfig::default());
             p.label = "00:24".into();
+            p.live.sound.set(70, None);
+            p.hear();
             Ok(p)
         }),
         Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {

@@ -1,17 +1,20 @@
-//! Windows Graphics Capture and WASAPI live exclusively on the recording thread.
-use crate::encode::{FPS, Gif, Media, Movie, RATE};
+//! Windows Graphics Capture lives exclusively on the recording thread, and so does its sound.
+use crate::{
+    encode::{FPS, Gif, Media, Movie},
+    sound::{Ears, Heard},
+};
 use anyhow::{Context, Result, ensure};
 use glaze_app::{
     Model, Window, files,
     glaze_ui::{
-        Rect, ShadowLevel,
-        el::{self, Align, El, row, text},
+        Op, Point, Rect, Role, ShadowLevel, TextRole,
+        el::{self, Align, El, col, row, text, token},
         icons::Icon,
     },
     parts,
 };
+use glaze_config::RecordingConfig;
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -35,51 +38,93 @@ use windows::{
             },
             Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
         },
-        Media::Audio::*,
-        System::{
-            Com::{CLSCTX_ALL, CoCreateInstance},
-            WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
-        },
+        System::WinRT::{Direct3D11::*, Graphics::Capture::IGraphicsCaptureItemInterop},
     },
     core::{Interface, factory},
 };
 
-#[derive(Clone, Copy, Default)]
-pub struct Options {
-    pub sound: bool,
-    pub mic: bool,
-    pub gif: bool,
-}
 #[derive(Clone, Copy)]
 pub struct Target {
     pub at: (i32, i32),
     pub area: Rect,
     pub window: Option<isize>,
     pub pointer: bool,
-    pub options: Options,
+    pub gif: bool,
+}
+
+/// What the stop control and the recording share while it runs.
+#[derive(Default)]
+pub struct Live {
+    pub stop: AtomicBool,
+    pub sound: Heard,
+    pub mic: Heard,
 }
 
 pub struct Pill {
     window: Window,
     pub label: String,
-    pub stop: Arc<AtomicBool>,
+    pub live: Arc<Live>,
+    /// The loudness and trouble it shows of the PC's sound and the microphone.
+    pub heard: [(u8, Option<&'static str>); 2],
     pub result: Option<PathBuf>,
     pub done: bool,
     pub close: bool,
     pub reveal: bool,
 }
 impl Pill {
-    pub const SIZE: (f32, f32) = (274., 88.);
-    pub fn new() -> Self {
+    pub const SIZE: (f32, f32) = (354., 88.);
+    pub fn new(options: RecordingConfig) -> Self {
         Self {
             window: Window::default(),
             label: "Starting in 3".into(),
-            stop: Arc::default(),
+            live: Arc::new(Live {
+                stop: false.into(),
+                sound: Heard::new(options.sound),
+                mic: Heard::new(options.mic),
+            }),
+            heard: Default::default(),
             result: None,
             done: false,
             close: false,
             reveal: false,
         }
+    }
+    /// Catches up with what the recording hears. Says whether that changes the picture.
+    pub fn hear(&mut self) -> bool {
+        // As many steps as the meter has pixels.
+        let now = [&self.live.sound, &self.live.mic].map(|h| (h.level() / 6 * 6, h.trouble()));
+        std::mem::replace(&mut self.heard, now) != now
+    }
+    /// A source's button: struck out while it is off, with a meter under it while it is on.
+    fn source(&self, i: usize) -> El<Self> {
+        let (name, glyph, heard) = [
+            ("PC sound", Icon::Speaker, &self.live.sound),
+            ("Microphone", Icon::Mic, &self.live.mic),
+        ][i];
+        let (on, (level, trouble)) = (heard.on(), self.heard[i]);
+        let hint = match (on, trouble) {
+            (true, Some(trouble)) => trouble.into(),
+            (true, None) => format!("{name} is on"),
+            (false, _) => format!("{name} is off"),
+        };
+        let button = parts::tool(glyph, name, move |m: &mut Self| [&m.live.sound, &m.live.mic][i].flip())
+            .role(Role::Switch)
+            .checked(on)
+            .tooltip(hint);
+        if on {
+            let meter = el::el().absolute(9., 28.).w(16.).h(2.).radius(1.).fill(token::FILL);
+            return button.child(meter.child(el::el().w(16. * f32::from(level) / 100.).h(2.).radius(1.).fill(token::ACCENT)));
+        }
+        button.color(token::SECONDARY).child(
+            el::paint(|f, rect, _| {
+                let color = f.theme.color.secondary;
+                let width = rect.width() / 11.;
+                let (from, to) = (Point::new(rect.left, rect.top), Point::new(rect.right, rect.bottom));
+                f.push(Op::Line { from, to, width, color });
+            })
+            .absolute(8.5, 8.5)
+            .size(17.),
+        )
     }
 }
 impl Model for Pill {
@@ -91,7 +136,7 @@ impl Model for Pill {
     fn view(&self) -> El<Self> {
         let mut pill = row()
             .absolute(16., 16.)
-            .w(242.)
+            .w(322.)
             .h(56.)
             .pad_x(12.)
             .gap(8.)
@@ -109,11 +154,13 @@ impl Model for Pill {
                 .color(el::token::ACCENT),
             )
             .child(
-                text(self.label.clone())
+                col()
                     .grow(1.)
                     .min_w(0.)
-                    .wrap(2)
-                    .tooltip(self.label.clone()),
+                    .child(text(self.label.clone()).w_full().wrap(2).tooltip(self.label.clone()))
+                    .children(self.heard.iter().find_map(|h| h.1).filter(|_| !self.done).map(|trouble| {
+                        text(trouble).font(TextRole::Caption).color(token::SECONDARY).tooltip(trouble)
+                    })),
             );
         if self.done {
             if self.result.is_some() {
@@ -130,80 +177,18 @@ impl Model for Pill {
                         .on_timeout(Duration::from_secs(10), |m: &mut Self| m.close = true),
                 );
         } else {
-            pill = pill.child(
-                glaze_app::kit::Button::new("Stop")
-                    .key("stop")
-                    .disabled(self.stop.load(Ordering::Relaxed))
-                    .on_press(|m: &mut Self| m.stop.store(true, Ordering::Relaxed))
-                    .build(),
-            );
+            let stopping = self.live.stop.load(Ordering::Relaxed);
+            pill = pill
+                .children((!stopping).then(|| row().children([self.source(0), self.source(1)])))
+                .child(
+                    glaze_app::kit::Button::new("Stop")
+                        .key("stop")
+                        .disabled(stopping)
+                        .on_press(|m: &mut Self| m.live.stop.store(true, Ordering::Relaxed))
+                        .build(),
+                );
         }
         el::el().w_full().h_full().child(pill)
-    }
-}
-
-/// Ask the shared-mode engine for one common PCM format on both endpoints.
-struct Input {
-    client: IAudioClient,
-    reader: IAudioCaptureClient,
-    waiting: VecDeque<i16>,
-}
-impl Input {
-    fn open(loopback: bool) -> Result<Self> {
-        // SAFETY: both interfaces remain on this COM worker. PCM stereo uses four bytes per frame.
-        unsafe {
-            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = devices.GetDefaultAudioEndpoint(if loopback { eRender } else { eCapture }, eConsole)?;
-            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-            let format = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_PCM as u16,
-                nChannels: 2,
-                nSamplesPerSec: RATE,
-                nAvgBytesPerSec: RATE * 4,
-                nBlockAlign: 4,
-                wBitsPerSample: 16,
-                cbSize: 0,
-            };
-            let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
-                | if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format, None)?;
-            let reader = client.GetService()?;
-            client.Start()?;
-            Ok(Self {
-                client,
-                reader,
-                waiting: VecDeque::new(),
-            })
-        }
-    }
-    fn drain(&mut self) -> Result<()> {
-        // SAFETY: the engine owns this packet until ReleaseBuffer. Silent packets can be null.
-        unsafe {
-            while self.reader.GetNextPacketSize()? > 0 {
-                let (mut ptr, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
-                self.reader.GetBuffer(&mut ptr, &mut count, &mut flags, None, None)?;
-                let n = count as usize * 2;
-                if !ptr.is_null() && flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0 {
-                    self.waiting.extend(std::slice::from_raw_parts(ptr.cast::<i16>(), n));
-                } else {
-                    self.waiting.resize(self.waiting.len() + n, 0);
-                }
-                self.reader.ReleaseBuffer(count)?;
-            }
-        }
-        while self.waiting.len() > RATE as usize {
-            self.waiting.pop_front();
-        }
-        Ok(())
-    }
-}
-impl Drop for Input {
-    fn drop(&mut self) {
-        // SAFETY: balances the successful Start on this thread.
-        unsafe {
-            let _ = self.client.Stop();
-        }
     }
 }
 
@@ -361,30 +346,24 @@ impl Drop for Source {
     }
 }
 
-pub fn run(target: Target, folder: &Path, name: &str, stop: &AtomicBool) -> Result<PathBuf> {
+pub fn run(target: Target, folder: &Path, name: &str, live: &Live) -> Result<PathBuf> {
     let _media = Media::start()?;
     let mut source = Source::open(target, true)?;
     let timeout = Instant::now() + Duration::from_secs(5);
     while !source.read()? {
         ensure!(
-            Instant::now() < timeout && !stop.load(Ordering::Relaxed),
+            Instant::now() < timeout && !live.stop.load(Ordering::Relaxed),
             "No frames arrived. Check the window is visible."
         );
         std::thread::sleep(Duration::from_millis(8));
     }
-    let Options { mic, sound, gif } = target.options;
-    let mut inputs = vec![];
-    if sound {
-        inputs.push(Input::open(true).context("System audio unavailable. Try again without sound.")?);
-    }
-    if mic {
-        inputs.push(Input::open(false).context("Check Windows microphone access or turn the mic off.")?);
-    }
+    let mut ears = Ears::open(&live.sound, &live.mic);
     std::fs::create_dir_all(folder)?;
     let path = files::free_name(folder, name, "mp4")?;
-    let mut movie = Movie::create(&path, source.size, !inputs.is_empty())?;
-    let mut animation = gif.then(Gif::new).transpose()?;
-    let (mut at, mut audio, mut next_gif) = (0, 0, 0);
+    let mut movie = Movie::create(&path, source.size)?;
+    let mut animation = target.gif.then(Gif::new).transpose()?;
+    let (mut at, mut next_gif) = (0, 0);
+    ears.begin();
     let start = Instant::now();
     let frame = 10_000_000 / i64::from(FPS);
     let result = (|| -> Result<()> {
@@ -401,31 +380,17 @@ pub fn run(target: Target, folder: &Path, name: &str, stop: &AtomicBool) -> Resu
             let until = start + Duration::from_nanos(next as u64 * 100);
             std::thread::sleep(until.saturating_duration_since(Instant::now()));
             at = next;
-            if !inputs.is_empty() {
-                for input in &mut inputs {
-                    input.drain()?;
-                }
-                let end = at * i64::from(RATE) / 10_000_000;
-                while audio < end {
-                    let frames = (end - audio).min(4800);
-                    let mut mix = vec![0i16; frames as usize * 2];
-                    for input in &mut inputs {
-                        for sample in &mut mix {
-                            *sample = sample.saturating_add(input.waiting.pop_front().unwrap_or(0));
-                        }
-                    }
-                    movie.audio(&mix, audio)?;
-                    audio += frames;
-                }
-            }
-            if stop.load(Ordering::Relaxed) {
+            ears.listen();
+            let last = live.stop.load(Ordering::Relaxed);
+            ears.write(&movie, at, last)?;
+            if last {
                 break;
             }
             source.read()?;
         }
         Ok(())
     })();
-    drop(inputs);
+    drop(ears);
     drop(source);
     movie.finish()?;
     result?;
@@ -436,19 +401,35 @@ pub fn run(target: Target, folder: &Path, name: &str, stop: &AtomicBool) -> Resu
     Ok(path)
 }
 
-/// Shows a window of its own without taking the focus, and records that and nothing else.
+/// Shows a window of its own without taking the focus, and records that and nothing else. The
+/// window turns black as a very quiet tone starts: `GLAZE_KEEP_RECORDING` names a folder to
+/// leave the movie in, to look at the two side by side.
 #[test]
-#[ignore = "live desktop: opens a small window for two seconds"]
+#[ignore = "live desktop: opens a small window for three seconds, with a tone"]
 fn records_a_window_of_its_own() -> Result<()> {
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    use windows::core::{HSTRING, w};
+    use windows::Win32::{
+        Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
+        UI::WindowsAndMessaging::*,
+    };
+    use windows::core::{HSTRING, PCWSTR, w};
+    const SS_BLACKRECT: u32 = 4;
+    const SS_WHITERECT: u32 = 6;
+    let rate = crate::encode::RATE;
+    let mut tone = vec![];
+    for part in [&b"RIFF"[..], &(36 + rate * 2).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(),
+        &1u16.to_le_bytes(), &rate.to_le_bytes(), &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(),
+        b"data", &(rate * 2).to_le_bytes()]
+    {
+        tone.extend(part);
+    }
+    tone.extend((0..rate).flat_map(|i| ((((i * 5000 % rate) as f32 / rate as f32 * std::f32::consts::TAU).sin() * 90.) as i16).to_le_bytes()));
     // SAFETY: a window of a built-in class, owned, pumped and destroyed by this thread.
     let hwnd = unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOACTIVATE,
             w!("STATIC"),
             w!("Glaze recording test"),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WINDOW_STYLE(SS_WHITERECT),
             80,
             80,
             481,
@@ -462,27 +443,37 @@ fn records_a_window_of_its_own() -> Result<()> {
         hwnd
     };
     let dir = std::env::temp_dir().join(format!("glaze-recording-{}", std::process::id()));
-    let stop = AtomicBool::new(false);
+    let live = Live {
+        sound: Heard::new(true),
+        ..Live::default()
+    };
     let target = Target {
         at: (0, 0),
         area: Rect::new(0., 0., 1., 1.),
         window: Some(hwnd.0 as isize),
         pointer: false,
-        options: Options { gif: true, ..Default::default() },
+        gif: true,
     };
     let result = std::thread::scope(|threads| {
-        let recording = threads.spawn(|| run(target, &dir, "Own window", &stop));
+        let recording = threads.spawn(|| run(target, &dir, "Own window", &live));
         let opened = Instant::now();
-        let mut start = None;
+        let (mut start, mut black, mut loudest) = (None, false, 0);
         while !recording.is_finished() {
             // Opening the device and the encoder is not part of the recording.
             if start.is_none() && std::fs::read_dir(&dir).is_ok_and(|mut files| files.next().is_some()) {
                 start = Some(Instant::now());
             }
-            stop.store(start.unwrap_or(opened).elapsed() > Duration::from_secs(2), Ordering::Relaxed);
+            live.stop.store(start.unwrap_or(opened).elapsed() > Duration::from_secs(3), Ordering::Relaxed);
+            loudest = loudest.max(live.sound.level());
             let mut msg = MSG::default();
             // SAFETY: pumps this thread's own messages, and changes what the window shows.
             unsafe {
+                if !black && start.is_some_and(|start| start.elapsed() > Duration::from_secs(1)) {
+                    black = true;
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize | SS_BLACKRECT as isize);
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true);
+                    let _ = PlaySoundW(PCWSTR(tone.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+                }
                 let _ = SetWindowTextW(hwnd, &HSTRING::from(format!("{:?}", opened.elapsed())));
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     DispatchMessageW(&msg);
@@ -490,6 +481,7 @@ fn records_a_window_of_its_own() -> Result<()> {
             }
             std::thread::sleep(Duration::from_millis(30));
         }
+        println!("loudest {loudest}, {:?}", live.sound.trouble());
         recording.join().expect("recording thread")
     });
     // SAFETY: destroyed on the thread that made it.
@@ -503,6 +495,10 @@ fn records_a_window_of_its_own() -> Result<()> {
     println!("{} bytes, {seconds:.2} s of video, {} frames of GIF", movie.len(), frames.len());
     assert!(seconds > 1.0 && (frames.len() as f32 - seconds * 10.0).abs() < 2.5, "ten GIF frames a second");
     assert!(movie.windows(4).any(|b| b == b"avc1"));
+    assert!(movie.windows(4).any(|b| b == b"mp4a"));
+    if let Some(folder) = std::env::var_os("GLAZE_KEEP_RECORDING") {
+        std::fs::copy(&path, Path::new(&folder).join("recording.mp4"))?;
+    }
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }

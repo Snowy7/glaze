@@ -14,7 +14,7 @@ use glaze_app::{
     picture::{self, Format},
     when,
 };
-use glaze_config::{CaptureConfig, Config};
+use glaze_config::{CaptureConfig, Config, RecordingConfig};
 use std::{
     cell::RefCell,
     ffi::OsString,
@@ -31,6 +31,9 @@ use windows::Win32::{
     Graphics::Dwm::DwmFlush,
     UI::Shell::{FOLDERID_Pictures, FOLDERID_Screenshots},
 };
+
+/// How often the stop control looks at what is heard.
+const METER: Duration = Duration::from_millis(80);
 
 /// What a worker made of a capture.
 pub struct Kept {
@@ -145,7 +148,7 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
                 continue;
             }
             if let Stage::Recording(pill, ..) = &mut capture.stage {
-                pill.update(|p| p.stop.store(true, std::sync::atomic::Ordering::Relaxed));
+                pill.update(|p| p.live.stop.store(true, std::sync::atomic::Ordering::Relaxed));
             } else if let Stage::Scrolling(strip, _) = &mut capture.stage {
                 strip.update(Strip::stop);
             } else if !matches!(capture.stage, Stage::Picking(..)) {
@@ -300,6 +303,7 @@ impl Capture {
             here,
             with_pointer: self.with_pointer,
             displays: displays.len(),
+            recording: self.config.recording,
             ..Default::default()
         };
         let session = Rc::new(RefCell::new(session));
@@ -401,7 +405,7 @@ impl Capture {
             size,
             scale,
         };
-        let mut pill = Overlay::new("Stop recording", false, Pill::new(), place)?;
+        let mut pill = Overlay::new("Stop recording", false, Pill::new(self.config.recording), place)?;
         // SAFETY: this process owns the top-level overlay. Do not start until exclusion succeeds.
         if unsafe { SetWindowDisplayAffinity(pill.hwnd(), WDA_EXCLUDEFROMCAPTURE) }.is_err() {
             pill.update(|p| {
@@ -437,8 +441,8 @@ impl Capture {
                 let now = Instant::now();
                 let _ = pill.frame()?;
                 let mut next = None;
-                let (stop, done, close, reveal) = pill.touch(|p| (p.stop.clone(), p.done, p.close, p.reveal));
-                if close || reveal || (!done && pending.is_some() && stop.load(Ordering::Relaxed)) {
+                let (live, done, close, reveal) = pill.touch(|p| (p.live.clone(), p.done, p.close, p.reveal));
+                if close || reveal || (!done && pending.is_some() && live.stop.load(Ordering::Relaxed)) {
                     if reveal && let Some(path) = pill.touch(|p| p.result.clone()) {
                         glaze_app::aside("show-recording", move || {
                             let _ = files::reveal(&path);
@@ -452,7 +456,7 @@ impl Capture {
                         let left = (*start - now).as_secs_f32().ceil() as u64;
                         next = Some(*start - Duration::from_secs(left.saturating_sub(1)));
                         format!("Starting in {left}")
-                    } else if stop.load(Ordering::Relaxed) {
+                    } else if live.stop.load(Ordering::Relaxed) {
                         "Saving…".into()
                     } else {
                         if let Some(target) = pending.take() {
@@ -460,15 +464,15 @@ impl Capture {
                             self.handle.spawn("record-video", move |h| {
                                 let stem = name(SystemTime::now()).replace("Screenshot", "Recording");
                                 h.send(Reply::Recorded(
-                                    folder(&config).and_then(|dir| record::run(target, &dir, &stem, &stop)),
+                                    folder(&config).and_then(|dir| record::run(target, &dir, &stem, &live)),
                                 ));
                             });
                         }
                         let seconds = (now - *start).as_secs();
-                        next = Some(*start + Duration::from_secs(seconds + 1));
+                        next = Some((*start + Duration::from_secs(seconds + 1)).min(now + METER));
                         format!("{:02}:{:02}", seconds / 60, seconds % 60)
                     };
-                    if pill.touch(|p| p.label != label) {
+                    if pill.touch(|p| p.hear() | (p.label != label)) {
                         pill.update(|p| p.label = label);
                     }
                 }
@@ -508,6 +512,8 @@ impl Capture {
                 self.text = session.borrow().text;
                 self.record = session.borrow().record;
                 self.scroll = session.borrow().scroll;
+                let recording = session.borrow().recording;
+                remember(&mut self.config, recording);
                 if (self.record || self.scroll)
                     && let Choice::Area(index, area) = choice
                 {
@@ -515,8 +521,8 @@ impl Capture {
                         at: displays[index].at,
                         area,
                         window: session.borrow().window,
-                        pointer: self.with_pointer,
-                        options: session.borrow().audio,
+                        pointer: if self.record { recording.pointer } else { self.with_pointer },
+                        gif: recording.gif,
                     };
                     if self.scroll {
                         let window = target.window.or_else(|| displays[index].windows.iter()
@@ -983,6 +989,22 @@ fn copy_text(image: &Image, owner: HWND) -> Result<Vec<glaze_app::ocr::Word>> {
     Ok(words)
 }
 
+/// Keeps what the switches beside a new recording were left at, for the next one.
+fn remember(config: &mut CaptureConfig, recording: RecordingConfig) {
+    if config.recording == recording {
+        return;
+    }
+    config.recording = recording;
+    // Right here: after a cancel the process is over in a moment.
+    let kept = Config::load().and_then(|mut config| {
+        config.capture.recording = recording;
+        config.save()
+    });
+    if let Err(error) = kept {
+        log::warn!("keeping the recording options: {error:#}");
+    }
+}
+
 fn save_png(image: &Image, config: &CaptureConfig) -> Result<PathBuf> {
     let config = CaptureConfig {
         copy: false,
@@ -1206,7 +1228,7 @@ mod tests {
         assert!(sweep(card, card::SIZE).1.contains(&Cursor::Grab));
         let pin = crate::pin::Pin::new(image);
         assert!(sweep(pin, (640.0, 360.0)).1.contains(&Cursor::Move));
-        sweep(Pill::new(), Pill::SIZE);
+        sweep(Pill::new(RecordingConfig::default()), Pill::SIZE);
         sweep(Countdown::new(3), Countdown::SIZE);
     }
 

@@ -19,7 +19,7 @@ pub use engine::{DuringGames, EngineConfig, GpuPreference, RenderOptions, Render
 pub use rotation::{RotateFrom, Rotation};
 pub use system::{PowerMode, SystemConfig};
 pub use apps::{AppRules, AppsStyle};
-pub use apps_options::{AgentsConfig, AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig};
+pub use apps_options::{AgentsConfig, AssistantConfig, AssistantProvider, CaptureConfig, FunConfig, PrivacyConfig, RecordingConfig};
 pub use look::Look;
 pub use time::TimeConfig;
 pub use windows::{Backdrop, Color, Corners, Paint, WindowsStyle};
@@ -294,6 +294,17 @@ mod tests {
         assert!(super::Config::parse(r#"{"index":{"startup_rescan_after":-1}}"#).is_err());
     }
     use super::*;
+
+    #[test]
+    fn recordings_have_sound_and_no_voice_until_asked() {
+        let mut config = Config::parse(r#"{"capture":{"copy":false}}"#).unwrap();
+        let recording = config.capture.recording;
+        assert!(recording.sound && recording.pointer && !recording.mic && !recording.gif);
+        // An older version refuses keys it doesn't know, so only a change is written.
+        assert!(!serde_json::to_string(&config).unwrap().contains("recording"));
+        config.capture.recording.mic = true;
+        assert_eq!(config, Config::parse(&serde_json::to_string(&config).unwrap()).unwrap());
+    }
 
     #[test]
     fn folder_routing_is_explicitly_opt_in() {
