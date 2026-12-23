@@ -9,6 +9,43 @@ Machine: 16 logical CPUs, an AMD iGPU (the wallpaper's) and an NVIDIA RTX 4070 S
 visible). Release builds. Other agents were compiling on the same machine during some runs,
 so differences under about 100 ms are within noise. Reports: `perf/results/`.
 
+## 0.5.0 (23 December 2026)
+
+Same PC, both versions from their release builds, private memory 12 seconds after opening a window
+that never came to the front, median of 3:
+
+| | 0.4.0 | 0.5.0 |
+|---|---:|---:|
+| Files | 32.7 MB | **23.3 MB** |
+| Studio | 28.6 MB | **15.8 MB** |
+| Photos | 59.9 MB | **29.2 MB** |
+| Media | 18.9 MB | **8.1 MB** |
+| Tasks | 53.6 MB | **40.5 MB** |
+| All programs on disk | 96 MB | **58 MB** |
+| Setup | 126 MB | **18 MB** |
+
+New in 0.5.0: Settings 14.4 MB, Notes 11.4, Calculator 10.7, System Tools 12.4, Clock 12.5. Windows'
+own Task Manager used 159 MB and its Settings 104 MB. The apps share one library
+(`crates/apps`), layered windows draw into the picture Windows already holds, and the graphics load
+is read from its provider instead of through Windows' counter texts.
+
+**The shell stays small.** 0.4.0's shell was at 75-85 MB, 2,621 handles and 87 threads after 14
+hours: Windows' shell extensions (cloud drives, graphics drivers, Git) had been loaded into it for
+icons and the desktop's menu, with everything they bring. They now run in a helper process that
+ends after 15 seconds without work (`crates/bars/src/outside.rs`). 0.5.0's shell: 28 MB, 695
+handles, 45 threads.
+
+**The wallpaper's first frame.** The window thread waited for Microsoft's shader compiler, which
+needs 1-2.4 s for the glass shader and keeps nothing on disk. The glass now compiles on a thread of
+its own (`crates/wallpaper/src/glass_pipelines.rs`): the first frame came 82 ms after the loop
+started instead of 2.4 s, and 2.8 s after the process did instead of 5.7 s. Glass follows about two
+seconds later.
+
+**Disk writes.** Two things wrote all day without anyone needing it: the backdrop of a moving
+wallpaper, 1 MB a minute for each screen on PCs that once ran the browser-based bars, and the
+optional file index, which wrote its whole index again after changes that could not matter to it
+([index.md](index.md#what-a-change-reads-again)).
+
 ## Native engine scenarios (N0.3 / N2)
 
 The historical tables below used one visible screen and the WebView shell. The native engine

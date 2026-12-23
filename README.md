@@ -209,10 +209,12 @@ private bytes.
 | GPU for all 16 glass plates together, iGPU | **0.275 ms** per frame, median | ≤0.3 ms |
 | Liquid Glass per screen, 8-plate lab fixture | **0.08 ms** RTX 4070 SUPER · 2.48 ms AMD iGPU | ≤2 ms (iGPU open) |
 | Steady processes · WebView2 processes | **3 · 0** | 3 · 0 |
-| Studio, open · closed (0.4.0, 22 December 2026) | 37 MB, median of 4 · no process | |
+| Studio, open · closed (0.5.0, 23 December 2026) | 16 MB, median of 3 · no process | |
 
-The other rows are from before 0.4.0. On 22 December 2026, on the same PC with 15 widgets, 0.4.0's
-shell used 30 MB, the core 5 MB, the taskbar recovery helper 1 MB and the plugin host 12 MB.
+The other rows are from before 0.4.0. On 23 December 2026, on the same PC with 15 widgets, 0.5.0's
+shell used 29 MB, the core 5 MB, the taskbar recovery helper 1 MB and the plugin host 8 MB. Twelve
+seconds after opening, Files used 23 MB, Photos 29, Media 8, Settings 14, Notes 11, Calculator 11,
+System Tools 12, Clock 13 and Tasks 41 MB. Windows' Task Manager used 159 MB and its Settings 104 MB.
 
 **How it's measured.** `tools/perf` (`glaze-perf --native`) takes the desktop lock, launches the
 engine with a fixed plate fixture in isolated settings, and samples private bytes and process CPU
