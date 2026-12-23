@@ -470,8 +470,8 @@ fn video_stage(m: &Media, stage_w: f32, stage_h: f32, floating_title: bool) -> E
         );
     }
     if hud_shown && floating_title {
+        // It keeps the title band's own key: the window is dragged by what has it.
         let top_bar = video_title_bar(m, stage_w)
-            .key("video-top-hud")
             .absolute(0.0, 0.0)
             .w(stage_w)
             .h(TITLE)

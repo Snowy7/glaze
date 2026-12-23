@@ -820,6 +820,55 @@ fn visibility<M: Model>(rt: &mut Runtime<M>, visible: bool) -> bool {
     true
 }
 
+/// Every app is dragged by its title band, whatever fills it and whatever its page takes.
+#[test]
+fn a_title_band_drags_the_window_between_its_controls() -> Result<()> {
+    use crate::parts::{self, TitleBar};
+    use glaze_ui::{Point, el::Axis};
+    #[derive(Default)]
+    struct Probe(Window, usize);
+    impl Model for Probe {
+        type Message = ();
+        fn window(&mut self) -> &mut Window { &mut self.0 }
+        fn view(&self) -> El<Self> {
+            let tabs = (0..self.1).map(|i| el::row().key(format!("tab/{i}")).w(160.0).h(32.0).on_press(|_: &mut Self| {}));
+            let strip = el::row().w_full().h(40.0).scroll(Axis::Horizontal).children(tabs);
+            let title = TitleBar::new("").strip(strip).trailing(parts::tool(crate::icons::SIDEBAR, "Side", |_: &mut Self| {}));
+            parts::page(&self.0, title, el::el()).on_drop_files(|_: &mut Self, _| {})
+        }
+        fn message(&mut self, (): ()) {}
+    }
+    for tabs in [1, 20] {
+        let rt = still(Probe(Window::default(), tabs), Scheme::Dark, (800.0, 500.0))?;
+        let (band, _) = chrome(&rt)[0];
+        let dragged = |x: f32| {
+            let p = Point::new(x, band.top + band.height() / 2.0);
+            !rt.list().hits.iter().any(|h| h.grabs && h.contains(p))
+        };
+        assert!(!dragged(60.0), "a tab takes its own presses");
+        let free = (0..band.width() as usize).filter(|x| dragged(*x as f32)).count();
+        assert!(free > if tabs == 1 { 300 } else { 30 }, "{tabs} tabs leave {free} px to drag by");
+    }
+    // Floating over a video or a picture that takes the pointer everywhere.
+    #[derive(Default)]
+    struct Floating(Window);
+    impl Model for Floating {
+        type Message = ();
+        fn window(&mut self) -> &mut Window { &mut self.0 }
+        fn view(&self) -> El<Self> {
+            let title = TitleBar::new("Film").leading(parts::tool(crate::icons::SIDEBAR, "Side", |_: &mut Self| {}));
+            let title = title.build(false).absolute(0.0, 0.0).w(800.0).on_pointer(|_: &mut Self, _, _| false);
+            el::el().on_pointer(|_: &mut Self, _, _| false).child(title)
+        }
+        fn message(&mut self, (): ()) {}
+    }
+    let rt = still(Floating::default(), Scheme::Dark, (800.0, 500.0))?;
+    let (band, _) = chrome(&rt)[0];
+    let taken = |x: f32| rt.list().hits.iter().any(|h| h.grabs && h.contains(Point::new(x, band.top + band.height() / 2.0)));
+    assert!(taken(25.0) && !taken(400.0));
+    Ok(())
+}
+
 #[test]
 fn visibility_only_notifies_on_transitions() -> Result<()> {
     #[derive(Default)]

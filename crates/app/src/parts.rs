@@ -15,6 +15,8 @@ pub const CLOSE: &str = "caption/close";
 
 /// The title band's height.
 pub const TITLE: f32 = 48.0;
+/// What a band full of tabs keeps free to drag the window by.
+const GRIP: f32 = 36.0;
 /// A quiet well for sidebars and side panels: one step from the window's surface.
 pub const SIDE: Paint =
     Paint::Theme(|t| t.color.well.with_alpha(t.color.well.a * 0.65));
@@ -106,12 +108,14 @@ impl<M: Model> TitleBar<M> {
         let side = || row().w(0.0).grow(1.0).gap(4.0).align(Align::Center);
         let start = side().children(self.leading);
         let (start, end) = match self.strip {
-            Some(strip) => (start.child(strip.w(0.0).grow(1.0)), row().gap(4.0).align(Align::Center)),
+            // However many tabs there are, a piece of the band stays free to drag the window by.
+            Some(strip) => (start.child(strip.w(0.0).grow(1.0)).child(row().w(GRIP)), row().gap(4.0).align(Align::Center)),
             None => (start.child(name.pad_x(6.0)), side().justify(Justify::End)),
         };
         let end = end.children(self.trailing);
         row()
             .key(CAPTION)
+            .drags_window()
             .w_full()
             .h(TITLE)
             .align(Align::Center)
