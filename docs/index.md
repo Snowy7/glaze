@@ -1,10 +1,5 @@
 # Native file index (experimental)
 
-**Status:** deferred, CPU-budgeted offline catch-up (`8b4d885`, `f18aa06`) was deployed
-on 2026-11-06 at 12:35 local; measurements and policy are below. The earlier memory/game
-follow-up `6ebad2c` remains included. Its isolated replay passed; the earlier independent
-review's broad post-repair production game certification remains separate from this startup work.
-
 `glaze-index` is an optional native process, enabled with
 `"experimental": { "file_index": true }` in `%APPDATA%\glaze\config.json`.
 The default is **false**. Core starts it when enabled, stops it on disable/quit/panic,
@@ -12,10 +7,115 @@ and supervises crashes with its existing backoff. A wait-only parent handle also
 the helper exit if core disappears. Disabled means no index process, watch, thread or timer.
 No code runs in Explorer or in a plugin.
 
-## Deferred offline catch-up
+## What a change reads again
+
+A change reads as little as it can matter to. A changed file or folder is one lookup, a new
+folder is scanned whole, and:
+
+- **"Something changed in this folder"** (what a pause for a game, a burst past 8,192 paths and
+  the change journal leave behind) lists that one folder and compares it with what the index
+  holds: names that differ are applied, the rest is left alone (`service::changed_in`).
+- **A marker file** (`*.csproj`, `CACHEDIR.TAG`, `.rustc_info.json`) only decides about `bin` and
+  `obj` beside it, or about the `target` folder it lies in, so only those are looked at
+  (`Rules::marked`).
+
+Both used to scan the whole folder below. In the service log of one PC between 6 November and
+23 December 2026 that was 3,054 folders large enough to write a new snapshot generation each, of
+about 840 MB: some 2.5 TB of writes. 2,136 of them were one Unity project, whose project files
+Unity rewrites all the time; others were `C:\Windows` or the user's whole profile, because one
+file directly in them had changed.
+
+## Journal catch-up (unelevated)
+
+NTFS and ReFS keep a per-volume change journal. Any user can read it through an ordinary
+directory handle (`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`); Windows strips the file names but keeps
+file IDs, **parent directory IDs** and change reasons. `OpenFileById` plus
+`GetFinalPathNameByHandleW` turns a directory ID back into a path, also unelevated, for
+directories the user can traverse. This is the durable recursive change token that the
+timestamp markers below lack.
+
+`freshness.json` stores an optional per-volume cursor `{journal, next}`: every change before
+`next` is in the snapshot/overlay of that volume's recorded generation or later. Older builds
+ignore the field and keep their full catch-up. The cursor is read **before** each catch-up
+(journal replay or full scan) begins; later changes reach the watch, which is already armed.
+
+At startup, a volume whose cursor the journal still covers replays **immediately and every
+start**, instead of trusting a recent full scan for up to `startup_rescan_after`.
+`src/journal.rs` reads records from the cursor up to the journal position at catch-up start,
+collects distinct parent IDs, resolves them, and keeps directories under the root that
+`Rules::notify` accepts. Each one is compared as described above. Changed subfolders have
+journal records of their own, and folders the index doesn't know are reached through their
+first indexed ancestor, which changed as well.
+
+A cursor that can no longer be replayed (another journal ID, overwritten records, more than
+8,192 changed directories or 262,144 changed IDs, an unusable `changes.json`, or a snapshot
+generation older than the cursor's) makes that volume **stale regardless of its scan age**. It
+then takes the delayed, throttled full catch-up below, which saves a fresh cursor. `--rescan`
+still forces full scans. Volumes without a journal (FAT/exFAT, network) never get a cursor and
+keep the age policy.
+
+While running, journal-verified volumes advance their saved cursor every **10 minutes**: a tick
+commits the cursor read at the previous tick, after first checkpointing any dirty overlay, and
+then reads the next mark. Overflow, a watch failure, a rule change or any game pause discards
+the uncommitted mark, and nothing advances while something waits for disk space. A restart thus
+replays roughly the last 10-20 minutes of journal plus the downtime. This is the only periodic
+wake, and only while a volume has a cursor.
+
+Journals are bounded (32 MiB by default). On the development PC C: retained about 3 hours of
+activity and D: about 22 hours. Retention is activity, not wall time: a powered-off PC loses
+nothing.
+
+`tools/verify-journal.ps1` runs an isolated `--root` fixture as a standard user, without touching
+the production config or cache, and refuses to run while any `glaze-index` owns the pipe. On
+2026-12-23, unelevated: offline create, delete, resize, folder move and new nested folder, plus
+one changed and one deleted file among 4,200 siblings, were all current **253 ms** after process
+start, from 18 queued paths. 8,300 changed folders took the delayed full catch-up; so did a
+mismatched journal ID.
+
+## First build, startup and live bursts (2026-11-07)
+
+**First build.** A volume with nothing indexed has nothing to search, so it starts at once, all
+such volumes concurrently (`service::first_builds`), at `scan::Pace::First`: 32 workers at the
+lowest normal CPU priority but normal I/O priority, outside the catch-up CPU budget, each volume
+installed as it finishes. Windows background mode (very low I/O priority) made the same C: scan
+take 59 s idle and up to 298 s while other programs used the disk. Every later catch-up keeps
+the budgeted background path.
+
+**Scan rules.** A child of an indexed folder checks only its own full path
+(`Rules::decide_child`); every shorter prefix was already checked for the folder. Paths are built
+only for folders. Scan user CPU fell from 14.3 to 4.7 s for C: (2.59M entries, warm).
+
+**Startup.** Building the names column took 5.2 of 5.6 s of snapshot load at 11.6M entries. The
+service opens the snapshot without it (`Store::open_deferred`), answers through the record path,
+builds the column on `index-column` from a second mapping of the immutable file, and attaches it
+only if the store still holds that generation (`Store::attach`).
+
+**Live bursts.** A batch of at least 32 paths opens a 50 ms collection window for the next one, a
+folder with at least 8 changed paths in a batch is listed once and supplies their metadata (names
+the listing lacks still get their own query, so a listing alone never deletes), and folders past
+16 children get the hash child index on first lookup. Isolated changes are still applied at once.
+
+Side by side with voidtools Everything 1.4.1.1032 (elevated, reading the MFT) on a Ryzen 7
+7800X3D, C: NVMe and D:/E: one SATA SSD:
+
+| | Everything (elevated) | Ours, default rules | Ours, every file |
+|---|---:|---:|---:|
+| Entries | 11.69M | 6.03M | 11.61M |
+| Query p50 / p95 | 71.0 / 307.9 ms | **1.23 / 4.92 ms** | **1.50 / 8.09 ms** |
+| Create to searchable, p50 | 1,143 ms | **2.5 ms** | **3.8 ms** |
+| Restart to first answer | 3,093 ms | **866 ms** | **1,391 ms** |
+| Resident RAM idle | 1,054-1,134 MiB | **6.5-10 MiB** | **8-13 MiB** |
+| CPU under 2,400 writes/s | 57.8 % of a core | | **25.8 %** |
+| Cold first build | 147.9 s, 105.6 CPU-s | **38.3 s**, 112 CPU-s | **61.5 s**, 279 CPU-s |
+
+Where it loses: first-build **CPU** at full coverage, all of it kernel time opening every folder
+without elevation. Everything also counts and sorts *all* matches, while ours ranks a bounded top
+50, which is what the launcher shows.
+
+## Deferred offline catch-up (volumes without a usable cursor)
 
 Cached startup arms live watches **before** opening the snapshot. Search becomes available
-after the usual snapshot validation/summary load; it does not wait for reconciliation.
+after record validation; it does not wait for reconciliation or the names column.
 Live changes apply during the startup delay. When a catch-up scan is active, its racing
 notifications use the existing bounded queue and final-state replay.
 
@@ -54,8 +154,8 @@ the top-level timestamp; in-place file writes/size changes need not touch even t
 timestamps have one-second precision here and can be restored. Therefore matching markers
 do **not** justify skipping subtrees: this implementation logs changed top-level hints and
 uses the conservative full-volume fallback at the throttled rate. A correct selective skip
-needs a durable recursive change token such as journal replay; timestamp-only pruning would
-silently leave stale results. Recent-volume skipping intentionally permits offline drift
+needs a durable recursive change token, which journal replay (above) is; timestamp-only pruning
+would silently leave stale results. Recent-volume skipping intentionally permits offline drift
 until the age deadline or a manual rescan. Live changes after the watch starts are still caught.
 
 ### Startup catch-up measurements (2026-11-06)
@@ -239,7 +339,7 @@ Inaccessible directories are marked the same way. Excluded entries do not appear
 search, but the sizes API lists their aggregates. Removing the last unknown subtree
 restores a known parent size. The launcher displays “Size unknown” for incomplete sizes.
 Notification readers discard changes below static exclusions while preserving boundary
-create/delete events; Rust/.NET marker changes re-evaluate the affected subtree.
+create/delete events; Rust/.NET marker changes re-evaluate the build folders they decide about.
 
 The helper also consumes `glaze_tweaks::game_activity::Snapshot`: scan workers,
 generation streams and cache validators block at work boundaries while `pause_background`
@@ -247,12 +347,12 @@ is true. Native notification readers keep draining and rearming their 2 MiB buff
 the game. They retain modified paths and coalesce structural changes into dirty parent
 directories without rule/store lookups, metadata I/O or store writes. On resume, a timestamp
 change on a known directory updates its record without scanning its siblings. A move dirties
-both the old and new parent. Replaying a parent covers its descendants. Queries remain available.
+both the old and new parent, and each is listed once. Queries remain available.
 This does perform event-driven CPU work during background disk writes; a quiet watch
 still blocks indefinitely. It does not promise zero CPU during a synthetic write burst.
 A genuine native-buffer overflow, or exceeding 8,192 distinct dirty directories, requests
-reconciliation of the affected volume(s). A dirty directory that is itself a drive root
-also requires a root replay. Huge/distributed bursts can therefore still cause full scans.
+reconciliation of the affected volume(s). Huge/distributed bursts can therefore still cause full
+scans.
 
 On the pause transition, the path cache is freed and a one-shot working-set trim pages
 out mapped data and query summaries after workers park. The path-cache allocator may
@@ -324,9 +424,8 @@ trim timer. A new query faults the needed pages back in, so warm-query latency a
 first query after a trim must be measured separately. Round 1's whole-record searches touched
 much of the mapped snapshot while active; low private allocation is not low resident RAM.
 
-**TODO:** a separately authorized elevated MFT bootstrap / USN replay path. Neither
-admin access nor journal creation is attempted by this experiment. Faster offline-gap
-recovery and narrower overflow repair depend on that future work.
+Neither admin access nor journal creation is attempted. Reading the MFT in an elevated helper is
+what would close the first-build CPU gap.
 
 ## Pipe API
 

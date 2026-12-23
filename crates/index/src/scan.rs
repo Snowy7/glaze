@@ -11,10 +11,11 @@ use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
+    THREAD_PRIORITY_LOWEST,
 };
 use windows::core::PCWSTR;
 
-use crate::rules::{Decision, Rules};
+use crate::rules::{Decision, Parent, Rules};
 use crate::store::{DIRECTORY, EXCLUDED, REPARSE, SIZE_UNKNOWN, Store};
 
 pub fn wide(path: &str) -> Vec<u16> {
@@ -48,6 +49,18 @@ impl Drop for Background {
             let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
         }
     }
+}
+
+/// How a multi-worker scan shares the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// Four workers in Windows background mode: lowest CPU and very low I/O priority, so
+    /// any other disk use starves them (measured 59 s -> 298 s for C: under load).
+    Background,
+    /// A volume with nothing indexed yet, so nothing to search: 32 workers at the lowest
+    /// normal CPU priority but normal I/O priority. Foreground threads still win the
+    /// CPU, and the first build is not starved by ordinary disk activity.
+    First,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,6 +106,9 @@ fn entry(data: &WIN32_FIND_DATAW) -> Entry {
     }
 }
 
+/// One path's metadata through a one-name search, which also returns the on-disk spelling.
+/// Under churn this costs ~92 us, mostly opening the just-written file (`GetFileAttributesExW`
+/// measured the same), so live bursts read folder listings instead (`service::Listings`).
 pub fn metadata(path: &Path) -> Result<Entry> {
     let name = long(path);
     let mut data = WIN32_FIND_DATAW::default();
@@ -208,6 +224,63 @@ impl std::fmt::Display for LargeSubtree {
 }
 impl std::error::Error for LargeSubtree {}
 
+/// One enumerated child with its rule decision. Only directories keep a full path, for
+/// their own enumeration; files are decided from the parent's normalized rule text.
+struct Child {
+    entry: Entry,
+    decision: Decision,
+    next: Option<(PathBuf, String, bool, Parent)>,
+}
+
+/// Decides a directory's children with the scan fast path (`Rules::decide_child`).
+fn decide_children(
+    rules: &Rules,
+    path: &Path,
+    text: &str,
+    conditional: bool,
+    parent: Parent,
+    entries: Vec<Entry>,
+) -> Vec<Child> {
+    let has_project = entries.iter().any(|entry| {
+        entry.attributes & DIRECTORY == 0
+            && Path::new(&entry.name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
+    });
+    entries
+        .into_iter()
+        .map(|entry| {
+            let directory = entry.attributes & DIRECTORY != 0;
+            let child_text = format!("{text}/{}", entry.name.to_lowercase());
+            let child_path = directory.then(|| path.join(&entry.name));
+            let child_condition = match &child_path {
+                Some(child_path) => {
+                    Rules::child_condition(child_path, true, conditional, has_project)
+                }
+                None => conditional,
+            };
+            let (decision, next_parent) =
+                rules.decide_child(&child_text, directory, child_condition, parent);
+            let next = child_path
+                .filter(|_| decision != Decision::Excluded)
+                .map(|child_path| (child_path, child_text, child_condition, next_parent));
+            Child {
+                entry,
+                decision,
+                next,
+            }
+        })
+        .collect()
+}
+
+fn flags(decision: &Decision) -> u32 {
+    if *decision != Decision::Index {
+        EXCLUDED | SIZE_UNKNOWN
+    } else {
+        0
+    }
+}
+
 /// Live-created subtrees are usually a few entries. Enumerate on the already-background
 /// service thread instead of starting four OS threads for every build/cache directory.
 pub(crate) fn subtree(
@@ -234,47 +307,30 @@ pub(crate) fn subtree(
         0,
         info.as_ref().map_or(0, |entry| entry.modified),
     );
+    let root_text = crate::rules::normalized(root);
+    let root_parent = rules.root_parent(&root_text, &root_decision);
     let mut pending = if root_decision == Decision::Excluded {
         vec![]
     } else {
-        vec![(id, root.to_owned(), conditional)]
+        vec![(id, root.to_owned(), root_text, conditional, root_parent)]
     };
     let mut denied = 0;
-    while let Some((parent, path, conditional)) = pending.pop() {
+    while let Some((parent, path, text, conditional, decided)) = pending.pop() {
         quiet.wait();
         match enumerate_quiet(&path, fetch, Some(quiet)) {
             Ok(entries) => {
-                let has_project = entries.iter().any(|entry| {
-                    entry.attributes & DIRECTORY == 0
-                        && Path::new(&entry.name)
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
-                });
-                for entry in entries {
-                    let path = path.join(&entry.name);
-                    let child_condition = Rules::child_condition(
-                        &path,
-                        entry.attributes & DIRECTORY != 0,
-                        conditional,
-                        has_project,
-                    );
-                    let decision =
-                        rules.scan_child(&path, entry.attributes & DIRECTORY != 0, child_condition);
+                for child in decide_children(rules, &path, &text, conditional, decided, entries) {
+                    let entry = child.entry;
                     // Switch to disk-backed scanning before an infallible Vec growth
                     // can abort the indexer when Windows is out of commit.
                     if !store.reserve_scan_entry(&entry.name) {
                         return Err(LargeSubtree.into());
                     }
-                    let child = store.insert(
+                    let id = store.insert(
                         parent,
                         &entry.name,
-                        entry.attributes
-                            | if decision != Decision::Index {
-                                EXCLUDED | SIZE_UNKNOWN
-                            } else {
-                                0
-                            },
-                        if decision == Decision::Excluded {
+                        entry.attributes | flags(&child.decision),
+                        if child.decision == Decision::Excluded {
                             0
                         } else {
                             entry.size
@@ -284,8 +340,8 @@ pub(crate) fn subtree(
                     if store.len() > 25_000 || store.scan_bytes() > 8 * 1024 * 1024 {
                         return Err(LargeSubtree.into());
                     }
-                    if entry.attributes & DIRECTORY != 0 && decision != Decision::Excluded {
-                        pending.push((child, path, child_condition));
+                    if let Some((path, text, condition, decided)) = child.next {
+                        pending.push((id, path, text, condition, decided));
                     }
                 }
             }
@@ -305,15 +361,19 @@ pub(crate) fn subtree(
     })
 }
 
-/// Four workers share a directory queue; enumeration happens outside the short store lock.
-/// TODO: optional elevated MFT bootstrap / USN replay, in a separate explicit admin path.
-pub fn scan(root: &Path, fetch: Fetch) -> Result<Scanned> {
-    scan_with_store(
+/// Workers share a directory queue; enumeration happens outside the short store lock.
+pub fn scan(root: &Path, fetch: Fetch, pace: Pace) -> Result<Scanned> {
+    scan_rules(
         root,
         fetch,
-        Store::new(),
         &Rules::new(&Default::default(), Path::new(""))?,
+        pace,
     )
+}
+
+/// An in-memory scan with explicit rules (benchmarks).
+pub fn scan_rules(root: &Path, fetch: Fetch, rules: &Rules, pace: Pace) -> Result<Scanned> {
+    scan_with_store(root, fetch, Store::new(), rules, pace)
 }
 
 pub(crate) fn scan_cached(
@@ -322,13 +382,20 @@ pub(crate) fn scan_cached(
     cache: &Path,
     rules: &Rules,
     quiet: &std::sync::Arc<crate::quiet::Quiet>,
+    pace: Pace,
 ) -> Result<Scanned> {
     let mut store = Store::temporary(&cache.join("scan"))?;
     store.set_quiet(quiet.clone());
-    scan_with_store(root, fetch, store, rules)
+    scan_with_store(root, fetch, store, rules, pace)
 }
 
-fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -> Result<Scanned> {
+fn scan_with_store(
+    root: &Path,
+    fetch: Fetch,
+    mut store: Store,
+    rules: &Rules,
+    pace: Pace,
+) -> Result<Scanned> {
     let started = Instant::now();
     let conditional = crate::rules::Markers::default().directory(root);
     let root_decision = rules.decide_known(root, true, conditional);
@@ -346,7 +413,7 @@ fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -
     );
     struct Work {
         store: Store,
-        pending: VecDeque<(u32, PathBuf, bool)>,
+        pending: VecDeque<(u32, PathBuf, String, bool, Parent)>,
         active: usize,
         denied: usize,
     }
@@ -357,7 +424,9 @@ fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -
             pending: if root_decision == Decision::Excluded {
                 VecDeque::new()
             } else {
-                VecDeque::from([(root_id, root.to_owned(), conditional)])
+                let text = crate::rules::normalized(root);
+                let parent = rules.root_parent(&text, &root_decision);
+                VecDeque::from([(root_id, root.to_owned(), text, conditional, parent)])
             },
             active: 0,
             denied: 0,
@@ -368,7 +437,7 @@ fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -
         let shared = &shared;
         let work_quiet = &quiet;
         loop {
-            let (id, path, conditional) = {
+            let (id, path, text, conditional, decided) = {
                 let mut work = shared.0.lock().expect("scan queue");
                 loop {
                     if let Some(task) = work.pending.pop_front() {
@@ -384,61 +453,26 @@ fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -
             if let Some(quiet) = &work_quiet {
                 quiet.wait();
             }
-            let entries = enumerate_quiet(&path, fetch, work_quiet.as_deref()).map(|entries| {
-                let has_project = entries.iter().any(|entry| {
-                    entry.attributes & DIRECTORY == 0
-                        && Path::new(&entry.name)
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
-                });
-                let mut child_path = path.clone();
-                entries
-                    .into_iter()
-                    .map(|entry| {
-                        child_path.push(&entry.name);
-                        let child_condition = Rules::child_condition(
-                            &child_path,
-                            entry.attributes & DIRECTORY != 0,
-                            conditional,
-                            has_project,
-                        );
-                        let decision = rules.scan_child(
-                            &child_path,
-                            entry.attributes & DIRECTORY != 0,
-                            child_condition,
-                        );
-                        // Reuse the path buffer for files. Only queued directories
-                        // retain a path while this batch waits for the store lock.
-                        let descend = (entry.attributes & DIRECTORY != 0
-                            && decision != Decision::Excluded)
-                            .then(|| child_path.clone());
-                        child_path.pop();
-                        (entry, descend, decision, child_condition)
-                    })
-                    .collect::<Vec<_>>()
-            });
+            let children = enumerate_quiet(&path, fetch, work_quiet.as_deref())
+                .map(|entries| decide_children(rules, &path, &text, conditional, decided, entries));
             let mut work = shared.0.lock().expect("scan queue");
-            match entries {
-                Ok(entries) => {
-                    for (entry, descend, decision, child_condition) in entries {
-                        let child = work.store.insert(
+            match children {
+                Ok(children) => {
+                    for child in children {
+                        let entry = child.entry;
+                        let id = work.store.insert(
                             id,
                             &entry.name,
-                            entry.attributes
-                                | if decision != Decision::Index {
-                                    EXCLUDED | SIZE_UNKNOWN
-                                } else {
-                                    0
-                                },
-                            if decision == Decision::Excluded {
+                            entry.attributes | flags(&child.decision),
+                            if child.decision == Decision::Excluded {
                                 0
                             } else {
                                 entry.size
                             },
                             entry.modified,
                         );
-                        if let Some(child_path) = descend {
-                            work.pending.push_back((child, child_path, child_condition));
+                        if let Some((path, text, condition, decided)) = child.next {
+                            work.pending.push_back((id, path, text, condition, decided));
                         }
                     }
                 }
@@ -457,11 +491,24 @@ fn scan_with_store(root: &Path, fetch: Fetch, mut store: Store, rules: &Rules) -
         // Stay on the budgeted thread; spawning here would bypass its CPU accounting.
         worker();
     } else {
+        let workers = match pace {
+            Pace::Background => 4,
+            // A cold walk is random directory reads; an SSD answers many at once. Cold
+            // full-coverage D: (SATA, 6.5M entries): 8 workers 73-80 s, 24-48 workers 32-57 s,
+            // at the same CPU. The workers mostly wait, at the lowest CPU priority.
+            Pace::First => 32,
+        };
         std::thread::scope(|scope| {
-            for _ in 0..4 {
+            for _ in 0..workers {
                 let worker = &worker;
                 scope.spawn(move || {
-                    let _background = Background::enter();
+                    let _background = (pace == Pace::Background).then(Background::enter);
+                    if pace == Pace::First {
+                        // SAFETY: lowers only this scoped worker thread, which then exits.
+                        let _ = unsafe {
+                            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST)
+                        };
+                    }
                     worker();
                 });
             }

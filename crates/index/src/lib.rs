@@ -3,6 +3,7 @@
 
 mod backing;
 mod budget;
+mod journal;
 mod names;
 pub mod pipe;
 pub mod query;

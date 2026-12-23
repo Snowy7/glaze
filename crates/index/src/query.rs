@@ -321,6 +321,62 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Startup answers before the names column exists; attaching it must not change results,
+    /// and a column from another snapshot generation is refused.
+    #[test]
+    fn deferred_column_matches_full_open_before_and_after_attach() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("glaze-index-deferred-{}.bin", std::process::id()));
+        let other = dir.join(format!("glaze-index-deferred-{}-b.bin", std::process::id()));
+        let mut store = Store::new();
+        let root = store.insert(0, "X:", DIRECTORY, 0, 0);
+        let folder = store.insert(root, "Projects", DIRECTORY, 0, 0);
+        for i in 0..3000 {
+            store.insert(folder, &format!("cargo-{i}.toml"), 128, 3, i);
+            store.insert(root, &format!("readme-{i}.md"), 128, 5, 5000 + i);
+        }
+        store.roll_up();
+        store.save(&path).unwrap();
+        store.save(&other).unwrap();
+        let quiet = std::sync::Arc::new(crate::quiet::Quiet::default());
+        let (mut deferred, pending) = Store::open_deferred(&path, quiet.clone()).unwrap();
+        let full = Store::open(&path).unwrap();
+        let hits = |s: &Store, text| {
+            search(s, text, 50)
+                .into_iter()
+                .map(|h| (h.path, h.modified))
+                .collect::<Vec<_>>()
+        };
+        let queries = [
+            "cargo",
+            "readme 12",
+            "ext:toml",
+            "path:projects ext:toml",
+            "r",
+            "c",
+        ];
+        for text in queries {
+            assert_eq!(
+                hits(&deferred, text),
+                hits(&full, text),
+                "before attach: {text}"
+            );
+        }
+        let (_, foreign) = Store::open_deferred(&other, quiet).unwrap();
+        assert!(!deferred.attach(foreign.unwrap().build(None).unwrap()));
+        assert!(deferred.attach(pending.unwrap().build(None).unwrap()));
+        for text in queries {
+            assert_eq!(
+                hits(&deferred, text),
+                hits(&full, text),
+                "after attach: {text}"
+            );
+        }
+        drop((deferred, full));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(other).unwrap();
+    }
+
     #[test]
     fn persisted_prefilter_and_overlay_match_unfiltered_search() {
         let path =

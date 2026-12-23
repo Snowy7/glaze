@@ -8,13 +8,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    Request, pipe, query,
+    Request,
+    journal::{self, Cursor},
+    pipe, query,
     room::{self, Room},
     rules::{Decision, Rules},
-    scan::{self, Background, Fetch},
-    store::{DIRECTORY, NONE, REPARSE, Store},
+    scan::{self, Background, Fetch, Pace},
+    store::{DIRECTORY, EXCLUDED, NONE, REPARSE, Store},
     watch::{self, Change},
 };
+
+/// Journal-verified volumes move their saved cursor forward this often, committing the
+/// cursor read one period earlier once a durable checkpoint covers it.
+const JOURNAL_PERIOD: Duration = Duration::from_secs(600);
 
 const BENCH_QUERIES: [&str; 11] = [
     "cargo",
@@ -125,7 +131,8 @@ fn event(cache: &Path, message: impl std::fmt::Display) {
 /// Applies the final state after a burst. A remove/rename event is just a missing old path;
 /// metadata I/O happens outside the store write lock. Access-denied never erases an entry.
 fn apply(state: &RwLock<State>, path: &Path) -> Result<()> {
-    apply_cached(state, path, &mut crate::rules::Markers::default()).map(|_| ())
+    let markers = &mut crate::rules::Markers::default();
+    apply_known(state, path, scan::metadata(path), markers).map(|_| ())
 }
 
 /// A recent snapshot may predate a directory created while the service was
@@ -143,20 +150,25 @@ fn indexed_parent<'a>(store: &Store, path: &'a Path) -> Option<(u32, &'a Path)> 
     None
 }
 
-/// Return the subtree, if any, already refreshed for this batch.
-fn apply_cached(
+/// `apply` with the path's metadata already read (for example from a listing). Returns the
+/// subtree, if any, scanned for it: the rest of the batch below that is done too.
+fn apply_known(
     state: &RwLock<State>,
     path: &Path,
+    metadata: Result<scan::Entry>,
     markers: &mut crate::rules::Markers,
 ) -> Result<Option<PathBuf>> {
     crate::budget::memory_checkpoint();
+    if path.parent().is_none() {
+        // A drive has no entry to look up: that failing says nothing about its files.
+        return Ok(None);
+    }
     let (quiet, rules) = {
         let state = state.read().expect("index state");
         (state.quiet.clone(), state.rules.clone())
     };
     quiet.wait();
     let text = path.to_string_lossy();
-    let metadata = scan::metadata(path);
     match metadata {
         Ok(entry) if entry.attributes & REPARSE == 0 => {
             let directory = entry.attributes & DIRECTORY != 0;
@@ -244,26 +256,96 @@ fn apply_cached(
 
 fn apply_paths(
     state: &RwLock<State>,
-    paths: BTreeSet<PathBuf>,
+    mut paths: BTreeSet<PathBuf>,
     replayed: &mut BTreeSet<PathBuf>,
 ) -> Result<()> {
+    let marked: Vec<_> = paths.iter().flat_map(|path| Rules::marked(path)).collect();
+    paths.extend(marked);
     // Parents sort first. A subtree scan already observed the final state of
     // descendants in this batch. Changes arriving during it remain queued.
     let mut markers = crate::rules::Markers::default();
+    let mut listings = Listings::new(&paths);
     for path in paths {
         if path.ancestors().any(|parent| replayed.contains(parent)) {
             continue;
         }
-        if let Some(root) = Rules::marker_root(&path) {
-            let branch = indexed_parent(&state.read().expect("index state").store, &root)
-                .map_or(root.as_path(), |(_, branch)| branch);
-            reconcile(state, branch, false)?;
-            replayed.insert(branch.to_owned());
-        } else if let Some(root) = apply_cached(state, &path, &mut markers)? {
+        if let Some(root) = apply_known(state, &path, listings.metadata(&path), &mut markers)? {
             replayed.insert(root);
         }
     }
     Ok(())
+}
+
+/// Right after a batch of at least `BURST_PATHS` paths, the next batch keeps collecting for
+/// this long, so a burst in one folder is applied together (and listed once) instead of one
+/// path per wake-up. Trickles and changes after a quiet moment are applied at once.
+const BURST_WINDOW: Duration = Duration::from_millis(50);
+const BURST_PATHS: usize = 32;
+
+/// Folders with at least this many changed paths in one batch are listed once instead of
+/// queried path by path (a build writing hundreds of files into one folder).
+const LISTING_MIN: usize = 8;
+
+/// Per-batch folder listings for bursts. A listed entry supplies a path's metadata; a name
+/// the listing lacks (deleted, or spelled differently) still gets its own query, so a burst
+/// never removes an entry on the listing's word alone.
+struct Listings {
+    busy: BTreeSet<PathBuf>,
+    listed:
+        std::collections::HashMap<PathBuf, Option<std::collections::HashMap<String, scan::Entry>>>,
+}
+
+impl Listings {
+    fn new(paths: &BTreeSet<PathBuf>) -> Self {
+        let mut counts = BTreeMap::<&Path, usize>::new();
+        for parent in paths.iter().filter_map(|path| path.parent()) {
+            *counts.entry(parent).or_default() += 1;
+        }
+        Self {
+            busy: counts
+                .into_iter()
+                .filter(|(_, count)| *count >= LISTING_MIN)
+                .map(|(parent, _)| parent.to_owned())
+                .collect(),
+            listed: Default::default(),
+        }
+    }
+
+    fn metadata(&mut self, path: &Path) -> Result<scan::Entry> {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+            && self.busy.contains(parent)
+        {
+            let listing = self.listed.entry(parent.to_owned()).or_insert_with(|| {
+                scan::enumerate(parent, Fetch::Basic).ok().map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|entry| (entry.name.to_lowercase(), entry))
+                        .collect()
+                })
+            });
+            if let Some(entry) = listing
+                .as_mut()
+                .and_then(|listing| listing.remove(&name.to_string_lossy().to_lowercase()))
+            {
+                return Ok(entry);
+            }
+        }
+        scan::metadata(path)
+    }
+}
+
+/// Whether the disk lacks room for a scan of `root` and the snapshot after it. It is then
+/// remembered and done once there is.
+fn waits_for_space(state: &RwLock<State>, root: &Path) -> bool {
+    let mut state = state.write().expect("index state");
+    let wait = !state.room.fits(&state.cache, 2);
+    if wait && state.room.waiting.insert(root.to_owned()) {
+        event(
+            &state.cache,
+            format_args!("{} waits for disk space", root.display()),
+        );
+    }
+    wait
 }
 
 /// Scans `root` again and puts it in the index. `false` when that has to wait for disk space.
@@ -287,85 +369,29 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<bool>
         .expect("index rules")
         .clone();
     let mut streamed = parallel;
-    let wait = || {
-        let mut state = state.write().expect("index state");
-        // The scan and the snapshot after it.
-        let wait = !state.room.fits(&state.cache, 2);
-        if wait && state.room.waiting.insert(root.to_owned()) {
-            event(
-                &state.cache,
-                format_args!("{} waits for disk space", root.display()),
-            );
-        }
-        wait
-    };
-    if parallel && wait() {
+    if parallel && waits_for_space(state, root) {
         return Ok(false);
     }
-    let mut scanned = if parallel {
+    let scanned = if parallel {
         let cache = state.read().expect("index state").cache.clone();
-        scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet)?
+        scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet, Pace::Background)?
     } else {
         match scan::subtree(root, Fetch::Basic, &rules, &quiet) {
             Ok(scan) => scan,
             Err(error) if error.is::<scan::LargeSubtree>() => {
-                if wait() {
+                if waits_for_space(state, root) {
                     return Ok(false);
                 }
                 streamed = true;
                 let cache = state.read().expect("index state").cache.clone();
                 event(&cache, format_args!("stream subtree {}", root.display()));
-                scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet)?
+                scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet, Pace::Background)?
             }
             Err(error) => return Err(error),
         }
     };
     if streamed {
-        event(
-            &state.read().expect("index state").cache,
-            format_args!(
-                "scan {}: {} entries, {:.3}s, {} inaccessible directories",
-                root.display(),
-                scanned.store.len() - 1,
-                scanned.seconds,
-                scanned.denied
-            ),
-        );
-    }
-    if streamed {
-        let snapshot = state
-            .read()
-            .expect("index state")
-            .cache
-            .join("snapshot.bin");
-        if parallel {
-            state
-                .read()
-                .expect("index state")
-                .store
-                .save_replacing_volume(&snapshot, &scanned.store, root)?;
-        } else {
-            let mut record = scanned.store.record(1);
-            record.modified = scan::metadata(root).map_or(0, |entry| entry.modified);
-            scanned.store.set(1, record);
-            if !state
-                .read()
-                .expect("index state")
-                .store
-                .save_replacing_subtree(&snapshot, &mut scanned.store, root)?
-            {
-                return Ok(true);
-            }
-        }
-        // The scan is now durable. Close its views before touching the new full snapshot,
-        // and release old query pages to avoid retaining both generations in resident RAM.
-        drop(scanned);
-        trim_working_set();
-        let replacement = Store::open_quiet(&snapshot, quiet.clone())?;
-        let old = replace_store(state, replacement);
-        drop(old);
-        let _ = std::fs::remove_file(snapshot.with_file_name("changes.json"));
-        return Ok(true);
+        return install_streamed(state, root, scanned, parallel).map(|()| true);
     }
     let mut state = state.write().expect("index state");
     if state.store.is_empty() {
@@ -374,6 +400,201 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<bool>
         return Ok(true);
     }
     merge(&mut state.store, &scanned.store, root).map(|()| true)
+}
+
+/// Writes a streamed volume (`volume`) or subtree scan into a new snapshot generation and
+/// swaps it in.
+fn install_streamed(
+    state: &RwLock<State>,
+    root: &Path,
+    mut scanned: scan::Scanned,
+    volume: bool,
+) -> Result<()> {
+    let (cache, quiet) = {
+        let state = state.read().expect("index state");
+        (state.cache.clone(), state.quiet.clone())
+    };
+    event(
+        &cache,
+        format_args!(
+            "scan {}: {} entries, {:.3}s, {} inaccessible directories",
+            root.display(),
+            scanned.store.len() - 1,
+            scanned.seconds,
+            scanned.denied
+        ),
+    );
+    let snapshot = cache.join("snapshot.bin");
+    if volume {
+        state
+            .read()
+            .expect("index state")
+            .store
+            .save_replacing_volume(&snapshot, &scanned.store, root)?;
+    } else {
+        let mut record = scanned.store.record(1);
+        record.modified = scan::metadata(root).map_or(0, |entry| entry.modified);
+        scanned.store.set(1, record);
+        if !state
+            .read()
+            .expect("index state")
+            .store
+            .save_replacing_subtree(&snapshot, &mut scanned.store, root)?
+        {
+            return Ok(());
+        }
+    }
+    // The scan is now durable. Close its views before touching the new full snapshot,
+    // and release old query pages to avoid retaining both generations in resident RAM.
+    drop(scanned);
+    trim_working_set();
+    let replacement = Store::open_quiet(&snapshot, quiet)?;
+    let old = replace_store(state, replacement);
+    drop(old);
+    let _ = std::fs::remove_file(snapshot.with_file_name("changes.json"));
+    Ok(())
+}
+
+/// Volumes with nothing indexed have nothing to search yet, so they are scanned at once and
+/// concurrently at `Pace::First`, then installed one by one as each scan finishes. Each
+/// cursor is read before its scan; failed volumes go offline like any failed catch-up.
+fn first_builds(
+    state: &RwLock<State>,
+    roots: &[PathBuf],
+    complete: &mut Vec<(PathBuf, Option<Cursor>)>,
+) {
+    let roots: Vec<_> = roots
+        .iter()
+        .filter(|root| !waits_for_space(state, root))
+        .collect();
+    if roots.is_empty() {
+        return;
+    }
+    let (cache, rules, quiet) = {
+        let state = state.read().expect("index state");
+        let rules = state.rules.read().expect("index rules").clone();
+        (state.cache.clone(), rules, state.quiet.clone())
+    };
+    event(
+        &cache,
+        format_args!("first build of {} volumes", roots.len()),
+    );
+    std::thread::scope(|scope| {
+        let (done, finished) = mpsc::channel();
+        for root in roots {
+            let (done, cache, rules, quiet) = (done.clone(), &cache, &rules, &quiet);
+            std::thread::Builder::new()
+                .name(format!("index-first-{}", root.display()))
+                .spawn_scoped(scope, move || {
+                    let until = journal::cursor(root).ok();
+                    let scanned =
+                        scan::scan_cached(root, Fetch::Basic, cache, rules, quiet, Pace::First);
+                    let _ = done.send((root, until, scanned));
+                })
+                .expect("first-build thread");
+        }
+        drop(done);
+        for (root, until, scanned) in finished {
+            match scanned.and_then(|scanned| install_streamed(state, root, scanned, true)) {
+                Ok(()) => complete.push((root.to_owned(), until)),
+                Err(error) => {
+                    event(
+                        &cache,
+                        format_args!("first build {}: {error:#}", root.display()),
+                    );
+                    offline_root(state, root);
+                }
+            }
+        }
+    });
+}
+
+/// What to apply for a directory in which something changed: the names whose fresh listing
+/// differs from the index (one it alone knows was deleted, one the listing alone has is new)
+/// and the directory itself. Folder sizes are aggregates, so folders compare only attributes
+/// and time: a changed subfolder is reported on its own, and a new one is scanned when applied.
+fn changed_in(state: &RwLock<State>, rules: &Rules, directory: &Path) -> Vec<PathBuf> {
+    let quiet = state.read().expect("index state").quiet.clone();
+    quiet.wait();
+    let mut stored = BTreeMap::new();
+    {
+        let state = state.read().expect("index state");
+        let Some(id) = state.store.find(&directory.to_string_lossy()) else {
+            // New, or below a pruned folder: its first indexed ancestor changed as well and
+            // sees it as a new entry.
+            return Vec::new();
+        };
+        let record = state.store.record(id);
+        if record.attributes & EXCLUDED != 0 {
+            // Nothing below it is known. Its own marker may be what changed.
+            return vec![directory.to_owned()];
+        }
+        let mut child = record.first;
+        while child != NONE {
+            let record = state.store.record(child);
+            if record.live() {
+                stored.insert(state.store.name(record).to_owned(), record);
+            }
+            child = record.next;
+        }
+    }
+    let mut changed = Vec::new();
+    if let Ok(entries) = scan::enumerate(directory, Fetch::Basic) {
+        for entry in entries {
+            let same = stored.remove(&entry.name).is_some_and(|record| {
+                let flags = EXCLUDED | crate::store::SIZE_UNKNOWN;
+                record.attributes & !flags == entry.attributes
+                    && record.modified == entry.modified
+                    && (record.directory() || record.size == entry.size)
+            });
+            if !same {
+                changed.push(directory.join(entry.name));
+            }
+        }
+        changed.extend(stored.into_keys().map(|name| directory.join(name)));
+        changed.retain(|path| rules.notify(path));
+    }
+    changed.push(directory.to_owned());
+    changed
+}
+
+/// Queues the directories the journal says changed in `(since, until)` as ordinary change
+/// notifications, so they replay through the same final-state path as live events.
+/// Returns how many paths were queued; an error means the caller needs a full scan.
+fn replay_journal(
+    state: &RwLock<State>,
+    root: &Path,
+    since: Cursor,
+    until: Cursor,
+    tx: &mpsc::SyncSender<Change>,
+) -> Result<usize> {
+    let rules = state
+        .read()
+        .expect("index state")
+        .rules
+        .read()
+        .expect("index rules")
+        .clone();
+    let changed =
+        match journal::changed_directories(root, since, until, watch::MAX_DIRTY, |path| {
+            rules.notify(path)
+        })? {
+            journal::Replay::Directories(changed) => changed,
+            journal::Replay::Lost(reason) => bail!(reason),
+        };
+    let paths: Vec<_> = changed
+        .iter()
+        .flat_map(|directory| changed_in(state, &rules, directory))
+        .collect();
+    let queued = paths.len();
+    if !paths.is_empty() {
+        tx.send(Change::Paths {
+            root: root.to_owned(),
+            paths,
+        })
+        .map_err(|_| anyhow::anyhow!("index service stopped"))?;
+    }
+    Ok(queued)
 }
 
 fn merge(store: &mut Store, source_store: &Store, root: &Path) -> Result<()> {
@@ -504,25 +725,30 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         }
     }
     let started = Instant::now();
-    let mut store = loop {
+    // Search starts on the record path; the names column is built right after the pipe opens.
+    let (mut store, column) = loop {
         crate::budget::memory_checkpoint();
-        match Store::open_quiet(&snapshot, quiet.clone()) {
-            Ok(store) => break store,
+        match Store::open_deferred(&snapshot, quiet.clone()) {
+            Ok(opened) => break opened,
             // A failed mapping under memory pressure says nothing about the file.
             // Keep the generation intact and retry without building a new index.
             Err(error) if memory_error(&error) => std::thread::sleep(Duration::from_secs(2)),
             Err(error) => {
                 eprintln!("no usable snapshot: {error:#}");
-                break Store::new();
+                break (Store::new(), None);
             }
         }
     };
     let changes = cache.join("changes.json");
     store.set_quiet(quiet.clone());
+    // A lost overlay may hold changes older than the saved journal cursors, so those
+    // volumes need one full catch-up before their next cursor is trusted.
+    let mut distrusted = BTreeSet::new();
     if changes.exists()
         && let Err(error) = store.load_changes(&changes)
     {
         eprintln!("ignoring unusable change checkpoint: {error:#}");
+        distrusted.extend(roots.iter().cloned());
     }
     quiet.wait();
     store.clear_quiet();
@@ -551,6 +777,29 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         }
     });
     pipe::start(state.clone())?;
+    if let Some(column) = column {
+        let (state, quiet, cache) = (state.clone(), quiet.clone(), cache.clone());
+        std::thread::Builder::new()
+            .name("index-column".into())
+            .spawn(move || {
+                let at = Instant::now();
+                match column.build(Some(&quiet)) {
+                    Ok(built) => {
+                        let attached = state.write().expect("index state").store.attach(built);
+                        event(
+                            &cache,
+                            format_args!(
+                                "names column {} after {:.3}s",
+                                if attached { "attached" } else { "superseded" },
+                                at.elapsed().as_secs_f64()
+                            ),
+                        );
+                    }
+                    // The record path keeps answering; the next checkpoint writes a new column.
+                    Err(error) => event(&cache, format_args!("names column unusable: {error:#}")),
+                }
+            })?;
+    }
     crate::spool::cleanup(&cache.join("scan"));
     for root in failed {
         offline_root(&state, &root);
@@ -561,16 +810,37 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
     let freshness = crate::startup::Freshness::load(&cache, &config.index);
     let generation = state.read().expect("index state").store.generation();
     let now = crate::startup::now();
+    let present = |root: &PathBuf| {
+        state
+            .read()
+            .expect("index state")
+            .store
+            .find(&root.to_string_lossy())
+            .is_some()
+    };
+    // A replay is cheap and exact, so journaled volumes catch up immediately and every
+    // start, instead of trusting a recent full scan for up to `startup_rescan_after`.
+    // A saved cursor the journal can no longer replay (reset, wrapped, lost overlay) is
+    // evidence of unverified drift, so that volume is stale regardless of its scan age.
+    let (journaled, lost): (BTreeSet<_>, BTreeSet<_>) = roots
+        .iter()
+        .filter(|root| present(root))
+        .filter(|root| freshness.journal(root, generation).is_some())
+        .cloned()
+        .partition(|root| {
+            !distrusted.contains(root)
+                && freshness
+                    .journal(root, generation)
+                    .is_some_and(|cursor| journal::covers(root, cursor))
+        });
     let mut scheduled: BTreeMap<_, _> = roots
         .iter()
         .map(|root| {
-            let present = state
-                .read()
-                .expect("index state")
-                .store
-                .find(&root.to_string_lossy())
-                .is_some();
-            let remaining = if present {
+            // Journal replays are cheap; volumes with nothing indexed have nothing to search.
+            if journaled.contains(root) || !present(root) {
+                return (root.clone(), quiet.now());
+            }
+            let remaining = if present(root) && !lost.contains(root) {
                 freshness.remaining(root, generation, now, config.index.startup_rescan_after)
             } else {
                 0
@@ -585,14 +855,19 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         .collect();
     let stale = roots
         .iter()
-        .filter(|root| freshness.due(root, generation, now, config.index.startup_rescan_after))
+        .filter(|root| {
+            !journaled.contains(*root)
+                && (lost.contains(*root)
+                    || freshness.due(root, generation, now, config.index.startup_rescan_after))
+        })
         .count();
     event(
         &cache,
         format_args!(
-            "startup catch-up: {} stale, {} recent volumes; delay={}s",
+            "startup catch-up: {} journal, {} stale, {} recent volumes; delay={}s",
+            journaled.len(),
             stale,
-            roots.len() - stale,
+            roots.len() - stale - journaled.len(),
             config.index.startup_rescan_delay
         ),
     );
@@ -611,8 +886,16 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
     let mut full = false;
     let mut trim_at = Some(quiet.now() + Duration::from_secs(2));
     let mut current_config = config.index;
-    let mut completed = None::<Vec<PathBuf>>;
+    let mut completed = None::<Vec<(PathBuf, Option<Cursor>)>>;
     let mut catchup_config = None;
+    // Manual `--rescan` and cursors the journal no longer covers skip the replay attempt.
+    let mut forced_full = lost;
+    // Roots verified this session with a cursor; only these may advance it. Marks are the
+    // cursors read at the previous journal tick, dropped whenever a change could be lost.
+    let mut journal_roots = BTreeSet::<PathBuf>::new();
+    let mut journal_marks = BTreeMap::<PathBuf, Cursor>::new();
+    let mut journal_at = None::<Duration>;
+    let mut last_burst = Instant::now() - BURST_WINDOW;
     loop {
         let catchup_at = scheduled.values().copied().min();
         if !initializing && !quiet.paused() && catchup_at.is_some_and(|at| quiet.now() >= at) {
@@ -632,15 +915,49 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
             let scan_tx = tx.clone();
             let config = current_config.clone();
             catchup_config = Some(config.clone());
+            let full: BTreeSet<_> = selected
+                .iter()
+                .filter(|root| forced_full.contains(*root) || distrusted.contains(*root))
+                .cloned()
+                .collect();
+            for root in &selected {
+                forced_full.remove(root);
+            }
             initializing = true;
             state.write().expect("index state").scanning = true;
+            let (first, selected): (Vec<_>, Vec<_>) =
+                selected.into_iter().partition(|root| !present(root));
             std::thread::Builder::new().name("index-catchup".into()).spawn(move || {
                 let _background = Background::enter();
-                let _budget = crate::budget::Budget::enter();
                 let mut complete = Vec::new();
+                let mut retry = Vec::new();
+                first_builds(&initial, &first, &mut complete);
+                let _budget = crate::budget::Budget::enter();
                 for root in selected {
                     let cache = initial.read().expect("index state").cache.clone();
                     let freshness = crate::startup::Freshness::load(&cache, &config);
+                    // Read before any work: later changes reach the already armed watch.
+                    let until = journal::cursor(&root).ok();
+                    let generation = initial.read().expect("index state").store.generation();
+                    let since = freshness
+                        .journal(&root, generation)
+                        .filter(|_| !full.contains(&root));
+                    if let (Some(since), Some(until)) = (since, until) {
+                        let at = Instant::now();
+                        match replay_journal(&initial, &root, since, until, &scan_tx) {
+                            Ok(queued) => {
+                                event(&cache, format_args!("catch-up {}: journal replay queued {queued} paths in {:.3}s", root.display(), at.elapsed().as_secs_f64()));
+                                complete.push((root, Some(until)));
+                                continue;
+                            }
+                            Err(error) => {
+                                // Same as a lost cursor: the delayed, throttled full catch-up.
+                                event(&cache, format_args!("catch-up {}: journal unusable ({error:#}); delayed full fallback", root.display()));
+                                retry.push(root);
+                                continue;
+                            }
+                        }
+                    }
                     match freshness.changed_top_level(&root) {
                         Ok(changed) => event(&cache, format_args!("catch-up {}: {} changed top-level markers; recursive drift unverified, full fallback", root.display(), changed.len())),
                         Err(error) => event(&cache, format_args!("catch-up {}: markers unavailable ({error:#}); full fallback", root.display())),
@@ -648,7 +965,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     // Markers are hints, not recursive change tokens. Do not lose deep
                     // edits/size changes by treating a matching ancestor as proof.
                     match reconcile(&initial, &root, true) {
-                        Ok(true) => complete.push(root),
+                        Ok(true) => complete.push((root, until)),
                         Ok(false) => {}
                         Err(error) => {
                             event(&cache, format_args!("catch-up {}: {error:#}", root.display()));
@@ -656,7 +973,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         }
                     }
                 }
-                let _ = scan_tx.send(Change::InitialDone(complete));
+                let _ = scan_tx.send(Change::InitialDone { complete, retry });
             })?;
         }
         let trim_wait = trim_at.map(|at| at.saturating_sub(quiet.now()));
@@ -669,12 +986,11 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         } else {
             trim_wait
         };
-        if !initializing
-            && !quiet.paused()
-            && let Some(at) = catchup_at
-        {
-            let until = at.saturating_sub(quiet.now());
-            wait = Some(wait.map_or(until, |other| other.min(until)));
+        if !initializing && !quiet.paused() {
+            for at in [catchup_at, journal_at].into_iter().flatten() {
+                let until = at.saturating_sub(quiet.now());
+                wait = Some(wait.map_or(until, |other| other.min(until)));
+            }
         }
         let message = if let Some(wait) = wait {
             rx.recv_timeout(wait)
@@ -689,11 +1005,24 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 let mut paths = BTreeSet::new();
                 let mut overflows = BTreeSet::new();
                 let mut directories = BTreeSet::new();
-                for change in std::iter::once(first).chain(rx.try_iter().take(255)) {
+                let mut changes: Vec<_> = std::iter::once(first)
+                    .chain(rx.try_iter().take(255))
+                    .collect();
+                if last_burst.elapsed() < BURST_WINDOW {
+                    let until = Instant::now() + BURST_WINDOW;
+                    while changes.len() < 4096
+                        && let Ok(change) =
+                            rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+                    {
+                        changes.push(change);
+                    }
+                }
+                for change in changes {
                     match change {
                         Change::Activity => {}
                         Change::Rescan => {
                             scheduled.extend(roots.iter().map(|root| (root.clone(), quiet.now())));
+                            forced_full.extend(roots.iter().cloned());
                             event(&cache, "manual full rescan requested");
                         }
                         Change::VolumesChanged => {
@@ -704,6 +1033,8 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                                 {
                                     watches.remove(&root);
                                     roots.remove(&root);
+                                    journal_roots.remove(&root);
+                                    journal_marks.remove(&root);
                                     offline_root(&state, &root);
                                     dirty.get_or_insert_with(|| quiet.now());
                                     event(
@@ -763,15 +1094,21 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                                         current_config = config.index;
                                         if rules_changed {
                                             overflows.extend(roots.iter().cloned());
+                                            journal_marks.clear();
                                         }
                                     }
                                     Err(error) => eprintln!("invalid index rules: {error:#}"),
                                 }
                             }
                         }
-                        Change::InitialDone(roots) => {
+                        Change::InitialDone { complete, retry } => {
                             initializing = false;
-                            completed = Some(roots);
+                            completed = Some(complete);
+                            let delay = Duration::from_secs(current_config.startup_rescan_delay);
+                            for root in retry {
+                                forced_full.insert(root.clone());
+                                scheduled.insert(root, quiet.now() + delay);
+                            }
                             dirty = Some(quiet.now());
                             trim_at = Some(quiet.now() + Duration::from_secs(2));
                         }
@@ -799,6 +1136,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         }
                         Change::Overflow(root) => {
                             if roots.contains(&root) {
+                                journal_marks.remove(&root);
                                 overflows.insert(root);
                             }
                         }
@@ -810,11 +1148,17 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                                 );
                                 watches.remove(&root);
                                 roots.remove(&root);
+                                journal_roots.remove(&root);
+                                journal_marks.remove(&root);
                                 offline_root(&state, &root);
                                 dirty.get_or_insert_with(|| quiet.now());
                             }
                         }
                     }
+                }
+                // Paused notifications are only dirty-directory hints until resume replay.
+                if quiet.paused() {
+                    journal_marks.clear();
                 }
                 // Keep draining watch completions during initial scans. Applying them before
                 // import would race the scan; blocking the reader would overflow the kernel
@@ -878,8 +1222,9 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 let mut verified_roots = Vec::new();
                 for root in &overflows {
                     event(&cache, format_args!("reconcile root {}", root.display()));
+                    let until = journal::cursor(root).ok();
                     match reconcile(&state, root, true) {
-                        Ok(true) => verified_roots.push(root.clone()),
+                        Ok(true) => verified_roots.push((root.clone(), until)),
                         Ok(false) => {}
                         Err(error) => {
                             eprintln!("reconcile {} offline: {error:#}", root.display());
@@ -889,26 +1234,26 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     trim_at = Some(quiet.now() + Duration::from_secs(2));
                 }
                 let mut replayed = overflows.clone();
-                for directory in directories {
-                    if !directory
-                        .ancestors()
-                        .any(|parent| replayed.contains(parent))
-                    {
-                        event(
-                            &cache,
-                            format_args!("replay directory {}", directory.display()),
-                        );
-                        if roots.contains(&directory) {
-                            if reconcile(&state, &directory, true)? {
-                                verified_roots.push(directory.clone());
-                            }
-                        } else {
-                            reconcile(&state, &directory, false)?;
+                if !directories.is_empty() {
+                    event(
+                        &cache,
+                        format_args!("replay {} changed directories", directories.len()),
+                    );
+                    let rules = rules.read().expect("index rules").clone();
+                    for directory in directories {
+                        if !directory
+                            .ancestors()
+                            .any(|parent| replayed.contains(parent))
+                        {
+                            paths.extend(changed_in(&state, &rules, &directory));
                         }
-                        replayed.insert(directory);
                     }
                 }
+                let burst = paths.len() >= BURST_PATHS;
                 apply_paths(&state, paths, &mut replayed)?;
+                if burst {
+                    last_burst = Instant::now();
+                }
                 if dirty.is_some_and(|t| quiet.now().saturating_sub(t) >= Duration::from_secs(120))
                 {
                     full = !checkpoint_changes(&state, &snapshot)?;
@@ -934,10 +1279,23 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                         let mut freshness =
                             crate::startup::Freshness::load(&cache, &current_config);
                         let state = state.read().expect("index state");
-                        for root in verified_roots {
+                        for (root, until) in verified_roots {
                             if !state.offline.contains(&root) {
-                                freshness.complete(&root, &state.store, crate::startup::now());
+                                freshness.complete(
+                                    &root,
+                                    &state.store,
+                                    crate::startup::now(),
+                                    until,
+                                );
                                 scheduled.remove(&root);
+                                distrusted.remove(&root);
+                                journal_marks.remove(&root);
+                                if until.is_some() {
+                                    journal_roots.insert(root);
+                                    journal_at.get_or_insert(quiet.now() + JOURNAL_PERIOD);
+                                } else {
+                                    journal_roots.remove(&root);
+                                }
                             }
                         }
                         if let Err(error) = freshness.save(&cache) {
@@ -963,10 +1321,11 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 if !initializing && full && current.room.fits(&current.cache, 2) {
                     let waiting = std::mem::take(&mut current.room.waiting);
                     if !waiting.is_empty() {
+                        // Applying a part again finds it still missing, and scans it.
                         let (whole, parts) =
                             waiting.into_iter().partition(|path| roots.contains(path));
                         pending_overflows.extend::<BTreeSet<_>>(whole);
-                        pending_directories.extend::<BTreeSet<_>>(parts);
+                        pending_paths.extend::<BTreeSet<_>>(parts);
                         // Any message replays what is pending.
                         let _ = tx.try_send(Change::Activity);
                     }
@@ -974,6 +1333,43 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 full = dirty.is_some() && full || !current.room.waiting.is_empty();
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if !initializing
+            && !quiet.paused()
+            && journal_at.is_some_and(|at| quiet.now() >= at)
+            && pending_paths.is_empty()
+            && pending_directories.is_empty()
+            && pending_overflows.is_empty()
+        {
+            // Commit the previous tick's cursors only once everything applied so far is
+            // durable; notifications for changes before that mark have had a full period.
+            // What waits for disk space keeps them where they are.
+            let waiting = !state.read().expect("index state").room.waiting.is_empty();
+            let saved = !waiting && (dirty.is_none() || checkpoint_changes(&state, &snapshot)?);
+            if saved {
+                dirty = None;
+            } else {
+                full = true;
+            }
+            if saved && !journal_marks.is_empty() {
+                let mut freshness = crate::startup::Freshness::load(&cache, &current_config);
+                let generation = state.read().expect("index state").store.generation();
+                let mut advanced = false;
+                for (root, cursor) in &journal_marks {
+                    advanced |= journal_roots.contains(root)
+                        && freshness.advance(root, *cursor, generation);
+                }
+                if advanced && let Err(error) = freshness.save(&cache) {
+                    event(&cache, format_args!("save journal cursors: {error:#}"));
+                }
+            }
+            if saved {
+                journal_marks = journal_roots
+                    .iter()
+                    .filter_map(|root| Some((root.clone(), journal::cursor(root).ok()?)))
+                    .collect();
+            }
+            journal_at = (!journal_roots.is_empty()).then(|| quiet.now() + JOURNAL_PERIOD);
         }
         if !initializing && !quiet.paused() && trim_at.is_some_and(|at| quiet.now() >= at) {
             trim_working_set();
@@ -1061,15 +1457,24 @@ pub fn cli(args: Vec<String>) -> Result<()> {
             std::fs::remove_dir_all(cache)?;
             Ok(())
         }
-        Some("--bench-offline-query") => {
-            let path = PathBuf::from(args.get(1).context("--bench-offline-query SNAPSHOT ROOT")?);
-            let root = PathBuf::from(args.get(2).context("--bench-offline-query SNAPSHOT ROOT")?);
+        // Direct in-process query latency on a snapshot. `--bench-direct SNAPSHOT` keeps every
+        // root online; `--bench-offline-query SNAPSHOT ROOT` also checks offline filtering.
+        Some("--bench-offline-query" | "--bench-direct") => {
+            let usage = "--bench-offline-query SNAPSHOT ROOT | --bench-direct SNAPSHOT";
+            let path = PathBuf::from(args.get(1).context(usage)?);
+            let root = if args[0] == "--bench-direct" {
+                None
+            } else {
+                Some(PathBuf::from(args.get(2).context(usage)?))
+            };
             let mut store = Store::open(&path)?;
-            anyhow::ensure!(
-                store.roots().contains(&root),
-                "benchmark root is absent from snapshot"
-            );
-            store.mark_offline(&root);
+            if let Some(root) = &root {
+                anyhow::ensure!(
+                    store.roots().contains(root),
+                    "benchmark root is absent from snapshot"
+                );
+                store.mark_offline(root);
+            }
             let mut samples = Vec::new();
             let mut forms = serde_json::Map::new();
             for query in BENCH_QUERIES {
@@ -1078,8 +1483,9 @@ pub fn cli(args: Vec<String>) -> Result<()> {
                     let at = Instant::now();
                     let hits = query::search(&store, query, 50);
                     anyhow::ensure!(
-                        hits.iter()
-                            .all(|hit| !Path::new(&hit.path).starts_with(&root)),
+                        root.as_ref().is_none_or(|root| hits
+                            .iter()
+                            .all(|hit| !Path::new(&hit.path).starts_with(root))),
                         "offline hit escaped filtering"
                     );
                     std::hint::black_box(hits);
@@ -1241,10 +1647,33 @@ pub fn cli(args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string(&segments)?);
             Ok(())
         }
+        // `--bench-scan PATH` alternates both fetch modes; `--bench-scan PATH basic|large
+        // [first [all]]` runs one pass, for whole-volume timings, optionally at first-build
+        // pace and with every entry included.
         Some("--bench-scan") => {
-            let root = PathBuf::from(args.get(1).context("--bench-scan PATH")?);
-            for fetch in [Fetch::Basic, Fetch::Large, Fetch::Large, Fetch::Basic] {
-                let scanned = scan::scan(&root, fetch)?;
+            let root = PathBuf::from(args.get(1).context("--bench-scan PATH [basic|large]")?);
+            let passes = match args.get(2).map(String::as_str) {
+                Some("basic") => vec![Fetch::Basic],
+                Some("large") => vec![Fetch::Large],
+                _ => vec![Fetch::Basic, Fetch::Large, Fetch::Large, Fetch::Basic],
+            };
+            let pace = if args.get(3).is_some_and(|arg| arg == "first") {
+                Pace::First
+            } else {
+                Pace::Background
+            };
+            // `all` indexes every entry, like a full-coverage include rule.
+            let config = glaze_config::IndexConfig {
+                include: if args.get(4).is_some_and(|arg| arg == "all") {
+                    vec!["**".into()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+            let rules = Rules::new(&config, Path::new(""))?;
+            for fetch in passes {
+                let scanned = scan::scan_rules(&root, fetch, &rules, pace)?;
                 println!(
                     "{}",
                     serde_json::json!({"root":root,"fetch":format!("{fetch:?}"),"seconds":scanned.seconds,"entries":scanned.store.len()-1,"denied":scanned.denied})
@@ -1282,7 +1711,7 @@ pub fn cli(args: Vec<String>) -> Result<()> {
         }
         None => run(scan::volumes(), cache_dir()?),
         _ => bail!(
-            "glaze-index [--query QUERY | --sizes PATH | --status | --rescan | --bench [COUNT] | --bench-query | --bench-scan PATH | --root PATH [CACHE]]"
+            "glaze-index [--query QUERY | --sizes PATH | --status | --rescan | --bench [COUNT] | --bench-query | --bench-direct SNAPSHOT | --bench-scan PATH [basic|large] | --root PATH [CACHE]]"
         ),
     }
 }
@@ -1616,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn paused_native_burst_replays_one_subtree_and_preserves_queryable_sizes() {
+    fn paused_native_burst_replays_one_folder_and_preserves_queryable_sizes() {
         let root = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -1659,7 +2088,8 @@ mod tests {
         );
         quiet.set_paused_for_test(true);
         let (tx, rx) = mpsc::sync_channel(256);
-        let watch = watch::start(root.clone(), tx, rules, quiet.clone()).unwrap();
+        let watch = watch::start(root.clone(), tx, rules.clone(), quiet.clone()).unwrap();
+        let rules = rules.read().unwrap().clone();
         let started = Instant::now();
         let files = 20_000u32;
         let suffix = format!("{}-resume.txt", "x".repeat(100));
@@ -1697,15 +2127,11 @@ mod tests {
         quiet.set_paused_for_test(false);
         let resumed = Instant::now();
         let mut replayed = BTreeSet::new();
-        for directory in &directories {
-            if !directory
-                .ancestors()
-                .any(|parent| replayed.contains(parent))
-            {
-                reconcile(&state, directory, false).unwrap();
-                replayed.insert(directory.clone());
-            }
-        }
+        let changed = directories
+            .iter()
+            .flat_map(|directory| changed_in(&state, &rules, directory))
+            .collect();
+        apply_paths(&state, changed, &mut replayed).unwrap();
         let replay_ms = resumed.elapsed().as_secs_f64() * 1000.0;
         let state = state.read().unwrap();
         let sizes = state.store.sizes(&scratch.to_string_lossy(), 1);
@@ -1768,7 +2194,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("before.txt"), b"1").unwrap();
         let mut state = State {
-            store: scan::scan(&dir, Fetch::Basic).unwrap().store,
+            store: scan::scan(&dir, Fetch::Basic, Pace::Background)
+                .unwrap()
+                .store,
             scanning: false,
             cache: cache.clone(),
             activity: None,
@@ -1818,7 +2246,7 @@ mod tests {
         let target = dir.join("node_modules/project/target");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("CACHEDIR.TAG"), b"").unwrap();
-        let scanned = scan::scan(&dir, Fetch::Basic).unwrap();
+        let scanned = scan::scan(&dir, Fetch::Basic, Pace::Background).unwrap();
         let state = RwLock::new(State {
             store: scanned.store,
             scanning: false,
@@ -1840,12 +2268,84 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A project's folder is large, its project file is written all the time.
+    #[test]
+    fn a_change_reads_only_the_folders_it_can_matter_to() {
+        let dir = std::env::temp_dir().join(format!("glaze-index-reads-{}", std::process::id()));
+        let _fixture = Fixture(dir.clone());
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let project = file("app.csproj", "1");
+        let built = file("bin/Debug/app.dll", "1");
+        let gone = file("gone.txt", "1");
+        let edited = file("edited.txt", "1");
+        file("assets/deep/kept.txt", "1");
+        let rules = Rules::new(&Default::default(), Path::new("")).unwrap();
+        let state = RwLock::new(State {
+            store: scan::scan(&dir, Fetch::Basic, Pace::Background)
+                .unwrap()
+                .store,
+            scanning: false,
+            cache: dir.join("cache"),
+            activity: None,
+            rules: Arc::new(RwLock::new(rules.clone())),
+            quiet: Arc::new(crate::quiet::Quiet::default()),
+            offline: BTreeSet::new(),
+            room: Room::default(),
+        });
+        let has = |path: &Path| {
+            let store = &state.read().unwrap().store;
+            store.find(&path.to_string_lossy()).is_some()
+        };
+        let apply = |paths: Vec<PathBuf>| {
+            let mut scanned = BTreeSet::new();
+            apply_paths(&state, paths.into_iter().collect(), &mut scanned).unwrap();
+            scanned
+        };
+        assert!(has(&project) && !has(&built));
+
+        // Nobody reported this one: finding it would mean its folder was read again.
+        let unreported = file("assets/deep/unreported.txt", "1");
+        file("app.csproj", "22");
+        assert_eq!(apply(vec![project.clone()]), BTreeSet::new());
+        assert!(!has(&unreported) && !has(&built));
+
+        // Without a project beside it, bin is a folder like any other, and back.
+        std::fs::remove_file(&project).unwrap();
+        assert_eq!(apply(vec![project.clone()]), [dir.join("bin")].into());
+        assert!(has(&built) && !has(&unreported));
+        file("app.csproj", "1");
+        assert_eq!(apply(vec![project.clone()]), BTreeSet::new());
+        assert!(has(&project) && !has(&built) && has(&dir.join("bin")));
+
+        // "Something changed in here" finds what did, new folders whole, and nothing else.
+        std::fs::remove_file(&gone).unwrap();
+        file("edited.txt", "longer");
+        let fresh = file("fresh/below.txt", "1");
+        let changed = changed_in(&state, &rules, &dir);
+        for path in [&gone, &edited, &dir.join("fresh"), &dir] {
+            assert!(changed.contains(path), "{}", path.display());
+        }
+        assert!(!changed.contains(&dir.join("assets")) && !changed.contains(&project));
+        assert_eq!(apply(changed), [dir.join("fresh")].into());
+        assert!(!has(&gone) && has(&fresh) && !has(&unreported));
+        let store = &state.read().unwrap().store;
+        let id = store.find(&edited.to_string_lossy()).unwrap();
+        assert_eq!(store.record(id).size, 6);
+        // A drive has no entry of its own to find missing.
+        super::apply(&state, Path::new(r"C:\")).unwrap();
+    }
+
     #[test]
     fn live_final_state_changes_keep_subtree_sizes_and_moves_current() {
         let dir = std::env::temp_dir().join(format!("glaze-index-changes-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("a")).unwrap();
         std::fs::write(dir.join("a/test.txt"), b"123").unwrap();
-        let scanned = scan::scan(&dir, Fetch::Large).unwrap();
+        let scanned = scan::scan(&dir, Fetch::Large, Pace::Background).unwrap();
         let state = RwLock::new(State {
             store: scanned.store,
             scanning: false,

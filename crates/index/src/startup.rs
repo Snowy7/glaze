@@ -1,4 +1,6 @@
 //! Per-volume offline recovery policy. Checkpoints/live writes never refresh scan age.
+//! A saved journal cursor lets startup replay the volume's change journal instead of
+//! rescanning it; volumes without one keep the age-based full catch-up.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,6 +9,7 @@ use anyhow::Result;
 use glaze_config::IndexConfig;
 use serde::{Deserialize, Serialize};
 
+use crate::journal::Cursor;
 use crate::store::{DIRECTORY, NONE, Store};
 
 #[derive(Default, Serialize, Deserialize)]
@@ -15,6 +18,10 @@ struct Volume {
     generation: u64,
     /// Direct child directory timestamps, not recursive change tokens.
     directories: BTreeMap<String, u32>,
+    /// Every change before this cursor is in the snapshot/overlay of `generation` or later.
+    /// Optional, so older builds ignore it and keep their full catch-up.
+    #[serde(default)]
+    journal: Option<Cursor>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -87,7 +94,35 @@ impl Freshness {
             .collect())
     }
 
-    pub(crate) fn complete(&mut self, root: &Path, store: &Store, verified: u64) {
+    /// The journal cursor to replay from, unless the loaded snapshot is older than the
+    /// state that cursor described (lost overlay or restored snapshot).
+    pub(crate) fn journal(&self, root: &Path, generation: u64) -> Option<Cursor> {
+        self.volumes
+            .get(root)
+            .filter(|volume| generation >= volume.generation)
+            .and_then(|volume| volume.journal)
+    }
+
+    /// Moves a journal-verified volume's cursor forward after a durable checkpoint.
+    /// Volumes without a cursor stay on the age-based policy.
+    pub(crate) fn advance(&mut self, root: &Path, cursor: Cursor, generation: u64) -> bool {
+        match self.volumes.get_mut(root) {
+            Some(volume) if volume.journal.is_some() => {
+                volume.journal = Some(cursor);
+                volume.generation = generation;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        root: &Path,
+        store: &Store,
+        verified: u64,
+        journal: Option<Cursor>,
+    ) {
         let Some(id) = store.find(&root.to_string_lossy()) else {
             return;
         };
@@ -106,6 +141,7 @@ impl Freshness {
                 verified,
                 generation: store.generation(),
                 directories,
+                journal,
             },
         );
     }
@@ -157,7 +193,7 @@ mod tests {
         let mut saved = Freshness::load(&cache, &config);
         let mut store = Store::new();
         store.insert(0, "C:", DIRECTORY, 0, 0);
-        saved.complete(root, &store, 100);
+        saved.complete(root, &store, 100, None);
         saved.save(&cache).unwrap();
         // Advancing the snapshot generation does not extend this volume's verified time.
         assert!(!Freshness::load(&cache, &config).due(root, 200, 101, 10));
@@ -170,5 +206,35 @@ mod tests {
         std::fs::write(cache.join("freshness.json"), b"broken").unwrap();
         assert!(Freshness::load(&cache, &config).due(root, 200, 101, 10));
         std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn journal_cursor_needs_a_current_snapshot_and_survives_old_readers() {
+        let root = Path::new("C:/");
+        let mut store = Store::new();
+        store.insert(0, "C:", DIRECTORY, 0, 0);
+        let generation = store.generation();
+        let first = Cursor {
+            journal: 7,
+            next: 100,
+        };
+        let mut saved = Freshness::default();
+        assert!(!saved.advance(root, first, generation));
+        saved.complete(root, &store, 100, Some(first));
+        assert_eq!(saved.journal(root, generation), Some(first));
+        // An older snapshot than the one the cursor describes must not replay from it.
+        let later = Cursor {
+            journal: 7,
+            next: 200,
+        };
+        assert!(saved.advance(root, later, generation + 1));
+        assert_eq!(saved.journal(root, generation), None);
+        assert_eq!(saved.journal(root, generation + 1), Some(later));
+        // A file written by a build without cursors still loads, with no cursor.
+        let legacy = r#"{"version":1,"exclude":[],"include":[],"volumes":{"C:/":{"verified":1,"generation":0,"directories":{}}}}"#;
+        let legacy: Freshness = serde_json::from_str(legacy).unwrap();
+        assert_eq!(legacy.journal(root, 0), None);
+        saved.complete(root, &store, 100, None);
+        assert_eq!(saved.journal(root, generation + 1), None);
     }
 }

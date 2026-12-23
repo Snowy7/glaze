@@ -34,9 +34,16 @@ pub(crate) struct Spool {
 impl Spool {
     pub fn new(directory: &Path) -> Result<Self> {
         std::fs::create_dir_all(directory)?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
+        // Concurrent first-build scans can start within one clock tick; the sequence number
+        // keeps their `create_new` names distinct.
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos(),
+            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let mut files = Files(Vec::new());
         let mut create = |suffix: &str, length: u64| -> Result<MmapMut> {
             let path = directory.join(format!("scan-{}-{stamp}.{suffix}", std::process::id()));

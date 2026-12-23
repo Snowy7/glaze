@@ -763,7 +763,9 @@ impl Store {
             }
             at = r.next;
         }
-        if count > 128 && !indexes.contains_key(&parent) {
+        // Live bursts look names up in the same busy folders over and over; index any folder
+        // past a handful of children once it is searched.
+        if count > 16 && !indexes.contains_key(&parent) {
             let mut index = HashMap::with_capacity(count);
             let mut at = self.record(parent).first;
             while at != NONE {
@@ -1479,7 +1481,7 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_inner(path, None)
+        Ok(Self::open_inner(path, None, false)?.0)
     }
 
     pub(crate) fn open_quiet(
@@ -1487,10 +1489,39 @@ impl Store {
         quiet: std::sync::Arc<crate::quiet::Quiet>,
     ) -> Result<Self> {
         quiet.wait();
-        Self::open_inner(path, Some(quiet))
+        Ok(Self::open_inner(path, Some(quiet), false)?.0)
     }
 
-    fn open_inner(path: &Path, quiet: Option<std::sync::Arc<crate::quiet::Quiet>>) -> Result<Self> {
+    /// Opens a snapshot without building its names column, which dominates load time
+    /// (5.2 of 5.6 s at 11.6M entries). Search works meanwhile through the record path;
+    /// build the returned column elsewhere and `attach` it.
+    pub(crate) fn open_deferred(
+        path: &Path,
+        quiet: std::sync::Arc<crate::quiet::Quiet>,
+    ) -> Result<(Self, Option<PendingColumn>)> {
+        quiet.wait();
+        Self::open_inner(path, Some(quiet), true)
+    }
+
+    /// Installs a column built from this store's snapshot. Returns false (and drops it)
+    /// when the store has since been replaced by another generation.
+    pub(crate) fn attach(&mut self, built: BuiltColumn) -> bool {
+        if self.column.is_some() || self.mapping.is_none() || self.generation != built.generation {
+            return false;
+        }
+        self.column = Some(built.column);
+        self.column_start = built.start;
+        self.search_windows = (0..8)
+            .map(|_| crate::residency::Windows::search())
+            .collect();
+        true
+    }
+
+    fn open_inner(
+        path: &Path,
+        quiet: Option<std::sync::Arc<crate::quiet::Quiet>>,
+        defer: bool,
+    ) -> Result<(Self, Option<PendingColumn>)> {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(windows::Win32::Storage::FileSystem::FILE_FLAG_SEQUENTIAL_SCAN.0)
@@ -1609,30 +1640,73 @@ impl Store {
         if let Some(windows) = store.windows.take() {
             windows.release();
         }
+        let mut pending = None;
         if column_bytes != 0 {
             let map = store.mapping.as_ref().expect("mapped snapshot");
             ensure!(&map[40..48] == b"NAME0001", "bad names column version");
-            let start = names_start + names;
-            let windows = crate::residency::Windows::default();
-            store.column = Some(crate::names::Column::open(
-                &map[start..],
+            let column = PendingColumn {
+                path: path.to_owned(),
+                generation,
+                start: names_start + names,
                 count,
-                store.quiet.as_deref(),
-                path.parent(),
-                |offset, length| {
-                    windows.touch(map.as_ptr(), map.len(), start + offset, length);
-                },
-            )?);
-            windows.release();
-            store.column_start = start;
-            store.search_windows = (0..8)
-                .map(|_| crate::residency::Windows::search())
-                .collect();
+            };
+            if defer {
+                pending = Some(column);
+            } else {
+                let built = column.build_from(map, store.quiet.as_deref())?;
+                store.attach(built);
+            }
         }
         store.windows = Some(crate::residency::Windows::query_records());
         store.quiet = None;
         store.load_offline_roots();
-        Ok(store)
+        Ok((store, pending))
+    }
+}
+
+/// A snapshot's names column still to be built (see `Store::open_deferred`).
+pub(crate) struct PendingColumn {
+    path: std::path::PathBuf,
+    generation: u64,
+    start: usize,
+    count: usize,
+}
+
+pub(crate) struct BuiltColumn {
+    generation: u64,
+    start: usize,
+    column: crate::names::Column,
+}
+
+impl PendingColumn {
+    /// Maps the immutable snapshot again and builds its column, without the store.
+    pub(crate) fn build(self, quiet: Option<&crate::quiet::Quiet>) -> Result<BuiltColumn> {
+        let file = std::fs::File::open(&self.path)?;
+        // SAFETY: snapshot files are immutable, replaced by rename; never truncated.
+        let map = unsafe { Mmap::map(&file)? };
+        ensure!(
+            map.len() > self.start && map[24..32] == self.generation.to_le_bytes(),
+            "snapshot replaced before its column was built"
+        );
+        self.build_from(&map, quiet)
+    }
+
+    fn build_from(self, map: &[u8], quiet: Option<&crate::quiet::Quiet>) -> Result<BuiltColumn> {
+        let start = self.start;
+        let windows = crate::residency::Windows::default();
+        let column = crate::names::Column::open(
+            &map[start..],
+            self.count,
+            quiet,
+            self.path.parent(),
+            |offset, length| windows.touch(map.as_ptr(), map.len(), start + offset, length),
+        )?;
+        windows.release();
+        Ok(BuiltColumn {
+            generation: self.generation,
+            start,
+            column,
+        })
     }
 }
 

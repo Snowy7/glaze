@@ -20,7 +20,12 @@ use crate::scan::{Background, long};
 
 #[derive(Debug)]
 pub enum Change {
-    InitialDone(Vec<PathBuf>),
+    /// Catch-up finished `complete` (each cursor read before its work began); `retry`
+    /// roots could not replay their journal and need the delayed full catch-up.
+    InitialDone {
+        complete: Vec<(PathBuf, Option<crate::journal::Cursor>)>,
+        retry: Vec<PathBuf>,
+    },
     Rescan,
     Queried,
     RulesChanged,
@@ -86,7 +91,7 @@ impl Pending {
     }
 
     // A write to a child also updates its directory's timestamp. Expanding
-    // that second event to the parent would replay unrelated sibling trees.
+    // that second event to the parent would list one more folder for nothing.
     fn modified(&mut self, paths: Vec<PathBuf>) {
         if self.overflow {
             return;

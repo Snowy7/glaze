@@ -43,6 +43,17 @@ pub enum Decision {
     Traverse,
 }
 
+/// What a scanned directory's decision implies for its children's rule checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Parent {
+    /// Indexed, and no include matched any prefix: children check only their own path.
+    Plain,
+    /// Indexed through an include, which every descendant inherits.
+    Included,
+    /// Excluded but traversed toward an include: children need the full check.
+    Traverse,
+}
+
 /// Notification batches reuse each directory's marker decision. Full scans instead pass
 /// the same boolean down their work queue, so they never retain a volume-sized cache.
 #[derive(Default)]
@@ -88,7 +99,8 @@ fn marker_directory(path: &Path, has_project: Option<bool>) -> bool {
     }
 }
 
-fn normalized(path: &Path) -> String {
+/// Rule text for a path: lowercase, `/`-separated, without `\\?\` or a trailing separator.
+pub(crate) fn normalized(path: &Path) -> String {
     path.to_string_lossy()
         .trim_start_matches(r"\\?\")
         .replace('\\', "/")
@@ -199,86 +211,96 @@ impl Rules {
         inherited || (directory && marker_directory(path, Some(has_project)))
     }
 
-    /// With no include overrides, an enumerated parent and every ancestor already
-    /// passed the exclusion rules. Only the new component can exclude this child.
-    pub(crate) fn scan_child(&self, path: &Path, directory: bool, conditional: bool) -> Decision {
-        if !self.include.is_empty() {
-            return self.decide_known(path, directory, conditional);
-        }
-        let text = normalized(path);
-        if conditional || self.in_cache(&text) || self.exclude.is_match(&text) {
-            Decision::Excluded
-        } else {
-            Decision::Index
-        }
+    pub(crate) fn decide_known(&self, path: &Path, directory: bool, conditional: bool) -> Decision {
+        self.decide_text(&normalized(path), directory, conditional)
     }
 
-    pub(crate) fn decide_known(&self, path: &Path, directory: bool, conditional: bool) -> Decision {
-        let text = normalized(path);
-        if self.in_cache(&text) {
+    fn decide_text(&self, text: &str, directory: bool, conditional: bool) -> Decision {
+        if self.in_cache(text) {
             return Decision::Excluded;
         }
-        if prefix_match(&self.include, &text) {
+        if prefix_match(&self.include, text) {
             return Decision::Index;
         }
-        let excluded = prefix_match(&self.exclude, &text) || conditional;
+        let excluded = prefix_match(&self.exclude, text) || conditional;
         if !excluded {
             Decision::Index
-        } else if directory && self.may_include(&text) {
+        } else if directory && self.may_include(text) {
             Decision::Traverse
         } else {
             Decision::Excluded
         }
     }
 
-    /// A marker changing can turn an existing ordinary folder into a build tree or back.
-    pub fn marker_root(path: &Path) -> Option<PathBuf> {
-        let name = path.file_name()?.to_str()?;
+    /// How a scan root's children should be checked, given the root's own decision.
+    pub(crate) fn root_parent(&self, text: &str, decision: &Decision) -> Parent {
+        match decision {
+            Decision::Index if prefix_match(&self.include, text) => Parent::Included,
+            Decision::Index => Parent::Plain,
+            _ => Parent::Traverse,
+        }
+    }
+
+    /// Scan-time decision for `text` (normalized), a child of a directory decided as
+    /// `parent`. Same result as `decide_known`, but a child of an indexed directory checks
+    /// only its own full path: every shorter prefix was checked for that directory.
+    pub(crate) fn decide_child(
+        &self,
+        text: &str,
+        directory: bool,
+        conditional: bool,
+        parent: Parent,
+    ) -> (Decision, Parent) {
+        if !self.cache.is_empty() && text == self.cache {
+            return (Decision::Excluded, Parent::Traverse);
+        }
+        match parent {
+            Parent::Included => (Decision::Index, Parent::Included),
+            Parent::Plain if self.include.is_match(text) => (Decision::Index, Parent::Included),
+            Parent::Plain if !(conditional || self.exclude.is_match(text)) => {
+                (Decision::Index, Parent::Plain)
+            }
+            Parent::Plain if directory && self.may_include(text) => {
+                (Decision::Traverse, Parent::Traverse)
+            }
+            Parent::Plain => (Decision::Excluded, Parent::Traverse),
+            Parent::Traverse => {
+                let decision = self.decide_text(text, directory, conditional);
+                let next = self.root_parent(text, &decision);
+                (decision, next)
+            }
+        }
+    }
+
+    /// The folders this marker file, when it comes, changes or goes, can turn into a build
+    /// tree or back. Everything else around it keeps its decision, so an edited project
+    /// file never means reading its whole folder again.
+    pub(crate) fn marked(path: &Path) -> Vec<PathBuf> {
+        let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else {
+            return Vec::new();
+        };
         if name.eq_ignore_ascii_case("CACHEDIR.TAG")
             || name.eq_ignore_ascii_case(".rustc_info.json")
         {
-            let parent = path.parent()?;
-            return parent
-                .file_name()?
-                .eq_ignore_ascii_case("target")
-                .then(|| parent.to_owned());
+            if parent
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("target"))
+            {
+                return vec![parent.to_owned()];
+            }
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
+        {
+            return vec![parent.join("bin"), parent.join("obj")];
         }
-        path.extension()
-            .filter(|ext| ext.eq_ignore_ascii_case("csproj"))?;
-        path.parent().map(Path::to_owned)
+        Vec::new()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn scan_children_match_standalone_decisions_below_an_indexed_parent() {
-        let mut config = IndexConfig {
-            exclude: vec!["D:/work/*.tmp".into()],
-            ..Default::default()
-        };
-        for include in [vec![], vec!["D:/work/node_modules/keep/**".into()]] {
-            config.include = include;
-            let rules = Rules::new(&config, Path::new("D:/work/cache")).unwrap();
-            for (name, directory, conditional) in [
-                ("source.rs", false, false),
-                ("data.TMP", false, false),
-                ("NODE_MODULES", true, false),
-                ("target", true, true),
-                ("cache", true, false),
-                ("cache-copy", true, false),
-            ] {
-                let path = Path::new("D:/work").join(name);
-                assert_eq!(
-                    rules.scan_child(&path, directory, conditional),
-                    rules.decide_known(&path, directory, conditional),
-                    "{name}"
-                );
-            }
-        }
-    }
 
     #[test]
     fn marker_decisions_are_reused_per_directory_and_inherited_by_children() {
@@ -369,5 +391,70 @@ mod tests {
         assert!(rules.notify(Path::new("D:/projects/glaze-targets/readme.txt")));
         assert!(rules.notify(Path::new("D:/other/node_modules")));
         assert!(!rules.notify(Path::new("D:/other/node_modules/file.js")));
+    }
+
+    /// The scan fast path must decide every reachable path exactly like the full check.
+    #[test]
+    fn child_fast_path_matches_full_decisions_on_every_walked_path() {
+        let config = IndexConfig {
+            exclude: vec!["D:/secret/**".into(), "**/*.tmp".into()],
+            include: vec![
+                "D:/p/node_modules/keep/**".into(),
+                "D:/secret/open/**".into(),
+            ],
+            ..Default::default()
+        };
+        let rules = Rules::new(&config, Path::new("D:/cache")).unwrap();
+        // (path below D:, directory, build-tree marker turns on here)
+        let tree: &[(&str, bool, bool)] = &[
+            ("p", true, false),
+            ("p/node_modules", true, false),
+            ("p/node_modules/keep", true, false),
+            ("p/node_modules/keep/deep", true, false),
+            ("p/node_modules/keep/deep/a.js", false, false),
+            ("p/node_modules/keep/x.tmp", false, false),
+            ("p/node_modules/other", true, false),
+            ("p/node_modules/other/b.js", false, false),
+            ("p/src", true, false),
+            ("p/src/main.rs", false, false),
+            ("p/src/scratch.tmp", false, false),
+            ("p/target", true, true),
+            ("p/target/debug", true, false),
+            ("p/target/debug/app.exe", false, false),
+            ("secret", true, false),
+            ("secret/a.txt", false, false),
+            ("secret/open", true, false),
+            ("secret/open/b.txt", false, false),
+            ("cache", true, false),
+            ("cache/x", false, false),
+            ("Users/Me/AppData/Local/Temp", true, false),
+            ("Users/Me/AppData/Local/Temp/t", false, false),
+        ];
+        let root = Path::new("D:/");
+        let root_text = normalized(root);
+        let root_decision = rules.decide_known(root, true, false);
+        let mut decided = HashMap::from([(
+            root_text.clone(),
+            (rules.root_parent(&root_text, &root_decision), false, true),
+        )]);
+        for (relative, directory, marker) in tree {
+            let path = root.join(relative);
+            let text = normalized(&path);
+            let (parent_text, _) = text.rsplit_once('/').unwrap();
+            // Walk only through directories a scan would enter.
+            let Some(&(parent, inherited, true)) = decided.get(parent_text) else {
+                continue;
+            };
+            let conditional = inherited || *marker;
+            let (fast, next) = rules.decide_child(&text, *directory, conditional, parent);
+            let full = rules.decide_known(&path, *directory, conditional);
+            assert_eq!(fast, full, "{relative}");
+            decided.insert(text, (next, conditional, fast != Decision::Excluded));
+        }
+        // The walk reached includes below excluded trees, and did not enter the build tree.
+        assert!(decided.contains_key("d:/p/node_modules/keep/deep/a.js"));
+        assert!(decided.contains_key("d:/secret/open/b.txt"));
+        assert!(!decided["d:/p/target"].2);
+        assert!(!decided.contains_key("d:/p/target/debug"));
     }
 }
