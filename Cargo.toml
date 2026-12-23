@@ -29,9 +29,9 @@ glaze-tweaks = { path = "crates/tweaks" }
 glaze-bars = { path = "crates/bars" }
 # The UI library, its own repo since 2026-11-07. .cargo/config.toml patches it to the sibling
 # checkout at D:/Coding/projects/desktop/stillkit, so both change together on this PC.
-glaze-ui = { package = "stillkit", git = "https://github.com/Snowy7/stillkit", rev = "8c6520ba357d967c771724ada09605690ef7f84a" }
-stillkit-kit = { git = "https://github.com/Snowy7/stillkit", rev = "8c6520ba357d967c771724ada09605690ef7f84a" }
-stillkit-glass = { git = "https://github.com/Snowy7/stillkit", rev = "8c6520ba357d967c771724ada09605690ef7f84a" }
+glaze-ui = { package = "stillkit", git = "https://github.com/Snowy7/stillkit", rev = "477386170fe386ff3b4ef763d402929aace10aa5" }
+stillkit-kit = { git = "https://github.com/Snowy7/stillkit", rev = "477386170fe386ff3b4ef763d402929aace10aa5" }
+stillkit-glass = { git = "https://github.com/Snowy7/stillkit", rev = "477386170fe386ff3b4ef763d402929aace10aa5" }
 
 anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
@@ -113,4 +113,4 @@ quircs = { opt-level = 3 }
 
 [patch.crates-io]
 # stillkit's vendored adapter; Cargo applies only this workspace's patches.
-accesskit_windows = { git = "https://github.com/Snowy7/stillkit", rev = "8c6520ba357d967c771724ada09605690ef7f84a" }
+accesskit_windows = { git = "https://github.com/Snowy7/stillkit", rev = "477386170fe386ff3b4ef763d402929aace10aa5" }
