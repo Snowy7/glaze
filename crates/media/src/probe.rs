@@ -297,7 +297,7 @@ pub fn explain_error(path: &Path, mf_error_code: u16, hresult: i32, probe: &File
     // Missing file (checked directly or Win32/MF not-found HRESULTs).
     const HRESULT_FILE_NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
     const HRESULT_PATH_NOT_FOUND: i32 = 0x8007_0003_u32 as i32;
-    if probe.missing_file || matches!(hresult, HRESULT_FILE_NOT_FOUND | HRESULT_PATH_NOT_FOUND) || !path.exists() {
+    if probe.missing_file || matches!(hresult, HRESULT_FILE_NOT_FOUND | HRESULT_PATH_NOT_FOUND) {
         return (
             "File not found".into(),
             format!("{name} was moved, renamed, or deleted."),
@@ -407,12 +407,9 @@ mod tests {
         let mkv = b"\x1A\x45\xDF\xA3....V_AV1....A_OPUS";
         let probed = probe_bytes(mkv);
         assert_eq!(probed.video_codec, Some(CodecHint::Av1));
-        let path = std::env::temp_dir().join(format!("glaze-probe-{}.mkv", std::process::id()));
-        std::fs::write(&path, mkv).unwrap();
-        let (title, detail) = explain_error(&path, 4, 0xC00D_5212_u32 as i32, &probed);
+        let (title, detail) = explain_error(Path::new("film.mkv"), 4, 0xC00D_5212_u32 as i32, &probed);
         assert!(title.contains("AV1"), "{title}");
         assert!(detail.contains("AV1 Video Extension"), "{detail}");
-        let _ = std::fs::remove_file(&path);
 
         let junk = probe_bytes(b"<!doctype html><html>not a video</html>");
         assert!(junk.unrecognized);

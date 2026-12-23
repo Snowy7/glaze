@@ -46,6 +46,7 @@ pub struct TitleBar<M> {
     title: Arc<str>,
     detail: Option<Arc<str>>,
     leading: Vec<El<M>>,
+    strip: Option<El<M>>,
     centre: Option<El<M>>,
     trailing: Vec<El<M>>,
 }
@@ -56,6 +57,7 @@ impl<M: Model> TitleBar<M> {
             title: title.into(),
             detail: None,
             leading: Vec::new(),
+            strip: None,
             centre: None,
             trailing: Vec::new(),
         }
@@ -68,6 +70,11 @@ impl<M: Model> TitleBar<M> {
     /// A tool before the title.
     pub fn leading(mut self, tool: El<M>) -> Self {
         self.leading.push(tool);
+        self
+    }
+    /// Tabs in the title's place, with all the room the tools leave.
+    pub fn strip(mut self, strip: El<M>) -> Self {
+        self.strip = Some(strip);
         self
     }
     /// What sits in the middle of the band, such as a mode switch.
@@ -97,8 +104,12 @@ impl<M: Model> TitleBar<M> {
         }
         let size = if maximized { icons::RESTORE } else { icons::MAXIMIZE };
         let side = || row().w(0.0).grow(1.0).gap(4.0).align(Align::Center);
-        let start = side().children(self.leading).child(name.pad_x(6.0));
-        let end = side().justify(Justify::End).children(self.trailing);
+        let start = side().children(self.leading);
+        let (start, end) = match self.strip {
+            Some(strip) => (start.child(strip.w(0.0).grow(1.0)), row().gap(4.0).align(Align::Center)),
+            None => (start.child(name.pad_x(6.0)), side().justify(Justify::End)),
+        };
+        let end = end.children(self.trailing);
         row()
             .key(CAPTION)
             .w_full()

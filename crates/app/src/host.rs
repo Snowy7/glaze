@@ -101,6 +101,7 @@ pub struct Window {
     headless: bool,
     placed: Option<(i32, i32, i32, i32)>,
     focus: Option<String>,
+    reveal: Option<String>,
     requests: Vec<Request>,
 }
 impl Window {
@@ -161,6 +162,10 @@ impl Window {
     /// Focus a keyed control on the next frame, e.g. when a global shortcut opens search.
     pub fn focus(&mut self, key: impl Into<String>) {
         self.focus = Some(key.into());
+    }
+    /// Scroll a keyed element into sight on the next frame, e.g. a tab chosen by its shortcut.
+    pub fn reveal(&mut self, key: impl Into<String>) {
+        self.reveal = Some(key.into());
     }
     /// What the taskbar and Alt+Tab call it.
     pub fn set_title(&mut self, title: impl Into<String>) {
@@ -498,6 +503,9 @@ fn sync_scroll<M: Model>(rt: &mut Runtime<M>) {
 fn apply_focus<M: Model>(rt: &mut Runtime<M>) {
     if let Some(key) = rt.touch(|model| model.window().focus.take()) {
         rt.focus(&key);
+    }
+    if let Some(key) = rt.touch(|model| model.window().reveal.take()) {
+        rt.scroll_into_view(&key);
     }
 }
 
