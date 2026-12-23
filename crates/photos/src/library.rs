@@ -202,7 +202,7 @@ struct Kept {
     clock: u64,
 }
 impl Thumbs {
-    const BUDGET: usize = 48 << 20;
+    const BUDGET: usize = 20 << 20;
     /// Scrolling fast passes hundreds of pictures; only the last ones are still in sight.
     const WAITING: usize = 240;
 
