@@ -68,6 +68,14 @@ gap.
 | `separator` | A line |
 | `{ "label", "command", "args" }` | Runs the command (no shell, no quoting rules). A document or URI that cannot be started directly goes to `ShellExecute` |
 
+Windows' "New" types and the entries of other programs (Open in Terminal, NVIDIA, Git...) come from
+the desktop folder's own background menu. Asking for it loads each program's extension for good, so
+the shell has a second `glaze-shell.exe --outside desktop-menu` ask: it builds the menu ahead of time,
+at every opening and after every use, runs the chosen entry, and ends 15 seconds after its last work.
+An extension that hangs or crashes takes only that process with it. App icons are made the same way
+(`--outside pictures`), as Windows keeps every icon it ever made in the process that asked: 14 MB for
+40 of them.
+
 The desktop's view comes from the documented route `IShellWindows::FindWindowSW(CSIDL_DESKTOP)` →
 `IShellBrowser` → `IShellView` → `IFolderView2`. Navigation: arrows, Enter, Esc, or the mouse.
 

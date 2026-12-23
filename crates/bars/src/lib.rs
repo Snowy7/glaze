@@ -24,6 +24,7 @@ pub mod key_watch;
 pub mod media;
 pub mod modules;
 pub mod network;
+pub mod outside;
 pub mod presets;
 pub mod preview;
 pub mod privacy;

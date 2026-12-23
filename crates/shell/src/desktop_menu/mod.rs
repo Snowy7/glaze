@@ -4,8 +4,8 @@
 //! The hook swallows likely bare clicks and posts them to the shell inbox. Separate STA
 //! workers refresh the icon map and confirm presses, so a slow scan cannot delay a menu.
 //! After release the UI shows the confirmed menu or replays the click to Windows.
-//! - The **shell menu worker** ([`shell_menu`]) holds the desktop folder's own context menu
-//!   (New, the shell extensions), built ahead of time so the menu opens without waiting for it.
+//! - The **shell menu's helper** ([`shell_menu`]), a process of its own, holds the desktop folder's own
+//!   context menu (New, the shell extensions), built ahead of time so the menu opens without waiting for it.
 //!
 //! The hook is not installed at all while a fullscreen app is in front, the session is locked or
 //! the display is off (`Shift`+right-click is always native).
@@ -358,14 +358,11 @@ impl DesktopMenu {
         let started = std::time::Instant::now();
         self.opened_at = at;
         let screen = screen_at(at.0, at.1);
-        let snapshot = self.shell.as_mut().and_then(|shell| {
-            shell.set_icon_size(icon_pixels(&self.settings.tokens, screen.dpi));
-            shell.snapshot()
-        });
+        let snapshot = self.shell.as_mut().and_then(|shell| shell.open(icon_pixels(&self.settings.tokens, screen.dpi)));
         let plugins = crate::widgets::plugin_events::menu_items();
         let sources = Sources {
             plugins: &plugins,
-            shell: snapshot.as_ref(),
+            shell: snapshot.as_deref(),
             // Glyphs first; Glaze's mark only where neither icon font is installed.
             glaze: self.icon.as_ref().filter(|_| {
                 !ui.text.has_family(glaze_ui::icons::SYSTEM_FAMILY)

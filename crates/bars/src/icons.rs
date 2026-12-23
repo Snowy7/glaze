@@ -29,12 +29,13 @@ use windows::Win32::UI::Shell::PropertiesSystem::{
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_ImplicitAppShortcuts, FOLDERID_Programs, IShellItem,
     IShellItem2, IShellItemImageFactory, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
-    SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellLink,
+    SHGetKnownFolderPath, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellLink,
 };
 use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
 use crate::apps::file_stem;
 use crate::identity::Resolver;
+use crate::outside::Pixels;
 use crate::wake::{Msg, Waker};
 
 /// Enough source pixels for a magnified 48 DIP icon at 150% scaling.
@@ -329,9 +330,13 @@ pub(crate) fn shell_item(path: &str) -> Option<IShellItem> {
 }
 
 fn display_name(item: &IShellItem) -> Option<String> {
+    name_of(item, SIGDN_NORMALDISPLAY)
+}
+
+fn name_of(item: &IShellItem, form: SIGDN) -> Option<String> {
     // SAFETY: COM call; the returned string is ours to free.
     unsafe {
-        let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let name = item.GetDisplayName(form).ok()?;
         let text = name.to_string().ok();
         CoTaskMemFree(Some(name.0.cast()));
         text.filter(|t| !t.is_empty())
@@ -511,21 +516,36 @@ pub(crate) fn icon(
 }
 
 /// The item's icon as top-down BGRA pixels.
-fn image(item: &IShellItem) -> Option<(u32, u32, Vec<u8>)> {
+fn image(item: &IShellItem) -> Option<Pixels> {
     image_at(item, ICON_SIZE)
 }
 
 /// The picture Windows shows for the file or folder `path`, at most `side` px: a thumbnail, else
 /// its icon. Width, height and premultiplied BGRA; it can take a while (on a worker with an STA).
-pub fn thumbnail(path: &str, side: u32) -> Option<(u32, u32, Vec<u8>)> {
-    shell_image(&shell_item(path)?, side as i32, SIIGBF_RESIZETOFIT)
+pub fn thumbnail(path: &str, side: u32) -> Option<Pixels> {
+    picture(&shell_item(path)?, side as i32, SIIGBF_RESIZETOFIT)
 }
 
-pub(crate) fn image_at(item: &IShellItem, pixels: i32) -> Option<(u32, u32, Vec<u8>)> {
-    shell_image(item, pixels, SIIGBF_ICONONLY)
+/// The icon Windows shows for `path`, `side` px square, as [`thumbnail`] gives it.
+pub fn app_icon(path: &str, side: u32) -> Option<Pixels> {
+    image_at(&shell_item(path)?, side as i32)
 }
 
-fn shell_image(item: &IShellItem, pixels: i32, what: SIIGBF) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn image_at(item: &IShellItem, pixels: i32) -> Option<Pixels> {
+    picture(item, pixels, SIIGBF_ICONONLY)
+}
+
+/// The item's picture from Windows: made by the helper where there is one ([`crate::outside`]), as
+/// each one stays in the process that made it.
+fn picture(item: &IShellItem, pixels: i32, what: SIIGBF) -> Option<Pixels> {
+    if crate::outside::makes_pictures() {
+        crate::outside::picture(&name_of(item, SIGDN_DESKTOPABSOLUTEPARSING)?, pixels, what)
+    } else {
+        shell_image(item, pixels, what)
+    }
+}
+
+pub(crate) fn shell_image(item: &IShellItem, pixels: i32, what: SIIGBF) -> Option<Pixels> {
     let size = SIZE {
         cx: pixels,
         cy: pixels,

@@ -431,7 +431,7 @@ impl Widgets {
             media: Media::new(wake.clone()),
             audio: Audio::new(Wasapi::new(wake.clone())),
             stats: Stats::default(),
-            icons: Icons::new(wake.clone()),
+            icons: Icons::new(wake.clone(), glaze_bars::icons::app_icon),
             plugins: Plugins::new(wake),
             plugin_notifications: Default::default(),
             plugin_events: Default::default(),

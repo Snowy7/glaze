@@ -5,6 +5,9 @@
 //! Core starts it as a supervised child. It exits when core does (it waits on its parent
 //! process), and on `WM_CLOSE` to its inbox window (class `glaze.shell.inbox`). A second
 //! shell started while one runs exits at once.
+//!
+//! Started with `--outside <part>` it is the shell's own helper, which runs Windows' shell extensions
+//! ([`glaze_bars::outside`]).
 
 use crate::{
     bars, consent, desktop_menu, file_picker, flyouts, game, inbox, integrations, jiggle, look, overlay_client, reports, studio_pick,
@@ -14,6 +17,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use glaze_bars::outside;
 use glaze_config::Config;
 use glaze_desktop::desktop_view::Com;
 use glaze_desktop::{ConfigWatcher, WM_FACT, startup, watch_config};
@@ -40,6 +44,17 @@ use crate::wakes::{Cause, Wakes};
 
 pub fn main() -> ExitCode {
     glaze_desktop::init_logging();
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() == Some(outside::ARGUMENT) {
+        glaze_desktop::enable_dpi_awareness();
+        match arguments.next().as_deref() {
+            Some(outside::PICTURES) => outside::serve_pictures(),
+            Some(desktop_menu::shell_menu::PART) => desktop_menu::shell_menu::serve(),
+            _ => return ExitCode::FAILURE,
+        }
+        return ExitCode::SUCCESS;
+    }
+    outside::make_pictures_outside();
     glaze_telemetry::init(glaze_telemetry::Process::Shell);
     glaze_desktop::health::watch();
     glaze_desktop::enable_dpi_awareness();

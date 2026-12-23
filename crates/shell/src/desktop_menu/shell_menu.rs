@@ -3,25 +3,28 @@
 //! Bash...), with their own icons.
 //!
 //! They come from the desktop folder's background `IContextMenu`, which loads each extension's
-//! DLL into this process, so it lives on a **worker thread** of its own (an STA): it builds the
-//! menu ahead of time and after every use, flattens it into a [`Snapshot`] the UI thread shows at
-//! once, and runs the chosen verb (`InvokeCommand`) on the same `IContextMenu` that made it. The
-//! UI thread never waits for it: an extension that hangs leaves the menu without extensions, and
-//! a worker stuck longer than [`HANG`] is abandoned for a fresh one.
+//! DLL for good, so it lives in a **process of its own** ([`glaze_bars::outside`]) that ends soon
+//! after its last use: it builds the menu ahead of time, at every opening and after every use,
+//! and flattens it into a [`Snapshot`] the UI thread shows at once. The chosen verb runs
+//! (`InvokeCommand`) on the `IContextMenu` that made it, or on the same item of a new one when
+//! that process has ended meanwhile. The UI thread never waits: an extension that hangs longer
+//! than [`HANG`] leaves the menu without extensions, and its process is ended.
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use glaze_bars::outside::{self, Outside};
 use glaze_ui::Image;
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, GetDIBits, GetObjectW, HBITMAP,
     HGDIOBJ, ReleaseDC, SelectObject,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Shell::{
     ASSOCF_NONE, ASSOCSTR, ASSOCSTR_DEFAULTICON, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
@@ -30,7 +33,7 @@ use windows::Win32::UI::Shell::{
     SHCreateItemFromParsingName, SHDefExtractIconW, SHGetDesktopFolder, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyIcon, DestroyMenu, GetDesktopWindow, GetIconInfo, GetMenuItemCount,
+    AllowSetForegroundWindow, CreatePopupMenu, DestroyIcon, DestroyMenu, GetDesktopWindow, GetIconInfo, GetMenuItemCount,
     GetMenuItemInfoW, HICON, HMENU, ICONINFO, MENUITEMINFOW, MFS_DISABLED, MFT_OWNERDRAW,
     MFT_SEPARATOR, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
     MIIM_STRING, MIIM_SUBMENU, SW_SHOWNORMAL, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM,
@@ -73,13 +76,15 @@ use windows::core::{HSTRING, Interface, PCSTR, PCWSTR, PWSTR};
 /// The command ids handed to `QueryContextMenu`: `FIRST..=LAST`.
 const FIRST: u32 = 1;
 const LAST: u32 = 0x7FFF;
-/// A worker busy for longer than this (an extension hung) is given up on.
-const HANG: Duration = Duration::from_millis(1500);
+/// The helper's part ([`outside::ARGUMENT`]).
+pub const PART: &str = "desktop-menu";
+/// A menu that takes longer than this to build (an extension hung) is given up on.
+const HANG: Duration = Duration::from_secs(5);
 /// `CMIC_MASK_UNICODE` (`SEE_MASK_UNICODE`): `lpVerbW` and `lpDirectoryW` are read.
 const CMIC_MASK_UNICODE: u32 = 0x4000;
 
 /// Where an item's icon came from (the probe reports it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IconFrom {
     /// The verb's `Icon` registry value, extracted at the menu's size.
     Registry,
@@ -96,14 +101,30 @@ pub enum IconFrom {
 }
 
 /// An item's icon: premultiplied BGRA, the menu's icon size where its source allows.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShellIcon {
+    #[serde(with = "image")]
     pub image: Arc<Image>,
     pub from: IconFrom,
 }
 
+/// An icon as its width, height and pixels, on its way from the helper.
+mod image {
+    use super::{Arc, Image};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(image: &Arc<Image>, to: S) -> Result<S::Ok, S::Error> {
+        (image.width, image.height, &image.pixels).serialize(to)
+    }
+
+    pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Arc<Image>, D::Error> {
+        let (width, height, pixels) = Deserialize::deserialize(from)?;
+        Ok(Arc::new(Image { width, height, pixels }))
+    }
+}
+
 /// One item of the shell's menu, flattened.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ShellItem {
     Separator,
     Action {
@@ -122,7 +143,7 @@ pub enum ShellItem {
 }
 
 /// The shell's menu as it was last built; `generation` names the `IContextMenu` its ids belong to.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub generation: u64,
     pub items: Vec<ShellItem>,
@@ -130,100 +151,171 @@ pub struct Snapshot {
     pub took: Duration,
 }
 
+/// What the helper is asked.
+#[derive(Serialize, Deserialize)]
 enum Job {
-    /// Build a fresh menu with icons `icon` px square.
-    Refresh { icon: i32 },
+    /// Build a fresh menu with icons `icon` px square, as menu `generation`.
+    Refresh { generation: u64, icon: i32 },
+    /// Run command `id` of menu `generation`: the item called `label` that does `verb`.
     Invoke {
         generation: u64,
         id: u32,
+        label: String,
+        verb: String,
         at: (i32, i32),
     },
 }
 
-struct Worker {
-    jobs: Sender<Job>,
-    /// When the job it is running started (`None`: idle).
-    busy: Arc<Mutex<Option<Instant>>>,
-}
+type Latest = Arc<Mutex<Option<Arc<Snapshot>>>>;
 
-/// The UI thread's handle on the worker.
+/// The UI thread's side of the shell's menu.
 pub struct ShellMenu {
-    worker: Worker,
-    latest: Arc<Mutex<Option<Snapshot>>>,
+    jobs: Sender<Job>,
+    latest: Latest,
+    /// The menu on the screen, or last there: what a chosen command's id belongs to.
+    shown: Option<Arc<Snapshot>>,
+    generation: u64,
     icon: i32,
 }
 
 impl ShellMenu {
-    /// Starts the worker and builds the first snapshot with `icon` px icons.
+    /// Builds the first snapshot with `icon` px icons.
     pub fn start(icon: i32) -> Result<Self> {
-        let latest = Arc::new(Mutex::new(None));
-        let mut menu = Self {
-            worker: spawn(latest.clone())?,
-            latest,
-            icon,
-        };
+        let (jobs, asked) = mpsc::channel();
+        let latest = Latest::default();
+        let mut courier = Courier { helper: None, building: Arc::default(), running: Arc::default(), latest: latest.clone() };
+        // Starting a process can take a while, so another thread does it.
+        std::thread::Builder::new()
+            .name("desktop-menu-shell".into())
+            .spawn(move || asked.iter().for_each(|job| courier.carry(&job)))
+            .context("spawning the shell menu's thread")?;
+        let mut menu = Self { jobs, latest, shown: None, generation: 0, icon };
         menu.refresh();
         Ok(menu)
     }
 
-    /// The last finished snapshot, if any (never waits).
-    pub fn snapshot(&self) -> Option<Snapshot> {
-        self.latest.lock().ok().and_then(|s| s.clone())
+    /// The last finished snapshot, if any, for a menu that opens now (never waits), with icons
+    /// `icon` px square from the next one on. The next one is built meanwhile: the clipboard, the
+    /// undo stack or the installed extensions may have changed.
+    pub fn open(&mut self, icon: i32) -> Option<Arc<Snapshot>> {
+        self.icon = icon;
+        self.refresh();
+        self.shown = self.latest.lock().ok()?.clone();
+        self.shown.clone()
     }
 
-    /// Rebuilds the snapshot in the background (the clipboard, the undo stack or the installed
-    /// extensions may have changed). A hung worker is replaced.
-    pub fn refresh(&mut self) {
-        self.replace_if_hung();
-        let _ = self.worker.jobs.send(Job::Refresh { icon: self.icon });
+    fn refresh(&mut self) {
+        self.generation += 1;
+        let _ = self.jobs.send(Job::Refresh { generation: self.generation, icon: self.icon });
     }
 
-    /// Icons `icon` px square from the next refresh on.
-    pub fn set_icon_size(&mut self, icon: i32) {
-        if icon != self.icon {
-            self.icon = icon;
-            self.refresh();
-        }
-    }
-
-    /// Runs command `id` of snapshot `generation`, as if clicked at `at`, then refreshes.
+    /// Runs command `id` of the menu on the screen, as if clicked at `at`, then refreshes.
     pub fn invoke(&mut self, generation: u64, id: u32, at: (i32, i32)) {
-        self.replace_if_hung();
-        let _ = self.worker.jobs.send(Job::Invoke { generation, id, at });
-        let _ = self.worker.jobs.send(Job::Refresh { icon: self.icon });
-    }
-
-    fn replace_if_hung(&mut self) {
-        let stuck = self
-            .worker
-            .busy
-            .lock()
-            .ok()
-            .and_then(|b| *b)
-            .is_some_and(|since| since.elapsed() > HANG);
-        if stuck {
-            log::warn!("desktop menu: a shell extension hung; starting a fresh worker without it");
-            if let Ok(mut latest) = self.latest.lock() {
-                *latest = None;
-            }
-            // The stuck thread is left to finish (or not) on its own; nothing waits for it.
-            match spawn(self.latest.clone()) {
-                Ok(worker) => self.worker = worker,
-                Err(e) => log::warn!("desktop menu: {e:#}"),
-            }
-        }
+        let shown = self.shown.as_ref().filter(|shown| shown.generation == generation);
+        let Some((label, verb)) = shown.and_then(|shown| named(&shown.items, id)) else {
+            log::warn!("desktop menu: shell menu {generation} is gone");
+            return;
+        };
+        let _ = self.jobs.send(Job::Invoke { generation, id, label, verb, at });
+        self.refresh();
     }
 }
 
-fn spawn(latest: Arc<Mutex<Option<Snapshot>>>) -> Result<Worker> {
-    let (jobs, rx) = mpsc::channel();
-    let busy = Arc::new(Mutex::new(None));
-    let flag = busy.clone();
-    std::thread::Builder::new()
-        .name("desktop-menu-shell".into())
-        .spawn(move || work(rx, latest, flag))
-        .context("spawning the shell menu worker")?;
-    Ok(Worker { jobs, busy })
+/// Takes the jobs to the helper, and starts it when there is none.
+struct Courier {
+    helper: Option<Outside>,
+    /// When the menu being built was asked for (`None`: none is).
+    building: Arc<Mutex<Option<Instant>>>,
+    /// Is it at a chosen command?
+    running: Arc<AtomicBool>,
+    latest: Latest,
+}
+
+impl Courier {
+    fn carry(&mut self, job: &Job) {
+        let since = self.building.lock().ok().and_then(|since| *since);
+        if since.is_some_and(|since| since.elapsed() > HANG) {
+            match self.helper.take() {
+                // It may be waiting for an answer in a window of its own: it ends after that.
+                Some(_) if self.running.swap(false, Ordering::Relaxed) => {}
+                Some(helper) => {
+                    log::warn!("desktop menu: a shell extension hung; its process is ended");
+                    helper.end();
+                }
+                None => {}
+            }
+            if let Ok(mut building) = self.building.lock() {
+                *building = None;
+            }
+            if let Ok(mut latest) = self.latest.lock() {
+                *latest = None;
+            }
+        }
+        let Ok(question) = serde_json::to_vec(job) else { return };
+        // Twice: the helper may just have ended because there was nothing to do.
+        for _ in 0..2 {
+            if self.helper.is_none() {
+                match self.start() {
+                    Ok(helper) => self.helper = Some(helper),
+                    Err(e) => return log::warn!("desktop menu: no shell extensions: {e}"),
+                }
+            }
+            if let Some(helper) = &mut self.helper {
+                match job {
+                    Job::Invoke { .. } => self.running.store(true, Ordering::Relaxed),
+                    Job::Refresh { .. } => drop(self.building.lock().map(|mut since| *since.get_or_insert_with(Instant::now))),
+                }
+                // What the person chose may come to the front, though it is started in there.
+                // SAFETY: plain call with the helper's process id.
+                let _ = unsafe { AllowSetForegroundWindow(helper.id()) };
+                if helper.ask(&question).is_ok() {
+                    return;
+                }
+            }
+            self.helper = None;
+        }
+    }
+
+    fn start(&self) -> std::io::Result<Outside> {
+        let (latest, building, running) = (self.latest.clone(), self.building.clone(), self.running.clone());
+        running.store(false, Ordering::Relaxed);
+        Outside::start(PART, move |answer| {
+            // An empty answer: a command ran.
+            let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&answer) else {
+                return running.store(false, Ordering::Relaxed);
+            };
+            log::debug!(
+                "desktop menu: shell items built in {:?} ({} top-level)",
+                snapshot.took,
+                snapshot.items.len()
+            );
+            if let (Ok(mut building), Ok(mut latest)) = (building.lock(), latest.lock()) {
+                *building = None;
+                *latest = Some(Arc::new(snapshot));
+            }
+        })
+    }
+}
+
+/// The name and verb of command `id`.
+fn named(items: &[ShellItem], id: u32) -> Option<(String, String)> {
+    items.iter().find_map(|item| match item {
+        ShellItem::Action { label, verb, id: its, .. } if *its == id => Some((label.clone(), verb.clone())),
+        ShellItem::Submenu { items, .. } => named(items, id),
+        _ => None,
+    })
+}
+
+/// The command called `label` that does `verb`: `id` when that is it, else the first such.
+fn command(items: &[ShellItem], id: u32, label: &str, verb: &str) -> Option<u32> {
+    if named(items, id).is_some_and(|(its, does)| its == label && does == verb) {
+        return Some(id);
+    }
+    items.iter().find_map(|item| match item {
+        ShellItem::Action { label: its, verb: does, id, .. } => (its == label && does == verb).then_some(*id),
+        ShellItem::Submenu { items, .. } => command(items, id, label, verb),
+        ShellItem::Separator => None,
+    })
 }
 
 /// A built `IContextMenu` and the `HMENU` it filled.
@@ -240,63 +332,45 @@ impl Drop for Built {
     }
 }
 
-fn work(
-    jobs: Receiver<Job>,
-    latest: Arc<Mutex<Option<Snapshot>>>,
-    busy: Arc<Mutex<Option<Instant>>>,
-) {
-    // SAFETY: this thread's apartment, for the extensions' sake (they expect an STA).
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+/// The helper's `main` for [`PART`].
+pub fn serve() {
     // The last two menus: a refresh may land between showing a snapshot and choosing from it.
     let mut built: Vec<Built> = Vec::new();
-    let mut generation = 0;
-    while let Ok(job) = jobs.recv() {
-        if let Ok(mut b) = busy.lock() {
-            *b = Some(Instant::now());
-        }
-        match job {
-            Job::Refresh { icon } => {
-                // Coalesce a burst of refreshes into one.
-                generation += 1;
+    outside::serve(move |question| {
+        match serde_json::from_slice(question) {
+            Ok(Job::Refresh { generation, icon }) => {
                 let started = Instant::now();
-                match build(generation, icon) {
+                let items = match build(generation, icon) {
                     Ok((menu, items)) => {
-                        let snapshot = Snapshot {
-                            generation,
-                            items,
-                            took: started.elapsed(),
-                        };
-                        log::debug!(
-                            "desktop menu: shell items built in {:?} ({} top-level)",
-                            snapshot.took,
-                            snapshot.items.len()
-                        );
-                        if let Ok(mut l) = latest.lock() {
-                            *l = Some(snapshot);
-                        }
                         built.push(menu);
                         if built.len() > 2 {
                             built.remove(0);
                         }
+                        items
                     }
-                    Err(e) => log::warn!("desktop menu: shell items unavailable: {e:#}"),
+                    Err(e) => {
+                        log::warn!("desktop menu: shell items unavailable: {e:#}");
+                        Vec::new()
+                    }
+                };
+                return serde_json::to_vec(&Snapshot { generation, items, took: started.elapsed() }).unwrap_or_default();
+            }
+            Ok(Job::Invoke { generation, id, label, verb, at }) => {
+                let ran = match built.iter().find(|b| b.generation == generation) {
+                    Some(built) => invoke(&built.menu, id, at),
+                    None => build(generation, 16).and_then(|(built, items)| {
+                        let id = command(&items, id, &label, &verb).context("it is no longer there")?;
+                        invoke(&built.menu, id, at)
+                    }),
+                };
+                if let Err(e) = ran {
+                    log::warn!("desktop menu: \"{verb}\": {e:#}");
                 }
             }
-            Job::Invoke { generation, id, at } => {
-                match built.iter().find(|b| b.generation == generation) {
-                    Some(b) => {
-                        if let Err(e) = invoke(&b.menu, id, at) {
-                            log::warn!("desktop menu: shell command {id}: {e:#}");
-                        }
-                    }
-                    None => log::warn!("desktop menu: shell menu {generation} is gone"),
-                }
-            }
+            Err(e) => log::warn!("desktop menu: {e}"),
         }
-        if let Ok(mut b) = busy.lock() {
-            *b = None;
-        }
-    }
+        Vec::new()
+    });
 }
 
 /// The desktop folder's background menu, queried and flattened.
@@ -945,9 +1019,57 @@ fn premultiply(pixels: &mut [u8], has_alpha: bool) {
     }
 }
 
+/// This machine's menu, built in this process.
+#[cfg(test)]
+fn here(icon: i32) -> Snapshot {
+    // SAFETY: COM for this test's thread.
+    let _ = unsafe {
+        windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED)
+    };
+    let started = Instant::now();
+    let (_built, items) = build(1, icon).unwrap();
+    Snapshot { generation: 1, items, took: started.elapsed() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_found_again_in_a_new_menu() {
+        let action = |label: &str, verb: &str, id| ShellItem::Action {
+            label: label.into(),
+            verb: verb.into(),
+            id,
+            icon: None,
+            enabled: true,
+        };
+        let menu = |first| {
+            vec![
+                action("Undo Delete", "undo", first),
+                ShellItem::Separator,
+                ShellItem::Submenu { label: "New".into(), icon: None, items: vec![action("Folder", "newfolder", first + 1), action("Shortcut", "", first + 2)] },
+            ]
+        };
+        let (label, verb) = named(&menu(1), 3).unwrap();
+        assert_eq!((label.as_str(), verb.as_str()), ("Shortcut", ""));
+        assert_eq!(command(&menu(1), 3, &label, &verb), Some(3));
+        assert_eq!(command(&menu(7), 3, &label, &verb), Some(9), "its new number");
+        assert_eq!(command(&menu(2), 3, &label, &verb), Some(4), "3 is another one now");
+        assert_eq!(command(&menu(1), 1, "Undo Rename", "undo"), None, "never a different one");
+    }
+
+    #[test]
+    fn menus_arrive_as_they_were_sent() {
+        let icon = ShellIcon { image: Arc::new(Image { width: 1, height: 1, pixels: vec![1, 2, 3, 4] }), from: IconFrom::Type };
+        let sent = Snapshot {
+            generation: 4,
+            items: vec![ShellItem::Submenu { label: "\u{202b}جديد".into(), icon: Some(icon), items: vec![ShellItem::Separator] }],
+            took: Duration::from_millis(9),
+        };
+        let arrived: Snapshot = serde_json::from_slice(&serde_json::to_vec(&sent).unwrap()).unwrap();
+        assert_eq!(format!("{arrived:?}"), format!("{sent:?}"));
+    }
 
     #[test]
     fn labels_lose_their_access_keys_and_shortcuts() {
@@ -1005,12 +1127,7 @@ mod probe {
     #[test]
     #[ignore = "reads this machine's registered desktop shell extensions"]
     fn print_the_desktop_menu() {
-        let menu = super::ShellMenu::start(16).unwrap();
-        let started = std::time::Instant::now();
-        while menu.snapshot().is_none() && started.elapsed() < std::time::Duration::from_secs(10) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let snapshot = menu.snapshot().expect("a snapshot");
+        let snapshot = super::here(16);
         println!("built in {:?}", snapshot.took);
         fn print(items: &[super::ShellItem], depth: usize) {
             for item in items {
@@ -1057,12 +1174,7 @@ mod live {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(1.0);
-        let shell = super::ShellMenu::start((16.0 * scale).round() as i32).unwrap();
-        let started = std::time::Instant::now();
-        while shell.snapshot().is_none() && started.elapsed().as_secs() < 10 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let snapshot = shell.snapshot().expect("a snapshot");
+        let snapshot = super::here((16.0 * scale).round() as i32);
         let state = super::super::view_state();
         let mut ui = Ui::new().unwrap();
         let theme = glaze_ui::Theme::new(

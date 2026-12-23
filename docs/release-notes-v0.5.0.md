@@ -20,6 +20,7 @@ Download **GlazeSetup-0.5.0-x64.exe** for Windows x64 and run it over your exist
 
 - **Windows that stopped responding.** Files, Studio, the bars, menus and the other apps no longer wait for a slow drive, another program or Explorer: that work now happens beside the window. Previewing a Word document, for one, could freeze Files until Word had started.
 - A wallpaper that takes long to load no longer holds up the desktop.
+- What other programs add to the desktop's right-click menu (cloud drives, graphics drivers, Git) now runs in a process of its own. If it hangs or crashes, the bars keep going.
 - Setup closes open Glaze apps itself, and says what is wrong in plain words.
 - If you share error reports, they now include freezes and crashes of every Glaze program. They still contain no file names, titles or names of other programs. [What they contain](https://github.com/Snowy7/glaze/blob/v0.5.0/docs/privacy.md).
 
