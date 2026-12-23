@@ -14,12 +14,9 @@
 //! Screens that share one kept frame (`Source::shared`) share one pyramid and readback per
 //! publish: the first screen reads it, the others get the same image.
 //!
-//! A screen is published once on its first drawn frame after each theme load,
-//! and then, while the source is animated, every N seconds, but only while
-//! `backdrop\request.json` or `widgets-request.json` (`{ "interval": N }`, clamped to
-//! 2..=600, default 10) exists. The shortest request wins. Files are checked once per interval on
-//! frames drawn anyway: this module never wakes the engine. Nothing is
-//! published periodically while held or paused; a change/request publishes one still instead.
+//! A screen is published once, on its first drawn frame after each theme load, and again when a
+//! covered wallpaper changes. The shell reads it when something's look changes, so following a
+//! moving wallpaper would only write to the disk all day. This module never wakes the engine.
 //! Native (web/app) screens have their stale file deleted on load and use their poster for a
 //! one-off refresh when available. Web sources also publish their own CapturePreview snapshots.
 
@@ -55,12 +52,6 @@ const PASSES: [(usize, usize); 8] = [
     (3, 2),
 ];
 
-const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
-const MIN_INTERVAL: Duration = Duration::from_secs(2);
-const MAX_INTERVAL: Duration = Duration::from_secs(600);
-/// Sits next to the images; the bars create it while a bar uses wallpaper glass.
-const REQUEST_FILE: &str = "request.json";
-
 /// BITMAPFILEHEADER (14 bytes) + BITMAPINFOHEADER (40 bytes).
 const BMP_HEADERS: usize = 54;
 
@@ -77,9 +68,9 @@ pub struct Backdrop {
 struct ScreenState {
     /// `DISPLAY1`; `None` for a screen no monitor matched (never published).
     name: Option<String>,
-    cadence: Cadence,
-    /// Textures and buffers for the screen's current size. Kept between publishes only while
-    /// the source is animated (a static one publishes once per load).
+    /// To publish with the next drawn frame.
+    due: bool,
+    /// Textures and buffers for the screen's current size, while a publish is under way.
     pyramid: Option<Pyramid>,
     /// The frame being published is from an animated source.
     animated: bool,
@@ -145,7 +136,7 @@ impl Backdrop {
             .into_iter()
             .map(|name| ScreenState {
                 name,
-                cadence: Cadence::new(),
+                due: true,
                 pyramid: None,
                 animated: false,
                 reading: None,
@@ -165,7 +156,7 @@ impl Backdrop {
     /// and a native screen's stale image is deleted.
     pub fn reset(&mut self, native: impl Fn(usize) -> bool) {
         for (index, state) in self.screens.iter_mut().enumerate() {
-            state.cadence = Cadence::new();
+            state.due = true;
             state.failed = false;
             if let (true, Some(dir), Some(name)) = (native(index), &self.dir, &state.name) {
                 remove_stale(&image_path(dir, name));
@@ -174,7 +165,7 @@ impl Backdrop {
     }
 
     /// Drops every pyramid, readback and kept-frame reference (the engine released its drawing
-    /// while every screen is covered). The cadence carries on from where it was.
+    /// while every screen is covered).
     pub fn release(&mut self) {
         self.latest = None;
         for state in &mut self.screens {
@@ -183,12 +174,12 @@ impl Backdrop {
         }
     }
 
-    /// A covered change publishes immediately, independent of the animated cadence. Each
-    /// screen owns its one-shot readback, so no later frame is needed to collect or share it.
+    /// A covered change publishes immediately. Each screen owns its one-shot readback, so no
+    /// later frame is needed to collect or share it.
     pub fn refresh_screen(&mut self, screen: usize) {
         self.latest = None;
         if let Some(state) = self.screens.get_mut(screen) {
-            state.cadence = Cadence::new();
+            state.due = true;
             state.reading = None;
             state.pyramid = None;
         }
@@ -218,11 +209,7 @@ impl Backdrop {
         if state.reading.is_some() && !state.collect(gpu, dir) {
             return false;
         }
-        let request = dir.join(REQUEST_FILE);
-        let due = state
-            .cadence
-            .due(Instant::now(), draw.animated, || read_request(&request));
-        if !due {
+        if !std::mem::take(&mut state.due) {
             return false;
         }
         // Another screen read this very kept frame back in this engine frame: same image.
@@ -368,7 +355,7 @@ impl ScreenState {
             pyramid.stride as usize,
             pyramid.bgra,
         );
-        // The next publish is seconds away: its ~5 MiB (2560x1440) are made again then.
+        // Nothing is published again until the next load: free its ~5 MiB (2560x1440).
         self.pyramid = None;
         let paths: Vec<PathBuf> = std::iter::once(&name)
             .chain(&also)
@@ -400,59 +387,7 @@ impl ScreenState {
     }
 }
 
-/// When one screen's backdrop is due. Pure bookkeeping: the caller supplies
-/// the clock and the request-file read.
-#[derive(Debug)]
-struct Cadence {
-    /// A theme was just loaded: publish on the next drawn frame.
-    pending: bool,
-    /// From the last request file seen.
-    interval: Duration,
-    /// When the request file was last consulted.
-    checked: Option<Instant>,
-}
-
-impl Cadence {
-    fn new() -> Self {
-        Self {
-            pending: true,
-            interval: DEFAULT_INTERVAL,
-            checked: None,
-        }
-    }
-
-    /// Whether a frame drawn at `now` should be published. `request` reads the
-    /// request file (its interval, or `None` if absent); it runs at most once
-    /// per interval, and only for animated sources.
-    fn due(
-        &mut self,
-        now: Instant,
-        animated: bool,
-        request: impl FnOnce() -> Option<Duration>,
-    ) -> bool {
-        if std::mem::take(&mut self.pending) {
-            self.checked = Some(now);
-            return true;
-        }
-        if !animated
-            || self
-                .checked
-                .is_some_and(|t| now.duration_since(t) < self.interval)
-        {
-            return false;
-        }
-        self.checked = Some(now);
-        match request() {
-            Some(interval) => {
-                self.interval = interval;
-                true
-            }
-            None => false,
-        }
-    }
-}
-
-/// Everything GPU-side for one screen size, cached between publishes.
+/// Everything GPU-side for one screen size.
 struct Pyramid {
     /// Screen size.
     size: (u32, u32),
@@ -642,39 +577,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The request file's interval, or `None` if the file is absent. A file that
-/// exists but cannot be read still counts as a request.
-fn read_request(path: &Path) -> Option<Duration> {
-    [path.to_owned(), path.with_file_name("widgets-request.json")]
-        .into_iter()
-        .filter_map(|path| match std::fs::read_to_string(path) {
-            Ok(json) => Some(parse_interval(&json)),
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(_) => Some(DEFAULT_INTERVAL),
-        })
-        .min()
-}
-
-/// The `"interval"` (seconds) of a request file's JSON, clamped to 2..=600;
-/// 10 when missing or not a number. Scans for the one field instead of
-/// pulling a JSON parser into this crate.
-fn parse_interval(json: &str) -> Duration {
-    let seconds = json
-        .split_once("\"interval\"")
-        .and_then(|(_, rest)| rest.trim_start().strip_prefix(':'))
-        .and_then(|rest| {
-            let rest = rest.trim_start();
-            let number = rest
-                .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
-                .map_or(rest, |end| &rest[..end]);
-            number.parse::<f64>().ok()
-        })
-        .filter(|s| s.is_finite())
-        .unwrap_or(DEFAULT_INTERVAL.as_secs_f64());
-    // Clamp before converting: `from_secs_f64` panics on negative values.
-    Duration::from_secs_f64(seconds.clamp(MIN_INTERVAL.as_secs_f64(), MAX_INTERVAL.as_secs_f64()))
-}
-
 /// An uncompressed 24-bit top-down BMP of `width x height` pixels, from rows
 /// of 4-byte pixels `stride` bytes apart (`bgra`: blue first, else red first).
 pub(crate) fn encode_bmp(
@@ -759,99 +661,8 @@ mod tests {
     }
 
     #[test]
-    fn interval_is_read_clamped_and_defaults_when_unusable() {
-        let secs = |json| parse_interval(json).as_secs_f64();
-        assert_eq!(secs(r#"{ "interval": 30 }"#), 30.0);
-        assert_eq!(secs(r#"{"other":1,"interval":2.5}"#), 2.5);
-        assert_eq!(secs(r#"{ "interval": 0 }"#), 2.0);
-        assert_eq!(secs(r#"{ "interval": 100000 }"#), 600.0);
-        assert_eq!(secs(r#"{ "interval": -4 }"#), 2.0);
-        assert_eq!(secs("{}"), 10.0);
-        assert_eq!(secs(""), 10.0);
-        assert_eq!(secs(r#"{ "interval": "fast" }"#), 10.0);
-        assert_eq!(secs(r#"{ "interval": null }"#), 10.0);
-        assert_eq!(secs("not json at all"), 10.0);
-    }
-
-    #[test]
-    fn widget_snapshots_work_without_bars_and_keep_the_shortest_request() {
-        let dir =
-            std::env::temp_dir().join(format!("glaze-backdrop-requests-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bars = dir.join(REQUEST_FILE);
-        let widgets = dir.join("widgets-request.json");
-        assert_eq!(read_request(&bars), None);
-        std::fs::write(&widgets, r#"{"interval":10}"#).unwrap();
-        assert_eq!(read_request(&bars), Some(Duration::from_secs(10)));
-        std::fs::write(&bars, r#"{"interval":60}"#).unwrap();
-        assert_eq!(read_request(&bars), Some(Duration::from_secs(10)));
-        std::fs::write(&bars, r#"{"interval":2}"#).unwrap();
-        assert_eq!(read_request(&bars), Some(Duration::from_secs(2)));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn first_frame_after_load_is_always_due_once() {
-        let t0 = Instant::now();
-        let mut cadence = Cadence::new();
-        // Even a static source, and without reading the request file.
-        assert!(cadence.due(t0, false, || unreachable!()));
-        assert!(!cadence.due(t0, false, || unreachable!()));
-        assert!(!cadence.due(t0 + Duration::from_secs(60), false, || unreachable!()));
-    }
-
-    #[test]
-    fn covered_refresh_bypasses_cadence_without_starting_a_timer() {
-        let mut backdrop = Backdrop::with(None, vec![Some("DISPLAY1".into())], |_| false);
-        let now = Instant::now();
-        assert!(
-            backdrop.screens[0]
-                .cadence
-                .due(now, false, || unreachable!())
-        );
-        assert!(
-            !backdrop.screens[0]
-                .cadence
-                .due(now, false, || unreachable!())
-        );
-        backdrop.refresh_screen(0);
-        assert!(
-            backdrop.screens[0]
-                .cadence
-                .due(now, false, || unreachable!())
-        );
-        assert!(
-            !backdrop.screens[0]
-                .cadence
-                .due(now, false, || unreachable!())
-        );
-    }
-
-    #[test]
-    fn animated_sources_republish_per_interval_and_only_with_a_request() {
-        let t0 = Instant::now();
-        let after = |s| t0 + Duration::from_secs(s);
-        let mut cadence = Cadence::new();
-        assert!(cadence.due(t0, true, || None));
-
-        // Within the default interval the request is not even looked at.
-        assert!(!cadence.due(after(9), true, || unreachable!()));
-        // Due for a check, but nobody asked: no publish, next check an interval later.
-        assert!(!cadence.due(after(10), true, || None));
-        assert!(!cadence.due(after(19), true, || unreachable!()));
-
-        // A request arrives with its own interval.
-        assert!(cadence.due(after(20), true, || Some(Duration::from_secs(3))));
-        assert!(!cadence.due(after(22), true, || unreachable!()));
-        assert!(cadence.due(after(23), true, || Some(Duration::from_secs(3))));
-        // The request file is deleted again.
-        assert!(!cadence.due(after(26), true, || None));
-    }
-
-    #[test]
     fn reset_deletes_only_native_screens_stale_images() {
-        let dir =
-            std::env::temp_dir().join(format!("glaze-backdrop-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("glaze-backdrop-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["DISPLAY1", "DISPLAY2"] {
             std::fs::write(image_path(&dir, name), b"old").unwrap();
@@ -866,8 +677,7 @@ mod tests {
 
     #[test]
     fn writing_replaces_the_image_and_leaves_no_temp_file() {
-        let dir =
-            std::env::temp_dir().join(format!("glaze-backdrop-write-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("glaze-backdrop-write-{}", std::process::id()));
         let path = image_path(&dir, "DISPLAY1");
         write_atomic(&path, b"first").unwrap();
         write_atomic(&path, b"second").unwrap();
@@ -892,8 +702,7 @@ mod tests {
             eprintln!("no GPU: skipping");
             return;
         };
-        let dir =
-            std::env::temp_dir().join(format!("glaze-backdrop-share-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("glaze-backdrop-share-{}", std::process::id()));
         let names = vec![Some("DISPLAY1".to_owned()), Some("DISPLAY2".to_owned())];
         let mut backdrop = Backdrop::with(Some(dir.clone()), names, |_| false);
         let kept = KeptFrame::new(&gpu, (1664, 936));
