@@ -47,23 +47,29 @@ pub struct Baseline {
     docs: [serde_json::Value; 3],
     applied: bool,
     prompt: bool,
+    /// This run has the privacy step. It stays in the count once it is answered.
+    privacy_step: bool,
     expanded: bool,
 }
 
 /// Capture once when this first-run session opens; every choice starts here.
 pub fn begin(app: &App) {
     let mut baseline = app.panel.as_ref().unwrap().first_run.borrow_mut();
-    baseline.get_or_insert_with(|| Baseline {
-        docs: [
-            crate::docs::DocId::Config,
-            crate::docs::DocId::Bars,
-            crate::docs::DocId::Widgets,
-        ]
-        .map(|doc| app.docs.doc(doc).raw.clone()),
-        applied: false,
-        prompt: glaze_telemetry::available() && app.docs.doc(crate::docs::DocId::Config).issue.is_none()
-            && glaze_telemetry::prompt_due(privacy(app)),
-        expanded: false,
+    baseline.get_or_insert_with(|| {
+        let prompt = glaze_telemetry::available() && app.docs.doc(crate::docs::DocId::Config).issue.is_none()
+            && glaze_telemetry::prompt_due(privacy(app));
+        Baseline {
+            docs: [
+                crate::docs::DocId::Config,
+                crate::docs::DocId::Bars,
+                crate::docs::DocId::Widgets,
+            ]
+            .map(|doc| app.docs.doc(doc).raw.clone()),
+            applied: false,
+            prompt,
+            privacy_step: prompt,
+            expanded: false,
+        }
     });
 }
 
@@ -75,6 +81,12 @@ fn privacy(app: &App) -> glaze_config::PrivacyConfig {
 fn prompt(app: &App) -> bool {
     app.panel.as_ref().unwrap().first_run.borrow().as_ref().is_some_and(|s| s.prompt)
         && privacy(app).unanswered()
+}
+
+/// The steps this run counts.
+fn counted(app: &App) -> Vec<u8> {
+    let privacy = app.panel.as_ref().unwrap().first_run.borrow().as_ref().is_some_and(|s| s.privacy_step);
+    steps(current(app).2, privacy)
 }
 
 pub fn back(app: &mut App) {
@@ -335,7 +347,7 @@ fn copy(step: u8) -> (&'static str, &'static str) {
         ),
         EXTRAS => (
             "Extras",
-            "Optional. Glaze does more than looks. Each of these is off until you turn it on, and every one turns off again in Studio.",
+            "Optional. Glaze does more than looks. Keep on what you like and switch off what you don't; everything here is in Studio too.",
         ),
         WALLPAPER => (
             "Choose a wallpaper",
@@ -705,8 +717,7 @@ fn welcome(app: &App, b: &mut B, full: Rect, t: f32) {
 }
 
 /// Step dots: one per step after the welcome, filled up to the current one.
-fn progress(b: &mut B, r: Rect, step: u8, taskbar: usize, prompt: bool) {
-    let all = steps(taskbar, prompt);
+fn progress(b: &mut B, r: Rect, step: u8, all: &[u8]) {
     let count = all.len();
     let step = all.iter().position(|&s| s == step).map_or(count, |i| i + 1);
     let (gap, h) = (b.px(6.0), b.px(4.0));
@@ -729,7 +740,7 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
     let top = full.top + (full.height() - height) / 2.0 - b.px(24.0);
     let stacked = width < b.px(860.0);
     let copy_w = if stacked { width } else { width * 0.36 };
-    progress(b, Rect::new(left, top, copy_w, b.px(20.0)), step, current(app).2, prompt(app));
+    progress(b, Rect::new(left, top, copy_w, b.px(20.0)), step, &counted(app));
     let (heading, sentence) = copy(step);
     let mut y = top + b.px(44.0);
     let title_style = super::controls::font(b, 40.0, 700);
@@ -818,10 +829,15 @@ mod tests {
             let mut app = crate::goldens::window_app(choice != Some(false), &ui, size);
             app.run(Action::Panel(Command::Open(Page::FirstRun)));
             // Simulate an available project key only in this in-memory fixture.
-            app.panel.as_ref().unwrap().first_run.borrow_mut().as_mut().unwrap().prompt = true;
+            {
+                let mut run = app.panel.as_ref().unwrap().first_run.borrow_mut();
+                let run = run.as_mut().unwrap();
+                (run.prompt, run.privacy_step) = (true, true);
+            }
             app.overlay = Some(Overlay::FirstRun { step: EXTRAS, starter: None, taskbar: 0 });
             run(&mut app, Action::FirstRunNext);
             assert_eq!(current(&app).0, PRIVACY);
+            let steps = counted(&app);
             if choice.is_some() { app.run(Action::Panel(Command::FirstRunConsent(None))); }
             assert!(privacy(&app).unanswered());
             if let Some(dir) = std::env::var_os("GLAZE_CONSENT_SHOTS") {
@@ -831,6 +847,7 @@ mod tests {
             if choice.is_some() { app.run(Action::Panel(Command::FirstRunConsent(choice))); }
             else { run(&mut app, Action::FirstRunNext); }
             assert_eq!(current(&app).0, DONE);
+            assert_eq!(counted(&app), steps, "answering changed the number of steps");
             assert_eq!(privacy(&app), glaze_config::PrivacyConfig { usage: choice, errors: choice });
         }
     }

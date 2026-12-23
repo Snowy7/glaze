@@ -1313,6 +1313,19 @@ impl App {
         });
     }
 
+    /// Asks core whether Glaze starts with Windows. Setup may have switched that on, and a
+    /// switch used in the meantime knows better than this answer.
+    pub fn read_autostart(&self) {
+        self.work(|| crate::system::autostart("status"), |app, state| match state {
+            Ok(state) if app.system.autostart.is_none() && !app.system.setting_autostart => {
+                app.system.autostart = Some(state);
+                app.dirty = true;
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("Cannot tell whether Glaze starts with Windows: {e:#}"),
+        });
+    }
+
     /// Whether the look and the wallpapers are still being read for the first time.
     pub fn opening(&self) -> bool {
         !self.library_ready || !self.resolver.answered

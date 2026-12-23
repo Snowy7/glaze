@@ -560,6 +560,7 @@ fn run() -> Result<()> {
             let _ = unsafe { PostThreadMessageW(thread, WM_STUDIO, WPARAM(0), LPARAM(0)) };
         }).inspect_err(|e| log::warn!("not following the wallpaper's colours: {e:#}")).ok()
     });
+    studio.borrow_mut().app.read_autostart();
     let _watch = watch::start(tx, thread).inspect_err(|e| log::warn!("not following outside edits: {e:#}"));
     // While Windows' size/move loop runs, the app's stops: render from inside it.
     let hook = Rc::downgrade(&studio);

@@ -34,6 +34,7 @@ pub fn start(inbox: Sender<crate::app::Msg>, thread: u32) -> Result<Watch> {
     let themes = dir.join("themes");
     // Bursts (a save is a write plus a rename) collapse into one message.
     let pending: Arc<Mutex<Vec<Change>>> = Arc::default();
+    let (opened, every) = (inbox.clone(), files.iter().map(|(id, _)| Change::Doc(*id)).collect());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         if event.kind.is_access() {
@@ -76,6 +77,10 @@ pub fn start(inbox: Sender<crate::app::Msg>, thread: u32) -> Result<Watch> {
         }
     })?;
     watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
+    // Studio read the files before anyone watched them. On a first start the shell writes its
+    // own in just that moment, so read each once more; an unchanged one costs nothing.
+    let _ = opened.send(crate::app::Msg::Files(every));
+    crate::wake(thread);
     let themes_dir = dir.join("themes");
     // Watch the first import too, even when Studio opens before themes exists.
     if let Err(error) = std::fs::create_dir_all(&themes_dir) {
@@ -84,4 +89,18 @@ pub fn start(inbox: Sender<crate::app::Msg>, thread: u32) -> Result<Watch> {
         log::warn!("Cannot watch wallpapers: {error}");
     }
     Ok(Watch { _watcher: watcher })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file written between Studio's first read and the watch is read again.
+    #[test]
+    fn every_file_is_read_again_once_the_watch_stands() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watch = start(tx, 0).unwrap();
+        let Ok(crate::app::Msg::Files(changes)) = rx.try_recv() else { panic!("nothing to read") };
+        assert_eq!(changes, DocId::ALL.map(Change::Doc));
+    }
 }
