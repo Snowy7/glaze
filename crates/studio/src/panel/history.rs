@@ -300,7 +300,8 @@ impl Drop for Writer {
     fn drop(&mut self) {
         // Closing the channel drains its final wake before Studio releases its instance lock.
         self.wake.take();
-        if self.finished.recv_timeout(std::time::Duration::from_millis(400)).is_err() {
+        // The window is gone by now, so a busy PC or a slow disk gets as long as the settings do.
+        if self.finished.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
             log::warn!("Studio history did not finish saving before shutdown");
         }
     }
