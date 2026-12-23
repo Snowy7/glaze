@@ -2,14 +2,20 @@
 //! default apps, and the keyboard's calculator key. Per user, and journaled before HKCU is touched,
 //! one journal for each app: turning one off puts back what was there, unless it changed since.
 //!
-//! Windows lets only the person make an app the default for a type (`ms-settings:defaultapps`), so
-//! this makes ours a choice there.
+//! Windows gives a type nobody has claimed to an app that offers itself, and lets only the person
+//! change one that has an app (`ms-settings:defaultapps`). Offering ours for a type another
+//! program opens without having been chosen makes Windows ask which of the two to use, so those
+//! are left out. What is opened from Glaze itself goes by [`ours`], whatever Windows' default is.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use glaze_config::programs::Program;
+use windows::Win32::UI::Shell::{
+    ASSOCF_NONE, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW,
+};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use crate::folder_routing::announce;
 use crate::palette::local_dir;
@@ -59,8 +65,9 @@ macro_rules! opener {
     };
 }
 
+// Never what a double click runs (`.bat`, `.cmd`, `.reg`): offering an app for one stops it.
 const NOTES: Opener = opener!("Notes", "Document", "Notes, text, PDFs, documents and books", types!(
-    "txt" "log" "md" "markdown" "ini" "cfg" "conf" "json" "xml" "yaml" "yml" "toml" "srt" "reg" "ps1" "bat" "cmd"
+    "txt" "log" "md" "markdown" "ini" "cfg" "conf" "json" "xml" "yaml" "yml" "toml" "srt" "ps1"
     "pdf" "epub" "rtf" "docx" "pptx" "xlsx" "odt" "csv" "tsv"
 ));
 const PHOTOS: Opener = opener!("Photos", "Picture", "Pictures, with editing", types!(
@@ -94,7 +101,68 @@ fn opener(app: Program) -> Option<Opener> {
     }
 }
 
-fn writes(app: Program, executable: &Path) -> Result<Vec<Write>> {
+/// The app of Glaze's that opens the file at `path` in place of Windows' own: one the person put
+/// in Windows' place, for a type no other program opens.
+pub fn ours(path: &str) -> Option<Program> {
+    let path = Path::new(path);
+    let extension = format!(".{}", path.extension()?.to_str()?.to_ascii_lowercase());
+    if !path.is_absolute() {
+        return None;
+    }
+    let app = APPS.into_iter().find(|&app| {
+        opener(app).is_some_and(|opener| opener.types.iter().any(|&(kind, _)| kind == extension))
+    })?;
+    let on = glaze_config::Config::load().is_ok_and(|config| config.replace.offers(app));
+    (on && !others(&extension)).then_some(app)
+}
+
+/// Whether offering an app for `extension` leaves it with the program that opens it now.
+fn free(extension: &str) -> bool {
+    !others(extension) || chosen(extension)
+}
+
+/// Whether the person chose what opens `extension`.
+fn chosen(extension: &str) -> bool {
+    let kept = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{extension}");
+    [r"UserChoiceLatest\ProgId", "UserChoice"].iter().any(|key| {
+        matches!(Registry.read(&format!(r"{kept}\{key}"), "ProgId"), Ok(Some(Value::String(class))) if !class.is_empty())
+    })
+}
+
+/// Whether a program that is neither Windows' own nor ours opens `extension`.
+fn others(extension: &str) -> bool {
+    let Some(class) = association(ASSOCSTR_PROGID, extension) else { return false };
+    // Windows says "Unknown" when it would ask; its browser stands in where it has no viewer.
+    if class == "Unknown" || class.starts_with("Glaze.") || class.starts_with("MSEdge") {
+        return false;
+    }
+    if class.starts_with("AppX") {
+        return !association(ASSOCSTR_APPID, extension).is_some_and(|app| app.contains("_8wekyb3d8bbwe!"));
+    }
+    !association(ASSOCSTR_EXECUTABLE, extension).is_some_and(|program| comes_with_windows(&program))
+}
+
+fn comes_with_windows(program: &str) -> bool {
+    let program = program.to_ascii_lowercase();
+    let windows = std::env::var("SystemRoot").unwrap_or_default().to_ascii_lowercase();
+    !windows.is_empty() && program.starts_with(&format!(r"{windows}\"))
+        || [r"\windows media player\", r"\windows nt\", r"\windows photo viewer\"].iter().any(|own| program.contains(own))
+}
+
+fn association(what: ASSOCSTR, extension: &str) -> Option<String> {
+    let mut text = [0u16; 1024];
+    let mut size = text.len() as u32;
+    // SAFETY: the buffer holds `size` characters and outlives the call, like the extension.
+    unsafe {
+        AssocQueryStringW(ASSOCF_NONE, what, &HSTRING::from(extension), PCWSTR::null(), Some(PWSTR(text.as_mut_ptr())), &mut size)
+    }
+    .ok()
+    .ok()?;
+    let end = text.iter().position(|&c| c == 0)?;
+    String::from_utf16(&text[..end]).ok().filter(|text| !text.is_empty())
+}
+
+fn writes(app: Program, executable: &Path, free: impl Fn(&str) -> bool) -> Result<Vec<Write>> {
     let path = executable.to_str().context("The app's path is not Unicode")?;
     ensure!(!path.contains(['"', '\0']), "invalid executable path");
     let text = |key, name, value: String| Write { key, name, value: Value::String(value) };
@@ -116,7 +184,7 @@ fn writes(app: Program, executable: &Path) -> Result<Vec<Write>> {
         writes.push(text(app.class_key, "URL Protocol", String::new()));
         writes.push(text(app.associations, "ms-clock", app.class.to_owned()));
     }
-    for &(extension, openers) in app.types {
+    for &(extension, openers) in app.types.iter().filter(|(extension, _)| free(extension)) {
         writes.push(text(app.associations, extension, app.class.into()));
         writes.push(text(openers, app.class, String::new()));
     }
@@ -127,20 +195,28 @@ fn writes(app: Program, executable: &Path) -> Result<Vec<Write>> {
 /// Whether anything changed.
 pub fn set(app: Program, offered: bool, executable: &Path) -> Result<bool> {
     let journal = local_dir()?.join(format!("undo-{}.json", app.exe().trim_end_matches(".exe")));
-    let changed = apply(Registry, journal, app, offered, executable)?;
+    let changed = apply(Registry, journal, app, offered, executable, free)?;
     if changed {
         announce();
     }
     Ok(changed)
 }
 
-fn apply<S: Store>(store: S, journal: PathBuf, app: Program, offered: bool, executable: &Path) -> Result<bool> {
+fn apply<S: Store>(
+    store: S,
+    journal: PathBuf,
+    app: Program,
+    offered: bool,
+    executable: &Path,
+    free: impl Fn(&str) -> bool,
+) -> Result<bool> {
     let mut undo = Undo::new(store, journal, Duration::ZERO);
     if !offered {
         return undo.restore_if_unchanged();
     }
     ensure!(executable.is_file(), "{} is not installed", executable.display());
-    undo.apply(&writes(app, executable)?)
+    // Types that are no longer offered go back to what they were.
+    undo.transition(&writes(app, executable, free)?, || ())
 }
 
 #[cfg(test)]
@@ -159,7 +235,7 @@ mod tests {
         registry.write(openers, "other.editor", &Value::String(String::new())).unwrap();
         let set = |app, on| {
             let journal = scratch.0.join(format!("undo-{app:?}.json"));
-            apply(registry.clone(), journal, app, on, &exe).unwrap()
+            apply(registry.clone(), journal, app, on, &exe, |_| true).unwrap()
         };
         assert!(!set(Program::Notes, false), "nothing was offered yet");
         assert!(set(Program::Notes, true) && !set(Program::Notes, true));
@@ -177,10 +253,37 @@ mod tests {
     }
 
     #[test]
+    fn a_type_another_program_opens_is_not_offered_and_is_given_back() {
+        let scratch = Scratch::new("app-routing-others");
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let exe = scratch.0.join("glaze-notes.exe");
+        std::fs::write(&exe, []).unwrap();
+        let registry = Memory::default();
+        let offered = |extension| registry.read(&format!(r"Software\Classes\{extension}\OpenWithProgids"), "Glaze.Notes").unwrap().is_some();
+        let set = |free: fn(&str) -> bool| apply(registry.clone(), scratch.journal(), Program::Notes, true, &exe, free).unwrap();
+        assert!(set(|_| true) && offered(".md") && offered(".txt"));
+        assert!(set(|extension| extension != ".md"));
+        assert!(!offered(".md") && offered(".txt"));
+        assert!(!set(|extension| extension != ".md"));
+    }
+
+    #[test]
+    fn windows_programs_are_told_from_the_persons_own() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert!(comes_with_windows(&format!(r"{windows}\System32\NOTEPAD.EXE")));
+        assert!(comes_with_windows(r"C:\Program Files (x86)\Windows Media Player\wmplayer.exe"));
+        assert!(!comes_with_windows(r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"));
+        assert!(!others(".glaze-nobody") && !chosen(".glaze-nobody"));
+        for address in ["https://example.com/a.pdf", "a.txt", r"C:\a", r"C:\run.bat", r"C:\import.reg"] {
+            assert_eq!(ours(address), None, "{address}");
+        }
+    }
+
+    #[test]
     fn a_missing_app_is_never_offered() {
         let scratch = Scratch::new("app-routing-missing");
         let journal = scratch.journal();
-        assert!(apply(Memory::default(), journal.clone(), Program::Photos, true, Path::new("missing.exe")).is_err());
+        assert!(apply(Memory::default(), journal.clone(), Program::Photos, true, Path::new("missing.exe"), |_| true).is_err());
         assert!(!journal.exists());
     }
 }

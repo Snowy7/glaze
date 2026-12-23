@@ -523,6 +523,7 @@ fn run() -> Result<()> {
     let onboarding = (!panel_mode && !no_activate && matches!(app.overlay, Some(app::Overlay::FirstRun { .. })))
         .then(|| onboarding::Session::begin(surface.hwnd(), &app.monitors));
     if onboarding.is_some() {
+        panel::editors::replace_from_the_start(&mut app);
         app.panel.as_mut().unwrap().intro = Some(Instant::now());
         app.images.borrow_mut().set_budget(ONBOARDING_IMAGES);
         app.scale = surface.scale();

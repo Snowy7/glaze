@@ -1314,6 +1314,18 @@ fn one_switch_puts_glaze_in_place_of_windows_and_takes_it_back() {
 }
 
 #[test]
+fn a_new_installation_starts_with_glazes_apps_and_a_set_up_one_is_left_alone() {
+    let ui = Ui::new().unwrap();
+    for (studio, new) in [("{}", true), (r#"{"first_run_done":true}"#, false), (r#"{"onboarding_revision":1}"#, false)] {
+        let mut app = app(&ui, true);
+        app.docs = crate::docs::Docs::fixture(["{}", "{}", "{}", studio]);
+        super::editors::replace_from_the_start(&mut app);
+        assert_eq!(super::editors::replaces_all(&app), new, "{studio}");
+        assert!(app.get(DocId::Studio, "/replace/file_dialogs").and_then(serde_json::Value::as_bool) != Some(true));
+    }
+}
+
+#[test]
 fn settings_preserve_windows_defaults_and_slider_grab_point() {
     use glaze_ui::{Button, Event, Point, Pointer, controls::Behavior};
     let mut ui = Ui::new().unwrap();

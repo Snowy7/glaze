@@ -1,6 +1,6 @@
 # Glaze desktop apps
 
-Open an app from the Glaze folder in Windows Start, or type its name in the Glaze launcher. Each has its own process, window and icon, and closing one leaves the others open. Your default apps stay as they are until you change them under [In place of Windows](#in-place-of-windows).
+Open an app from the Glaze folder in Windows Start, or type its name in the Glaze launcher. Each has its own process, window and icon, and closing one leaves the others open. A new installation opens them [in place of Windows' own](#in-place-of-windows); types another program already opens stay with it.
 
 The apps are native and share one window, one set of controls and one theme with Files (`crates/app` over stillkit). Accent, light or dark appearance, wallpaper tint, font and corners apply to open windows when you change them in Studio. Studio wears the same theme; **Settings → General → Appearance** can keep it light or dark. Windows High Contrast takes precedence.
 
@@ -196,7 +196,7 @@ Agents can read these six pages with `system_list` and request a single change w
 
 ## In place of Windows
 
-**Studio → Settings → Apps → In place of Windows** makes Glaze's apps open where Windows would open its own. One switch does all of it, or choose:
+**Studio → Settings → Apps → In place of Windows** makes Glaze's apps open where Windows would open its own. A new installation starts with all of it on except **Open and save windows**. One switch turns all of it on or off, or choose:
 
 | Switch | What it takes over |
 | --- | --- |
@@ -208,7 +208,7 @@ Agents can read these six pages with `system_list` and request a single change w
 | Screenshots | Print Screen and Win+Shift+S |
 | Calculator | The keyboard's calculator key |
 | Clock | Offers Clock for `ms-clock:` links in Windows default apps |
-| Text and documents, Pictures, Music and video | Offers Notes, Photos and Media as the default. Windows lets only you make that choice, so **Choose…** opens its page |
+| Text and documents, Pictures, Music and video | What you open in Files, the launcher and the dock opens in Notes, Photos and Media, unless a program you installed opens that type. Other programs ask Windows, and it lets only you change a default it already has: **Choose…** opens its page. Scripts (`.bat`, `.cmd`, `.reg`) keep running |
 
 Turning a switch off gives it back to Windows, and so does removing Glaze. Buttons inside Glaze always open Glaze's own apps.
 

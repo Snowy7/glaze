@@ -103,9 +103,15 @@ pub fn open_app(app: Program, args: &[&str]) -> bool {
     }
 }
 
+/// Opens a file in the app of Glaze's that is in the place of Windows' own for it. Whether there
+/// is one. It may wait for the settings: not on a thread that draws.
+pub fn open_file(path: &str) -> bool {
+    glaze_tweaks::app_routing::ours(path).is_some_and(|app| open_app(app, &[path]))
+}
+
 /// Opens a path, `shell:` path or URI with its default handler, off the main thread (shell
 /// execution can block on slow shares and shell extensions). A tool of Windows that Glaze has an
-/// app for opens in that app.
+/// app for opens in that app, and so does a file one of Glaze's apps is for.
 pub fn open(target: String) {
     let spawned = std::thread::Builder::new()
         .name("open".into())
@@ -113,6 +119,9 @@ pub fn open(target: String) {
             if let Some((app, page)) = Program::in_place_of(&target)
                 && open_app(app, page.as_slice())
             {
+                return;
+            }
+            if open_file(&target) {
                 return;
             }
             // SAFETY: COM for ShellExecute on this short-lived thread; valid strings.

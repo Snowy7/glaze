@@ -225,12 +225,31 @@ fn replaced() -> impl Iterator<Item = &'static crate::settings::Setting> {
     REPLACED.iter().flat_map(|(_, ids)| *ids).map(|id| crate::settings::Setting::get(id).unwrap())
 }
 
+/// What a new installation puts in place of Windows' own. The open and save windows are apart:
+/// they appear inside other programs, so they wait to be asked for.
+fn replaced_by_default() -> impl Iterator<Item = &'static crate::settings::Setting> {
+    replaced().filter(|s| s.id != "replace_file_dialogs")
+}
+
 pub fn replaces_all(app: &App) -> bool {
-    replaced().all(|s| app.get(s.doc, s.path).and_then(Value::as_bool) == Some(true))
+    replaced_by_default().all(|s| app.get(s.doc, s.path).and_then(Value::as_bool) == Some(true))
+}
+
+/// A new installation starts with Glaze's apps in place of Windows' own; the first run shows the
+/// switch. One that is set up already keeps what it has.
+pub fn replace_from_the_start(app: &mut App) {
+    if app.get(DocId::Studio, "/first_run_done").is_some() || app.get(DocId::Studio, "/onboarding_revision").is_some() {
+        return;
+    }
+    replace_with(app, replaced_by_default(), true);
 }
 
 pub fn replace_all(app: &mut App, on: bool) {
-    let ops = replaced()
+    replace_with(app, replaced(), on);
+}
+
+fn replace_with(app: &mut App, settings: impl Iterator<Item = &'static crate::settings::Setting>, on: bool) {
+    let ops = settings
         .map(|s| crate::docs::Op { doc: s.doc, path: s.path.into(), value: on.then_some(Value::Bool(true)) })
         .collect();
     app.apply("In place of Windows", ops);
@@ -265,9 +284,10 @@ pub fn replace(app: &App, b: &mut B, c: &mut Col) {
             rows(app, b, c, &[id]);
             let s = crate::settings::Setting::get(id).unwrap();
             if app.get(s.doc, s.path).and_then(Value::as_bool) == Some(true) {
-                // Windows opens its list at our app; only the person can pick the default.
+                // Glaze opens these itself. Windows opens its list at our app; only the person
+                // can change what other programs open them with.
                 let choose = Action::Open(format!("ms-settings:defaultapps?registeredAppUser=Glaze%20{app_name}").into());
-                action_row(b, c, &format!("Make {app_name} the default"), "Windows lets only you choose it", "Choose…", true, choose);
+                action_row(b, c, &format!("Use {app_name} from other programs too"), "Windows lets only you choose that", "Choose…", true, choose);
             }
         }
     });

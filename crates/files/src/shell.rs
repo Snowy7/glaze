@@ -497,9 +497,13 @@ pub fn drives() -> Vec<String> {
         .collect()
 }
 
-/// Opens a file as a double click does. This and the next three may wait for a drive, for the
-/// program or for an extension: only on a thread that can (`Backend::ask_shell`).
+/// Opens a file as a double click does, in Glaze's own app where that is in Windows' place. This
+/// and the next three may wait for a drive, for the program or for an extension: only on a thread
+/// that can (`Backend::ask_shell`).
 pub fn open(path: &str) -> Result<()> {
+    if glaze_bars::system::open_file(path) {
+        return Ok(());
+    }
     // SAFETY: all terminated strings outlive the synchronous ShellExecuteW call.
     let result = unsafe {
         ShellExecuteW(

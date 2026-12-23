@@ -1612,6 +1612,7 @@ dependencies = [
  "glaze-config",
  "glaze-desktop",
  "glaze-theme",
+ "glaze-tweaks",
  "log",
  "serde",
  "serde_json",
