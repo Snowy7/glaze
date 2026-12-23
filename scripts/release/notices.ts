@@ -10,7 +10,7 @@ const repo = resolve(import.meta.dir, "../..")
 
 // What build-release.ps1 puts in the bundle. A plugin's component has a manifest of its own.
 const manifests = [
-	..."app-styler assistant capture core files index media native-host photos plugins session shell studio tasks wallpaper"
+	..."app-styler apps assistant core index native-host plugins shell wallpaper"
 		.split(" ")
 		.map((name) => `crates/${name}`),
 	..."discord docker grok hello obs rss t3 tailscale weather weather/component".split(" ").map((name) => `plugins/${name}`),

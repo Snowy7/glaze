@@ -233,7 +233,7 @@ Some apps open their existing window on your normal desktop instead. There is no
 
 ## For developers
 
-`crates/{photos,capture,media,tasks,settings,notes,calculator,tools,session}` are the apps, and `crates/app` is their shared frame. Every app can draw itself without a window:
+`crates/{photos,capture,media,tasks,settings,notes,calculator,clock,tools,session}` are the apps, and `crates/app` is their shared frame. Every app can draw itself without a window:
 
 ```powershell
 glaze-tasks.exe --fixture --snap out.png --tree out.json --size 1120x740 --dark --scale 1.5
