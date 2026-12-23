@@ -44,7 +44,8 @@ seconds later.
 **Disk writes.** Two things wrote all day without anyone needing it: the backdrop of a moving
 wallpaper, 1 MB a minute for each screen on PCs that once ran the browser-based bars, and the
 optional file index, which wrote its whole index again after changes that could not matter to it
-([index.md](index.md#what-a-change-reads-again)).
+([index.md](index.md#what-a-change-reads-again)). The index also walked every drive after each
+start, 23 minutes at a fifth of a core; it now replays Windows' change journal in 8 seconds.
 
 ## Native engine scenarios (N0.3 / N2)
 

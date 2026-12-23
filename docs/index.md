@@ -70,7 +70,9 @@ the production config or cache, and refuses to run while any `glaze-index` owns 
 2026-12-23, unelevated: offline create, delete, resize, folder move and new nested folder, plus
 one changed and one deleted file among 4,200 siblings, were all current **253 ms** after process
 start, from 18 queued paths. 8,300 changed folders took the delayed full catch-up; so did a
-mismatched journal ID.
+mismatched journal ID. On the development PC (C:, D: and E:, 6.3M entries), the same day and the
+same restart of Glaze: the full walk took 23 minutes and 206 CPU-seconds, the replay **8 seconds and
+5.5 CPU-seconds**, loading included.
 
 ## First build, startup and live bursts (2026-11-07)
 
