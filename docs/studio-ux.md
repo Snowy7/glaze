@@ -30,11 +30,12 @@ The UI calls a wallpaper a **wallpaper** (D1), a folder that can also bring a lo
 ready-made look for the whole PC with a wallpaper to match (`panel/themes.rs`).
 
 **First run.** On a fresh install (no settings files yet) Studio opens onboarding full screen in
-its own One UI, dark: a near-black page, large rounded cards, pill buttons. Every display fades to
-black (`onboarding.rs`: plain layered "curtain" windows) and the welcome builds itself on the main
-one: the mark, the words, three feature tiles wiping in, then Get started. The steps follow, words
+its own One UI, dark: large rounded cards and pill buttons. Every display fades to black
+(`onboarding.rs`: plain layered "curtain" windows) and the main one turns into a Glaze desktop
+(`panel/welcome.rs`): the picture comes up, the bar, the dock and two widgets slide in, and the
+greeting stands in the middle with Get started. The steps follow on the blurred wallpaper, words
 on the left and choices on the right like Windows' own setup: **Your taskbar** (Glaze's bars,
-keep Windows', or just the wallpaper), then optional **Pick a look**, **Your top bar** and **Your
+keep Windows', or just the wallpaper, as pictures), then optional **Pick a look**, **Your top bar** and **Your
 dock** (designs, or off), **Choose a wallpaper** and **Extras** (file index, Glaze Files, the
 desktop menu, full Explorer menus, file extensions, hidden files, Game Mode), and **You're all
 set**. Steps that don't apply to the taskbar choice are skipped. Only the taskbar applies on
@@ -42,8 +43,13 @@ Continue; nothing else changes unless picked, and starters never change the wall
 at once and undo; Back never edits; **Skip setup** and Esc keep what's set. At the end the main
 display fades out, Studio becomes its normal window and the displays fade back in. Only the intro
 animates, so onboarding costs nothing while you read. `glaze-studio --onboarding` shows it
-again on a set-up PC. The docked panel shows the same steps with its own footer. Code:
-`panel/first_run.rs`, `onboarding.rs`.
+again on a set-up PC, and **About → Setup** inside the window. The docked panel shows the same steps
+with its own footer. Code: `panel/first_run.rs`, `onboarding.rs`.
+
+**What's new.** After an update that brings something worth showing (`REVISION` in
+`panel/whats_new.rs`), Studio opens the same screens with an opening and three steps: the apps, the
+keys and windows, and what makes Glaze lighter. Each new thing has its switch beside it and nothing
+changes until one is flipped. **About → What's new** shows it again.
 
 ## 2. Navigation
 

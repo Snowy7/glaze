@@ -70,6 +70,11 @@ pub fn fixture_pins() -> Vec<serde_json::Value> {
 }
 
 pub fn image(app: &App, path: &str) -> Option<std::sync::Arc<Image>> {
+    image_at(app, path, 48)
+}
+
+/// The icon of the program at `path`, sharp at `side` pixels.
+pub fn image_at(app: &App, path: &str, side: u32) -> Option<std::sync::Arc<Image>> {
     if app.fixture {
         // Fixture rendering extracts the same real artwork without writing the icon cache.
         let key = format!("app-icon:{path}");
@@ -88,7 +93,7 @@ pub fn image(app: &App, path: &str) -> Option<std::sync::Arc<Image>> {
         .stage
         .borrow_mut()
         .app_icon(app.thread, glaze_bars::icons::Source::Path(path.into()))?;
-    app.images.borrow_mut().get(&file, (48, 48))
+    app.images.borrow_mut().get(&file, (side, side))
 }
 
 pub fn plugin_image(app: &App, id: &str) -> Option<std::sync::Arc<Image>> {

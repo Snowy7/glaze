@@ -352,6 +352,13 @@ fn softened(app: &App, image: &Arc<Image>, radius: usize, size: (u32, u32)) -> A
     if let Some(image) = cached_image(app, &cache_key) {
         return image;
     }
+    let image = Arc::new(soft(image, radius, size));
+    remember(app, cache_key, &image);
+    image
+}
+
+/// The middle of `image` in `size`'s shape and pixels, blurred.
+pub(super) fn soft(image: &Image, radius: usize, size: (u32, u32)) -> Image {
     let aspect = size.0 as f32 / size.1.max(1) as f32;
     let sw = (image.height as f32 * aspect).min(image.width as f32);
     let sh = sw / aspect;
@@ -366,13 +373,11 @@ fn softened(app: &App, image: &Arc<Image>, radius: usize, size: (u32, u32)) -> A
         size,
     );
     let pixels = blur_crop(crop, radius);
-    let image = Arc::new(Image {
+    Image {
         width: size.0,
         height: size.1,
         pixels,
-    });
-    remember(app, cache_key, &image);
-    image
+    }
 }
 
 /// Native style defaults, shared by the pictures and the widget look projection.

@@ -132,7 +132,8 @@ pub fn general(app: &App, b: &mut B, c: &mut Col) {
     group(b, c, "Startup", |b, c| {
         crate::ui::anchor(app, "autostart", c.view, c.y);
         let on = app.system.autostart.as_ref().is_some_and(|a| a.enabled);
-        toggle(b, c, "Start with Windows", "When you sign in", on, Action::ToggleAutostart(!on));
+        let hint = if app.system.autostart.is_some() { "When you sign in" } else { "Asking Windows whether it's on" };
+        toggle(b, c, "Start with Windows", hint, on, Action::ToggleAutostart(!on));
         setting(app, b, c, "wallpaper_enabled", "Glaze wallpaper", "Turn off to keep your own background");
         if app.wallpaper_enabled() {
             setting(app, b, c, "static_snapshot", "Wallpaper at sign-in", "A still while Windows starts");
@@ -373,6 +374,9 @@ pub fn capture(app: &App, b: &mut B, c: &mut Col) {
             action_row(b, c, s.label, folder.unwrap_or(r"Pictures\Screenshots"), "Change…", true, Action::Panel(Command::CaptureFolder));
         });
     });
+    group(b, c, "Screen recordings", |b, c| {
+        rows(app, b, c, &["record_sound", "record_mic", "record_pointer", "record_gif"]);
+    });
 }
 
 pub fn privacy(app: &App, b: &mut B, c: &mut Col) {
@@ -593,6 +597,13 @@ pub fn about(app: &App, b: &mut B, c: &mut Col) {
         notice(b, c, &format!("Version {}", env!("CARGO_PKG_VERSION")));
         notice(b, c, &format!("{ABOUT_LICENSE_TEXT} A native desktop, built with Rust and Direct2D."));
         notice(b, c, "Studio keeps your desktop settings on this PC. Connections describe their own data use.");
+    });
+    group(b, c, "Updates", |b, c| {
+        let updater = app.fixture || crate::system::find_exe("GlazeUpdate.exe").is_some();
+        let caption = if updater { "Glaze looks by itself once an hour" } else { "This copy was not installed by Setup" };
+        action_row(b, c, "Check for updates", caption, "Check", updater, Action::Panel(Command::CheckUpdates));
+        action_row(b, c, "What's new", "The latest additions, each with its switch", "Show", true, Action::Panel(Command::Introduce(crate::panel::whats_new::OPENING)));
+        action_row(b, c, "Setup", "Go through the first steps again", "Start", true, Action::Panel(Command::Introduce(crate::panel::first_run::WELCOME)));
     });
     group(b, c, "Data sources", |b, c| {
         row(b, c, None, "Weather data by Open-Meteo.com", "", "CC BY 4.0", None,

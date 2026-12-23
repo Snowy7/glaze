@@ -225,9 +225,9 @@ impl App {
         app.panel.as_mut().unwrap().windowed = !docked;
         app.nav.display = app.monitors.iter().position(|m| m.primary).unwrap_or(0);
         app.system.gpus();
-        if !docked && first_run_due(&app.docs) {
+        if !docked && let Some(step) = first_screen(&app.docs) {
             app.panel.as_mut().unwrap().page = crate::panel::Page::FirstRun;
-            app.overlay = Some(Overlay::FirstRun { step: 0, starter: None, taskbar: 0 });
+            app.overlay = Some(Overlay::FirstRun { step, starter: None, taskbar: 0 });
         }
 
         app
@@ -1313,11 +1313,12 @@ impl App {
         });
     }
 
-    /// Asks core whether Glaze starts with Windows. Setup may have switched that on, and a
-    /// switch used in the meantime knows better than this answer.
+    /// Asks core whether Glaze starts with Windows. Setup, Tasks and Settings can switch it as
+    /// well, and Studio's own switch, used in the meantime, knows better than this answer.
     pub fn read_autostart(&self) {
-        self.work(|| crate::system::autostart("status"), |app, state| match state {
-            Ok(state) if app.system.autostart.is_none() && !app.system.setting_autostart => {
+        let known = self.system.autostart.clone();
+        self.work(|| crate::system::autostart("status"), move |app, state| match state {
+            Ok(state) if app.system.autostart == known && !app.system.setting_autostart => {
                 app.system.autostart = Some(state);
                 app.dirty = true;
             }
@@ -1921,6 +1922,15 @@ pub fn theme_name(docs: &Docs) -> Option<String> {
 /// Advance only when an existing installation needs to see a new setup flow.
 pub(crate) const ONBOARDING_REVISION: u64 = 2;
 
+/// What Studio opens with instead of its own pages: the first run, or what an update brought.
+fn first_screen(docs: &Docs) -> Option<u8> {
+    use crate::panel::{first_run, whats_new};
+    if first_run_due(docs) {
+        return Some(first_run::WELCOME);
+    }
+    whats_new::due(docs).then_some(whats_new::OPENING)
+}
+
 fn first_run_due(docs: &Docs) -> bool {
     docs.get(DocId::Studio, "/onboarding_revision")
         .and_then(Value::as_u64)
@@ -1954,12 +1964,18 @@ fn late_theme_does_not_replace_the_newer_look() {
 fn onboarding_runs_once_for_new_and_legacy_installs() {
     for studio in ["{}", r#"{"first_run_done":true}"#] {
         let mut docs = Docs::fixture(["{}", r#"{"preset":"macos"}"#, "{}", studio]);
-        assert!(first_run_due(&docs));
+        assert_eq!(first_screen(&docs), Some(crate::panel::first_run::WELCOME));
         docs.edit("Setup", &[Op {
             doc: DocId::Studio, path: "/onboarding_revision".into(),
             value: Some(Value::from(ONBOARDING_REVISION)),
         }]).unwrap();
-        assert!(!first_run_due(&docs));
+        // Set up before the update: only its news is left to show.
+        assert_eq!(first_screen(&docs), Some(crate::panel::whats_new::OPENING));
+        docs.edit("What's new", &[Op {
+            doc: DocId::Studio, path: "/whats_new_revision".into(),
+            value: Some(Value::from(crate::panel::whats_new::REVISION)),
+        }]).unwrap();
+        assert_eq!(first_screen(&docs), None);
     }
 }
 

@@ -1,11 +1,12 @@
 //! Onboarding: welcome, taskbar, starter look, top bar, dock, wallpaper, extras, privacy, done. Every pick
 //! applies to the real desktop at once (and undoes); everything after the taskbar is optional,
-//! and Skip keeps whatever is already set.
+//! and Skip keeps whatever is already set. `whats_new` shows an update's news on the same screens.
 
 use crate::panel::tokens::radius;
 use super::{
-    controls::{button, group, notice, row, text, title},
+    controls::{button, group, notice, text, title},
     editors::toggle,
+    welcome, whats_new,
 };
 use crate::{
     actions::Action,
@@ -52,6 +53,7 @@ pub struct Baseline {
     /// This run has the privacy step. It stays in the count once it is answered.
     privacy_step: bool,
     expanded: bool,
+    pub scene: welcome::Scene,
 }
 
 /// Once, when this first-run session opens.
@@ -65,6 +67,7 @@ pub fn begin(app: &App) {
             prompt,
             privacy_step: prompt,
             expanded: false,
+            scene: Default::default(),
         }
     });
 }
@@ -81,6 +84,7 @@ fn prompt(app: &App) -> bool {
 
 /// The steps this run counts.
 fn counted(app: &App) -> Vec<u8> {
+    if current(app).0 >= whats_new::OPENING { return whats_new::STEPS.into(); }
     let privacy = app.panel.as_ref().unwrap().first_run.borrow().as_ref().is_some_and(|s| s.privacy_step);
     steps(current(app).2, privacy)
 }
@@ -88,6 +92,7 @@ fn counted(app: &App) -> Vec<u8> {
 pub fn back(app: &mut App) {
     let prompt = prompt(app);
     if let Some(Overlay::FirstRun { step, taskbar, .. }) = &mut app.overlay {
+        if *step > whats_new::OPENING { *step -= 1; return; }
         *step = (WELCOME..*step).rev().find(|&s| shown(s, *taskbar, prompt)).unwrap_or(WELCOME);
     }
 }
@@ -109,7 +114,9 @@ pub(super) fn consent(app: &mut App, choice: Option<bool>) {
 fn finish(app: &mut App) {
     use crate::docs::{DocId, Op};
     app.overlay = None;
-    app.panel.as_ref().unwrap().first_run.borrow_mut().take();
+    let state = app.panel.as_mut().unwrap();
+    state.first_run.borrow_mut().take();
+    state.intro = None;
     app.apply(
         "First run",
         vec![
@@ -118,6 +125,8 @@ fn finish(app: &mut App) {
                 doc: DocId::Studio, path: "/onboarding_revision".into(),
                 value: Some(crate::app::ONBOARDING_REVISION.into()),
             },
+            // The first run shows everything there is, so none of it is news afterwards.
+            Op { doc: DocId::Studio, path: "/whats_new_revision".into(), value: Some(whats_new::REVISION.into()) },
         ],
     );
 }
@@ -156,7 +165,11 @@ pub fn run(app: &mut App, action: Action) {
             });
             Some((starter, choice))
         }
-        Action::FirstRunNext if step >= DONE => return finish(app),
+        Action::FirstRunNext if matches!(step, DONE | whats_new::LAST) => return finish(app),
+        Action::FirstRunNext if step >= whats_new::OPENING => {
+            app.overlay = Some(Overlay::FirstRun { step: step + 1, starter, taskbar });
+            None
+        }
         Action::FirstRunNext => {
             let ask = prompt(app);
             let next = (step + 1..=DONE).find(|&s| shown(s, taskbar, ask)).unwrap_or(DONE);
@@ -178,7 +191,7 @@ pub fn run(app: &mut App, action: Action) {
             (step == TASKBAR && !applied).then_some((starter, taskbar))
         }
         Action::FirstRunSkip => {
-            if prompt(app) && !app.fixture { let _ = glaze_telemetry::dismiss_prompt(); }
+            if step < whats_new::OPENING && prompt(app) && !app.fixture { let _ = glaze_telemetry::dismiss_prompt(); }
             return finish(app);
         }
         _ => None,
@@ -277,11 +290,12 @@ fn contents(index: usize, taskbar: usize) -> String {
     } else {
         ["Dock + top", "Taskbar", "Islands", "Top bar"][index]
     };
-    let count = widgets.len();
-    format!(
-        "{bars} · {count} {} · {style}",
-        if count == 1 { "widget" } else { "widgets" }
-    )
+    let widgets = match widgets.len() {
+        0 => "no widgets".to_owned(),
+        1 => "1 widget".to_owned(),
+        count => format!("{count} widgets"),
+    };
+    format!("{bars} · {widgets} · {style}")
 }
 
 fn starter_preview(app: &App, b: &mut B, index: usize, rect: Rect) {
@@ -291,7 +305,7 @@ fn starter_preview(app: &App, b: &mut B, index: usize, rect: Rect) {
     super::specimens::desktop_card(app, b, rect, preset, widgets, style, current(app).2 == 0);
 }
 
-fn current(app: &App) -> (u8, Option<usize>, usize) {
+pub(super) fn current(app: &App) -> (u8, Option<usize>, usize) {
     match app.overlay {
         Some(Overlay::FirstRun {
             step,
@@ -305,6 +319,7 @@ fn current(app: &App) -> (u8, Option<usize>, usize) {
 /// The primary button's label: optional steps read "Skip" until something is picked.
 pub fn next_label(app: &App) -> &'static str {
     match current(app) {
+        (step, ..) if step >= whats_new::OPENING => whats_new::next_label(step),
         (WELCOME, ..) => "Get started",
         (DONE, ..) => "Open Studio",
         (PRIVACY, ..) => "Maybe later",
@@ -314,11 +329,12 @@ pub fn next_label(app: &App) -> &'static str {
 }
 
 /// Each step's heading and the sentence under it.
-fn copy(step: u8) -> (&'static str, &'static str) {
+pub(super) fn copy(step: u8) -> (&'static str, &'static str) {
     match step {
+        step if step >= whats_new::OPENING => whats_new::copy(step),
         WELCOME => (
             "Welcome to Glaze",
-            "Live wallpapers, a top bar and dock, and widgets on glass. All native, all light.",
+            "Live wallpapers, bars and widgets on glass, and apps to match.",
         ),
         PRIVACY => (
             "Help improve Glaze?",
@@ -370,7 +386,7 @@ fn fact(b: &mut B, c: &mut Col, icon: Glyph, label: &str, value: &str) {
 }
 
 /// Shown wallpapers: the bundled ones that load, plus whatever is active.
-fn wallpapers(app: &App) -> Vec<usize> {
+pub(super) fn wallpapers(app: &App) -> Vec<usize> {
     let items = &app.library.items;
     let mut shown: Vec<usize> = (0..items.len())
         .filter(|&i| items[i].active || (!items[i].hidden && items[i].error.is_none() && items[i].origin != crate::library::Origin::Workshop))
@@ -385,7 +401,7 @@ fn wallpapers(app: &App) -> Vec<usize> {
     shown
 }
 
-fn photo(app: &App, b: &mut B, r: Rect, i: usize) {
+pub(super) fn photo(app: &App, b: &mut B, r: Rect, i: usize) {
     let item = &app.library.items[i];
     let image = item
         .preview
@@ -403,18 +419,18 @@ fn choices(app: &App, b: &mut B, c: &mut Col) {
     let (step, starter, taskbar) = current(app);
     match step {
         WELCOME => {}
-        TASKBAR => group(b, c, "", |b, c| {
-            for (i, (icon, label, caption)) in [
-                (glyph::BARS, "Use Glaze's bars", "Replace the Windows taskbar on all displays"),
-                (glyph::APP, "Keep Windows' taskbar", "Add widgets to your Windows desktop"),
-                (glyph::WALLPAPERS, "Just the wallpaper", "Remove widgets and keep the Windows taskbar"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                row(b, c, Some(icon), label, "", caption, Some(taskbar == i), Action::FirstRunTaskbar(i));
-            }
-        }),
+        step if step >= whats_new::OPENING => whats_new::choices(app, b, c, step),
+        TASKBAR => {
+            use glaze_config::look::Style;
+            let picks = ["Use Glaze's bars", "Keep Windows' taskbar", "Just the wallpaper"];
+            let picks: Vec<_> = (0..3).map(|i| (picks[i], taskbar == i, Action::FirstRunTaskbar(i))).collect();
+            let details = ["A top bar and a dock, on all displays", "With widgets on your desktop", "No widgets, and Windows' own taskbar"];
+            super::choosers::tiles(app, b, c, key("panel-taskbar"), &picks, &details.map(str::to_owned), |b, i, r| {
+                let widgets: &[(&str, [u32; 2])] = if i == 2 { &[] } else { &[("clock", [2, 1])] };
+                // Glaze's Windows 11 design stands for Windows' own taskbar.
+                super::specimens::desktop_card(app, b, r, if i == 0 { "macos" } else { "windows11" }, widgets, Style::Liquid, true);
+            });
+        }
         LOOK => {
             let starters = crate::editing::first_run::panel_starters();
             let picks: Vec<_> = starters
@@ -585,7 +601,7 @@ fn summary(app: &App, b: &mut B, c: &mut Col, starter: Option<usize>, taskbar: u
 pub fn view(app: &App, b: &mut B, c: &mut Col) {
     begin(app);
     let step = current(app).0;
-    if step > WELCOME {
+    if !opening(step) {
         let rect = Rect::new(c.x, c.y, b.button_width("Back", true, true).min(c.w), super::controls::height(b, 30.0));
         b.button(
             key("first-run-back"),
@@ -606,8 +622,13 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
 
 // Full screen -------------------------------------------------------------------------------
 
-/// How long the welcome takes to build itself, in seconds.
-const INTRO: f32 = 3.4;
+/// The two screens that build themselves: the welcome, and the start of what's new.
+fn opening(step: u8) -> bool {
+    matches!(step, WELCOME | whats_new::OPENING)
+}
+
+/// How long an opening takes to build itself, in seconds.
+const INTRO: f32 = 3.0;
 
 /// Seconds since the full-screen onboarding opened; infinite (everything shown) in fixtures.
 fn elapsed(app: &App) -> f32 {
@@ -618,7 +639,7 @@ fn elapsed(app: &App) -> f32 {
 }
 
 /// 0 before `start`, 1 after `start + length`, eased out in between.
-fn ease(t: f32, start: f32, length: f32) -> f32 {
+pub(super) fn ease(t: f32, start: f32, length: f32) -> f32 {
     let x = ((t - start) / length).clamp(0.0, 1.0);
     1.0 - (1.0 - x).powi(3)
 }
@@ -627,90 +648,14 @@ fn ease(t: f32, start: f32, length: f32) -> f32 {
 /// Afterwards every screen is still, so onboarding costs nothing while you read.
 pub fn deadline(app: &App) -> Option<std::time::Instant> {
     let t = elapsed(app);
-    if !t.is_finite() || t > INTRO || current(app).0 != WELCOME || !matches!(app.overlay, Some(Overlay::FirstRun { .. })) {
+    if !t.is_finite() || t > INTRO || !opening(current(app).0) || !matches!(app.overlay, Some(Overlay::FirstRun { .. })) {
         return None;
     }
     Some(std::time::Instant::now() + std::time::Duration::from_millis(16))
 }
 
-fn centered(b: &mut B, r: Rect, label: &str, size: f32, weight: u16, ink: glaze_ui::Rgba) {
+pub(super) fn centered(b: &mut B, r: Rect, label: &str, size: f32, weight: u16, ink: glaze_ui::Rgba) {
     text(b, r, label, size, weight, ink, Align::Center);
-}
-
-/// A feature tile on the welcome: a picture, a name and one line, fading in at `alpha`.
-fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
-    let pic = Rect::new(r.left, r.top, r.width(), r.width() * 10.0 / 16.0);
-    let (name, line) = [
-        ("Live wallpapers", "Shaders, video and 3D scenes that pause when covered"),
-        ("Widgets on glass", "Clock, weather, music, calendar and more"),
-        ("A top bar and dock", "Replace the taskbar, or keep Windows' own"),
-    ][index];
-    if alpha <= 0.0 {
-        return;
-    }
-    // The picture wipes in from the top while its words fade: no group opacity needed.
-    let start = b.list.ops.len();
-    super::controls::card_picture(b, pic, false, |b, pic| match index {
-        0 => {
-            let shown = wallpapers(app);
-            let pick = ["seascape", "milky-way", "star-nest"]
-                .iter()
-                .find_map(|id| shown.iter().copied().find(|&i| app.library.items[i].id == *id))
-                .or(shown.first().copied());
-            if let Some(i) = pick {
-                photo(app, b, pic, i);
-            }
-        }
-        1 => super::specimens::material(app, b, pic, glaze_config::look::Style::Liquid),
-        _ => super::specimens::desktop_card(app, b, pic, "macos", &[], glaze_config::look::Style::Liquid, true),
-    });
-    if alpha < 1.0 {
-        let ops = b.list.ops.split_off(start);
-        b.list.ops.push(glaze_ui::Op::Clipped {
-            rect: Rect::new(pic.left, pic.top, pic.width(), pic.height() * alpha),
-            ops: ops.into(),
-        });
-    }
-    let top = super::controls::card_label_top(b, pic) + b.px(4.0);
-    let line_h = super::controls::height(b, 22.0);
-    text(b, Rect::new(r.left, top, r.width(), line_h), name, 15.0, 600, b.p.ink1.with_alpha(alpha), Align::Start);
-    text(b, Rect::new(r.left, top + line_h, r.width(), line_h), line, 13.0, 400, b.p.ink3.with_alpha(alpha), Align::Start);
-}
-
-fn welcome(app: &App, b: &mut B, full: Rect, t: f32) {
-    let width = (full.width() - b.px(96.0)).min(b.px(1040.0));
-    let left = full.left + (full.width() - width) / 2.0;
-    let mut y = full.top + (full.height() * 0.13).max(b.px(40.0));
-    // The mark grows in, then the words rise, then the features, then the button.
-    let a = ease(t, 0.5, 0.8);
-    let size = b.px(76.0) * (0.85 + 0.15 * a);
-    let mark = Rect::new(full.left + (full.width() - size) / 2.0, y + (b.px(76.0) - size) / 2.0, size, size);
-    b.fill(mark, size * 0.28, b.p.solid.with_alpha(a));
-    b.icon(mark, glyph::WALLPAPERS, 38.0 * size / b.px(76.0), b.p.on_solid.with_alpha(a));
-    y += b.px(76.0 + 32.0);
-    let (heading, sentence) = copy(WELCOME);
-    let a = ease(t, 1.1, 0.8);
-    let rise = b.px(14.0) * (1.0 - a);
-    centered(b, Rect::new(left, y + rise, width, b.px(60.0)), heading, 46.0, 700, b.p.ink1.with_alpha(a));
-    y += b.px(68.0);
-    let a = ease(t, 1.4, 0.8);
-    centered(b, Rect::new(left, y + rise, width, b.px(28.0)), sentence, 17.0, 400, b.p.ink2.with_alpha(a));
-    y += b.px(28.0 + 52.0);
-    let gap = b.px(24.0);
-    let tile = (width - gap * 2.0) / 3.0;
-    for i in 0..3 {
-        let a = ease(t, 1.9 + i as f32 * 0.15, 0.7);
-        let r = Rect::new(left + i as f32 * (tile + gap), y + b.px(18.0) * (1.0 - a), tile, tile * 10.0 / 16.0 + b.px(64.0));
-        feature(app, b, r, a, i);
-    }
-    y += tile * 10.0 / 16.0 + b.px(64.0 + 44.0);
-    if t >= 2.6 {
-        let w = b.px(220.0);
-        let h = b.px(46.0);
-        let at = Rect::new(full.left + (full.width() - w) / 2.0, y.min(full.bottom - h - b.px(56.0)), w, h);
-        button(b, at, next_label(app), None, true, true, Action::FirstRunNext);
-        centered(b, Rect::new(left, at.bottom + b.px(10.0), width, b.px(22.0)), "Takes about a minute", 12.0, 400, b.p.ink3);
-    }
 }
 
 /// Step dots: one per step after the welcome, filled up to the current one.
@@ -787,23 +732,26 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
     );
 }
 
-/// The whole-screen onboarding: Skip, and the welcome or a step, in One UI: a near-black
-/// page, large rounded cards and pill controls.
+/// The whole-screen onboarding: the welcome, or a step on the desktop's blurred picture, in One
+/// UI: large rounded cards and pill controls.
 pub fn fullscreen(app: &App, b: &mut B, full: Rect) {
     begin(app);
     b.kit.radius.control = None;
     b.kit.radius.card = 24.0;
     let step = current(app).0;
     let t = elapsed(app);
-    // Studio's own One UI, dark: the near-black the curtains fade to, cards and pills on it.
-    b.fill(full, 0.0, b.p.chrome);
-    if step != DONE && (step != WELCOME || t >= 2.6) {
-        let width = b.button_width("Skip setup", false, true);
-        let r = Rect::new(full.right - width - b.px(24.0), full.top + b.px(20.0), width, b.px(32.0));
-        b.button(key("first-run-skip"), r, "Skip setup", None, ButtonKind::Ghost, true, Action::FirstRunSkip);
-    }
     if step == WELCOME {
-        welcome(app, b, full, t);
+        return welcome::draw(app, b, full, t);
+    }
+    welcome::behind(app, b, full);
+    if !matches!(step, DONE | whats_new::LAST) && (!opening(step) || t >= 2.0) {
+        let label = if step < whats_new::OPENING { "Skip setup" } else { "Skip" };
+        let width = b.button_width(label, false, true);
+        let r = Rect::new(full.right - width - b.px(24.0), full.top + b.px(20.0), width, b.px(32.0));
+        b.button(key("first-run-skip"), r, label, None, ButtonKind::Ghost, true, Action::FirstRunSkip);
+    }
+    if step == whats_new::OPENING {
+        whats_new::opening(app, b, full, t);
     } else {
         step_screen(app, b, full, step);
     }

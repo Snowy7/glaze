@@ -10,6 +10,8 @@ pub(crate) mod controls;
 pub use controls::display_name;
 pub(crate) mod editors;
 pub(crate) mod first_run;
+mod welcome;
+pub(crate) mod whats_new;
 pub(crate) use first_run::run as run_first_run;
 mod history;
 pub(crate) use history::time_label as history_time;
@@ -310,6 +312,9 @@ pub enum Command {
     SameBars,
     FirstRunBack,
     FirstRunConsent(Option<bool>),
+    /// The first run (0) or what's new, again, inside the window.
+    Introduce(u8),
+    CheckUpdates,
     ApplyChoice(u64, Box<Action>),
     /// Opens or closes a chooser's popover, focusing the given card when it opens.
     Chooser(u64, usize),
@@ -356,6 +361,16 @@ pub fn run(app: &mut App, command: Command) {
         Command::SameBars => editors::same_bars(app),
         Command::FirstRunBack => first_run::back(app),
         Command::FirstRunConsent(choice) => first_run::consent(app, choice),
+        Command::Introduce(step) => {
+            run(app, Command::Open(Page::FirstRun));
+            app.overlay = Some(crate::app::Overlay::FirstRun { step, starter: None, taskbar: 0 });
+            app.panel.as_mut().unwrap().intro = (!app.fixture).then(std::time::Instant::now);
+        }
+        Command::CheckUpdates => {
+            if let Err(error) = crate::system::check_updates() {
+                app.alert(format!("{error:#}"));
+            }
+        }
         Command::Chooser(id, focus) => choosers::toggle(app, id, focus),
         Command::ApplyChoice(disclosure, action) => {
             app.nav.more.remove(&disclosure);
@@ -388,6 +403,9 @@ pub fn run(app: &mut App, command: Command) {
                 app.nav.scroll.remove(&key("window-stage"));
             }
             app.panel.as_mut().unwrap().page = page;
+            if page == Page::General {
+                app.read_autostart();
+            }
             if page == Page::Wallpapers {
                 crate::editing::workshop::look(app);
             }

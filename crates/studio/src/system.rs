@@ -381,6 +381,13 @@ pub fn run(app: &mut crate::app::App, message: String, job: impl FnOnce() -> Res
     });
 }
 
+/// Looks for a new version now: the updater's own window has the answer.
+pub fn check_updates() -> Result<()> {
+    let updater = find_exe("GlazeUpdate.exe").context("GlazeUpdate.exe isn't installed beside Studio")?;
+    Command::new(updater).spawn().context("starting GlazeUpdate.exe")?;
+    Ok(())
+}
+
 /// Starts core (it reads `config.json` itself); nothing if it's running.
 pub fn start() -> Result<()> {
     if processes().iter().any(|(_, n)| n.eq_ignore_ascii_case("glaze-core.exe")) {

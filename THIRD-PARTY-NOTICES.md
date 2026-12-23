@@ -176,7 +176,7 @@ Keep all three with any copy of the themes.
 | Licence | Themes |
 |---|---|
 | CC BY 4.0 | charge-city, cozy-fireplace, spring-forest (Blender Foundation); milky-way (ESO/C. Malin) |
-| CC BY-SA 4.0 | KDE Plasma wallpapers: waterfall-dusk, waterfall-day, coast-night, nexus, nuvole-night, lantern-rain, paper-pines, paper-pines-dusk (Krystian Zajdel); high-peak-snow, high-peak-night (Andy Betts); violet-fans (Lucas Andrade); honeywave (Ken Vermette); flow-night (Sandra Smukaste); scarlet-tree-day, scarlet-tree-night (axo1otl); tide-line (Nikita Babin); first-ice (Santiago Cézar); low-poly-lake (Alesya Khoteeva). Pop!_OS wallpapers: ice-cave, desert-outpost, jungle-outpost (Nick Nazzaro for System76) |
+| CC BY-SA 4.0 | KDE Plasma wallpapers: waterfall-dusk, waterfall-day, coast-night, nexus, nuvole-night, lantern-rain, paper-pines, paper-pines-dusk (Krystian Zajdel); high-peak-snow, high-peak-night (Andy Betts; Studio's welcome screen shows the second, scaled to 2560×1440); violet-fans (Lucas Andrade); honeywave (Ken Vermette); flow-night (Sandra Smukaste); scarlet-tree-day, scarlet-tree-night (axo1otl); tide-line (Nikita Babin); first-ice (Santiago Cézar); low-poly-lake (Alesya Khoteeva). Pop!_OS wallpapers: ice-cave, desert-outpost, jungle-outpost (Nick Nazzaro for System76) |
 | CC BY-SA 3.0 | GNOME backgrounds: pearl-petals, dark-ridges, light-ridges, ember-stripes, pixel-fire, neon-edges, golden-fold (Jakub Steiner) |
 | CC0 1.0 | great-wave (Katsushika Hokusai; The Metropolitan Museum of Art, Open Access) |
 | MIT | fluids (Pavel Dobryakov); star-nest (Pablo Román Andrioli); vanta-waves (Teng Bao, three.js authors) |

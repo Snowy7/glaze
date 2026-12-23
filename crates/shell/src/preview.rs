@@ -66,7 +66,7 @@ pub mod bars {
 /// The desktop widgets.
 pub mod widgets {
     pub use crate::widgets::model::{Model, Task, Widget};
-    pub use crate::widgets::time::Stamp;
+    pub use crate::widgets::time::{Stamp, week_start};
     pub use crate::widgets::view::{Frame, view};
 
     /// The widgets' tokens from a merged appearance map (what the live host uses).

@@ -2,8 +2,30 @@
 
 Download **GlazeSetup-0.6.0-x64.exe** for Windows x64 and run it over your existing installation, or choose **Check for updates** in the tray menu. Your settings, pins and paired machines stay in place.
 
+## A new welcome, and what's new
+
+- **What's new.** After this update Studio shows what 0.5.0 and 0.6.0 brought, with a switch beside each thing. Nothing changes until you switch it on, and **Studio → About → What's new** shows it again.
+- **A new first run.** Your screen turns into a Glaze desktop, with the greeting in the middle of it. The taskbar choice shows pictures instead of a list.
+
+## Updates that work
+
+- **One click.** **Update** downloads the new version, closes Glaze's apps, installs it and starts Glaze again. Setup used to stop and ask you to close the apps yourself, even one that had no window to close.
+- **Unsaved work stays safe.** If an app has something to save, Setup shows it and goes on by itself once you have answered.
+- **Programs you started from the dock no longer block an update.** They kept Glaze's folder in use, and Windows then refused to replace it.
+- **New versions show up within the hour** instead of within 12 hours, in the corner of the screen and never over a game or a film. **Later** puts one off for a day.
+
+Coming from 0.5.0 or older, the first notice can still take up to 12 hours. **Check for updates** in the tray menu finds this version at once.
+
+## Recordings with sound
+
+- **Screen recordings have sound.** They were silent unless you found two small icons. What the PC plays is recorded now, and so is the pointer. Your microphone stays off until you switch it on.
+- **Labelled switches before you start:** PC sound, microphone, pointer and GIF. Glaze keeps your choice, and **Studio → Capture → Screen recordings** has them too.
+- **You can see that you are heard.** The stop control has a level meter for the PC and for the microphone, says when Windows has no microphone for it, and switches either on or off in the middle of a recording.
+- **Sound stays in step with the picture**, also after a quiet part, and goes on when you plug in or change headphones.
+
 ## Fixed
 
+- **Start with Windows always looked off.** Studio never asked Windows, so its switch showed off although Glaze did start with you. It shows the real state now, and the startup lists in Tasks and Settings no longer leave Glaze out.
 - **A black screen at the first start.** The first run could stay behind its own black cover, so there was nothing to see or click. It always comes to the front now.
 - **The first widgets stay.** Going through the first run without picking a look could remove the clock and the weather from the desktop, and Studio's last step showed Start with Windows as off when it was on.
 - **Outlines on the dock, the top bar and widgets while you weren't editing.** Trying a theme or a preset in Studio could leave the desktop in editing mode: everything under the pointer got an outline, and a click selected it. Only the desktop editor does that now, and only while it is open.

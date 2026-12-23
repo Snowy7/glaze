@@ -373,7 +373,7 @@ fn render_window_pages() {
 /// Every full-screen onboarding step, on a large and a small display.
 #[test]
 fn render_onboarding_steps() {
-    use crate::panel::{Command, Page, first_run};
+    use crate::panel::{Command, Page, first_run, whats_new};
     let out = std::env::var_os("GLAZE_STUDIO_WINDOW_SHOTS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\glaze-targets\studio-window\shots"));
@@ -392,6 +392,10 @@ fn render_onboarding_steps() {
                 (first_run::WALLPAPER, "wallpaper"),
                 (first_run::EXTRAS, "extras"),
                 (first_run::DONE, "done"),
+                (whats_new::OPENING, "news"),
+                (whats_new::STEPS[0], "news-apps"),
+                (whats_new::STEPS[1], "news-windows"),
+                (whats_new::STEPS[2], "news-lighter"),
             ] {
                 app.overlay = Some(crate::app::Overlay::FirstRun { step, starter: None, taskbar: 0 });
                 app.toast = None;
@@ -399,7 +403,7 @@ fn render_onboarding_steps() {
                 assert!(app.frame.targets.iter().any(|t| t.action == Action::FirstRunNext));
                 assert_eq!(
                     app.frame.targets.iter().any(|t| t.action == Action::FirstRunSkip),
-                    step != first_run::DONE
+                    !matches!(step, first_run::DONE | whats_new::LAST)
                 );
                 let file = format!(
                     "onboarding-{name}-{}x{}-{}.png",

@@ -124,7 +124,7 @@ pub fn offset(ops: &[Op], dx: f32, dy: f32) -> impl Iterator<Item = Op> + '_ {
 }
 
 /// The centred crop of `image` that covers `rect` without stretching.
-fn cover_source(rect: Rect, image: &Image) -> Rect {
+pub(crate) fn cover_source(rect: Rect, image: &Image) -> Rect {
     let (iw, ih) = (image.width as f32, image.height as f32);
     let scale = (rect.width() / iw).max(rect.height() / ih);
     let (sw, sh) = (rect.width() / scale, rect.height() / scale);
