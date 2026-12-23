@@ -123,7 +123,7 @@ fn finish(app: &mut App) {
             Op { doc: DocId::Studio, path: "/first_run_done".into(), value: Some(true.into()) },
             Op {
                 doc: DocId::Studio, path: "/onboarding_revision".into(),
-                value: Some(crate::app::ONBOARDING_REVISION.into()),
+                value: Some(glaze_config::ONBOARDING_REVISION.into()),
             },
             // The first run shows everything there is, so none of it is news afterwards.
             Op { doc: DocId::Studio, path: "/whats_new_revision".into(), value: Some(whats_new::REVISION.into()) },
@@ -644,14 +644,22 @@ pub(super) fn ease(t: f32, start: f32, length: f32) -> f32 {
     1.0 - (1.0 - x).powi(3)
 }
 
-/// The next frame the full-screen onboarding wants: only while the welcome builds itself.
+/// The next frame the full-screen onboarding wants: only while an opening builds itself.
 /// Afterwards every screen is still, so onboarding costs nothing while you read.
 pub fn deadline(app: &App) -> Option<std::time::Instant> {
-    let t = elapsed(app);
-    if !t.is_finite() || t > INTRO || !opening(current(app).0) || !matches!(app.overlay, Some(Overlay::FirstRun { .. })) {
-        return None;
-    }
+    app.panel.as_ref()?.intro?;
     Some(std::time::Instant::now() + std::time::Duration::from_millis(16))
+}
+
+/// Draws an opening's next frame, and all of it once its time is over: however late that is
+/// noticed on a busy PC, the words and buttons are there without anyone touching the mouse.
+pub fn tick(app: &mut App) {
+    let over = elapsed(app) >= INTRO || !opening(current(app).0) || !matches!(app.overlay, Some(Overlay::FirstRun { .. }));
+    let Some(state) = app.panel.as_mut().filter(|state| state.intro.is_some()) else { return };
+    if over {
+        state.intro = None;
+    }
+    app.dirty = true;
 }
 
 pub(super) fn centered(b: &mut B, r: Rect, label: &str, size: f32, weight: u16, ink: glaze_ui::Rgba) {
@@ -761,6 +769,27 @@ pub fn fullscreen(app: &App, b: &mut B, full: Rect) {
 mod tests {
     use super::*;
     use crate::docs::DocId;
+
+    #[test]
+    fn an_opening_draws_itself_to_its_end_without_any_input() {
+        use std::time::{Duration, Instant};
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::window_app(true, &ui, (1280, 800));
+        app.overlay = Some(Overlay::FirstRun { step: WELCOME, starter: None, taskbar: 0 });
+        app.panel.as_mut().unwrap().intro = Some(Instant::now());
+        app.dirty = false;
+        assert!(deadline(&app).is_some());
+        app.tick();
+        assert!(app.dirty && deadline(&app).is_some(), "the next frame has to be drawn");
+        // The next look comes long after the end, as on a busy PC.
+        app.panel.as_mut().unwrap().intro = Instant::now().checked_sub(Duration::from_secs(60));
+        app.dirty = false;
+        app.tick();
+        assert!(app.dirty && elapsed(&app).is_infinite(), "everything is drawn once more, finished");
+        app.dirty = false;
+        app.tick();
+        assert!(!app.dirty && deadline(&app).is_none(), "and nothing after that");
+    }
 
     #[test]
     fn consent_requires_an_explicit_choice() {

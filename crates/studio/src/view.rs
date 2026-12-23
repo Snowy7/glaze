@@ -100,6 +100,7 @@ pub fn animation_deadline(app: &App) -> Option<std::time::Instant> {
 
 pub fn tick(app: &mut App) {
     crate::editing::plugins::pairing::tick(app);
+    crate::panel::first_run::tick(app);
     if let Some(state) = app.panel.as_mut()
         && let Some(animation) = &state.window.sidebar
     {

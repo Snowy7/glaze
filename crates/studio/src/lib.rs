@@ -588,6 +588,10 @@ fn run() -> Result<()> {
             s.render();
         }
     })));
+    // The opening starts now that its window is there, not while it was still being made.
+    if let Some(intro) = studio.borrow_mut().app.panel.as_mut().and_then(|panel| panel.intro.as_mut()) {
+        *intro = Instant::now();
+    }
     let result = pump(&studio, &rx);
     glaze_app::native::on_moved(hwnd, None);
     glaze_ui::set_modal_hook(None);

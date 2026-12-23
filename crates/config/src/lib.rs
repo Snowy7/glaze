@@ -232,6 +232,10 @@ pub struct Experimental {
     pub without_explorer: bool,
 }
 
+/// The first run's version, `onboarding_revision` in `studio.json`. Raised only when an
+/// existing installation needs to see a new setup flow.
+pub const ONBOARDING_REVISION: u64 = 2;
+
 /// `%APPDATA%\glaze`: config plus the user's own `themes\`.
 pub fn dir() -> Result<PathBuf> {
     let appdata = std::env::var_os("APPDATA").context("APPDATA is not set")?;

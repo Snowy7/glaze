@@ -32,7 +32,7 @@ impl Card {
             return Ok(None);
         }
         let studio: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        if studio["first_run_done"] != true && studio["onboarding_revision"].as_u64().unwrap_or(0) == 0 {
+        if setup_ahead(&studio) || welcoming() {
             return Ok(None);
         }
         let surface = Surface::new(Kind::Popup { activate: false }, "Glaze privacy", Role::Pane)?;
@@ -77,6 +77,18 @@ impl Card {
             .present(ui, origin, (width as u32, height as u32), list)?;
         Ok(())
     }
+}
+
+/// Studio's setup is still to come, and asks the same question itself.
+fn setup_ahead(studio: &serde_json::Value) -> bool {
+    studio["onboarding_revision"].as_u64().unwrap_or(0) < glaze_config::ONBOARDING_REVISION
+}
+
+/// Studio's full-screen setup or What's new is open: its black curtains cover the displays.
+fn welcoming() -> bool {
+    use windows::{Win32::UI::WindowsAndMessaging::FindWindowW, core::w};
+    // SAFETY: a search by class name only.
+    unsafe { FindWindowW(w!("glaze.studio.curtain"), None) }.is_ok()
 }
 
 fn view(
@@ -260,4 +272,14 @@ fn consent_choices_have_equal_weight() {
             .unwrap();
         }
     }
+}
+
+#[test]
+fn setup_asks_first_when_it_is_still_to_come() {
+    use serde_json::json;
+    // The second is an installation from before setup was numbered: it sees the new one.
+    for studio in [json!({}), json!({"first_run_done": true}), json!({"first_run_done": true, "onboarding_revision": 1})] {
+        assert!(setup_ahead(&studio), "{studio}");
+    }
+    assert!(!setup_ahead(&json!({"onboarding_revision": glaze_config::ONBOARDING_REVISION})));
 }

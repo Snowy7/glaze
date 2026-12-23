@@ -1919,9 +1919,6 @@ pub fn theme_name(docs: &Docs) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Advance only when an existing installation needs to see a new setup flow.
-pub(crate) const ONBOARDING_REVISION: u64 = 2;
-
 /// What Studio opens with instead of its own pages: the first run, or what an update brought.
 fn first_screen(docs: &Docs) -> Option<u8> {
     use crate::panel::{first_run, whats_new};
@@ -1934,7 +1931,7 @@ fn first_screen(docs: &Docs) -> Option<u8> {
 fn first_run_due(docs: &Docs) -> bool {
     docs.get(DocId::Studio, "/onboarding_revision")
         .and_then(Value::as_u64)
-        .unwrap_or(0) < ONBOARDING_REVISION
+        .unwrap_or(0) < glaze_config::ONBOARDING_REVISION
 }
 
 #[test]
@@ -1967,7 +1964,7 @@ fn onboarding_runs_once_for_new_and_legacy_installs() {
         assert_eq!(first_screen(&docs), Some(crate::panel::first_run::WELCOME));
         docs.edit("Setup", &[Op {
             doc: DocId::Studio, path: "/onboarding_revision".into(),
-            value: Some(Value::from(ONBOARDING_REVISION)),
+            value: Some(Value::from(glaze_config::ONBOARDING_REVISION)),
         }]).unwrap();
         // Set up before the update: only its news is left to show.
         assert_eq!(first_screen(&docs), Some(crate::panel::whats_new::OPENING));

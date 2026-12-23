@@ -994,7 +994,7 @@ fn first_run_stays_in_the_panel_and_finishes_through_its_footer() {
         app.get(DocId::Studio, "/first_run_done"),
         Some(&json!(true))
     );
-    assert_eq!(app.get(DocId::Studio, "/onboarding_revision"), Some(&json!(crate::app::ONBOARDING_REVISION)));
+    assert_eq!(app.get(DocId::Studio, "/onboarding_revision"), Some(&json!(glaze_config::ONBOARDING_REVISION)));
     assert!(
         DocId::ALL
             .into_iter()
