@@ -1,4 +1,4 @@
-# Exercise the exact embedded ZIP and updater in disposable directories. No desktop changes.
+# Exercise the exact embedded release and updater in disposable directories. No desktop changes.
 param(
     [Parameter(Mandatory)][string]$TestRoot,
     [string]$Distribution,
@@ -20,13 +20,18 @@ foreach ($asset in $exe, $zip) {
 }
 $flags = [Reflection.BindingFlags]'NonPublic,Static'
 $assembly = [Reflection.Assembly]::LoadFile($exe)
-$embedded = $assembly.GetManifestResourceStream('Glaze.zip')
-try {
-    if ((Get-FileHash -InputStream $embedded).Hash -ne (Get-FileHash -LiteralPath $zip).Hash) {
-        throw 'Setup payload and release ZIP differ.'
-    }
-} finally { $embedded.Dispose() }
 $root = $assembly.GetType('Glaze.Installer').GetMethod('Extract', $flags).Invoke($null, @("$TestRoot\setup"))
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    foreach ($entry in $archive.Entries) {
+        $stream = $entry.Open()
+        try { $sha = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+        $unpacked = "$TestRoot\setup\" + $entry.FullName.Replace('/', '\')
+        if ((Get-FileHash -LiteralPath $unpacked).Hash -ne $sha) { throw "Setup and the release ZIP differ: $($entry.FullName)" }
+    }
+    if (@(Get-ChildItem -LiteralPath "$TestRoot\setup" -Recurse -File).Count -ne $archive.Entries.Count) { throw 'Setup and the release ZIP hold different files.' }
+} finally { $archive.Dispose() }
 if (-not (Test-Path -LiteralPath "$root\install.ps1")) { throw 'Setup did not unpack an installer.' }
 $update = [Reflection.Assembly]::LoadFile("$root\payload\GlazeUpdate.exe").GetType('Glaze.Updates')
 $verify = $update.GetMethod('Verify', $flags)

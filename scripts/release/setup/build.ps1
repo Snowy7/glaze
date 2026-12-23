@@ -19,7 +19,7 @@ using System.Reflection;
                 "/resource:$Resource,publisher.cer", "$PSScriptRoot\Updates.cs")
         } else {
             $options += @('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
-                "/resource:$Resource,Glaze.zip", "$PSScriptRoot\Installer.cs")
+                "/resource:$Resource,Glaze.pack", "$PSScriptRoot\Installer.cs", "$PSScriptRoot\Pack.cs")
         }
         & $compiler @options "$PSScriptRoot\Window.cs" $meta | Out-Host
         if ($LASTEXITCODE) { throw "Failed to compile $title" }
@@ -28,10 +28,16 @@ using System.Reflection;
     }
 }
 
-function New-GlazeSetup([string]$Zip, [string]$Certificate, [string]$Version) {
+# $Zip holds the release uncompressed: packing it here finds what its files have in common.
+function New-GlazeSetup([string]$Zip, [string]$Directory, [string]$Certificate, [string]$Version) {
     $name = "GlazeSetup-$Version-x64.exe"
-    $exe = Join-Path (Split-Path $Zip -Parent) $name
-    New-GlazeExecutable -Output $exe -Resource $Zip -Version $Version
+    $exe = Join-Path $Directory $name
+    Add-Type -LiteralPath "$PSScriptRoot\Pack.cs"
+    $pack = "$Zip.pack"
+    try {
+        [IO.File]::WriteAllBytes($pack, [Glaze.Pack]::Write([IO.File]::ReadAllBytes($Zip)))
+        New-GlazeExecutable -Output $exe -Resource $pack -Version $Version
+    } finally { Remove-Item -LiteralPath $pack -Force -ErrorAction SilentlyContinue }
     $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     $public = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $Certificate
     $signer = Get-Item -LiteralPath "Cert:\CurrentUser\My\$($public.Thumbprint)"

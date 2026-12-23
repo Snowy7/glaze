@@ -166,18 +166,24 @@ Run payload\docs\release-test.md on a second PC before calling this release qual
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
     # .NET Framework's CreateFromDirectory writes backslash names under PowerShell 5.1.
     # Use standard ZIP separators so Explorer and other extractors agree on the layout.
-    $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
-    try {
-        foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File) {
-            $relative = $file.FullName.Substring($stage.Length + 1).Replace('\', '/')
-            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $relative,
-                [IO.Compression.CompressionLevel]::Optimal) | Out-Null
-        }
-    } finally { $archive.Dispose() }
+    # Files of a kind next to each other pack best in Setup.
+    $files = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object Extension, FullName
+    function Write-Archive([string]$Path, [IO.Compression.CompressionLevel]$Level) {
+        $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($file in $files) {
+                $relative = $file.FullName.Substring($stage.Length + 1).Replace('\', '/')
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $relative, $Level) | Out-Null
+            }
+        } finally { $archive.Dispose() }
+    }
+    Write-Archive $zip Optimal
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     "$hash  $name.zip" | Set-Content -LiteralPath ($zip + '.sha256') -Encoding ASCII
     Write-Host "$zip ($((Get-Item -LiteralPath $zip).Length) bytes), SHA256 $hash"
-    New-GlazeSetup -Zip $zip -Certificate $certificate -Version $GlazeVersion
+    $plain = Join-Path $stage 'setup.zip'
+    Write-Archive $plain NoCompression
+    New-GlazeSetup -Zip $plain -Directory $OutputDirectory -Certificate $certificate -Version $GlazeVersion
 } finally {
     if ($stage) {
         $stage = Assert-ChildPath $stage $OutputDirectory

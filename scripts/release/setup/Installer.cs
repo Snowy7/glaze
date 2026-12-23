@@ -65,8 +65,8 @@ namespace Glaze {
         }
 
         internal static string Extract(string work) {
-            using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("Glaze.zip"))
-            using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) {
+            using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("Glaze.pack"))
+            using (var zip = new ZipArchive(new MemoryStream(Pack.Read(data)), ZipArchiveMode.Read)) {
                 zip.ExtractToDirectory(work);
             }
             return Path.Combine(work, "Glaze-" + SetupWindow.VersionName + "-windows-x64");
