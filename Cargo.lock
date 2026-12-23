@@ -1659,6 +1659,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-clock"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "glaze-agent",
+ "glaze-app",
+ "glaze-config",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "glaze-config"
 version = "0.5.0"
 dependencies = [
