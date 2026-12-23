@@ -272,12 +272,8 @@ impl Dialog {
         let title = text(h, None)?;
         let button = text(ok, None)?.replace('&', "");
         let name = text(edit, None)?;
-        let place = place
-            .split_once(": ")
-            .map_or(place.as_str(), |(_, p)| p)
-            .trim();
-        let path = if Path::new(place).is_absolute() {
-            place.to_owned()
+        let path = if let Some(path) = located(&place) {
+            path.to_owned()
         } else if mode == Mode::Open {
             RECENT.into()
         } else {
@@ -293,9 +289,16 @@ impl Dialog {
             .iter()
             .filter_map(crate::shell::known_folder)
             .find(|path| {
-                Path::new(path)
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(std::ffi::OsStr::new(place)))
+                // Shown by the name it has in the person's language.
+                crate::shell::item(path)
+                    .and_then(|i| crate::shell::display(&i, SIGDN_NORMALDISPLAY))
+                    .is_ok_and(|name| {
+                        !name.is_empty()
+                            && place.trim_end().strip_suffix(&*name).is_some_and(|before| {
+                                before.trim_end().is_empty()
+                                    || before.trim_end().ends_with([':', '：'])
+                            })
+                    })
             })
             .context("Unknown save folder")?
         };
@@ -399,6 +402,35 @@ fn wait_for_close(h: HWND, mut replace: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The path in "Address: C:\\Users", whatever the word before it is.
+fn located(address: &str) -> Option<&str> {
+    let drive = address.find(":\\").and_then(|i| i.checked_sub(1));
+    let path = address.get(drive.or_else(|| address.find("\\\\"))?..)?.trim_end();
+    Path::new(path).is_absolute().then_some(path)
+}
+
+/// One of the dialogs' own sentences, in the language Windows shows them in.
+fn said(id: u32) -> Result<String> {
+    use windows::{Win32::System::LibraryLoader::*, core::w};
+    let mut buf = [0; 512];
+    // SAFETY: the library is only read for its text, and the buffer outlives the call.
+    let n = unsafe {
+        let library = LoadLibraryExW(w!("comdlg32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let n = LoadStringW(
+            Some(library.into()),
+            id,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            buf.len() as i32,
+        );
+        let _ = FreeLibrary(library);
+        n
+    };
+    ensure!(n > 0, "Unknown sentence");
+    Ok(String::from_utf16_lossy(&buf[..n as usize]).replace("\r\n", "\n"))
+}
+const REPLACE_TITLE: u32 = 435;
+const REPLACE_QUESTION: u32 = 257;
+
 fn automation() -> Result<IUIAutomation> {
     // SAFETY: the calling worker has initialized COM.
     Ok(unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?)
@@ -425,7 +457,8 @@ fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
         .file_name()
         .context("Missing name")?
         .to_string_lossy();
-    let expected = format!("{name} already exists.\nDo you want to replace it?");
+    let expected = said(REPLACE_QUESTION)?.replace("%1", &name);
+    let title = said(REPLACE_TITLE)?;
     let ui = automation()?;
     // SAFETY: never send a generic Yes. Match the owner, thread, question and
     // both task-dialog buttons, then invoke that particular automation element.
@@ -434,7 +467,7 @@ fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
             GetWindow(popup, GW_OWNER)? == dialog
                 && GetWindowThreadProcessId(dialog, None) == GetWindowThreadProcessId(popup, None)
                 && class(popup) == "#32770"
-                && text(popup, None)? == "Confirm Save As",
+                && text(popup, None)? == title,
             "Other prompt"
         );
         let root = ui.ElementFromHandle(popup)?;
@@ -448,8 +481,9 @@ fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
                 "ContentText" => {
                     question = item.CurrentName()?.to_string().replace("\r\n", "\n") == expected
                 }
-                "CommandButton_6" if item.CurrentName()?.to_string() == "Yes" => yes = Some(item),
-                "CommandButton_7" if item.CurrentName()?.to_string() == "No" => no = true,
+                // Named after what they answer, IDYES and IDNO, in every language.
+                "CommandButton_6" => yes = Some(item),
+                "CommandButton_7" => no = true,
                 "MainIcon" | "TitleBar" => {}
                 "" if item.CurrentControlType()? == UIA_TitleBarControlTypeId => {}
                 _ => anyhow::bail!("Unexpected control"),
@@ -501,4 +535,15 @@ pub fn place(window: HWND, dialog: HWND, scale: f32) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn the_address_and_the_question_are_read_in_any_language() {
+    assert_eq!(located("Address: C:\\Users"), Some("C:\\Users"));
+    assert_eq!(located("Adresse\u{a0}: D:\\"), Some("D:\\"));
+    assert_eq!(located("العنوان: \\\\nas\\a"), Some("\\\\nas\\a"));
+    assert_eq!(located("Address: Documents"), None);
+    // Windows still has both sentences where they were.
+    assert!(said(REPLACE_QUESTION).unwrap().contains("%1"));
+    assert!(!said(REPLACE_TITLE).unwrap().is_empty());
 }

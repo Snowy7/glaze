@@ -349,8 +349,8 @@ everything** includes it. You can keep Explorer for opening folders.
 The shell watches for standard Windows file dialogs. Elevated programs, full-screen
 games and apps with their own pickers keep their windows. Files hands control back
 to Windows for extra controls, unreadable file types and unexpected questions.
-After **Replace**, Files answers only the standard English confirmation for that
-exact name. Other confirmations stay with Windows.
+After **Replace**, Files answers only Windows' own question about that exact name,
+in whatever language Windows speaks. Other questions stay with Windows.
 
 The app receives the result through its original dialog. If Files exits early, the
 shell restores that dialog. If both exit, the shell checks for abandoned dialogs
