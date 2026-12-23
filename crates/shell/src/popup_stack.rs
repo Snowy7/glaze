@@ -108,6 +108,8 @@ fn move_glass(client: HWND) {
     // under the client would keep swapping them and could revisit them forever.
     let mut anchor = client;
     for glass in pieces {
+        // The engine's thread owns these windows. A plain SetWindowPos would wait for it, for as
+        // long as it is busy, and every bar would stand still with this popup.
         // SAFETY: move only this popup's glass, with no activation, geometry change or redraw.
         unsafe {
             if GetWindow(anchor, GW_HWNDNEXT).ok() != Some(glass) {
@@ -118,7 +120,7 @@ fn move_glass(client: HWND) {
                     0,
                     0,
                     0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
                 );
             }
         }
@@ -153,6 +155,61 @@ mod tests {
             next = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok();
         }
         panic!("no fixture window below {window:?}");
+    }
+
+    /// The wallpaper's thread can be busy for seconds (a first shader, a video starting).
+    #[test]
+    fn a_busy_engine_cannot_hold_up_a_popup() {
+        use std::{sync::mpsc, time::{Duration, Instant}};
+        // SAFETY: every window is this test's own, off screen, never activated or shown.
+        unsafe {
+            let window = |class| {
+                let instance = GetModuleHandleW(None).unwrap();
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                    class,
+                    w!("busy engine fixture"),
+                    WS_POPUP,
+                    -30000,
+                    -30000,
+                    100,
+                    100,
+                    None,
+                    None,
+                    Some(instance.into()),
+                    None,
+                )
+                .unwrap()
+            };
+            RegisterClassExW(&WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(fixture_proc),
+                hInstance: GetModuleHandleW(None).unwrap().into(),
+                lpszClassName: w!("glaze.wallpaper.glass"),
+                ..Default::default()
+            });
+            let popup = window(w!("STATIC"));
+            let client = popup.0 as isize;
+            let (made, ready) = mpsc::channel();
+            let (free, busy) = mpsc::channel::<()>();
+            let engine = std::thread::spawn(move || {
+                let glass = window(w!("glaze.wallpaper.glass"));
+                SetPropW(glass, w!("glaze.glass.client"), Some(HANDLE(client as _))).unwrap();
+                made.send(glass.0 as isize).unwrap();
+                // Not one message is read until the popup has been raised.
+                let _ = busy.recv_timeout(Duration::from_secs(5));
+                let _ = DestroyWindow(glass);
+            });
+            let glass = HWND(ready.recv().unwrap() as _);
+            assert_ne!(GetWindow(popup, GW_HWNDNEXT).ok(), Some(glass));
+            let start = Instant::now();
+            move_glass(popup);
+            let waited = start.elapsed();
+            let _ = free.send(());
+            engine.join().unwrap();
+            let _ = DestroyWindow(popup);
+            assert!(waited < Duration::from_secs(1), "the popup waited {waited:?} for the engine");
+        }
     }
 
     #[test]

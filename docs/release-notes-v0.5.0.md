@@ -19,6 +19,7 @@ Download **GlazeSetup-0.5.0-x64.exe** for Windows x64 and run it over your exist
 ## Fixed
 
 - **Windows that stopped responding.** Files, Studio, the bars, menus and the other apps no longer wait for a slow drive, another program or Explorer: that work now happens beside the window. Previewing a Word document, for one, could freeze Files until Word had started.
+- **The dock and the top bar freezing under the pointer.** Showing the name of an app could wait for the wallpaper, and both bars stood still for as long as it was busy.
 - A wallpaper that takes long to load no longer holds up the desktop.
 - What other programs add to the desktop's right-click menu (cloud drives, graphics drivers, Git) now runs in a process of its own. If it hangs or crashes, the bars keep going.
 - The wallpaper shows about two seconds sooner after you sign in or switch it on. It no longer waits for its glass.
