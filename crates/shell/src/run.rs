@@ -1,4 +1,4 @@
-//! glaze-shell: the native shell (docs/ui.md). One UI thread on `glaze-ui`, whose loop sleeps
+//! `glaze-shell.exe`: the native shell (docs/ui.md). One UI thread on `glaze-ui`, whose loop sleeps
 //! in `MsgWaitForMultipleObjectsEx` until a message, an input event or its supervisor's exit
 //! wakes it. It hosts the native top bar, dock and desktop right-click menu.
 //!
@@ -6,17 +6,10 @@
 //! process), and on `WM_CLOSE` to its inbox window (class `glaze.shell.inbox`). A second
 //! shell started while one runs exits at once.
 
-// No console window in release builds; logs go to a file (see init_logging).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
-// The shell's modules are a library (`lib.rs`) so Studio can draw previews with them.
-use glaze_shell::{bars, desktop_menu, flyouts, inbox, integrations, jiggle, look, overlay_client, reports, studio_pick, widgets};
-
-mod consent;
-mod file_picker;
-mod game;
-mod wakes;
-
+use crate::{
+    bars, consent, desktop_menu, file_picker, flyouts, game, inbox, integrations, jiggle, look, overlay_client, reports, studio_pick,
+    widgets,
+};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -45,7 +38,7 @@ use crate::desktop_menu::{DesktopMenu, Settings};
 use crate::inbox::{Inbox, Msg, WM_CONFIG, WM_PALETTE};
 use crate::wakes::{Cause, Wakes};
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     glaze_desktop::init_logging();
     glaze_telemetry::init(glaze_telemetry::Process::Shell);
     glaze_desktop::health::watch();

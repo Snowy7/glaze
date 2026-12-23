@@ -66,7 +66,10 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
+# Built small: a third less code to download, load and keep in memory. What draws, decodes,
+# searches and hashes is built for speed below; nothing measured slower for the rest.
 [profile.release]
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 panic = "abort"
@@ -81,10 +84,32 @@ lto = "off"
 codegen-units = 16
 incremental = true
 
-# Studio's many native settings views favor a smaller resident code footprint.
-[profile.release.package.glaze-studio]
-opt-level = "s"
-
+[profile.release.package]
+stillkit = { opt-level = 3 }
+stillkit-glass = { opt-level = 3 }
+taffy = { opt-level = 3 }
+glaze-wallpaper = { opt-level = 3 }
+glaze-sound = { opt-level = 3 }
+glam = { opt-level = 3 }
+wgpu-core = { opt-level = 3 }
+wgpu-hal = { opt-level = 3 }
+glaze-index = { opt-level = 3 }
+memchr = { opt-level = 3 }
+aho-corasick = { opt-level = 3 }
+regex-automata = { opt-level = 3 }
+pulldown-cmark = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+image = { opt-level = 3 }
+"png@0.17.16" = { opt-level = 3 }
+"png@0.18.1" = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+"miniz_oxide@0.8.9" = { opt-level = 3 }
+"miniz_oxide@0.9.1" = { opt-level = 3 }
+simd-adler32 = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+quircs = { opt-level = 3 }
 
 [patch.crates-io]
 # stillkit's vendored adapter; Cargo applies only this workspace's patches.

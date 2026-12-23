@@ -1,4 +1,4 @@
-//! `glaze_apps.dll`: the code of every Glaze app, once. A program in `src/bin` loads it from its
+//! `glaze_apps.dll`: the code of every Glaze app and of the shell, once. A program in `src/bin` loads it from its
 //! own folder and calls the function named after its app.
 #![feature(exitcode_exit_method)]
 
@@ -24,6 +24,7 @@ apps! {
     glaze_notes => glaze_notes::main,
     glaze_photos => glaze_photos::main,
     glaze_settings => glaze_settings::main,
+    glaze_shell => glaze_shell::main,
     glaze_studio => glaze_studio::main,
     glaze_tasks => glaze_tasks::main,
     glaze_tools => glaze_tools::main,

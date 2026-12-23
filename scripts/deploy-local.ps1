@@ -17,8 +17,9 @@ $names = "glaze-core", "glaze-guard", "glaze-compat", "glaze-wallpaper", "glaze-
 if ($Only -contains 'glaze-core' -and $Only -notcontains 'glaze-guard') {
   $Only += 'glaze-guard'
 }
-# They share glaze_apps.dll, which goes along with any of them.
 $apps = & { . "$PSScriptRoot\release\release-common.ps1"; $GlazeApps }
+# They share glaze_apps.dll, which goes along with any of them.
+$shared = & { . "$PSScriptRoot\release\release-common.ps1"; $GlazeLibraryPrograms }
 # glaze-ctl runs for as long as an agent that uses Glaze is open: like an open app, it finishes on
 # its old image.
 $optional = $apps + "glaze-ctl", "glaze-index", "glaze-assistant", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
@@ -38,7 +39,7 @@ function Start-DesktopCore {
 function Assert-FreshBinary([string]$Name, [string]$Extension = 'exe') {
   $binary = Get-Item -LiteralPath "$From\$Name.$Extension"
   $unitName = $Name.Replace('-', '_')
-  $package = if ($Name -in $apps -or $Name -eq 'glaze_apps') { 'glaze-apps' } else { $Name }
+  $package = if ($Name -in $shared -or $Name -eq 'glaze_apps') { 'glaze-apps' } else { $Name }
   # Cargo can relink an older cached unit over release\*.exe without compiling anything.
   # Ignore examples and test harnesses: only compare the package's actual binary units.
   $units = @(Get-ChildItem -Path "$From\build\$package\*\out\$unitName.$Extension" -File -ErrorAction SilentlyContinue)
@@ -78,7 +79,7 @@ foreach ($exe in $(if ($Only) { $Only } else { $names + $apps })) {
 foreach ($exe in $names + $optional) {
   if ((Test-Selected $exe) -and (Test-Path -LiteralPath "$From\$exe.exe")) { Assert-FreshBinary $exe }
 }
-if ($apps | Where-Object { Test-Selected $_ }) { Assert-FreshBinary 'glaze_apps' 'dll' }
+if ($shared | Where-Object { Test-Selected $_ }) { Assert-FreshBinary 'glaze_apps' 'dll' }
 if ($ValidateOnly) { return }
 $identity = if (-not $Only -and -not $installed) { & "$PSScriptRoot\package\build.ps1" -ExternalLocation $destination }
 
@@ -95,7 +96,7 @@ function Copy-CheckoutBuild {
   # one finishes on its old image, renamed aside (a running program can be): the next launch gets
   # this build.
   $files = @($apps + "glaze-ctl", "glaze-index", "glaze-assistant" | Where-Object { Test-Selected $_ } | ForEach-Object { "$_.exe" })
-  if ($apps | Where-Object { Test-Selected $_ }) { $files += 'glaze_apps.dll' }
+  if ($shared | Where-Object { Test-Selected $_ }) { $files += 'glaze_apps.dll' }
   foreach ($file in $files) {
     if ((Test-Path -LiteralPath "$From\$file") -and [IO.Path]::GetFullPath("$From\$file") -ne [IO.Path]::GetFullPath("$destination\$file")) {
       Remove-Item -Path "$destination\$file.old-*" -Force -ErrorAction SilentlyContinue

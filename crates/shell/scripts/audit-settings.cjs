@@ -25,7 +25,7 @@ const refs = {
   motion: () => ref('crates/shell/src/bars/motion.rs', 'pub fn resolve('),
   styling: () => ref('crates/shell/src/bars/styling.rs', 'pub fn resolve('),
   engine: () => ref('crates/wallpaper/src/control.rs', 'Action::UpdateRenderer =>'),
-  menu: () => ref('crates/shell/src/main.rs', 'fn follow_config('),
+  menu: () => ref('crates/shell/src/run.rs', 'fn follow_config('),
   tray: () => ref('crates/shell/src/bars/mod.rs', 'self.config.tray.host'),
   clock: () => ref('crates/bars/src/clock.rs', 'let Some(pattern)'),
 };

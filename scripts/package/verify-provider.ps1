@@ -22,7 +22,7 @@ $errors = Join-Path $EvidenceDirectory 'provider-stderr.txt'
 try {
     Get-Process glaze-* -ErrorAction SilentlyContinue | Select-Object ProcessName, Id, Path | Format-Table -AutoSize | Out-Host
     Copy-Item -LiteralPath $ProbePath -Destination $probe
-    $exeManifest = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'crates\shell\glaze-shell.manifest'
+    $exeManifest = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'crates\apps\glaze-shell.manifest'
     Invoke-PackageTool (Get-SdkTool 'mt.exe') @('-nologo', '-manifest', $exeManifest, "-outputresource:$probe;#1")
     & $probe notifications --registration-only | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'packaged-registration.jsonl') -Encoding UTF8
     $arguments = @('notifications','--live','--runs=1','--seconds=60','--baseline-seconds=60',"--watch-aumid=$appId",'--watch-seconds=12')

@@ -15,11 +15,11 @@ param(
 $ErrorActionPreference = "Stop"
 # `powershell -File` passes "a,b" as one string.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-# The apps share one library, so they are one package.
-$apps = & { . "$PSScriptRoot\release\release-common.ps1"; $GlazeApps }
+# The apps and the shell share one library, so they are one package.
+$shared = & { . "$PSScriptRoot\release\release-common.ps1"; $GlazeLibraryPrograms }
 # Programs whose package is named differently.
 $packages = @{ "glaze-ctl" = "glaze-core"; "glaze-compat" = "glaze-core"; "glaze-guard" = "glaze-core"; "glaze-styler" = "glaze-app-styler"; "weather" = "glaze-plugin-weather"; "rss" = "glaze-plugin-rss" }
-foreach ($app in $apps) { $packages[$app] = "glaze-apps" }
+foreach ($program in $shared) { $packages[$program] = "glaze-apps" }
 # Always an array: splatting a lone string would pass it one character at a time.
 # glaze-assistant is a workspace of its own (see the root Cargo.toml).
 $assistant = -not $Only -or $Only -contains 'glaze-assistant'

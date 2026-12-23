@@ -1,11 +1,11 @@
 [package]
 name = "glaze-apps"
-description = "Every Glaze app in one library, and the small programs that start them"
+description = "The shell and every Glaze app in one library, and the small programs that start them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# glaze_apps.dll holds the code of all apps once. Each program in src/bin only has the app's
+# glaze_apps.dll holds the code of all apps and the shell once. Each program in src/bin only has the app's
 # icon and name, and calls into it (start.rs).
 [lib]
 crate-type = ["cdylib"]
@@ -22,6 +22,7 @@ glaze-notes = { path = "../notes" }
 glaze-photos = { path = "../photos" }
 glaze-session = { path = "../session" }
 glaze-settings = { path = "../settings" }
+glaze-shell = { path = "../shell" }
 glaze-studio = { path = "../studio" }
 glaze-tasks = { path = "../tasks" }
 glaze-tools = { path = "../tools" }

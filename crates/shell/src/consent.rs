@@ -40,7 +40,7 @@ impl Card {
         let mut card = Self {
             surface,
             input: Interaction::default(),
-            theme: glaze_shell::flyouts::look::Look::load(&ui.text).theme(),
+            theme: crate::flyouts::look::Look::load(&ui.text).theme(),
             expanded: false,
             failed: false,
         };
@@ -195,7 +195,7 @@ pub fn refresh(slot: &mut Option<Card>, ui: &mut Ui) {
             *slot = None;
             return;
         }
-        card.theme = glaze_shell::flyouts::look::Look::load(&ui.text).theme();
+        card.theme = crate::flyouts::look::Look::load(&ui.text).theme();
         let _ = card.paint(ui);
     }
 }

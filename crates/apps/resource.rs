@@ -21,6 +21,10 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn embed(exe: &str, title: &str, icon: &str) {
+    embed_with(exe, title, icon, &MANIFEST.replace("NAME", &exe.replace('-', ".")));
+}
+
+fn embed_with(exe: &str, title: &str, icon: &str, identity: &str) {
     let logo = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/logo").join(icon);
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join(exe);
     std::fs::create_dir_all(&out).unwrap();
@@ -29,7 +33,7 @@ fn embed(exe: &str, title: &str, icon: &str) {
     println!("cargo:rerun-if-env-changed=RC");
 
     let manifest = out.join("app.manifest");
-    std::fs::write(&manifest, MANIFEST.replace("NAME", &exe.replace('-', "."))).unwrap();
+    std::fs::write(&manifest, identity).unwrap();
     println!("cargo:rustc-link-arg-bin={exe}=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bin={exe}=/MANIFESTINPUT:{}", manifest.display());
 

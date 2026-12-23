@@ -5,6 +5,8 @@ $GlazeArchiveName = "Glaze-$GlazeVersion-windows-x64"
 # The apps people open. Each program only starts its app from glaze_apps.dll (crates/apps).
 $GlazeApps = 'glaze-studio', 'glaze-files', 'glaze-photos', 'glaze-media', 'glaze-capture', 'glaze-tasks', 'glaze-desktop',
     'glaze-settings', 'glaze-notes', 'glaze-calculator', 'glaze-clock', 'glaze-tools'
+# What runs from that library: the apps and the shell.
+$GlazeLibraryPrograms = $GlazeApps + 'glaze-shell'
 # Programs of older versions that this one replaced: Task Manager has the graphs.
 $GlazeFormerApps = , 'glaze-performance.exe'
 

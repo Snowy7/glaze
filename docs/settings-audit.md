@@ -26,7 +26,7 @@ Baseline labels below refer to the code before this task. **PARTIAL** means a St
 | config.json | `/pause_on_fullscreen` | Live | [crates/wallpaper/src/control.rs:108](../crates/wallpaper/src/control.rs#L108) |
 | bars.json | `/performance` | Live | [crates/shell/src/bars/motion.rs:61](../crates/shell/src/bars/motion.rs#L61); [crates/shell/src/bars/mod.rs:1898](../crates/shell/src/bars/mod.rs#L1898) |
 | bars.json | `/animation/reduceMotion` | Live | [crates/shell/src/bars/motion.rs:61](../crates/shell/src/bars/motion.rs#L61); [crates/shell/src/bars/mod.rs:1898](../crates/shell/src/bars/mod.rs#L1898) |
-| config.json | `/desktop_menu/enabled` | Live | [crates/shell/src/main.rs:475](../crates/shell/src/main.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
+| config.json | `/desktop_menu/enabled` | Live | [crates/shell/src/run.rs:475](../crates/shell/src/run.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
 | config.json | `/classic_context_menu` | Live | [crates/core/src/desktop_extras.rs:33](../crates/core/src/desktop_extras.rs#L33) |
 | config.json | `/look/material/clarity` | Live | [crates/shell/src/look_settings.rs:58](../crates/shell/src/look_settings.rs#L58); [crates/shell/src/bars/look.rs:126](../crates/shell/src/bars/look.rs#L126); [crates/shell/src/widgets/mod.rs:1171](../crates/shell/src/widgets/mod.rs#L1171) |
 | config.json | `/look/material/blur` | Live | [crates/shell/src/look_settings.rs:58](../crates/shell/src/look_settings.rs#L58); [crates/shell/src/bars/look.rs:126](../crates/shell/src/bars/look.rs#L126); [crates/shell/src/widgets/mod.rs:1171](../crates/shell/src/widgets/mod.rs#L1171) |
@@ -180,7 +180,7 @@ Baseline labels below refer to the code before this task. **PARTIAL** means a St
 | home.rs:136 | `/recent_wallpapers` | [crates/studio/src/pages/wallpapers.rs:471](../crates/studio/src/pages/wallpapers.rs#L471) (Studio library history) |
 | home.rs:186 | `/engine/gpu` | [crates/wallpaper/src/control.rs:106](../crates/wallpaper/src/control.rs#L106); [crates/config/src/engine.rs:89](../crates/config/src/engine.rs#L89) |
 | home.rs:191 | `/engine/fps` | [crates/wallpaper/src/control.rs:106](../crates/wallpaper/src/control.rs#L106); [crates/config/src/engine.rs:89](../crates/config/src/engine.rs#L89) |
-| home.rs:225 | `/desktop_menu/enabled` | [crates/shell/src/main.rs:475](../crates/shell/src/main.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
+| home.rs:225 | `/desktop_menu/enabled` | [crates/shell/src/run.rs:475](../crates/shell/src/run.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
 | integrations.rs:65 | `/notifications/showText` | [crates/shell/src/integrations/mod.rs:266](../crates/shell/src/integrations/mod.rs#L266) |
 | integrations.rs:66 | `/notifications/liveVerified` | [crates/shell/src/integrations/mod.rs:266](../crates/shell/src/integrations/mod.rs#L266) |
 | integrations.rs:99 | `/{s}/enabled` | [crates/shell/src/bars/mod.rs:1898](../crates/shell/src/bars/mod.rs#L1898); [crates/shell/src/bars/view.rs:858](../crates/shell/src/bars/view.rs#L858) (template expanded by Studio) |
@@ -273,10 +273,10 @@ Baseline labels below refer to the code before this task. **PARTIAL** means a St
 | settings.rs:121 | `/engine/gpu` | [crates/wallpaper/src/control.rs:106](../crates/wallpaper/src/control.rs#L106); [crates/config/src/engine.rs:89](../crates/config/src/engine.rs#L89) |
 | settings.rs:156 | `/engine/fps` | [crates/wallpaper/src/control.rs:106](../crates/wallpaper/src/control.rs#L106); [crates/config/src/engine.rs:89](../crates/config/src/engine.rs#L89) |
 | settings.rs:175 | `/engine/wallpapers` | [crates/wallpaper/src/control.rs:106](../crates/wallpaper/src/control.rs#L106); [crates/config/src/engine.rs:89](../crates/config/src/engine.rs#L89) |
-| settings.rs:192 | `/desktop_menu/enabled` | [crates/shell/src/main.rs:475](../crates/shell/src/main.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
+| settings.rs:192 | `/desktop_menu/enabled` | [crates/shell/src/run.rs:475](../crates/shell/src/run.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
 | settings.rs:266 | `/menu_label` | Studio local state/action or forwarding alias; **not a runtime config path** |
 | settings.rs:267 | `/menu_command` | Studio local state/action or forwarding alias; **not a runtime config path** |
-| settings.rs:312 | `/desktop_menu/items` | [crates/shell/src/main.rs:475](../crates/shell/src/main.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
+| settings.rs:312 | `/desktop_menu/items` | [crates/shell/src/run.rs:475](../crates/shell/src/run.rs#L475); [crates/shell/src/desktop_menu/items.rs:145](../crates/shell/src/desktop_menu/items.rs#L145) |
 | settings.rs:505 | `/look` | [crates/shell/src/look_settings.rs:58](../crates/shell/src/look_settings.rs#L58) (reset removes the runtime layer) |
 | wallpapers.rs:53 | `/engine/wallpapers/{}` | [crates/wallpaper/src/control.rs:106](../crates/wallpaper/src/control.rs#L106); [crates/config/src/engine.rs:89](../crates/config/src/engine.rs#L89) |
 | wallpapers.rs:247 | `/engine/gpu` | [crates/wallpaper/src/control.rs:106](../crates/wallpaper/src/control.rs#L106); [crates/config/src/engine.rs:89](../crates/config/src/engine.rs#L89) |

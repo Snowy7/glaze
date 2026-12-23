@@ -126,7 +126,7 @@ Write-Host 'PASS in-place repair preserved settings and local files'
 . "$PSScriptRoot\local-update.ps1"
 $build = Join-Path $TestRoot 'build'
 New-Item -ItemType Directory -Path $build | Out-Null
-foreach ($file in 'glaze-shell.exe','weather.exe') { Set-Content -LiteralPath "$build\$file" -Value "updated $file" }
+foreach ($file in 'glaze-shell.exe','glaze_apps.dll','weather.exe') { Set-Content -LiteralPath "$build\$file" -Value "updated $file" }
 $work = Join-Path $TestRoot 'swap'
 $payload = New-GlazeUpdate -Directory $install -From $build -Only @('glaze-shell','weather') -Work $work
 $shellHash = (Get-FileHash -LiteralPath "$install\glaze-shell.exe").Hash
@@ -137,7 +137,7 @@ try {
 } finally { $locked.Dispose() }
 Install-GlazeUpdate $install $payload $work
 $updated = Get-Content -LiteralPath "$install\release-files.json" -Raw | ConvertFrom-Json
-foreach ($file in 'glaze-shell.exe','plugins\weather\weather.exe') {
+foreach ($file in 'glaze-shell.exe','glaze_apps.dll','plugins\weather\weather.exe') {
     $expected = (Get-FileHash -LiteralPath (Join-Path $build (Split-Path $file -Leaf))).Hash
     if ((Get-FileHash -LiteralPath "$install\$file").Hash -ne $expected -or
         ($updated.files | Where-Object path -eq $file).sha256 -ne $expected) { throw "Update missed $file" }

@@ -1,15 +1,17 @@
-//! glaze-shell as a library. The `glaze-shell` binary (`main.rs`) runs the shell from these
-//! modules; Studio links the same code to draw its previews with the shell's own views
-//! ([`preview`], plans/native/studio-redesign.md D3), so a preview can never drift from the
-//! desktop.
+//! The shell. `glaze-shell.exe` runs it ([`main`]) out of `glaze_apps.dll` (crates/apps), where
+//! Studio draws its previews with the same views ([`preview`], plans/native/studio-redesign.md
+//! D3): the code is there once, and a preview can never drift from the desktop.
 
 pub mod apps;
 mod awake;
 pub mod bars;
 mod bitmap;
+mod consent;
 pub mod cycles;
 pub mod desktop_menu;
+mod file_picker;
 pub mod flyouts;
+mod game;
 pub mod glass;
 pub mod inbox;
 pub mod integrations;
@@ -18,6 +20,10 @@ pub mod look;
 pub mod overlay_client;
 pub mod preview;
 pub mod reports;
+mod run;
 pub mod studio_pick;
+mod wakes;
 mod web;
 pub mod widgets;
+
+pub use run::main;

@@ -52,7 +52,7 @@ function New-GlazeUpdate([string]$Directory, [string]$From, [string[]]$Only, [st
             'weather' { 'plugins\weather\weather.exe' }
             'rss' { 'plugins\rss\rss.exe' }
             'glaze-styler' { 'glaze-styler.exe'; 'glaze_app_styler.dll' }
-            { $_ -in $GlazeApps } { "$name.exe"; 'glaze_apps.dll' }
+            { $_ -in $GlazeLibraryPrograms } { "$name.exe"; 'glaze_apps.dll' }
             default { "$name.exe" }
         }
         foreach ($file in $files) {
