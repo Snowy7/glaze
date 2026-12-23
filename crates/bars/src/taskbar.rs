@@ -110,6 +110,9 @@ pub struct Wanted {
 
 /// The taskbar as the operating system has it.
 pub trait Shell {
+    /// Whether `glaze-logon` hosts the desktop. Its taskbar window is only there to be found:
+    /// nothing of it is changed, and what was changed before waits for Explorer's.
+    fn stands_in(&self) -> bool;
     /// `ABM_GETSTATE`: `ABS_AUTOHIDE` and `ABS_ALWAYSONTOP` bits.
     fn appbar_state(&self) -> u32;
     fn set_appbar_state(&mut self, state: u32) -> Result<()>;
@@ -177,6 +180,9 @@ impl<S: Shell> Taskbar<S> {
     /// it. Idempotent: call it again whenever Explorer may have reset something (it restarted, a
     /// monitor came back).
     pub fn apply(&mut self, wanted: Wanted) -> Result<()> {
+        if self.shell.stands_in() {
+            return Ok(());
+        }
         let mut journal = self.load()?.unwrap_or_default();
         let autohide = wanted.mode != TaskbarMode::Keep;
         let hide = wanted.mode == TaskbarMode::Hide;
@@ -249,9 +255,9 @@ impl<S: Shell> Taskbar<S> {
         Ok(())
     }
 
-    /// Undoes everything in the journal (if any). Returns whether there was a journal.
+    /// Undoes everything in the journal (if any). Returns whether there was something to undo.
     pub fn restore(&mut self) -> Result<bool> {
-        let pending = self.pending();
+        let pending = self.pending() && !self.shell.stands_in();
         if pending {
             self.apply(Wanted::default())?;
         }
@@ -264,7 +270,7 @@ impl<S: Shell> Taskbar<S> {
         let Some(mut journal) = self.load()? else {
             return Ok(false);
         };
-        if !journal.hidden {
+        if !journal.hidden || self.shell.stands_in() {
             return Ok(false);
         }
         self.shell.set_hidden(false)?;
@@ -338,6 +344,13 @@ pub fn replay() -> Result<bool> {
 pub struct NativeShell;
 
 impl Shell for NativeShell {
+    fn stands_in(&self) -> bool {
+        let mut pid = 0;
+        // SAFETY: read-only queries; the shell window is null while there is no desktop.
+        unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid)) };
+        pid != 0 && image(pid).is_some_and(|path| is_program(&path, STAND_IN))
+    }
+
     fn appbar_state(&self) -> u32 {
         let mut data = APPBARDATA {
             cbSize: size_of::<APPBARDATA>() as u32,
@@ -579,11 +592,16 @@ pub fn is_taskbar_class(class: &str) -> bool {
 /// Whether process `pid` runs `explorer.exe`, or `glaze-logon.exe`, which hosts the desktop and
 /// the taskbar's window where the person has switched Explorer off.
 fn is_explorer(pid: u32) -> bool {
+    image(pid).is_some_and(|path| is_explorer_path(&path))
+}
+
+const STAND_IN: &str = "glaze-logon.exe";
+
+/// The program that process `pid` runs.
+fn image(pid: u32) -> Option<String> {
     // SAFETY: a query handle we close; the buffer outlives the call.
     unsafe {
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return false;
-        };
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buffer = [0u16; 1024];
         let mut len = buffer.len() as u32;
         let read = QueryFullProcessImageNameW(
@@ -593,15 +611,18 @@ fn is_explorer(pid: u32) -> bool {
             &mut len,
         );
         let _ = CloseHandle(process);
-        read.is_ok() && is_explorer_path(&String::from_utf16_lossy(&buffer[..len as usize]))
+        read.ok()?;
+        Some(String::from_utf16_lossy(&buffer[..len as usize]))
     }
 }
 
 /// `C:\Windows\explorer.exe` or our stand-in for it, whatever the folder or case.
 fn is_explorer_path(path: &str) -> bool {
-    path.rsplit(['\\', '/'])
-        .next()
-        .is_some_and(|name| ["explorer.exe", "glaze-logon.exe"].iter().any(|e| name.eq_ignore_ascii_case(e)))
+    is_program(path, "explorer.exe") || is_program(path, STAND_IN)
+}
+
+fn is_program(path: &str, program: &str) -> bool {
+    path.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case(program))
 }
 
 #[cfg(test)]
@@ -697,9 +718,13 @@ mod tests {
         hidden: bool,
         alignment: Option<u32>,
         writes: usize,
+        stands_in: bool,
     }
 
     impl Shell for Fake {
+        fn stands_in(&self) -> bool {
+            self.stands_in
+        }
         fn appbar_state(&self) -> u32 {
             self.state
         }
@@ -730,6 +755,7 @@ mod tests {
             hidden: false,
             alignment: None,
             writes: 0,
+            stands_in: false,
         }
     }
 
@@ -797,6 +823,25 @@ mod tests {
         assert!(bar.restore().unwrap());
         assert!(same_state(&bar.shell, &user_taskbar()));
         assert!(!bar.restore().unwrap(), "nothing left to undo");
+    }
+
+    #[test]
+    fn without_explorer_the_originals_wait_for_its_taskbar() {
+        let mut bar = taskbar("stand-in");
+        bar.apply(wanted(TaskbarMode::Hide, Some(Alignment::Left))).unwrap();
+        let journal = bar.load().unwrap();
+        // The next sign-in is without Explorer: another window, that hides nothing.
+        let explorers = std::mem::replace(&mut bar.shell, Fake { stands_in: true, ..user_taskbar() });
+        assert!(!bar.restore().unwrap());
+        assert!(!bar.recover_orphaned().unwrap());
+        bar.apply(wanted(TaskbarMode::Hide, None)).unwrap();
+        assert_eq!(bar.shell, Fake { stands_in: true, ..user_taskbar() }, "left alone");
+        assert_eq!(bar.load().unwrap(), journal, "nothing is forgotten");
+        // Then Explorer's again, as the settings that Windows keeps make it.
+        bar.shell = Fake { hidden: false, ..explorers };
+        assert!(bar.restore().unwrap());
+        assert!(same_state(&bar.shell, &user_taskbar()));
+        assert!(!bar.pending());
     }
 
     #[test]
@@ -965,6 +1010,9 @@ mod tests {
     fn recover_orphaned_reveals_even_when_appbar_restore_fails() {
         struct FailingAppbar(Fake);
         impl Shell for FailingAppbar {
+            fn stands_in(&self) -> bool {
+                false
+            }
             fn appbar_state(&self) -> u32 {
                 self.0.appbar_state()
             }

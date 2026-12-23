@@ -8,6 +8,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use glaze_bars::taskbar::{JournalLease, Taskbar};
 use glaze_tweaks::sign_in::{self, State};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
@@ -234,7 +235,29 @@ fn explorer(this_session: bool) -> Result<()> {
     if let Some(value) = ours.filter(|_| this_session) {
         write_value(&value);
     }
-    done
+    done?;
+    if let Err(error) = give_taskbar_back() {
+        log::warn!("the taskbar as it was before Glaze: {error:#}");
+    }
+    Ok(())
+}
+
+/// Explorer starts with the taskbar hidden as Glaze left it, and nobody else may be there to put
+/// it back. While the bars run it is theirs to do.
+fn give_taskbar_back() -> Result<()> {
+    let Some(_lease) = JournalLease::try_acquire(Duration::from_secs(5))? else {
+        return Ok(());
+    };
+    let mut taskbar = Taskbar::native()?;
+    let begin = Instant::now();
+    // The taskbar comes a moment after the desktop.
+    while let Err(error) = taskbar.restore() {
+        if begin.elapsed() > Duration::from_secs(20) {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 fn wait_for_desktop() -> Result<()> {

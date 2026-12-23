@@ -28,6 +28,7 @@ difference is Explorer, Start, Search and the programs that serve them.
 | Settings and other Store apps | Work |
 | Snapping: Win+arrows, dragging to an edge | Windows' own. The picker for the other half is off |
 | Virtual desktops: Win+Ctrl+D, F4, arrows | Windows' own; the top bar shows them |
+| More than one monitor, media keys | Work |
 | Taskbar, Start, search, tray icons | The dock, the top bar and the launcher |
 | Alt+Tab, Win+Tab | The [window switcher](bars.md#window-switcher) |
 | Volume keys, input language (Win+Space) | A small panel of Glaze's |
@@ -45,6 +46,7 @@ and one-time setup steps that an installer leaves for an administrator (`HKLM\â€
 - **For good:** turn the switch off, or run `glaze-core --restore`. Removing Glaze does it too.
 - **By itself:** a desktop that ends within two minutes is started again without Store apps, and
   after a second time Explorer takes over, from then on. A new version of Glaze starts over.
+- Each of them also puts the taskbar back as it was before Glaze hid it.
 - **When a program ends another:** if `glaze-logon` is ended, core starts it again within a second. If core
   and the shell are gone, `glaze-guard` brings Explorer. If Glaze is no longer on the disk,
   `glaze-logon` starts Explorer.
