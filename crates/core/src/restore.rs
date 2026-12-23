@@ -1,5 +1,7 @@
 //! `glaze-core --restore`: stops a running Glaze and undoes every system change any run left
 //! behind, with no UI. The installer, the uninstaller and "Restore Windows defaults" call it;
+//! an update adds `--keep-desktop`, as Glaze is back in a moment: a session without Explorer
+//! then stays one;
 //! the contract (exit codes, the printed line, what it covers) is in docs/restore.md.
 //!
 //! Every step replays a journal written before the change it undoes, so the user's own values
@@ -46,6 +48,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Option<ExitCode> {
     if args.next().as_deref() != Some("--restore") {
         return None;
     }
+    let keep_desktop = args.next().as_deref() == Some("--keep-desktop");
     crate::autostart::ensure_console();
     glaze_desktop::init_logging();
     log::info!("--restore: stopping Glaze and undoing its system changes");
@@ -53,7 +56,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Option<ExitCode> {
     let code = match stop_running() {
         Ok((stopped, _instance)) => {
             report.stopped = stopped;
-            restore_all(&mut report);
+            restore_all(&mut report, keep_desktop);
             u8::from(!report.failed.is_empty())
         }
         Err(e) => {
@@ -159,7 +162,7 @@ fn ask_core_to_stop() -> Option<HANDLE> {
 }
 
 /// Replays every journal. Each step records what it did in `report`.
-fn restore_all(report: &mut Report) {
+fn restore_all(report: &mut Report, keep_desktop: bool) {
     let mut step = |name: &'static str, run: &mut dyn FnMut() -> Result<bool>| match run() {
         Ok(true) => report.restored.push(name),
         Ok(false) => {}
@@ -193,6 +196,11 @@ fn restore_all(report: &mut Report) {
             changed |= crate::desktop_extras::route_app(app, false)?;
         }
         Ok(changed)
+    });
+    step("sign-in", &mut || {
+        let mut sign_in = glaze_tweaks::sign_in::SignIn::new()?;
+        let changed = sign_in.set(false, std::path::Path::new(""))?;
+        Ok(!keep_desktop && glaze_tweaks::sign_in::bring_explorer_back()? || changed)
     });
     step("wallpaper", &mut || glaze_desktop::desktop_wallpaper::restore());
     step("desktop", &mut || {

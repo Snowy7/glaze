@@ -99,7 +99,7 @@ function Update-GlazeInstallation {
         }
         if (-not $TestOnly) {
             $wasRunning = @(Get-InstallProcesses $Directory | Where-Object ProcessName -eq 'glaze-core').Count -gt 0
-            Invoke-GlazeRestore $Directory
+            Invoke-GlazeRestore $Directory -KeepDesktop
             $stopped = $wasRunning
         }
         Stop-InstallProcesses $Directory

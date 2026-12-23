@@ -22,7 +22,7 @@ $apps = & { . "$PSScriptRoot\release\release-common.ps1"; $GlazeApps }
 $shared = & { . "$PSScriptRoot\release\release-common.ps1"; $GlazeLibraryPrograms }
 # glaze-ctl runs for as long as an agent that uses Glaze is open: like an open app, it finishes on
 # its old image.
-$optional = $apps + "glaze-ctl", "glaze-index", "glaze-assistant", "glaze-plugins", "glaze-native-host", "glaze-styler", "weather", "rss"
+$optional = $apps + "glaze-ctl", "glaze-index", "glaze-assistant", "glaze-plugins", "glaze-native-host", "glaze-styler", "glaze-logon", "weather", "rss"
 # `powershell -File` passes "a,b" as one string.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 function Test-Selected([string]$Name) { -not $Only -or $Only -contains $Name }

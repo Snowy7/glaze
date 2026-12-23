@@ -3,10 +3,12 @@
 //! the person gets a desktop.
 
 use std::os::windows::io::AsRawHandle;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use glaze_tweaks::sign_in::{self, State};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
 use windows::Win32::System::Threading::*;
@@ -14,13 +16,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetSystemMetrics, SM_SHUTTINGDOWN};
 use windows::core::{PCWSTR, w};
 
-use crate::state::{self, State};
-
 /// Set by the desktop process once the desktop is there.
 pub const READY: PCWSTR = w!("Local\\glaze-logon-ready");
 /// Set by `glaze-logon --explorer`.
 const EXPLORER: PCWSTR = w!("Local\\glaze-logon-explorer");
-const ONE: PCWSTR = w!("Local\\glaze-logon");
 
 const WINLOGON: PCWSTR = w!("Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon");
 const SHELL: PCWSTR = w!("Shell");
@@ -93,10 +92,11 @@ fn wait(handles: &[HANDLE], time: Option<Duration>) -> Option<usize> {
     (first < handles.len() as u32).then_some(first as usize)
 }
 
-/// The whole session: starts the desktop and stays until the person signs out.
-pub fn run() -> Result<()> {
+/// The whole session: starts the desktop, then Glaze itself (`core`), and stays until the person
+/// signs out.
+pub fn run(core: &Path) -> Result<()> {
     // SAFETY: a mutex held until this process ends.
-    let _one = Handle(unsafe { CreateMutexW(None, true, ONE) }?);
+    let _one = Handle(unsafe { CreateMutexW(None, true, sign_in::SESSION) }?);
     // SAFETY: queries.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         log::info!("already running for this session");
@@ -107,20 +107,20 @@ pub fn run() -> Result<()> {
         log::info!("a desktop is there already");
         return Ok(());
     }
-    // SAFETY: a query.
-    if unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } < 0 {
-        log::info!("Shift is held: Explorer this time");
-        let ours = our_value();
-        explorer()?;
-        if let Some(value) = ours {
-            write_value(&value);
-        }
-        return Ok(());
+    if !core.is_file() {
+        log::error!("Glaze is no longer there: Explorer from now on");
+        return explorer(false);
     }
     let (ready, back) = (event(READY)?, event(EXPLORER)?);
+    std::thread::spawn(|| {
+        if shift_is_held() {
+            log::info!("Shift is held: Explorer this time");
+            let _ = go_back();
+        }
+    });
     let begin = Instant::now();
     let mut ends = Ends::default();
-    if let State::Tried(n) = state::read() {
+    if let State::Tried(n) = sign_in::state() {
         ends.early = n;
     }
     let mut programs_started = false;
@@ -128,12 +128,12 @@ pub fn run() -> Result<()> {
         let store_apps = match ends.next() {
             Next::Explorer => {
                 log::error!("the desktop keeps ending: going back to Explorer");
-                state::write(State::WentBack);
-                return explorer();
+                sign_in::note(State::WentBack);
+                return explorer(false);
             }
             next => next == Next::Everything,
         };
-        state::write(State::Tried(ends.early + 1));
+        sign_in::note(State::Tried(ends.early + 1));
         let start = Instant::now();
         let mut desktop = desktop_process(store_apps)?;
         let process = HANDLE(desktop.as_raw_handle());
@@ -141,6 +141,10 @@ pub fn run() -> Result<()> {
         if event == Some(2) {
             log::info!("the desktop is there after {} ms, Store apps: {store_apps}", start.elapsed().as_millis());
             if !std::mem::replace(&mut programs_started, true) {
+                // It runs once per session; the one Windows starts itself then ends at once.
+                if let Err(error) = Command::new(core).spawn() {
+                    log::error!("starting Glaze: {error}");
+                }
                 std::thread::spawn(|| {
                     if let Err(error) = crate::startup::run() {
                         log::warn!("starting the programs that start with Windows: {error:#}");
@@ -150,7 +154,7 @@ pub fn run() -> Result<()> {
             event = wait(&[process, back.0], Some(LASTS));
             if event.is_none() {
                 // Without Store apps it stays that way until the next version.
-                state::write(State::Tried(ends.early));
+                sign_in::note(State::Tried(ends.early));
                 event = wait(&[process, back.0], None);
             }
         }
@@ -162,15 +166,39 @@ pub fn run() -> Result<()> {
         let code = desktop.wait().ok().and_then(|s| s.code());
         if event == Some(1) {
             log::info!("asked to go back to Explorer");
-            state::write(State::Tried(0));
-            return explorer();
+            sign_in::note(State::Tried(0));
+            return explorer(true);
         }
         log::error!("the desktop ended after {} s ({:#x})", start.elapsed().as_secs(), code.unwrap_or(0));
         ends.ended(begin.elapsed(), start.elapsed());
     }
 }
 
-/// Gives the desktop back to Explorer now and at the next sign-in.
+/// Whether Shift stays down in the first seconds. The sign-in screen has the keyboard at the
+/// very start, and a key says nothing here until it is ours.
+fn shift_is_held() -> bool {
+    const STEP: Duration = Duration::from_millis(50);
+    let mut held = 0;
+    for _ in 0..50 {
+        // SAFETY: a query.
+        let down = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } < 0;
+        held = if down { held + 1 } else { 0 };
+        if held == 8 {
+            return true;
+        }
+        std::thread::sleep(STEP);
+    }
+    false
+}
+
+/// Signing out soon after signing in is no failed start.
+pub fn signing_out() {
+    if let State::Tried(n) = sign_in::state() {
+        sign_in::note(State::Tried(n.saturating_sub(1)));
+    }
+}
+
+/// Gives the desktop back to Explorer for this session.
 pub fn go_back() -> Result<()> {
     // SAFETY: opened, set and closed here.
     let running = unsafe {
@@ -179,7 +207,8 @@ pub fn go_back() -> Result<()> {
     if running {
         return wait_for_desktop();
     }
-    explorer()
+    // SAFETY: a query.
+    if unsafe { GetShellWindow() }.is_invalid() { explorer(true) } else { Ok(()) }
 }
 
 fn desktop_process(store_apps: bool) -> Result<Child> {
@@ -191,19 +220,21 @@ fn desktop_process(store_apps: bool) -> Result<Child> {
     command.spawn().context("starting the desktop")
 }
 
-/// Explorer takes the desktop only when it is the sign-in program, so ours goes first.
-fn explorer() -> Result<()> {
-    // SAFETY: a value in the person's own part of the registry; the names are literals.
-    if our_value().is_some() {
+/// Starts Explorer as the desktop: for this session, or for good. It takes that part only while
+/// it is the sign-in program, so ours steps aside meanwhile.
+fn explorer(this_session: bool) -> Result<()> {
+    let ours = our_value();
+    if ours.is_some() {
+        // SAFETY: a value in the person's own part of the registry; the names are literals.
         let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, WINLOGON, SHELL) };
     }
-    // SAFETY: a query.
-    if !unsafe { GetShellWindow() }.is_invalid() {
-        return Ok(());
-    }
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    Command::new(std::path::Path::new(&windows).join("explorer.exe")).spawn().context("starting Explorer")?;
-    wait_for_desktop()
+    let started = Command::new(Path::new(&windows).join("explorer.exe")).spawn().context("starting Explorer");
+    let done = started.and_then(|_| wait_for_desktop());
+    if let Some(value) = ours.filter(|_| this_session) {
+        write_value(&value);
+    }
+    done
 }
 
 fn wait_for_desktop() -> Result<()> {
@@ -227,7 +258,7 @@ fn our_value() -> Option<Vec<u16>> {
         RegGetValueW(HKEY_CURRENT_USER, WINLOGON, SHELL, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size))
     };
     let text = text.get(..size as usize / 2).filter(|_| read.is_ok())?;
-    String::from_utf16_lossy(text).to_lowercase().contains("glaze-logon").then(|| text.to_vec())
+    String::from_utf16_lossy(text).to_lowercase().contains(sign_in::PROGRAM).then(|| text.to_vec())
 }
 
 fn write_value(text: &[u16]) {

@@ -1621,6 +1621,11 @@ fn collect_advisory_warnings(
                     "classic_context_menu takes effect after Windows Explorer restarts".into(),
                 );
             }
+            if raw.pointer("/experimental/without_explorer") == Some(&Value::Bool(true)) {
+                warnings.push(
+                    "experimental.without_explorer takes effect at the next sign-in; holding Shift while signing in brings Explorer".into(),
+                );
+            }
             if raw
                 .pointer("/experimental/app_styler")
                 .and_then(Value::as_bool)

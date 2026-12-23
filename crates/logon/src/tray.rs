@@ -111,7 +111,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             LRESULT(0)
         }
         WM_ENDSESSION if wparam.0 != 0 => {
-            crate::state::signing_out();
+            crate::start::signing_out();
             LRESULT(0)
         }
         // SAFETY: the default for our own window.
@@ -221,7 +221,7 @@ fn apply_work() {
                     while let Ok(newer) = asked.try_recv() {
                         areas = newer;
                     }
-                    for [left, top, right, bottom] in areas {
+                    for &[left, top, right, bottom] in &areas {
                         let mut rect = RECT { left, top, right, bottom };
                         // SAFETY: a rect alive through the call.
                         let set = unsafe { SystemParametersInfoW(SPI_SETWORKAREA, 0, Some((&raw mut rect).cast()), SPIF_SENDCHANGE) };
@@ -229,6 +229,7 @@ fn apply_work() {
                             log::warn!("reserving room at a screen's edge: {error}");
                         }
                     }
+                    crate::desktop::keep_icons_in(&areas);
                 }
             });
             work

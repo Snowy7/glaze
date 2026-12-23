@@ -36,7 +36,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use glaze_config::Config;
 use glaze_desktop::{DesktopHost, startup};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
@@ -111,7 +111,9 @@ fn run() -> Result<()> {
     let _instance = unsafe { CreateMutexW(None, true, w!("Local\\glaze-core"))? };
     // SAFETY: reads the calling thread's last error.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        bail!("Glaze is already running");
+        // At a sign-in without Explorer, `glaze-logon` and Windows' own start both ask for it.
+        log::info!("Glaze is already running");
+        return Ok(());
     }
     // SAFETY: thread-level hotkey; WM_HOTKEY arrives in our message queue.
     unsafe {
@@ -166,6 +168,10 @@ fn run() -> Result<()> {
             .ok()
     });
     log::info!("running; panic hotkey: Ctrl+Alt+Shift+Backspace");
+    if glaze_tweaks::sign_in::running() {
+        let core = exe.clone();
+        std::thread::spawn(move || glaze_tweaks::sign_in::keep(&core));
+    }
 
     // Failing to show a tray icon must not stop the wallpaper.
     let _tray = Tray::new()
@@ -204,7 +210,7 @@ fn run() -> Result<()> {
     let rotation = rotation::Schedule::new(&config);
     let media = media::Fetcher::new(&config);
     let mut update_due = updater().map(|_| Instant::now() + Duration::from_secs(90));
-    let panicked = loop {
+    let ended = loop {
         if update_due.is_some_and(|at| Instant::now() >= at) {
             check_for_updates(true);
             update_due = Some(Instant::now() + Duration::from_secs(12 * 3600));
@@ -306,9 +312,13 @@ fn run() -> Result<()> {
         match pumped.signal {
             Some(Signal::Panic) => {
                 log::warn!("panic hotkey: stopping everything");
-                break true;
+                break Signal::Panic;
             }
-            Some(Signal::Quit) => break false,
+            Some(Signal::Restore) => {
+                log::info!("--restore: stopping everything");
+                break Signal::Restore;
+            }
+            Some(Signal::Quit) => break Signal::Quit,
             Some(Signal::Restart) if wallpaper_enabled => {
                 log::info!("restarting the wallpaper");
                 wallpaper.restart_after(MANUAL_RESTART_DELAY);
@@ -402,12 +412,17 @@ fn run() -> Result<()> {
     }
     // The stock desktop includes the user's own Windows wallpaper (a quit keeps the theme's
     // still, which is what Windows shows until Glaze starts again).
-    if panicked && let Err(e) = glaze_desktop::desktop_wallpaper::restore() {
+    if ended != Signal::Quit && let Err(e) = glaze_desktop::desktop_wallpaper::restore() {
         log::error!("putting the Windows wallpaper back: {e:#}");
     }
     // SAFETY: unregisters the hotkey this thread registered.
     let _ = unsafe { UnregisterHotKey(None, PANIC_HOTKEY) };
     log::info!("desktop restored");
+    // A session without Explorer has no taskbar once ours is gone. `--restore` sees to it itself:
+    // it knows whether Glaze comes back in a moment.
+    if ended != Signal::Restore {
+        glaze_tweaks::sign_in::bring_explorer_back()?;
+    }
     Ok(())
 }
 
@@ -469,6 +484,8 @@ fn finish_worker(worker: std::thread::JoinHandle<()>, grace: Duration) {
 enum Signal {
     Restart,
     Quit,
+    /// The panic hotkey as `--restore` posts it (restore.rs).
+    Restore,
     Panic,
 }
 
@@ -493,6 +510,8 @@ fn pump() -> Pumped {
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let requested = match msg.message {
+                // The real key comes with its modifiers and letter.
+                WM_HOTKEY if msg.wParam.0 == PANIC_HOTKEY as usize && msg.lParam.0 == 0 => Signal::Restore,
                 WM_HOTKEY if msg.wParam.0 == PANIC_HOTKEY as usize => Signal::Panic,
                 WM_QUIT => Signal::Quit,
                 WM_RESTART_WALLPAPER => Signal::Restart,

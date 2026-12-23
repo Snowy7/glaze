@@ -45,6 +45,7 @@ function runtime(p, context = '') {
   if (p === '/static_snapshot') return ref('crates/wallpaper/src/engine.rs', 'pub fn set_static_snapshot(');
   if (p === '/classic_context_menu') return ref('crates/core/src/desktop_extras.rs', 'extras.apply_classic(');
   if (p === '/experimental/file_index') return ref('crates/core/src/main.rs', 'if config.experimental.file_index &&');
+  if (p === '/experimental/without_explorer') return ref('crates/core/src/desktop_extras.rs', 'self.apply_sign_in(');
   if (p === '/experimental/app_styler') return ref('crates/core/src/main.rs', 'if config.experimental.app_styler &&');
   if (p === '/experimental/files_default') return ref('crates/core/src/desktop_extras.rs', 'apply_folder_routing(config.experimental.files_default)') + '; ' + ref('crates/shell/src/flyouts/mod.rs', 'glaze_config::Config::load().is_ok_and(|c| c.experimental.files_default)');
   if (p.startsWith('/desktop_menu')) return refs.menu() + '; ' + ref('crates/shell/src/desktop_menu/items.rs', 'pub fn build(');

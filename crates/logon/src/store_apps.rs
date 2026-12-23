@@ -108,6 +108,7 @@ unsafe fn listen() -> Result<()> {
 }
 
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: registers a name.
     thread_local!(static SHELLHOOK: u32 = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) });
     if msg != SHELLHOOK.with(|m| *m) || msg == 0 {
         // SAFETY: the default for our own window.

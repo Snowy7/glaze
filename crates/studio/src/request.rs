@@ -94,13 +94,13 @@ impl Takes {
 }
 
 /// Everything a request may change. Not here: who answers, what is reported, and what can crash
-/// other programs. Those are for the person's own hand.
+/// other programs or changes how the PC signs in. Those are for the person's own hand.
 pub fn knobs(app: &App) -> Vec<Knob> {
     // With bars of their own on each display, a change here would reach only some of them.
     let split = app.docs.split_bars();
     let settings = SETTINGS.iter().filter_map(|s| {
         let private = matches!(s.place, Place::Settings(Section::Assistant | Section::Privacy));
-        if private || s.doc == DocId::Studio || matches!(s.id, "capture_folder" | "experimental_app_styler") {
+        if private || s.doc == DocId::Studio || matches!(s.id, "capture_folder" | "experimental_app_styler" | "without_explorer") {
             return None;
         }
         if split && matches!(s.place, Place::Bars(Some(_))) {

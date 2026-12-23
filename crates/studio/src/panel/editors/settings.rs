@@ -291,6 +291,7 @@ pub fn replace(app: &App, b: &mut B, c: &mut Col) {
             }
         }
     });
+    group(b, c, "Experimental", |b, c| rows(app, b, c, &["without_explorer"]));
     notice(b, c, "Turning one off gives it back to Windows. The Windows key is under Bars, Start menu.");
 }
 

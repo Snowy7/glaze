@@ -146,9 +146,10 @@ function Assert-GlazeSessionsClosed([object[]]$Processes) {
     }
 }
 
-function Invoke-GlazeRestore([string]$Directory) {
+# An update keeps the desktop of a session without Explorer: Glaze is back in a moment.
+function Invoke-GlazeRestore([string]$Directory, [switch]$KeepDesktop) {
     Assert-GlazeSessionsClosed @(Get-InstallProcesses $Directory)
-    Invoke-GlazeCommand (Join-Path $Directory 'glaze-core.exe') @('--restore') | Out-Host
+    Invoke-GlazeCommand (Join-Path $Directory 'glaze-core.exe') (@('--restore') + @('--keep-desktop' | Where-Object { $KeepDesktop })) | Out-Host
 }
 
 function Stop-InstallProcesses([string]$Directory, [int]$TimeoutSeconds = 10) {

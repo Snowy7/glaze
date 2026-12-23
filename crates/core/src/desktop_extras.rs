@@ -1,5 +1,6 @@
 //! Desktop extras (docs/desktop-extras.md) that stay in core: the opt-in Win11 "classic context
-//! menu" switch, following `config.json` live, and the desktop view helpers the tray uses.
+//! menu" switch, following `config.json` live, signing in without Explorer (docs/no-explorer.md),
+//! and the desktop view helpers the tray uses.
 //!
 //! Glaze's own right-click menu lives in the shell (`glaze-shell`, which core supervises),
 //! so core loads no Direct2D and installs no mouse hook.
@@ -11,6 +12,7 @@ use glaze_config::Config;
 use glaze_config::programs::Program;
 use glaze_desktop::desktop_view::{DesktopView, IconSize};
 use glaze_tweaks::classic_menu::{Change, ClassicMenu};
+use glaze_tweaks::sign_in::{self, SignIn};
 use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
 };
@@ -22,6 +24,7 @@ const VIEW_TIMEOUT: Duration = Duration::from_millis(400);
 
 pub struct DesktopExtras {
     classic: Option<ClassicMenu>,
+    sign_in: Option<SignIn>,
 }
 
 impl DesktopExtras {
@@ -30,12 +33,51 @@ impl DesktopExtras {
         let classic = ClassicMenu::new()
             .inspect_err(|e| log::warn!("classic menu switch unavailable: {e:#}"))
             .ok();
-        Self { classic }
+        let sign_in = SignIn::new()
+            .inspect_err(|e| log::warn!("signing in without Explorer unavailable: {e:#}"))
+            .ok();
+        Self { classic, sign_in }
     }
 
     pub fn apply(&mut self, config: &Config) {
         self.apply_classic(config.classic_context_menu);
+        self.apply_sign_in(config.experimental.without_explorer);
         apply_routing(config);
+    }
+
+    /// Puts Glaze or Explorer in charge of the next sign-in, to match the config. When the last
+    /// ones without Explorer didn't last, the switch goes off and the person is told.
+    fn apply_sign_in(&mut self, wanted: bool) {
+        let Some(sign_in) = &mut self.sign_in else {
+            return;
+        };
+        let went_back = sign_in::state() == sign_in::State::WentBack;
+        if went_back {
+            sign_in::note(sign_in::State::Tried(0));
+            let off = Config::load().and_then(|mut config| {
+                config.experimental.without_explorer = false;
+                config.save()
+            });
+            if let Err(error) = off {
+                log::warn!("Explorer is back, but the switch stays on: {error:#}");
+            }
+            if wanted {
+                notify(
+                    "Windows runs with Explorer again: without it, the desktop ended twice in a row.\n\n\
+                     You can switch it off again in Studio, Settings, In place of Windows."
+                        .into(),
+                );
+            }
+        }
+        let on = wanted && !went_back;
+        let set = std::env::current_exe()
+            .map_err(Into::into)
+            .and_then(|exe| sign_in.set(on, exe.parent().unwrap_or(&exe)));
+        match set {
+            Ok(true) => log::info!("the next sign-in goes {} Explorer", if on { "without" } else { "with" }),
+            Ok(false) => {}
+            Err(error) => log::warn!("signing in is unchanged: {error:#}"),
+        }
     }
 
     /// Turns the classic context menu on or off to match the config. Explorer reads the
@@ -77,25 +119,28 @@ pub fn route_app(app: Program, offered: bool) -> anyhow::Result<bool> {
     glaze_tweaks::app_routing::set(app, offered, &executable)
 }
 
-/// Tells the user the classic menu change needs an Explorer restart. Shown on its own thread
-/// so core's supervisor loop is not held up by the dialog.
+/// Tells the user the classic menu change needs an Explorer restart.
 fn notify_restart_explorer(classic: bool) {
     let state = if classic { "on" } else { "off" };
-    let text = format!(
+    notify(format!(
         "The classic Windows context menu is now {state}.\n\n\
          Explorer reads this setting when it starts: restart Explorer (Task Manager, \
          Windows Explorer, Restart) or sign out and back in to see it.\n\n\
          Glaze never restarts Explorer for you."
-    );
+    ));
+}
+
+/// Shown on its own thread so core's supervisor loop is not held up by the dialog.
+fn notify(text: String) {
     let spawned = std::thread::Builder::new()
-        .name("classic-menu-notice".into())
+        .name("notice".into())
         .spawn(move || {
             let flags = MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST;
             // SAFETY: both strings outlive the call, which blocks this thread until dismissed.
             unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Glaze"), flags) };
         });
     if let Err(e) = spawned {
-        log::warn!("could not show the Explorer restart notice: {e}");
+        log::warn!("could not show a notice: {e}");
     }
 }
 

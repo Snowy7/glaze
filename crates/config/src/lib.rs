@@ -220,6 +220,10 @@ pub struct Experimental {
     /// styler"): core runs `glaze-styler` only while this is on. Written only when on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub app_styler: bool,
+    /// Sign in without Explorer (docs/no-explorer.md), from the next sign-in on. Written only
+    /// when on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub without_explorer: bool,
 }
 
 /// `%APPDATA%\glaze`: config plus the user's own `themes\`.
@@ -308,6 +312,7 @@ mod tests {
         let off = Config::parse("{}").unwrap();
         assert!(!off.experimental.app_styler);
         assert!(!serde_json::to_string(&off).unwrap().contains("app_styler"));
+        assert!(!serde_json::to_string(&off).unwrap().contains("without_explorer"));
         let on = Config::parse(r#"{"experimental":{"app_styler":true}}"#).unwrap();
         assert!(on.experimental.app_styler);
         assert_eq!(Config::parse(&serde_json::to_string(&on).unwrap()).unwrap(), on);

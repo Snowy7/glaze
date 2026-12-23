@@ -405,6 +405,16 @@ pub static SETTINGS: &[Setting] = &[
         EXTRAS,
     )
     .words("experimental explorer settings styler restyle theme"),
+    sw(
+        "without_explorer",
+        "Sign in without Explorer",
+        "Saves about 500 MB of memory. From the next sign-in; hold Shift while signing in for Explorer",
+        C,
+        "/experimental/without_explorer",
+        false,
+        REPLACE,
+    )
+    .words("experimental explorer shell replace taskbar memory ram lighter winlogon"),
     // The picker uses studio.json because older versions reject new keys in config.json.
     custom("replace_all", "Use Glaze for everything", "One switch for everything below", REPLACE)
         .words("replace windows apps default everything"),

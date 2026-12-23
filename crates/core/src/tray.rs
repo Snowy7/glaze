@@ -231,6 +231,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // Explorer restarted: its tray is empty again.
         _ if msg == TASKBAR_CREATED.load(Ordering::Relaxed) => {
             add_icon(hwnd);
+            // It is back for good after a desktop without it didn't last: the settings worker
+            // switches that off and says so.
+            if glaze_tweaks::sign_in::state() == glaze_tweaks::sign_in::State::WentBack {
+                // SAFETY: a post to our own message loop.
+                let _ = unsafe { PostMessageW(None, crate::styling::WM_STYLE_CONFIG, WPARAM(0), LPARAM(0)) };
+            }
             LRESULT(0)
         }
         // SAFETY: default handling of a message we were called with.

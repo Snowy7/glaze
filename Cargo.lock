@@ -1816,6 +1816,7 @@ dependencies = [
  "anyhow",
  "glaze-bars",
  "glaze-desktop",
+ "glaze-tweaks",
  "log",
  "windows",
  "windows-core",

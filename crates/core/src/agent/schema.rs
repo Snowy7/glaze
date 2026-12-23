@@ -345,7 +345,8 @@ fn doc_schema(doc: DocId) -> Value {
                 "/replace/clock": { "type": "boolean", "default": false },
                 "/experimental/files_default": { "type": "boolean", "default": false },
                 "/experimental/file_index": { "type": "boolean", "default": false },
-                "/experimental/app_styler": { "type": "boolean", "default": false }
+                "/experimental/app_styler": { "type": "boolean", "default": false },
+                "/experimental/without_explorer": { "type": "boolean", "default": false, "note": "From the next sign-in." }
             }
         }),
         DocId::Bars => json!({

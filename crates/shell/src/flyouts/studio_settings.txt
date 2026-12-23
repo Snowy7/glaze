@@ -10,6 +10,7 @@ separate_process	Separate Explorer process	Files & search	launch folder windows 
 experimental_file_index	File index	Files & search	experimental search files index filenames folder size
 experimental_files_default	Open folders in Glaze Files	Files & search	experimental explorer files win+e default
 experimental_app_styler	Restyle inside Explorer and Settings	Extras	experimental explorer settings styler restyle theme
+without_explorer	Sign in without Explorer	In place of Windows	experimental explorer shell replace taskbar memory ram lighter winlogon
 replace_all	Use Glaze for everything	In place of Windows	replace windows apps default everything
 replace_file_dialogs	Open and save windows	In place of Windows	replace windows file picker open save folder upload
 replace_settings	Settings	In place of Windows	replace windows settings control panel shortcut

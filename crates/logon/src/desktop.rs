@@ -11,9 +11,11 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+use windows::Win32::UI::Controls::{LV_MAX_WORKAREAS, LVA_SNAPTOGRID, LVM_ARRANGE, LVM_SETWORKAREAS};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, implement, interface, w};
 
+use crate::appbars::Rect;
 use crate::tray;
 
 /// What the desktop asks its taskbar. Undocumented; the order is the one Windows 10 and 11 call.
@@ -137,6 +139,24 @@ pub fn show() {
             }
             Err(error) => log::warn!("the desktop has no icon view: {error}"),
         }
+    }
+}
+
+/// Moves the icons out from under the bars. The desktop does it by itself only for Explorer's
+/// taskbar.
+pub fn keep_icons_in(areas: &[Rect]) {
+    // SAFETY: windows of this process, so the list can read the rectangles; they outlive the call.
+    unsafe {
+        let child = |parent, class| FindWindowExW(Some(parent), None, class, PCWSTR::null());
+        let Ok(list) = child(GetShellWindow(), w!("SHELLDLL_DefView")).and_then(|view| child(view, w!("SysListView32"))) else { return };
+        let mut own = RECT::default();
+        if GetWindowRect(list, &mut own).is_err() {
+            return;
+        }
+        let areas = areas.iter().map(|[l, t, r, b]| RECT { left: l - own.left, top: t - own.top, right: r - own.left, bottom: b - own.top });
+        let areas: Vec<RECT> = areas.take(LV_MAX_WORKAREAS as usize).collect();
+        SendMessageW(list, LVM_SETWORKAREAS, Some(WPARAM(areas.len())), Some(LPARAM(areas.as_ptr() as isize)));
+        SendMessageW(list, LVM_ARRANGE, Some(WPARAM(LVA_SNAPTOGRID as usize)), Some(LPARAM(0)));
     }
 }
 

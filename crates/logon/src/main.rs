@@ -3,7 +3,7 @@
 //! the second, which hosts Windows' own desktop, Store apps and tray items. Glaze's bars, dock
 //! and apps come on top exactly as they do above Explorer.
 //!
-//! - no argument: Windows' sign-in; see `start`.
+//! - `<glaze-core.exe>`: Windows' sign-in; see `start`.
 //! - `--desktop [--no-store-apps]`: the desktop itself, started by the first.
 //! - `--explorer`: gives the desktop back to Explorer, now and at the next sign-in.
 
@@ -14,7 +14,6 @@ mod bands;
 mod desktop;
 mod start;
 mod startup;
-mod state;
 mod store_apps;
 mod tray;
 
@@ -34,10 +33,10 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args[..] {
-        [] => start::run(),
         ["--desktop"] => host(true),
         ["--desktop", "--no-store-apps"] => host(false),
         ["--explorer"] => start::go_back(),
+        [core] if !core.starts_with('-') => start::run(core.as_ref()),
         _ => bail!("Glaze starts this program itself."),
     };
     if let Err(error) = &done {
@@ -61,6 +60,14 @@ fn host(store_apps: bool) -> Result<()> {
     }
     part("system items", store_apps::system_items);
     tray::announce();
+    // Without the first process nobody would see this one fail: core starts both again.
+    std::thread::spawn(|| {
+        if glaze_tweaks::sign_in::wait_for_end() {
+            log::warn!("the sign-in program ended: so does its desktop");
+            // SAFETY: this process.
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        }
+    });
     // SAFETY: opened, set and closed here.
     unsafe {
         if let Ok(ready) = OpenEventW(EVENT_MODIFY_STATE, false, start::READY) {
