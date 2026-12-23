@@ -400,38 +400,45 @@ pub fn line<R: Reader>(m: &R, tab: u64, page: &Page, line: usize, wide: f32, zoo
         let more = next.is_some_and(|n| n.quote > 0);
         let bar = el::el().w(3.0).h_full().radius(1.5).fill(token::SEPARATOR);
         let body = col().w(0.0).grow(1.0).child(body).child(el::el().h(if more { under } else { 0.0 }));
-        let quote = row().w_full().gap(14.0).child(bar).child(body);
+        let quote = sided(&b.text(), [bar, body]).gap(14.0);
         return col().w_full().child(quote).child(el::el().h(if more { 0.0 } else { under }));
     }
     col().w_full().child(body).child(el::el().h(under))
 }
 
-/// An item's mark before its words; after them, for what is read from the right.
+/// `parts` side by side in the order `text` is read: from the right, if that is its way.
+fn sided<R: Reader, const N: usize>(text: &str, parts: [El<R>; N]) -> El<R> {
+    if rtl(text) { row().w_full().children(parts.into_iter().rev()) } else { row().w_full().children(parts) }
+}
+
+/// An item's mark before its words.
 fn item<R: Reader>(b: &Block, body: El<R>, size: f32, zoom: f32) -> El<R> {
     let line = size * 1.6;
     let gutter = 26.0 * zoom;
-    let mark = row().w(gutter).h(line).align(Align::Center);
+    let from_right = rtl(&b.text());
+    // The side of the gutter away from the words.
+    let far = if from_right { Justify::End } else { Justify::Start };
+    let mark = row().w(gutter).h(line).align(Align::Center).justify(far);
     let mark = match b.mark {
         Mark::Bullet => {
             let dot = el::el().size(5.0 * zoom).radius(2.5 * zoom);
             let dot = if b.depth % 2 == 1 { dot.fill(token::SECONDARY) } else { dot.border(1.0, token::SECONDARY) };
             mark.justify(Justify::Center).child(dot)
         }
-        Mark::Number(n) => mark.justify(Justify::End).child(
-            text(format!("{n}.")).text_size(size * 0.94).color(token::SECONDARY),
-        ).child(el::el().w(7.0 * zoom)),
+        Mark::Number(n) => {
+            let number = text(format!("{n}.")).text_size(size * 0.94).color(token::SECONDARY);
+            let space = el::el().w(7.0 * zoom);
+            let mark = mark.justify(if from_right { Justify::Start } else { Justify::End });
+            if from_right { mark.child(space).child(number) } else { mark.child(number).child(space) }
+        }
         Mark::Check(done, source) => mark.child(check(done, source, zoom)),
         Mark::None | Mark::More => mark,
     };
     let indent = el::el().w(gutter * f32::from(b.depth - 1));
     let body = col().w(0.0).grow(1.0).child(body);
-    let parts = [indent, mark, body];
-    if rtl(&b.text()) {
-        row().w_full().children(parts.into_iter().rev())
-    } else {
-        row().w_full().children(parts)
-    }
+    sided(&b.text(), [indent, mark, body])
 }
+
 fn check<R: Reader>(done: bool, source: Option<usize>, zoom: f32) -> El<R> {
     let mut mark = row()
         .size(17.0 * zoom)
@@ -494,7 +501,9 @@ fn table_row<R: Reader>(page: &Page, at: usize, table: &Table, line: usize, unde
     let size = 14.5 * page.laid.get().1 as f32 / 100.0;
     let shares = &page.shares[&at];
     let empty = Vec::new();
-    let cells = shares.iter().enumerate().map(|(c, share)| {
+    // The first column is on the side its heading is read from.
+    let from_right = table.rows[0].iter().map(|c| block::words(c)).find(|w| !w.trim().is_empty()).is_some_and(|w| rtl(&w));
+    let cell = |(c, share): (usize, &f32)| {
         let spans = table.rows[line].get(c).unwrap_or(&empty);
         let mut cell = words(spans, size).leading(1.45);
         if head {
@@ -502,11 +511,18 @@ fn table_row<R: Reader>(page: &Page, at: usize, table: &Table, line: usize, unde
         }
         cell = match table.sides.get(c) {
             Some(Side::Center) => cell.text_align(TextAlign::Center),
-            Some(Side::End) => cell.text_align(TextAlign::End),
+            // The right side is where words read from the right start.
+            side if side == Some(&Side::End) || from_right => {
+                cell.text_align(if rtl(&block::words(spans)) { TextAlign::Start } else { TextAlign::End })
+            }
             _ => cell,
         };
         col().w(0.0).grow(*share).min_w(0.0).pad_x(10.0).pad_y(7.0).child(cell)
-    });
+    };
+    let mut cells: Vec<_> = shares.iter().enumerate().map(cell).collect();
+    if from_right {
+        cells.reverse();
+    }
     let body = row().w_full().role(Role::Row).children(cells);
     let body = if head { body.fill(parts::SIDE).radius(8.0) } else { body };
     let last = line + 1 == table.rows.len();
