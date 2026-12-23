@@ -233,41 +233,6 @@ pub enum Dress {
 fn foreign(c: char) -> bool {
     matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
 }
-/// The spaces and signs at the caret, and a letter that reads the way they do: as the letters on
-/// both sides when those agree, and otherwise as the paragraph.
-fn signs(text: &str, caret: i32) -> Option<(Range<i32>, i32)> {
-    let (mut at, mut lines) = (0, text.split('\n'));
-    let (start, line) = loop {
-        let line = lines.next()?;
-        let end = at + line.encode_utf16().count() as i32;
-        if caret <= end {
-            break (at, line);
-        }
-        at = end + 1;
-    };
-    let mut place = start;
-    let (mut first, mut before, mut run) = (None, None, start..start);
-    for c in line.chars() {
-        let next = place + c.len_utf16() as i32;
-        if c.is_alphabetic() {
-            let here = (place, foreign(c));
-            first = first.or(Some(here));
-            run.end = place;
-            if place >= caret - 1 && !run.is_empty() {
-                let agree = before.filter(|(_, side)| *side == here.1);
-                return Some((run, agree.or(first)?.0));
-            }
-            if place >= caret {
-                return None;
-            }
-            before = Some(here);
-            run = next..next;
-        }
-        place = next;
-    }
-    run.end = place;
-    (!run.is_empty()).then_some((run, first?.0))
-}
 fn color(c: Rgba) -> COLORREF {
     let v = |x: f32| (x * 255.).round() as u32;
     COLORREF(v(c.r) | (v(c.g) << 8) | (v(c.b) << 16))
@@ -381,8 +346,15 @@ impl Editor {
         });
         if e.dress.is_none() {
             e.send(EM_SETTEXTMODE, TM_PLAINTEXT.0 as usize, 0);
-            // Not `EM_SETBIDIOPTIONS`: with lines turned by their script, undo loses text.
         }
+        // Signs beside Arabic or Hebrew words go where Unicode puts them, not by the keyboard they
+        // were typed with. Not `BOM_CONTEXTREADING`: with lines turned by it, undo loses text.
+        let bidi = BIDIOPTIONS {
+            cbSize: size_of::<BIDIOPTIONS>() as u32,
+            wMask: BOM_UNICODEBIDI as u16,
+            wEffects: BOE_UNICODEBIDI as u16,
+        };
+        e.send(EM_SETBIDIOPTIONS, 0, &raw const bidi as isize);
         e.send(EM_EXLIMITTEXT, 0, i32::MAX as isize - 1);
         let wide = HSTRING::from(text.replace('\n', "\r"));
         ensure!(
@@ -626,14 +598,7 @@ impl Editor {
         };
         let length = new.last().map_or(0, |p| p.end);
         let grown = length - self.length.get();
-        let mut part = style::changed(&self.pieces.borrow(), &new, grown);
-        let signs = (1..=8).contains(&grown).then(|| signs(&text, self.selection().cpMax)).flatten();
-        if let Some((run, _)) = &signs {
-            // Another script means another font: these are dressed once more.
-            let first = new.partition_point(|p| p.end <= run.start);
-            let last = new.partition_point(|p| p.start < run.end);
-            part = if part.is_empty() { first..last } else { part.start.min(first)..part.end.max(last) };
-        }
+        let part = style::changed(&self.pieces.borrow(), &new, grown);
         if !part.is_empty() {
             let modified = self.modified();
             MUTE.set(true);
@@ -642,9 +607,7 @@ impl Editor {
             let done = unsafe {
                 let frozen = document.Freeze();
                 let kept = document.Undo(tomSuspend.0);
-                let done = signs
-                    .map_or(Ok(()), |(run, like)| self.settle(document, run, like))
-                    .and_then(|()| self.apply(document, dress, &new[part], &text));
+                let done = self.apply(document, dress, &new[part], &text);
                 if kept.is_ok() {
                     let _ = document.Undo(tomResume.0);
                 }
@@ -691,21 +654,6 @@ impl Editor {
                     }
                 }
                 at = end + 1;
-            }
-        }
-        Ok(())
-    }
-    /// Gives signs the script of a letter. Typed ones have the keyboard's, and with an Arabic
-    /// keyboard `**.` after an English word would run from the right.
-    fn settle(&self, document: &ITextDocument, run: Range<i32>, like: i32) -> Result<()> {
-        // SAFETY: the document belongs to this thread's editor.
-        unsafe {
-            let like: ITextFont2 = document.Range(like, like + 1)?.GetFont()?.cast()?;
-            let signs: ITextFont2 = document.Range(run.start, run.end)?.GetFont()?.cast()?;
-            let script = like.GetCharRep()?;
-            if signs.GetCharRep()? != script {
-                signs.SetCharRep(script)?;
-                signs.SetLanguageID(like.GetLanguageID()?)?;
             }
         }
         Ok(())
@@ -1130,6 +1078,8 @@ fn a_dressed_text_stays_the_text_it_was_and_undoes_only_typing() -> Result<()> {
 
 #[test]
 fn typed_signs_read_as_the_words_around_them_whatever_the_keyboard() -> Result<()> {
+    // SAFETY: as Notes' own thread, where text services find what they need.
+    unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     // SAFETY: a message-only parent has no desktop surface or input focus.
     unsafe {
         LoadLibraryW(w!("Msftedit.dll"))?;
@@ -1152,17 +1102,17 @@ fn typed_signs_read_as_the_words_around_them_whatever_the_keyboard() -> Result<(
             e.dress();
         }
         assert_eq!(e.text()?, s);
-        let places = (0..s.chars().count()).map(|i| {
-            let mut at = POINT::default();
-            e.send(EM_POSFROMCHAR, &mut at as *mut _ as usize, i as isize);
-            if right { -at.x } else { at.x }
-        });
-        let places: Vec<_> = places.collect();
-        assert!(places.is_sorted(), "{s}: {places:?}");
+        let opened = Editor::new(HWND_MESSAGE, s, Some(Dress::Markdown))?;
+        opened.place(Rect::new(0., 0., 900., 300.), &theme, "", 16, 100, true);
+        for e in [e, opened] {
+            let places = (0..s.chars().count()).map(|i| {
+                let mut at = POINT::default();
+                e.send(EM_POSFROMCHAR, &mut at as *mut _ as usize, i as isize);
+                if right { -at.x } else { at.x }
+            });
+            let places: Vec<_> = places.collect();
+            assert!(places.is_sorted(), "{s}: {places:?}");
+        }
     }
-    assert_eq!(signs("a\nab, ", 6), Some((4..6, 2)));
-    assert_eq!(signs("ab, و", 5), Some((2..4, 0)), "between two sides, as the paragraph");
-    assert_eq!(signs("**و", 3), Some((0..2, 2)));
-    assert_eq!(signs("ab", 2), None);
     Ok(())
 }
