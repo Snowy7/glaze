@@ -4,6 +4,8 @@ Download **GlazeSetup-0.6.0-x64.exe** for Windows x64 and run it over your exist
 
 ## Fixed
 
+- **A black screen at the first start.** The first run could stay behind its own black cover, so there was nothing to see or click. It always comes to the front now.
+- **The first widgets stay.** Going through the first run without picking a look could remove the clock and the weather from the desktop, and Studio's last step showed Start with Windows as off when it was on.
 - **Outlines on the dock, the top bar and widgets while you weren't editing.** Trying a theme or a preset in Studio could leave the desktop in editing mode: everything under the pointer got an outline, and a click selected it. Only the desktop editor does that now, and only while it is open.
 - **Windows of Glaze's apps that couldn't be moved.** Every app is dragged by its whole title bar, except the buttons and tabs on it. That includes Notes with many tabs, and a video or a picture under the bar.
 - **Scripts asked for a program.** With Notes turned on under **In place of Windows**, opening a `.bat`, `.cmd` or `.reg` file asked you to pick an app instead of running it. Installing this version puts that right.

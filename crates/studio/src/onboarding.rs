@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_NOTOPMOST,
-    HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
+    GetWindow, GetWindowLongW, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
     TranslateMessage, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
@@ -56,6 +56,25 @@ impl Session {
         Self { curtains, main }
     }
 
+    /// Keeps `studio` above its own curtain. Windows may size the window but refuse the
+    /// "topmost" half of that same call to a program that isn't in front, and the black curtain
+    /// then covers the first run for good. Asked after every frame; a few reads while all is well.
+    pub fn keep_front(&self, studio: HWND) {
+        let Some(&curtain) = self.curtains.get(self.main) else { return };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: a style read and z-order only, both of our own windows.
+        unsafe {
+            if GetWindowLongW(studio, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 && !covers(curtain, studio) {
+                return;
+            }
+            let _ = SetWindowPos(studio, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            // Refused again: the curtain goes under Studio instead, wherever that is.
+            if covers(curtain, studio) {
+                let _ = SetWindowPos(curtain, Some(studio), 0, 0, 0, 0, flags);
+            }
+        }
+    }
+
     /// Fades the main display to black over Studio and returns Studio to a normal window at
     /// `bounds`; [`Session::reveal`] then shows the desktop again.
     pub fn cover(&self, studio: HWND, bounds: (i32, i32, i32, i32)) {
@@ -88,6 +107,13 @@ impl Drop for Session {
             let _ = unsafe { DestroyWindow(curtain) };
         }
     }
+}
+
+/// Whether `above` is somewhere above `window`.
+fn covers(above: HWND, window: HWND) -> bool {
+    // SAFETY: reads of the window order; a window that just went away ends the walk.
+    let up = |window| unsafe { GetWindow(window, GW_HWNDPREV) }.ok();
+    std::iter::successors(up(window), |&window| up(window)).any(|window| window == above)
 }
 
 unsafe extern "system" fn curtain_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -161,5 +187,27 @@ fn fade(curtains: &[HWND], from: f32, to: f32, length: Duration) {
         use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT};
         // SAFETY: wait only on this thread’s input, up to the next fade frame.
         unsafe { let _ = MsgWaitForMultipleObjectsEx(None, 12, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_comes_back_above_its_curtain() {
+        let rect = glaze_desktop::Rect { x: 0, y: 0, width: 1, height: 1 };
+        let dot = Monitor { device: String::new(), rect, work: rect, dpi: 96, primary: true };
+        // Two transparent dots: one stands in for Studio, below the other as in the failure.
+        let studio = curtain(&dot).unwrap();
+        let session = Session { curtains: vec![curtain(&dot).unwrap()], main: 0 };
+        // SAFETY: windows this test created on this thread.
+        unsafe {
+            SetWindowPos(studio, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+            assert!(covers(session.curtains[0], studio));
+            session.keep_front(studio);
+            assert!(!covers(session.curtains[0], studio));
+            let _ = DestroyWindow(studio);
+        }
     }
 }

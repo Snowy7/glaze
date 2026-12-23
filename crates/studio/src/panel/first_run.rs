@@ -44,28 +44,24 @@ fn steps(taskbar: usize, prompt: bool) -> Vec<u8> {
 
 #[derive(Debug, Clone)]
 pub struct Baseline {
-    docs: [serde_json::Value; 3],
-    applied: bool,
+    /// The settings, bars and widgets just before the first pick was written; every pick
+    /// starts from these. Not taken any earlier: on a first start the shell still writes its
+    /// own widgets while the welcome is on screen.
+    before: Option<[serde_json::Value; 3]>,
     prompt: bool,
     /// This run has the privacy step. It stays in the count once it is answered.
     privacy_step: bool,
     expanded: bool,
 }
 
-/// Capture once when this first-run session opens; every choice starts here.
+/// Once, when this first-run session opens.
 pub fn begin(app: &App) {
     let mut baseline = app.panel.as_ref().unwrap().first_run.borrow_mut();
     baseline.get_or_insert_with(|| {
         let prompt = glaze_telemetry::available() && app.docs.doc(crate::docs::DocId::Config).issue.is_none()
             && glaze_telemetry::prompt_due(privacy(app));
         Baseline {
-            docs: [
-                crate::docs::DocId::Config,
-                crate::docs::DocId::Bars,
-                crate::docs::DocId::Widgets,
-            ]
-            .map(|doc| app.docs.doc(doc).raw.clone()),
-            applied: false,
+            before: None,
             prompt,
             privacy_step: prompt,
             expanded: false,
@@ -178,7 +174,7 @@ pub fn run(app: &mut App, action: Action) {
             });
             // The taskbar is the one choice that always applies: leaving its step unpicked
             // applies the highlighted one. Look and wallpaper change nothing unless picked.
-            let applied = app.panel.as_ref().unwrap().first_run.borrow().as_ref().unwrap().applied;
+            let applied = app.panel.as_ref().unwrap().first_run.borrow().as_ref().unwrap().before.is_some();
             (step == TASKBAR && !applied).then_some((starter, taskbar))
         }
         Action::FirstRunSkip => {
@@ -197,7 +193,9 @@ pub fn run(app: &mut App, action: Action) {
 fn write_choice(app: &mut App, starter: Option<usize>, taskbar: usize) {
     use crate::docs::{DocId, Op};
     use serde_json::json;
-    let mut docs = app.panel.as_ref().unwrap().first_run.borrow().as_ref().unwrap().docs.clone();
+    let mut docs = app.panel.as_ref().unwrap().first_run.borrow_mut().as_mut().unwrap().before
+        .get_or_insert_with(|| [DocId::Config, DocId::Bars, DocId::Widgets].map(|doc| app.docs.doc(doc).raw.clone()))
+        .clone();
     let op = |doc, path: String, value| Op { doc, path, value };
     let mut edits = vec![op(
         DocId::Bars,
@@ -266,7 +264,6 @@ fn write_choice(app: &mut App, starter: Option<usize>, taskbar: usize) {
         }));
     }
     app.apply("First-run choice", ops);
-    app.panel.as_ref().unwrap().first_run.borrow_mut().as_mut().unwrap().applied = true;
 }
 
 fn contents(index: usize, taskbar: usize) -> String {

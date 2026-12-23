@@ -72,6 +72,20 @@ fn first_run_choices_are_independent_of_the_previous_choice() {
     }
 }
 
+/// On a first start the shell's own widgets land while the welcome is already on screen.
+#[test]
+fn widgets_that_arrive_during_the_welcome_stay() {
+    let ui = Ui::new().unwrap();
+    let mut app = fixture(&ui, true, Page::Root);
+    super::run(&mut app, super::Command::Open(Page::FirstRun));
+    let clock = json!([{"cell":[18,0],"instance":"clock-1","monitor":"\\\\.\\DISPLAY1","size":[6,4],"widget":"clock"}]);
+    app.apply("The shell", vec![Op { doc: DocId::Widgets, path: "/instances".into(), value: Some(clock.clone()) }]);
+    app.run(Action::FirstRunNext);
+    app.run(Action::FirstRunNext);
+    assert_eq!(app.get(DocId::Bars, "/taskbar/mode"), Some(&json!("hide")));
+    assert_eq!(app.get(DocId::Widgets, "/instances"), Some(&clock));
+}
+
 #[test]
 fn release_state_routes_and_shared_units_are_exposed() {
     let mut ui = Ui::new().unwrap();

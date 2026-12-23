@@ -549,6 +549,9 @@ fn run() -> Result<()> {
             // Onboarding is already placed over the whole display: never maximize it into the work area.
             s.surface.show_active(maximized && s.onboarding.is_none());
         }
+        if let Some(session) = &s.onboarding {
+            session.keep_front(hwnd);
+        }
     }
     // `READY component=studio open_ms=…`, counted from process creation (the ≤300 ms gate).
     glaze_desktop::startup::ready("studio", "open_ms");
@@ -702,8 +705,10 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
             glass.rest(surface);
         }
         s.sync_frames();
-        if s.onboarding.is_some() && !matches!(s.app.overlay, Some(app::Overlay::FirstRun { .. })) {
+        if !matches!(s.app.overlay, Some(app::Overlay::FirstRun { .. })) {
             s.end_onboarding();
+        } else if let Some(session) = &s.onboarding {
+            session.keep_front(s.surface.hwnd());
         }
     }
 }
