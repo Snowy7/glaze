@@ -389,17 +389,38 @@ impl Dialog {
 fn wait_for_close(h: HWND, mut replace: Option<&str>) -> Result<()> {
     let start = Instant::now();
     while lease::claimed(h) && start.elapsed() < Duration::from_secs(2) {
-        // SAFETY: only consider a newly visible modal child owned by this dialog.
-        if let Ok(popup) = unsafe { GetWindow(h, GW_ENABLEDPOPUP) }
-            && popup != h
-            && unsafe { IsWindowVisible(popup) }.as_bool()
-        {
+        if let Some(popup) = asked(h) {
             let Some(path) = replace.take() else { break };
             confirm(h, popup, path)?;
         }
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// A visible question of the dialog's own thread over it. Files belongs to the dialog too.
+fn asked(dialog: HWND) -> Option<HWND> {
+    unsafe extern "system" fn look(h: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` is the pair below, alive during the enumeration; the rest are queries.
+        unsafe {
+            let (dialog, popup) = &mut *(found.0 as *mut (HWND, Option<HWND>));
+            let style = WINDOW_STYLE(GetWindowLongPtrW(h, GWL_STYLE) as u32);
+            if GetWindow(h, GW_OWNER).is_ok_and(|o| o == *dialog)
+                && style.contains(WS_VISIBLE)
+                && !style.contains(WS_DISABLED)
+            {
+                *popup = Some(h);
+            }
+            popup.is_none().into()
+        }
+    }
+    let mut found = (dialog, None);
+    // SAFETY: a synchronous enumeration with a pointer to a local.
+    unsafe {
+        let thread = GetWindowThreadProcessId(dialog, None);
+        let _ = EnumThreadWindows(thread, Some(look), LPARAM(&raw mut found as isize));
+    }
+    found.1
 }
 
 /// The path in "Address: C:\\Users", whatever the word before it is.
@@ -492,7 +513,7 @@ fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
         ensure!(
             no && question
                 && lease::claimed(dialog)
-                && GetWindow(dialog, GW_ENABLEDPOPUP)? == popup,
+                && asked(dialog) == Some(popup),
             "Other question"
         );
         let invoke: IUIAutomationInvokePattern = yes
@@ -503,6 +524,8 @@ fn confirm(dialog: HWND, popup: HWND, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Puts Files, still hidden, in the middle of the dialog's screen and makes it the dialog's own
+/// window: it stands in front of the program that asked, comes back with it, and goes with it.
 pub fn place(window: HWND, dialog: HWND, scale: f32) -> Result<()> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -518,6 +541,7 @@ pub fn place(window: HWND, dialog: HWND, scale: f32) -> Result<()> {
         let r = info.rcWork;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let (width, height) = ((960. * scale) as i32, (640. * scale) as i32);
+        SetWindowLongPtrW(window, GWLP_HWNDPARENT, dialog.0 as isize);
         let style = GetWindowLongW(window, GWL_EXSTYLE) as u32;
         SetWindowLongW(
             window,
@@ -535,6 +559,61 @@ pub fn place(window: HWND, dialog: HWND, scale: f32) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// Gives Files the keyboard whenever the unseen dialog gets it: at first, and when the person
+/// clicks the program that waits for it.
+pub struct Focus {
+    window: HWND,
+    dialog: HWND,
+    waits: bool,
+    /// Wakes this thread when a window of the program comes to the front.
+    hook: HWINEVENTHOOK,
+}
+
+impl Focus {
+    pub fn new(window: HWND, dialog: HWND) -> Self {
+        unsafe extern "system" fn woke(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {}
+        // SAFETY: a callback without state, taken back in `drop`, for one process only.
+        let hook = unsafe {
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(woke), process(dialog), 0, WINEVENT_OUTOFCONTEXT)
+        };
+        Self { window, dialog, waits: true, hook }
+    }
+
+    /// Looks who has the keyboard, and says whether to look again soon. While the dialog is busy
+    /// it isn't asked: their threads share their input now, so this one would wait with it.
+    pub fn follow(&mut self) -> bool {
+        // SAFETY: queries, an empty message with a limit, and a request for our own window.
+        unsafe {
+            let front = GetForegroundWindow();
+            if front == self.window {
+                self.waits = false;
+            } else if front == self.dialog || (self.waits && process(front) == process(self.dialog)) {
+                self.waits = true;
+                let ready = IsWindowVisible(self.dialog).as_bool()
+                    && SendMessageTimeoutW(self.dialog, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 20, None).0 != 0;
+                if ready {
+                    let _ = SetForegroundWindow(self.window);
+                }
+            }
+        }
+        self.waits
+    }
+}
+
+impl Drop for Focus {
+    fn drop(&mut self) {
+        // SAFETY: our hook, on the thread that set it.
+        let _ = unsafe { UnhookWinEvent(self.hook) };
+    }
+}
+
+fn process(window: HWND) -> u32 {
+    let mut id = 0;
+    // SAFETY: a query into a local.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
+    id
 }
 
 #[test]

@@ -8,34 +8,17 @@ use windows::{
 };
 
 const MARK: windows::core::PCWSTR = w!("glaze.picker");
-const FRONT: windows::core::PCWSTR = w!("glaze.picker.window");
 
 pub fn watch() -> Subscription {
     Subscription::new(|event| {
         let window = HWND(event.window as _);
-        // SAFETY: read-only class and property queries. Ignore stale handles.
-        unsafe {
-            match event.event {
-                EVENT_OBJECT_CREATE
-                    if GetClassWord(window, GCW_ATOM.0) == 32770
-                        && GetAncestor(window, GA_ROOT) == window =>
-                {
-                    let _ = std::thread::Builder::new()
-                        .name("file-dialog".into())
-                        .spawn(move || start(HWND(event.window as _)));
-                }
-                EVENT_SYSTEM_FOREGROUND => {
-                    let front = HWND(GetPropW(window, FRONT).0);
-                    if !front.is_invalid()
-                        && owner(window) == pid(front)
-                        && GetForegroundWindow() == window
-                    {
-                        let _ = ShowWindowAsync(front, SW_RESTORE);
-                        let _ = SetForegroundWindow(front);
-                    }
-                }
-                _ => {}
-            }
+        // SAFETY: read-only class queries. Ignore stale handles.
+        let dialog = event.event == EVENT_OBJECT_CREATE
+            && unsafe { GetClassWord(window, GCW_ATOM.0) == 32770 && GetAncestor(window, GA_ROOT) == window };
+        if dialog {
+            let _ = std::thread::Builder::new()
+                .name("file-dialog".into())
+                .spawn(move || start(HWND(event.window as _)));
         }
     })
 }
@@ -210,11 +193,6 @@ fn conceal(h: HWND, picker: u32) -> bool {
     }
 }
 
-pub fn ready(dialog: HWND, files: HWND) -> bool {
-    // SAFETY: only a window handle owned by this picker is published.
-    claimed(dialog) && unsafe { SetPropW(dialog, FRONT, Some(HANDLE(files.0))).is_ok() }
-}
-
 pub fn release(h: HWND) {
     restore(h, std::process::id())
 }
@@ -233,7 +211,6 @@ fn restore(h: HWND, id: u32) {
             let _ = RemovePropW(h, w!("glaze.picker.layer"));
             let _ = SetForegroundWindow(h);
         }
-        let _ = RemovePropW(h, FRONT);
         let _ = RemovePropW(h, MARK);
     }
 }

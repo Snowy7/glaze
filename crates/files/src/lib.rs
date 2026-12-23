@@ -144,11 +144,15 @@ fn run() -> anyhow::Result<()> {
     }
     view::draw(&mut app, &mut ui)?;
     if let Some(target) = dialog
-        && !glaze_desktop::file_dialogs::ready(target, app.surface.hwnd())
+        && !glaze_desktop::file_dialogs::claimed(target)
     {
         return Ok(());
     }
-    if carried.is_none() {
+    let mut focus = dialog.map(|target| dialog::Focus::new(app.surface.hwnd(), target));
+    if focus.is_some() {
+        // On screen at once. The keyboard follows when the dialog is ready to let go of it.
+        app.surface.show();
+    } else if carried.is_none() {
         app.show(no_activate);
     }
     if let Some(list) = selection_list {
@@ -302,6 +306,9 @@ fn run() -> anyhow::Result<()> {
                 },
             );
             next = Some(next.map_or(wait, |d| d.min(wait)));
+            if focus.as_mut().is_some_and(dialog::Focus::follow) {
+                next = Some(std::time::Duration::from_millis(40));
+            }
         }
         if let Some(source) = app.carried_from.filter(|_| carried.is_some()) {
             // Ready once the folder is in. Gone with the window the tab came from.
