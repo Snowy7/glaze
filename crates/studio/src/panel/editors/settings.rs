@@ -216,7 +216,7 @@ pub fn files(app: &App, b: &mut B, c: &mut Col) {
 const REPLACED: [(&str, &[&str]); 2] = [
     (
         "Shortcuts",
-        &["experimental_files_default", "replace_file_dialogs", "replace_settings", "replace_tasks", "replace_search", "capture_shortcuts", "replace_calculator"],
+        &["experimental_files_default", "replace_file_dialogs", "replace_settings", "replace_tasks", "replace_search", "replace_switcher", "replace_volume", "capture_shortcuts", "replace_calculator"],
     ),
     ("Files and links", &["replace_notes", "replace_photos", "replace_media", "replace_clock"]),
 ];

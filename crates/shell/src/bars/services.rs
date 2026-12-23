@@ -23,7 +23,7 @@ use glaze_bars::{
     wake::{Msg, Waker},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -162,6 +162,8 @@ pub struct Services {
     pub waker: Waker,
     pub sources: Sources,
     pub attention: HashSet<isize>,
+    /// The windows that were in front, the last one first.
+    recent: Vec<isize>,
     rx: Receiver<Msg>,
     hooks: Option<Hooks>,
     network: Option<Latest<NetworkInfo>>,
@@ -247,6 +249,7 @@ impl Services {
             notification_lane: None,
             notification_pending: false,
             attention: HashSet::new(),
+            recent: Vec::new(),
             clock_due: None,
             stats_due: None,
             net_speed_due: None,
@@ -553,6 +556,11 @@ impl Services {
         });
         if let Some(front) = self.model.foreground {
             self.attention.remove(&front);
+            if self.recent.first() != Some(&front) {
+                self.recent.retain(|w| *w != front);
+                self.recent.insert(0, front);
+                self.recent.truncate(64);
+            }
         }
         let group = self
             .model
@@ -597,6 +605,20 @@ impl Services {
             .into_iter()
             .find(|l| Some(&l.id) == id.as_ref())
             .map_or_else(String::new, |l| format!("{}\n{}", l.short, l.region));
+    }
+
+    /// The open windows, the last used first, and those not used yet as they are stacked.
+    pub fn windows_by_use(&mut self) -> Vec<OpenWindow> {
+        self.refresh_apps();
+        let stacked = apps::stacking();
+        let place = |hwnd: isize| {
+            let used = self.recent.iter().position(|w| *w == hwnd);
+            (used.unwrap_or(usize::MAX), stacked.iter().position(|w| *w == hwnd).unwrap_or(usize::MAX))
+        };
+        let order: HashMap<isize, _> = self.apps.groups.iter().flat_map(|g| &g.windows).map(|w| (w.hwnd, place(w.hwnd))).collect();
+        let mut all = self.open_windows();
+        all.sort_by_key(|w| order.get(&w.hwnd).copied());
+        all
     }
 
     pub fn open_windows(&mut self) -> Vec<OpenWindow> {

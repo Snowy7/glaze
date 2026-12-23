@@ -343,6 +343,8 @@ fn doc_schema(doc: DocId) -> Value {
                 "/replace/media": { "type": "boolean", "default": false },
                 "/replace/calculator": { "type": "boolean", "default": false },
                 "/replace/clock": { "type": "boolean", "default": false },
+                "/replace/switcher": { "type": "boolean", "default": false, "note": "Alt+Tab" },
+                "/replace/volume": { "type": "boolean", "default": false, "note": "The volume keys" },
                 "/experimental/files_default": { "type": "boolean", "default": false },
                 "/experimental/file_index": { "type": "boolean", "default": false },
                 "/experimental/app_styler": { "type": "boolean", "default": false },

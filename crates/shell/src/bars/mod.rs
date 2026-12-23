@@ -17,6 +17,7 @@ mod explorer;
 mod sprites;
 mod styling;
 mod studio_labels;
+mod switcher;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tray_icons;
@@ -33,6 +34,7 @@ use glaze_bars::{
     events::{self, Broadcast},
     style::Family,
     system,
+    flyouts::winkey::{Switch, WinKey},
     taskbar::{JournalLease, Wanted},
     trash::{self, TrashWatch},
     tray_data::Click,
@@ -41,13 +43,14 @@ use glaze_config::Config;
 use glaze_desktop::{Monitor, fullscreen_app_monitor, monitor_infos, startup};
 use glaze_theme::{Appearance, LoadedTheme};
 use glaze_ui::{
-    Button, Entry, Event, Menu, Outcome, Point, Rect, SurfaceId, Ticker, Ui, screen_at,
+    Button, Entry, Event, Image, Menu, Outcome, Point, Rect, Screen, SurfaceId, Ticker, Ui, screen_at,
 };
 pub use modules::NAMED as BUTTON_ICONS;
 pub use services::OpenWindow;
 use services::Services;
 use std::{
     collections::BTreeMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use view::Target;
@@ -72,6 +75,23 @@ fn explorer_restarted(previous: Option<(isize, u32)>, current: Option<(isize, u3
         (Some(old), Some(now)) => old != now,
         _ => true,
     }
+}
+
+/// Where the window switcher opens: the monitor of the window in front, else the pointer's.
+fn switcher_screen(front: Option<isize>) -> Screen {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+    let (mut rect, mut at) = (RECT::default(), POINT::default());
+    // SAFETY: read-only queries into locals; a stale handle just fails.
+    unsafe {
+        match front {
+            Some(front) if GetWindowRect(system::hwnd(front), &mut rect).is_ok() => {
+                at = POINT { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+            }
+            _ => _ = GetCursorPos(&mut at),
+        }
+    }
+    screen_at(at.x, at.y)
 }
 
 /// Whether the display topology (count, device names, bounds, DPI, or primary role) changed.
@@ -252,6 +272,8 @@ pub struct Bars {
     explorer_due: Option<Instant>,
     /// Last observed Explorer `Shell_TrayWnd` `(hwnd, pid)` to filter self-inflicted broadcasts.
     explorer: Option<(isize, u32)>,
+    /// It started or ended since [`take_explorer_change`](Self::take_explorer_change).
+    explorer_changed: bool,
     rehide_due: Option<Instant>,
     asleep: bool,
     display_off: bool,
@@ -265,6 +287,7 @@ pub struct Bars {
     preview: Option<preview::Preview>,
     preview_due: Option<(Instant, usize, String)>,
     preview_close: Option<Instant>,
+    switcher: Option<switcher::Switcher>,
     tooltip: Option<glaze_ui::Surface>,
     tooltip_due: Option<(Instant, usize, u32)>,
     /// When the shown tooltip started fading in.
@@ -482,6 +505,7 @@ impl Bars {
             maximized_due: None,
             explorer_due: None,
             explorer: providers::taskbar::explorer_identity(),
+            explorer_changed: false,
             rehide_due: None,
             asleep: false,
             display_off: false,
@@ -493,6 +517,7 @@ impl Bars {
             preview: None,
             preview_due: None,
             preview_close: None,
+            switcher: None,
             tooltip: None,
             tooltip_due: None,
             tooltip_fade: None,
@@ -571,6 +596,19 @@ impl Bars {
     pub fn can_open_flyouts(&self) -> bool {
         !self.asleep && self.bars.iter().any(Bar::shows_content)
     }
+    /// Whether Explorer (or `glaze-logon` in its place) started anew since the last call.
+    pub fn take_explorer_change(&mut self) -> bool {
+        std::mem::take(&mut self.explorer_changed)
+    }
+    /// The upper edge of the dock at the bottom of `monitor`, on the screen.
+    pub fn dock_top(&self, monitor: &Monitor) -> Option<i32> {
+        self.bars
+            .iter()
+            .filter(|b| b.kind == BarKind::Dock && b.monitor.device == monitor.device)
+            .filter_map(Bar::upper_edge)
+            .min()
+            .filter(|top| *top > monitor.rect.y + monitor.rect.height / 2)
+    }
     pub fn external_foreground(&self) -> isize {
         self.services.model.foreground.unwrap_or(0)
     }
@@ -610,6 +648,7 @@ impl Bars {
             (self.services.deadline(), "bars.services"),
             (self.preview_due.as_ref().map(|p| p.0), "bars.preview"),
             (self.preview_close, "bars.preview_close"),
+            (self.switcher.as_ref().and_then(switcher::Switcher::due), "bars.switcher"),
             (self.tooltip_due.map(|t| t.0), "bars.tooltip"),
             (self.warm_due.map(|t| t.0), "bars.warm"),
             (self.single_due.as_ref().map(|c| c.at), "bars.single_click"),
@@ -748,7 +787,8 @@ impl Bars {
         self.hover_tick(ui, now);
         at = tick_spent("hover", at);
         let changes = self.services.tick(now);
-        if self.images.collect() { self.dirty(); }
+        let loaded = self.images.collect();
+        if loaded { self.dirty(); }
         if let Some(full) = self.trash_read.as_ref().and_then(services::Latest::take)
             && full != self.services.model.trash_full {
             self.services.model.trash_full = full;
@@ -826,6 +866,7 @@ impl Bars {
             if explorer_restarted(self.explorer, current) {
                 // TaskbarCreated: Explorer (re)started with new taskbar windows and no app bars.
                 self.explorer = current;
+                self.explorer_changed = true;
                 log::info!(
                     "Explorer restarted: re-registering app bars, the tray and the taskbar mode"
                 );
@@ -986,6 +1027,18 @@ impl Bars {
         if services::take_due(&mut self.preview_close, now) {
             self.preview = None;
         }
+        if let Some(mut open) = self.switcher.take() {
+            if loaded || changes.apps {
+                let icons = self.switcher_icons(ui, open.windows(), open.icon_px());
+                open.set_icons(ui, icons);
+            }
+            let ticked = open.tick(ui, now);
+            self.switcher = Some(open);
+            if let Err(e) = ticked {
+                log::warn!("window switcher: {e:#}");
+                self.leave_switcher();
+            }
+        }
         for bar in &mut self.bars {
             bar.studio_session(self.studio_active);
         }
@@ -1010,6 +1063,53 @@ impl Bars {
             let _ = menu.reanchor(ui, attachment);
         }
         tick_spent("preview", at);
+    }
+
+    /// A key of the window switcher, which the first of them opens.
+    pub fn switch(&mut self, ui: &mut Ui, key: Switch) {
+        let shut = match &mut self.switcher {
+            Some(open) => open.key(ui, key) == switcher::Outcome::Closed,
+            None if matches!(key, Switch::Next | Switch::Back | Switch::Stay) => {
+                self.switcher = self.open_switcher(ui, key);
+                self.switcher.is_none()
+            }
+            None => false,
+        };
+        if shut {
+            self.leave_switcher();
+        }
+    }
+
+    fn leave_switcher(&mut self) {
+        self.switcher = None;
+        WinKey::reset();
+    }
+
+    fn open_switcher(&mut self, ui: &mut Ui, key: Switch) -> Option<switcher::Switcher> {
+        self.preview = None;
+        self.preview_due = None;
+        let windows = self.services.windows_by_use();
+        let front = self.services.model.foreground;
+        let bar = self.bars.iter().find(|b| b.kind == BarKind::Dock).or(self.bars.first())?;
+        let tokens = bar.tokens.clone();
+        let screen = switcher_screen(front);
+        let scale = screen.dpi as f32 / 96.0 * tokens.scale;
+        let mut open = switcher::Switcher::new(windows, front, key, tokens, scale, screen.work)?;
+        let icons = self.switcher_icons(ui, open.windows(), open.icon_px());
+        open.set_icons(ui, icons);
+        Some(open)
+    }
+
+    /// The icons of the switcher's windows, as far as they are known and loaded yet.
+    fn switcher_icons(&mut self, ui: &Ui, windows: &[OpenWindow], px: u32) -> Vec<Option<Arc<Image>>> {
+        let known = self.services.open_windows();
+        windows
+            .iter()
+            .map(|window| {
+                let icon = known.iter().find(|w| w.hwnd == window.hwnd)?.icon.as_deref()?;
+                self.images.app_sized(ui, icon, config::AppIcons::Color, glaze_ui::Rgba::TRANSPARENT, px)
+            })
+            .collect()
     }
 
     /// A delayed preview belongs to the app still under the pointer.
@@ -1570,6 +1670,15 @@ impl Bars {
             && menu.event(ui, id, event)
         {
             return;
+        }
+        if let Some(open) = self.switcher.as_mut().filter(|open| open.owns(id)) {
+            if open.event(ui, event) == switcher::Outcome::Closed {
+                self.leave_switcher();
+            }
+            return;
+        }
+        if matches!(event, Event::Press(..)) && self.switcher.is_some() {
+            self.leave_switcher();
         }
         if let Some(preview) = &self.preview
             && preview.owns(id)

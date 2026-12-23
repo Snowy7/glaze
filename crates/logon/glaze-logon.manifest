@@ -8,6 +8,9 @@
   </application>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
+      <!-- Windows shows small things of its own in here (the name of a virtual desktop, the volume),
+           with a toolkit that refuses programs without this. -->
+      <maxversiontested Id="10.0.26100.0"/>
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
     </application>
   </compatibility>

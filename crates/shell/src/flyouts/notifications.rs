@@ -65,17 +65,22 @@ pub struct Group {
     pub items: Vec<Notification>,
 }
 
+/// What an app's notifications are grouped and muted by.
+pub fn app_key(note: &Notification) -> String {
+    match (&note.aumid, &note.package_family_name) {
+        (Some(aumid), _) => format!("app:{aumid}"),
+        (None, Some(pfn)) => format!("package:{pfn}:{}", note.app),
+        (None, None) => format!("name:{}", note.app),
+    }
+}
+
 /// Toasts grouped by app identity, the apps in the order of their newest toast.
 pub fn by_app(list: &[Notification]) -> Vec<Group> {
     let mut sorted = list.to_vec();
     sorted.sort_by_key(|n| std::cmp::Reverse(n.at));
     let mut groups: Vec<Group> = Vec::new();
     for item in sorted {
-        let key = match (&item.aumid, &item.package_family_name) {
-            (Some(aumid), _) => format!("app:{aumid}"),
-            (None, Some(pfn)) => format!("package:{pfn}:{}", item.app),
-            (None, None) => format!("name:{}", item.app),
-        };
+        let key = app_key(&item);
         match groups.iter_mut().find(|g| g.key == key) {
             Some(group) => {
                 if group.icon.is_none() {
@@ -133,8 +138,8 @@ pub struct Center {
     menu_entries: Vec<Entry<PanelCommand>>,
 }
 
-/// Loads the persisted per-app notification mute list (additive local file).
-fn load_muted_apps() -> BTreeSet<String> {
+/// Loads the persisted per-app notification mute list, by [`app_key`] (additive local file).
+pub(super) fn load_muted_apps() -> BTreeSet<String> {
     if cfg!(test) {
         return BTreeSet::new();
     }

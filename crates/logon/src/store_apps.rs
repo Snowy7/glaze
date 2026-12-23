@@ -114,10 +114,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         // SAFETY: the default for our own window.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    // HSHELL_APPCOMMAND, the volume and media keys: Windows' picture for them ends the process.
-    if wparam.0 & 0x7FFF == HSHELL_APPCOMMAND as usize {
-        return LRESULT(0);
-    }
     // The service exists once the support has started.
     let hook = HOOK.with_borrow(Clone::clone).or_else(|| {
         // SAFETY: COM on its own thread.

@@ -15,7 +15,9 @@ replace_all	Use Glaze for everything	In place of Windows	replace windows apps de
 replace_file_dialogs	Open and save windows	In place of Windows	replace windows file picker open save folder upload
 replace_settings	Settings	In place of Windows	replace windows settings control panel shortcut
 replace_tasks	Task Manager	In place of Windows	replace windows task manager processes shortcut
-replace_search	Search, Run and clipboard history	In place of Windows	replace windows launcher run box clipboard shortcut
+replace_search	Search, Run, clipboard history and emoji	In place of Windows	replace windows launcher run box clipboard emoji shortcut
+replace_switcher	Window switcher	In place of Windows	replace windows alt tab task switch windows shortcut
+replace_volume	Volume keys	In place of Windows	replace windows volume keys sound osd popup overlay mute
 replace_calculator	Calculator	In place of Windows	replace windows calculator key
 replace_clock	Clock	In place of Windows	replace windows clock alarms timers stopwatch
 replace_notes	Text and documents	In place of Windows	replace windows notepad notes txt markdown pdf word book default app

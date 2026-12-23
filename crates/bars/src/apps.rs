@@ -425,6 +425,11 @@ pub fn root_owner(hwnd: isize) -> isize {
     }
 }
 
+/// Every top-level window, the topmost first.
+pub fn stacking() -> Vec<isize> {
+    top_level_windows().into_iter().map(|hwnd| hwnd.0 as isize).collect()
+}
+
 fn top_level_windows() -> Vec<HWND> {
     let mut out: Vec<HWND> = Vec::new();
     // SAFETY: the callback only runs during this call, while `out` is alive.

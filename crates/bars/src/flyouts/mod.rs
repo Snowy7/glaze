@@ -1,4 +1,5 @@
 //! On-demand Windows providers, exposed as plain Rust calls for native flyouts.
+pub mod arrivals;
 pub mod clipboard;
 pub mod controls;
 pub mod index;
@@ -17,6 +18,8 @@ pub enum Done {
     WinKey(Instant, winkey::Target),
     Changed(Watched),
     NotificationCount(Option<usize>),
+    /// New notifications, the oldest first (`arrivals`).
+    Arrived(Vec<notifications::Notification>),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Watched {

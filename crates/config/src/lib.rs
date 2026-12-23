@@ -141,7 +141,7 @@ pub struct Replace {
     pub tasks: bool,
     /// Win+I opens Settings.
     pub settings: bool,
-    /// Win+R, Win+S and Win+Q open the launcher, and Win+V its clipboard history.
+    /// Win+R, Win+S and Win+Q open the launcher, Win+V its clipboard history and Win+. its emoji.
     pub search: bool,
     /// Notes is a choice for text and documents (`glaze_tweaks::app_routing`).
     pub notes: bool,
@@ -152,6 +152,12 @@ pub struct Replace {
     /// Offer Clock for ms-clock links.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clock: bool,
+    /// Alt+Tab opens the window switcher.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub switcher: bool,
+    /// The volume keys show Glaze's own panel.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub volume: bool,
 }
 
 impl Replace {

@@ -8,8 +8,10 @@
 //! Only a lone press and release replaces Start, and only Win+N and Win+A (with nothing else
 //! held) replace the action center, both while `launcher.winKey` is on and the native taskbar is
 //! hidden. The shortcuts of Windows' own tools are each a choice of the person (`config.json`,
-//! `replace`): Win+E, Win+I, Win+R, Win+S, Win+Q and Win+V, Ctrl+Shift+Esc, Win+Shift+S and Print
-//! Screen. Every other key passes through.
+//! `replace`): Win+E, Win+I, Win+R, Win+S, Win+Q, Win+V and Win+. for the launcher, Ctrl+Shift+Esc,
+//! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys. Where Explorer doesn't run at all
+//! (docs/no-explorer.md), Win+Tab and the media keys are Glaze's too. Every other key passes
+//! through.
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
 //!   swallowed only once the replay is in. Explorer sees a Windows key combination, so Start
 //!   stays closed (AutoHotkey's "menu mask key"), and the launcher opens.
@@ -20,6 +22,9 @@
 //!   with the user's own Win key still down, Windows refused it: measured). Win+Shift+S is the same.
 //! - Print Screen and Ctrl+Shift+Esc are swallowed whole and open their app at once; the mask key
 //!   is the last input then.
+//! - Alt+Tab opens the window switcher, which never has the keyboard: the hook keeps every key
+//!   while it is open, and Alt's release, replayed like the Windows key's, takes the window. After
+//!   Win+Tab and Ctrl+Alt+Tab it stays until Enter, Esc or a click ([`WinKey::reset`]).
 //!
 //! Everything goes through and Explorer acts as usual when a fullscreen app is in front (but for
 //! Ctrl+Shift+Esc, which is how one gets out of a stuck game), no bar can open the flyout, the main
@@ -38,6 +43,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
+    VK_DELETE, VK_DOWN, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
+    VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT,
@@ -45,6 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN,
 };
 
+use crate::actions::MediaAction;
 use crate::flyouts::Done;
 use crate::wake::{Msg, Waker};
 
@@ -74,6 +82,38 @@ pub enum Target {
     Tasks,
     /// Print Screen or Win+Shift+S.
     Capture,
+    /// Win+. and Win+;: the launcher's emoji.
+    Emoji,
+    /// Alt+Tab, Win+Tab, and every key while the window switcher is open.
+    Switch(Switch),
+    Sound(Sound),
+    Media(MediaAction),
+}
+
+/// What a key means to the window switcher. The first of `Next`, `Back` and `Stay` opens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    Next,
+    Back,
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Open it, and leave it open.
+    Stay,
+    /// Close the chosen window.
+    End,
+    /// Go to the chosen window.
+    Take,
+    Cancel,
+}
+
+/// The keyboard's volume keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sound {
+    Louder,
+    Quieter,
+    Mute,
 }
 
 /// Which keys are ours at the moment, as one bit each.
@@ -87,8 +127,15 @@ impl Wants {
     pub const CAPTURE: Self = Self(1 << 2);
     pub const TASKS: Self = Self(1 << 3);
     pub const SETTINGS: Self = Self(1 << 4);
-    /// Win+R, Win+S, Win+Q and Win+V.
+    /// Win+R, Win+S, Win+Q, Win+V and Win+.
     pub const SEARCH: Self = Self(1 << 5);
+    /// Alt+Tab.
+    pub const SWITCHER: Self = Self(1 << 6);
+    /// The volume keys.
+    pub const SOUND: Self = Self(1 << 7);
+    /// Explorer doesn't run: Win+Tab and the media keys too, and the volume keys also in a
+    /// fullscreen app, as nobody else answers them.
+    pub const ALONE: Self = Self(1 << 8);
     /// What needs a bar that can open flyouts.
     const FLYOUTS: Self = Self(Self::PANELS.0 | Self::SEARCH.0);
 
@@ -111,9 +158,11 @@ impl Wants {
 pub struct Held {
     pub shift: bool,
     pub ctrl: bool,
-    /// Alt or the other Windows key.
-    pub other: bool,
+    pub alt: bool,
+    /// The other Windows key.
+    pub win: bool,
 }
+
 impl Held {
     fn any(self) -> bool {
         self != Self::default()
@@ -121,22 +170,11 @@ impl Held {
 }
 
 impl Target {
-    /// The flyout's name in the page's `open` event.
-    pub fn flyout(self) -> &'static str {
-        match self {
-            Self::Launcher => "launcher",
-            Self::Notifications => "notifications",
-            Self::Quick => "quick",
-            Self::Clipboard => "clipboard",
-            Self::Files => "files",
-            Self::Settings => "settings",
-            Self::Tasks => "tasks",
-            Self::Capture => "capture",
-        }
-    }
-
     /// The key after the Windows key, if it is one of `wants`.
     fn of_letter(vk: u16, wants: Wants) -> Option<Self> {
+        const TAB: u8 = VK_TAB.0 as u8;
+        const PERIOD: u8 = VK_OEM_PERIOD.0 as u8;
+        const SEMICOLON: u8 = VK_OEM_1.0 as u8;
         let (target, needs) = match u8::try_from(vk).ok()? {
             b'N' => (Self::Notifications, Wants::PANELS),
             b'A' => (Self::Quick, Wants::PANELS),
@@ -144,9 +182,42 @@ impl Target {
             b'I' => (Self::Settings, Wants::SETTINGS),
             b'R' | b'S' | b'Q' => (Self::Launcher, Wants::SEARCH),
             b'V' => (Self::Clipboard, Wants::SEARCH),
+            PERIOD | SEMICOLON => (Self::Emoji, Wants::SEARCH),
+            TAB => (Self::Switch(Switch::Stay), Wants::ALONE),
             _ => return None,
         };
         wants.has(needs).then_some(target)
+    }
+
+    /// A key of its own that has nothing to do with the others held.
+    fn of_media_key(vk: u16, wants: Wants) -> Option<Self> {
+        let (target, needs) = match VIRTUAL_KEY(vk) {
+            VK_VOLUME_UP => (Self::Sound(Sound::Louder), Wants::SOUND),
+            VK_VOLUME_DOWN => (Self::Sound(Sound::Quieter), Wants::SOUND),
+            VK_VOLUME_MUTE => (Self::Sound(Sound::Mute), Wants::SOUND),
+            VK_MEDIA_PLAY_PAUSE => (Self::Media(MediaAction::Toggle), Wants::ALONE),
+            VK_MEDIA_NEXT_TRACK => (Self::Media(MediaAction::Next), Wants::ALONE),
+            VK_MEDIA_PREV_TRACK => (Self::Media(MediaAction::Previous), Wants::ALONE),
+            _ => return None,
+        };
+        wants.has(needs).then_some(target)
+    }
+}
+
+impl Switch {
+    fn of(vk: u16, shift: bool) -> Option<Self> {
+        Some(match VIRTUAL_KEY(vk) {
+            VK_TAB if shift => Self::Back,
+            VK_TAB => Self::Next,
+            VK_LEFT => Self::Left,
+            VK_RIGHT => Self::Right,
+            VK_UP => Self::Up,
+            VK_DOWN => Self::Down,
+            VK_DELETE => Self::End,
+            VK_RETURN | VK_SPACE => Self::Take,
+            VK_ESCAPE => Self::Cancel,
+            _ => return None,
+        })
     }
 }
 
@@ -161,8 +232,8 @@ pub enum Action {
     /// opens on Win's release). If the hook can't, [`Machine::cancel_swallow`] lets the letter
     /// through.
     Panel(Target),
-    /// A key that is no Windows key combination (Print Screen, Ctrl+Shift+Esc): swallow it and
-    /// open its app now.
+    /// A key that is no Windows key combination (Print Screen, Ctrl+Shift+Esc, Alt+Tab): swallow
+    /// it and do its thing now.
     Now(Target),
     /// The rest of a swallowed letter (its repeats and its release).
     Swallow,
@@ -179,12 +250,28 @@ pub struct Machine {
     swallowing: Option<u16>,
     /// The flyout that letter asked for, opened when Win comes up.
     panel: Option<Target>,
+    /// The window switcher is open: every key is its own, until Alt comes up or it is left.
+    switching: Option<Until>,
     /// The epoch this state belongs to (see [`Machine::sync`]).
     epoch: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Until {
+    AltComesUp,
+    Left,
+}
+
 fn is_win(vk: u16) -> bool {
     vk == VK_LWIN.0 || vk == VK_RWIN.0
+}
+
+fn is_alt(vk: u16) -> bool {
+    [VK_MENU.0, VK_LMENU.0, VK_RMENU.0].contains(&vk)
+}
+
+fn is_shift_or_ctrl(vk: u16) -> bool {
+    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL].iter().any(|k| k.0 == vk)
 }
 
 impl Machine {
@@ -201,14 +288,30 @@ impl Machine {
             return Action::Pass;
         }
         let modifiers_down = mods.any();
+        if let Some(target) = Target::of_media_key(vk, wants) {
+            // Its repeats count too.
+            return if down { Action::Now(target) } else { Action::Swallow };
+        }
         if self.swallowing == Some(vk) {
             if !down {
                 self.swallowing = None;
             }
             return Action::Swallow;
         }
+        if let Some(until) = self.switching {
+            return self.switch(until, vk, down, mods);
+        }
+        if down && vk == VK_TAB.0 && mods.alt && !mods.win && self.held.is_none() && wants.has(Wants::SWITCHER) {
+            let (until, key) = match (mods.ctrl, mods.shift) {
+                (true, _) => (Until::Left, Switch::Stay),
+                (false, true) => (Until::AltComesUp, Switch::Back),
+                (false, false) => (Until::AltComesUp, Switch::Next),
+            };
+            self.switching = Some(until);
+            return Action::Now(Target::Switch(key));
+        }
         if down && self.held.is_none() {
-            const CTRL_SHIFT: Held = Held { shift: true, ctrl: true, other: false };
+            const CTRL_SHIFT: Held = Held { shift: true, ctrl: true, alt: false, win: false };
             let now = if vk == VK_SNAPSHOT.0 && !modifiers_down && wants.has(Wants::CAPTURE) {
                 Some(Target::Capture)
             } else if vk == VK_ESCAPE.0 && mods == CTRL_SHIFT && wants.has(Wants::TASKS) {
@@ -232,7 +335,7 @@ impl Machine {
                 // The first key after the Windows key, if it's a wanted one: only when no modifier
                 // was held before or during the Windows key press.
                 // Win+Shift+S has Shift, whichever of the two went down first.
-                const SHIFT: Held = Held { shift: true, ctrl: false, other: false };
+                const SHIFT: Held = Held { shift: true, ctrl: false, alt: false, win: false };
                 let panel = if wants.has(Wants::CAPTURE) && vk == u16::from(b'S') && mods == SHIFT {
                     Some(Target::Capture)
                 } else if self.combo || modifiers_down {
@@ -255,6 +358,9 @@ impl Machine {
                 let panel = self.panel.take();
                 self.held = None;
                 self.combo = false;
+                if panel == Some(Target::Switch(Switch::Stay)) {
+                    self.switching = Some(Until::Left);
+                }
                 match (lone, panel) {
                     (true, _) if wants.has(Wants::PANELS) => Action::Open(Target::Launcher),
                     (false, Some(target)) => Action::Open(target),
@@ -276,11 +382,32 @@ impl Machine {
         }
     }
 
+    /// A key while the switcher is open.
+    fn switch(&mut self, until: Until, vk: u16, down: bool, mods: Held) -> Action {
+        if is_alt(vk) && !down && until == Until::AltComesUp {
+            self.switching = None;
+            return Action::Open(Target::Switch(Switch::Take));
+        }
+        if is_alt(vk) || is_shift_or_ctrl(vk) || is_win(vk) {
+            return Action::Pass;
+        }
+        // What isn't the switcher's reaches no app behind it either.
+        let Some(key) = Switch::of(vk, mods.shift).filter(|_| down) else {
+            return Action::Swallow;
+        };
+        if matches!(key, Switch::Take | Switch::Cancel) {
+            self.switching = None;
+            self.swallowing = Some(vk);
+        }
+        Action::Now(Target::Switch(key))
+    }
+
     /// The hook couldn't open the flyout for the [`Action::Panel`] it was just given: the letter
     /// goes through to Explorer after all, with its repeats and release.
     pub fn cancel_swallow(&mut self) {
         self.swallowing = None;
         self.panel = None;
+        self.switching = None;
     }
 
     /// Forgets what was seen in an earlier epoch: a press that went down before the session
@@ -377,7 +504,8 @@ impl WinKey {
         }
     }
 
-    /// The hook starts over with the next key (the session locked or unlocked).
+    /// The hook starts over with the next key (the session locked or unlocked, or the window
+    /// switcher closed by itself).
     pub fn reset() {
         EPOCH.fetch_add(1, Ordering::Relaxed);
     }
@@ -397,8 +525,13 @@ impl Drop for WinKey {
 /// does the opening).
 fn can_open(target: Target) -> bool {
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut c_void);
+    let over_fullscreen = match target {
+        Target::Tasks => true,
+        Target::Sound(_) | Target::Media(_) => Wants(WANTS.load(Ordering::Relaxed)).has(Wants::ALONE),
+        _ => false,
+    };
     // SAFETY: a read-only query; a stale handle reads as not hung.
-    (target == Target::Tasks || !FULLSCREEN.load(Ordering::Relaxed)) && !unsafe { IsHungAppWindow(main) }.as_bool()
+    (over_fullscreen || !FULLSCREEN.load(Ordering::Relaxed)) && !unsafe { IsHungAppWindow(main) }.as_bool()
 }
 
 unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -409,7 +542,7 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         let ours = key.dwExtraInfo == OURS;
         let vk = key.vkCode as u16;
         let mut mods = modifiers_held();
-        mods.other |= is_win(vk) && other_win_held(vk);
+        mods.win = is_win(vk) && other_win_held(vk);
         let action = HOOK.with(|hook| {
             let Ok(mut hook) = hook.try_borrow_mut() else {
                 return Action::Pass;
@@ -431,6 +564,21 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
             );
         }
         match action {
+            // The switcher closes whatever becomes of the key.
+            Action::Open(target @ Target::Switch(Switch::Take)) => {
+                let replayed = replay_masked(key);
+                open(target);
+                if replayed {
+                    return LRESULT(1);
+                }
+            }
+            // Needs no right to the foreground, so no input of ours.
+            Action::Now(target @ (Target::Sound(_) | Target::Media(_))) => {
+                if can_open(target) {
+                    open(target);
+                    return LRESULT(1);
+                }
+            }
             // Swallowed; the replay carries the release.
             Action::Open(target)
                 if can_open(target)
@@ -445,7 +593,7 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                 return LRESULT(1);
             }
             Action::Panel(target) if can_open(target) && send_mask() => return LRESULT(1),
-            Action::Panel(_) | Action::Now(_) => {
+            Action::Panel(_) | Action::Now(_) | Action::Open(Target::Switch(_)) => {
                 HOOK.with(|hook| {
                     if let Ok(mut hook) = hook.try_borrow_mut() {
                         hook.0.cancel_swallow();
@@ -482,7 +630,8 @@ fn modifiers_held() -> Held {
     Held {
         shift: any(&[VK_SHIFT, VK_LSHIFT, VK_RSHIFT]),
         ctrl: any(&[VK_CONTROL, VK_LCONTROL, VK_RCONTROL]),
-        other: any(&[VK_MENU, VK_LMENU, VK_RMENU]),
+        alt: any(&[VK_MENU, VK_LMENU, VK_RMENU]),
+        win: false,
     }
 }
 
@@ -558,7 +707,8 @@ mod tests {
     const E: u16 = 0x45;
     const SHIFT: u16 = 0x10;
     const OPEN: Action = Action::Open(Target::Launcher);
-    const NONE: Held = Held { shift: false, ctrl: false, other: false };
+    const NONE: Held = Held { shift: false, ctrl: false, alt: false, win: false };
+    const ALT: Held = Held { alt: true, ..NONE };
     const CTRL: Held = Held { ctrl: true, ..NONE };
     const PANELS: Wants = Wants::PANELS;
     const FILES: Wants = PANELS.with(Wants::FILES, true);
@@ -884,9 +1034,68 @@ mod tests {
         assert_eq!(machine.on_key(ESC, true, false, Wants::TASKS, both), Action::Now(Target::Tasks));
         assert_eq!(machine.on_key(ESC, true, false, Wants::TASKS, both), Action::Swallow, "it repeats while held");
         assert_eq!(machine.on_key(ESC, false, false, Wants::TASKS, NONE), Action::Swallow);
-        for held in [NONE, CTRL, Held { shift: true, ..NONE }, Held { other: true, ..both }] {
+        for held in [NONE, CTRL, Held { shift: true, ..NONE }, Held { alt: true, ..both }] {
             assert_eq!(machine.on_key(ESC, true, false, Wants::TASKS, held), Action::Pass);
         }
         assert_eq!(machine.on_key(ESC, true, false, FILES, both), Action::Pass);
+    }
+
+    #[test]
+    fn alt_tab_keeps_every_key_until_alt_comes_up() {
+        const TAB: u16 = VK_TAB.0;
+        const ALT_KEY: u16 = VK_LMENU.0;
+        let wants = Wants::SWITCHER;
+        let now = |key| Action::Now(Target::Switch(key));
+        let mut machine = Machine::default();
+        assert_eq!(machine.on_key(TAB, true, false, FILES, ALT), Action::Pass, "Windows' own");
+        assert_eq!(machine.on_key(TAB, true, false, wants, NONE), Action::Pass);
+        assert_eq!(machine.on_key(TAB, true, false, wants, ALT), now(Switch::Next));
+        assert_eq!(machine.on_key(TAB, false, false, wants, ALT), Action::Swallow);
+        assert_eq!(machine.on_key(TAB, true, false, wants, Held { shift: true, ..ALT }), now(Switch::Back));
+        assert_eq!(machine.on_key(VK_LEFT.0, true, false, wants, ALT), now(Switch::Left));
+        assert_eq!(machine.on_key(E, true, false, wants, ALT), Action::Swallow, "no menu opens behind it");
+        assert_eq!(machine.on_key(ALT_KEY, false, false, wants, ALT), Action::Open(Target::Switch(Switch::Take)));
+        assert_eq!(machine.on_key(E, true, false, wants, NONE), Action::Pass);
+
+        // Esc leaves the window in front, and the rest of the keys to it.
+        machine.on_key(TAB, true, false, wants, ALT);
+        assert_eq!(machine.on_key(VK_ESCAPE.0, true, false, wants, ALT), now(Switch::Cancel));
+        assert_eq!(machine.on_key(VK_ESCAPE.0, false, false, wants, ALT), Action::Swallow);
+        assert_eq!(machine.on_key(ALT_KEY, false, false, wants, ALT), Action::Pass);
+    }
+
+    #[test]
+    fn win_tab_stays_open_until_a_window_is_taken() {
+        const TAB: u16 = VK_TAB.0;
+        let wants = Wants::SWITCHER.with(Wants::ALONE, true);
+        let mut machine = Machine::default();
+        for vk in [LWIN, TAB] {
+            assert_eq!(machine.on_key(vk, true, false, Wants::SWITCHER, NONE), Action::Pass, "Explorer's");
+        }
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, wants, NONE);
+        assert_eq!(machine.on_key(TAB, true, false, wants, NONE), Action::Panel(Target::Switch(Switch::Stay)));
+        machine.on_key(TAB, false, false, wants, NONE);
+        assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Open(Target::Switch(Switch::Stay)));
+        assert_eq!(machine.on_key(VK_RIGHT.0, true, false, wants, NONE), Action::Now(Target::Switch(Switch::Right)));
+        assert_eq!(machine.on_key(VK_RETURN.0, true, false, wants, NONE), Action::Now(Target::Switch(Switch::Take)));
+        assert_eq!(machine.on_key(VK_RETURN.0, false, false, wants, NONE), Action::Swallow);
+        assert_eq!(machine.on_key(E, true, false, wants, NONE), Action::Pass);
+    }
+
+    #[test]
+    fn volume_keys_repeat_and_media_keys_stay_with_explorer() {
+        let mut machine = Machine::default();
+        let louder = Action::Now(Target::Sound(Sound::Louder));
+        for _ in 0..3 {
+            assert_eq!(machine.on_key(VK_VOLUME_UP.0, true, false, Wants::SOUND, ALT), louder);
+        }
+        assert_eq!(machine.on_key(VK_VOLUME_UP.0, false, false, Wants::SOUND, ALT), Action::Swallow);
+        assert_eq!(machine.on_key(VK_VOLUME_UP.0, true, false, FILES, NONE), Action::Pass);
+        assert_eq!(machine.on_key(VK_MEDIA_PLAY_PAUSE.0, true, false, Wants::SOUND, NONE), Action::Pass);
+        assert_eq!(
+            machine.on_key(VK_MEDIA_PLAY_PAUSE.0, true, false, Wants::ALONE, NONE),
+            Action::Now(Target::Media(MediaAction::Toggle))
+        );
     }
 }

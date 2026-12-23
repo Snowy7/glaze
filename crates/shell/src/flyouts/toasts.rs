@@ -1,0 +1,265 @@
+//! New notifications as cards in the upper right corner, for a session without Explorer:
+//! Windows collects them there but shows none (docs/no-explorer.md). A click opens the app,
+//! the pointer holds a card, and each goes by itself; it stays in the notification center.
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use glaze_bars::flyouts::arrivals::Arrivals;
+use glaze_bars::flyouts::notifications::Notification;
+use glaze_bars::system;
+use glaze_bars::wake::Waker;
+use glaze_desktop::Monitor;
+use glaze_ui::icons::Icon;
+use glaze_ui::{
+    Align, Button, DisplayList, Event, Frame, HitId, Image, Interaction, Kind, Op, Rect, Role, Surface, SurfaceId,
+    Text, TextRole, Ui,
+};
+
+use super::kit::header_button;
+use super::look::Look;
+use super::notifications::{app_key, load_muted_apps};
+
+const STAYS: Duration = Duration::from_secs(6);
+/// After the pointer left it.
+const LINGERS: Duration = Duration::from_secs(2);
+const FADES: Duration = Duration::from_millis(180);
+const FRAME: Duration = Duration::from_millis(15);
+/// At once; an older one goes for a new one.
+const MOST: usize = 3;
+/// Design px.
+const WIDTH: f32 = 348.0;
+const EDGE: f32 = 12.0;
+const GAP: f32 = 8.0;
+const CARD: HitId = 1;
+const CLOSE: HitId = 2;
+
+#[derive(Default)]
+pub(super) struct Toasts {
+    arrivals: Option<Arrivals>,
+    /// The newest first.
+    cards: Vec<Card>,
+}
+
+struct Card {
+    note: Notification,
+    icon: Option<Arc<Image>>,
+    surface: Surface,
+    input: Interaction,
+    /// The pointer is on it: it waits.
+    over: bool,
+    came: Instant,
+    until: Instant,
+}
+
+impl Toasts {
+    /// Watches for new ones while `on`.
+    pub fn follow(&mut self, on: bool, waker: &Waker, icons: &Path) {
+        if on && self.arrivals.is_none() {
+            self.arrivals = Arrivals::watch(waker.clone(), icons.to_owned())
+                .inspect_err(|e| log::warn!("new notifications can't be watched: {e}"))
+                .ok();
+        } else if !on {
+            *self = Self::default();
+        }
+    }
+
+    pub fn arrived(&mut self, ui: &mut Ui, look: &Look, notes: Vec<Notification>, monitor: &Monitor) {
+        let muted = load_muted_apps();
+        for note in notes.into_iter().filter(|n| !muted.contains(&app_key(n))) {
+            let icon = note.icon.as_deref().and_then(|path| Image::load(ui, Path::new(path)).ok()).map(Arc::new);
+            let surface = match Surface::new(Kind::Popup { activate: false }, "Notification", Role::Group) {
+                Ok(surface) => surface,
+                Err(error) => return log::warn!("notification: {error:#}"),
+            };
+            surface.set_no_activate(true);
+            let came = Instant::now();
+            // What an app says under the same id takes the old one's place.
+            self.cards.retain(|card| card.note.id != note.id);
+            let until = came + STAYS;
+            self.cards.insert(0, Card { note, icon, surface, input: Interaction::default(), over: false, came, until });
+        }
+        self.cards.truncate(MOST);
+        self.place(ui, look, monitor);
+    }
+
+    /// Puts the cards one below the other, and shows new ones.
+    fn place(&mut self, ui: &mut Ui, look: &Look, monitor: &Monitor) {
+        let s = monitor.dpi as f32 / 96.0 * look.scale;
+        let px = |v: f32| (v * s).round() as i32;
+        let right = monitor.work.x + monitor.work.width - px(EDGE);
+        let mut top = monitor.work.y + px(EDGE);
+        self.cards.retain_mut(|card| {
+            let (list, size) = view(&mut ui.text, look, s, &card.input, &card.note, card.icon.as_ref());
+            let origin = (right - size.0 as i32, top);
+            top += size.1 as i32 + px(GAP);
+            let new = !card.surface.is_visible();
+            let shown = super::present_on_glass(ui, look, &mut card.surface, origin, size, s, list).and_then(|()| {
+                if new {
+                    card.surface.set_alpha(if look.opening.enabled { 0 } else { 255 })?;
+                    card.surface.show();
+                }
+                Ok(())
+            });
+            shown.inspect_err(|e| log::warn!("notification: {e:#}")).is_ok()
+        });
+    }
+
+    pub fn due(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let next = |card: &Card| match card.fading(now) {
+            true => Some(now + FRAME),
+            false => (!card.over).then_some(card.until),
+        };
+        self.cards.iter().filter_map(next).min()
+    }
+
+    pub fn tick(&mut self, look: &Look, now: Instant) {
+        self.cards.retain_mut(|card| {
+            let left = if card.over { 1.0 } else { 1.0 - share(card.until, now) };
+            let here = if look.opening.enabled { share(card.came, now).min(left) } else { left.ceil() };
+            left > 0.0 && card.surface.set_alpha((here * 255.0) as u8).is_ok()
+        });
+    }
+
+    pub fn owns(&self, id: SurfaceId) -> bool {
+        self.cards.iter().any(|card| card.surface.id() == id)
+    }
+
+    pub fn event(&mut self, ui: &mut Ui, look: &Look, id: SurfaceId, event: &Event, monitor: &Monitor) {
+        let Some(at) = self.cards.iter().position(|card| card.surface.id() == id) else { return };
+        let card = &mut self.cards[at];
+        let hit = |p: &glaze_ui::Pointer| card.surface.shown().hit_at(p.at).map(|hit| hit.id);
+        let input = match event {
+            Event::Move(p) => Interaction { hover: hit(p), ..card.input },
+            Event::Press(p, Button::Left) => Interaction { pressed: hit(p), ..card.input },
+            Event::Leave | Event::CaptureLost => Interaction::default(),
+            Event::Release(p, button) => {
+                let done = match (button, hit(p)) {
+                    (Button::Left, Some(CARD)) if card.input.pressed == Some(CARD) => {
+                        if let Some(aumid) = &card.note.aumid {
+                            system::open(format!("shell:AppsFolder\\{aumid}"));
+                        }
+                        true
+                    }
+                    (Button::Left, Some(CLOSE)) => card.input.pressed == Some(CLOSE),
+                    (Button::Middle, Some(_)) => true,
+                    _ => false,
+                };
+                if done {
+                    let card = self.cards.remove(at);
+                    if let Some(arrivals) = &self.arrivals {
+                        arrivals.dismiss(card.note.id);
+                    }
+                    return self.place(ui, look, monitor);
+                }
+                Interaction { pressed: None, ..card.input }
+            }
+            _ => return,
+        };
+        let over = input.hover.is_some();
+        if card.over && !over {
+            card.until = card.until.max(Instant::now() + LINGERS);
+        }
+        card.over = over;
+        if input != card.input {
+            card.input = input;
+            self.place(ui, look, monitor);
+        }
+    }
+}
+
+impl Card {
+    fn fading(&self, now: Instant) -> bool {
+        now < self.came + FADES || (!self.over && now >= self.until)
+    }
+}
+
+/// How far a fade that began at `from` is.
+fn share(from: Instant, now: Instant) -> f32 {
+    (now.saturating_duration_since(from).as_secs_f32() / FADES.as_secs_f32()).min(1.0)
+}
+
+fn view(
+    text: &mut Text,
+    look: &Look,
+    s: f32,
+    input: &Interaction,
+    note: &Notification,
+    icon: Option<&Arc<Image>>,
+) -> (DisplayList, (u32, u32)) {
+    let theme = look.theme();
+    let mut f = Frame::new(text, &theme, s, input);
+    let c = theme.color;
+    let (pad, width) = (f.px(theme.metrics.pad + 2.0), f.px(WIDTH));
+    let slot = f.px(32.0);
+    let words = Rect::new(pad + slot + f.px(12.0), pad, width - pad * 2.0 - slot - f.px(12.0), 0.0);
+    // One that is only a picture says at least whose it is.
+    let title = if note.title.is_empty() { "New notification" } else { &note.title };
+    let body = note.body.trim();
+    let lines = if body.is_empty() { 0 } else { f.line_count(body, TextRole::Callout, words.width(), 3) };
+    let (small, head, line) =
+        (f.line(TextRole::Footnote), f.line(TextRole::Headline), f.line(TextRole::Callout));
+    let gap = f.px(2.0);
+    let height = (pad * 2.0 + small + gap + head + lines as f32 * line).round();
+    let whole = Rect::new(0.0, 0.0, width, height);
+    f.hit(CARD, whole, Role::Button, &format!("{}: {title}. {body}", note.app), true, None);
+
+    let art = Rect::new(pad, ((height - slot) / 2.0).round().min(pad + f.px(8.0)), slot, slot);
+    match icon {
+        Some(image) => f.push(Op::Image { rect: art, image: image.clone(), opacity: 1.0, source: None }),
+        None => f.icon(art, Icon::Bell, 20.0, c.secondary),
+    }
+    let mut app = Rect::new(words.left, pad, words.width(), small);
+    if input.hover.is_some() {
+        let (close, rest) = app.take_right(f.px(20.0), f.px(4.0));
+        app = rest;
+        header_button(&mut f, CLOSE, close, Icon::Close, 20.0, "Dismiss", false, true);
+    }
+    f.text_in(app, &note.app, TextRole::Footnote, c.secondary, Align::Start);
+    let top = pad + small + gap;
+    f.text_in(Rect::new(words.left, top, words.width(), head), title, TextRole::Headline, c.label, Align::Start);
+    if lines > 0 {
+        f.paragraph(words.left, top + head, words.width(), body, TextRole::Callout, c.secondary, 3);
+    }
+    (f.list, (width as u32, height as u32))
+}
+
+/// Its forms for the golden pictures.
+#[cfg(test)]
+pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, DisplayList, (u32, u32))> {
+    let note = |title: &str, body: &str| Notification {
+        id: 1,
+        app: "Mail".into(),
+        aumid: None,
+        package_family_name: None,
+        icon: None,
+        title: title.into(),
+        body: body.into(),
+        at: 0,
+    };
+    let hover = Interaction { hover: Some(CARD), ..Default::default() };
+    [
+        ("toast", note("Lunch on Friday?", "The new place by the river has a table for four at one. Shall I take it?"), &hover),
+        ("toast-short", note("Backup finished", ""), &Interaction::default()),
+    ]
+    .into_iter()
+    .map(|(name, note, input)| {
+        let (list, size) = view(text, look, 1.0, input, &note, None);
+        (name, list, size)
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_fades_waits_and_goes() {
+        let came = Instant::now();
+        assert_eq!(share(came, came), 0.0);
+        assert_eq!(share(came + FADES, came), 0.0, "not begun");
+        assert_eq!(share(came, came + FADES * 2), 1.0);
+    }
+}

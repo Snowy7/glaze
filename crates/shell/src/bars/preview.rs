@@ -38,9 +38,9 @@ pub struct Preview {
 /// thumbnail's exact box (flush with the cell's sides and bottom, or centred across when the
 /// title bar needs the cell wider than the thumbnail).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Cell {
-    rect: Rect,
-    thumb: Rect,
+pub(super) struct Cell {
+    pub rect: Rect,
+    pub thumb: Rect,
 }
 
 const TITLE: f32 = 30.0;
@@ -93,7 +93,7 @@ fn layout(
 }
 
 /// A cell's corner radius: concentric with the plate.
-fn corner(tokens: &Tokens, scale: f32) -> f32 {
+pub(super) fn corner(tokens: &Tokens, scale: f32) -> f32 {
     (tokens.radius * scale - (8.0 * scale).round()).max((6.0 * scale).round())
 }
 
@@ -122,7 +122,7 @@ fn under(tokens: &Tokens, cell: &Cell) -> Rgba {
 /// these draw on a click-through surface stacked over the popup. Per bottom corner, a ring whose
 /// inner edge is the thumbnail's rounded outline (wide enough to reach the square corner),
 /// clipped to the corner's square.
-fn masks(cells: &[Cell], tokens: &Tokens, scale: f32) -> DisplayList {
+pub(super) fn masks(cells: &[Cell], tokens: &Tokens, scale: f32) -> DisplayList {
     let r = corner(tokens, scale);
     let mut list = DisplayList::default();
     for cell in cells {
@@ -143,7 +143,7 @@ fn masks(cells: &[Cell], tokens: &Tokens, scale: f32) -> DisplayList {
     list
 }
 
-fn glass(tokens: &Tokens, scale: f32, size: (u32, u32)) -> Option<glaze_ui::Glass> {
+pub(super) fn glass(tokens: &Tokens, scale: f32, size: (u32, u32)) -> Option<glaze_ui::Glass> {
     tokens
         .material
         .filter(|_| glaze_ui::glass::available())

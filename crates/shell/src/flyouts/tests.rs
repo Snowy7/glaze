@@ -513,6 +513,27 @@ fn every_flyout_matches_its_golden_image_and_takes_clicks_on_its_whole_body() {
     }
 }
 
+/// The volume and media panel, and the cards of new notifications.
+#[test]
+fn small_panels_match_their_golden_images() {
+    let mut ui = Ui::new().unwrap();
+    let light = Look::resolve(
+        &glaze_bars::style::Look { scheme: Some(glaze_bars::style::Scheme::Light), ..Default::default() },
+        &glaze_theme::Appearance::default(),
+        &super::look::fixed_system(),
+    );
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/flyouts");
+    for (look, suffix) in [(&Look::default(), ""), (&light, "-light")] {
+        let mut samples = super::level::samples(&mut ui.text, look);
+        samples.extend(super::toasts::samples(&mut ui.text, look));
+        for (name, list, size) in samples {
+            let list = super::on_body(list, size, look, 1.0, false);
+            let image = render(&mut ui, &list, size.0, size.1).unwrap();
+            glaze_ui::golden::check(&image, &golden.join(format!("{name}{suffix}.png"))).unwrap();
+        }
+    }
+}
+
 #[test]
 fn hover_and_focus_redraw_only_the_control_they_touch() {
     let mut ui = Ui::new().unwrap();

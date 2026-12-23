@@ -1449,6 +1449,12 @@ impl Bar {
         Some((Attachment{item,bar,side,gap:(6.0*self.scale()).round() as i32},selected))
     }
 
+    /// The top of what it shows, on the screen.
+    pub fn upper_edge(&self) -> Option<i32> {
+        let top = self.frame.shapes.iter().map(|(rect, _)| rect.top).reduce(f32::min)?;
+        self.shows_content().then(|| self.origin().1 + top as i32)
+    }
+
     pub fn plates(&self) -> Vec<Plate> {
         if !self.shows_content() {
             return vec![];

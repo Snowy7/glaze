@@ -32,7 +32,7 @@ impl Previews {
     pub fn open(&mut self, bar: HWND, hwnds: &[isize]) -> Vec<SourceSize> {
         self.close();
         let mut sizes = Vec::new();
-        for &hwnd in hwnds.iter().take(16) {
+        for &hwnd in hwnds.iter().take(64) {
             let source = system::hwnd(hwnd);
             // SAFETY: registers a thumbnail of a live window into our own window; unregistered
             // in `close`.

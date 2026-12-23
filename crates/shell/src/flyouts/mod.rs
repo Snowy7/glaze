@@ -23,6 +23,7 @@ mod glass_live;
 pub(crate) mod kit;
 mod language;
 mod launcher;
+mod level;
 pub mod look;
 mod menu_hold;
 mod mixer;
@@ -34,6 +35,7 @@ mod settings_pages;
 mod slider;
 #[cfg(test)]
 mod tests;
+mod toasts;
 mod tray;
 mod weather;
 mod wifi;
@@ -55,6 +57,7 @@ use glaze_bars::flyouts::quick::QuickLane;
 use glaze_bars::flyouts::wifi::WifiLane;
 use glaze_bars::flyouts::winkey::{self, Wants, WinKey};
 use glaze_bars::flyouts::{self as providers, Done, Lane, Watched};
+use glaze_bars::flyouts::notifications::Notification;
 use glaze_bars::wake::{Msg, Waker};
 use glaze_desktop::Monitor;
 use glaze_ui::{
@@ -701,6 +704,12 @@ pub struct Flyouts {
     replies: Receiver<Reply>,
     release_due: Option<Instant>,
     winkey: Option<WinKey>,
+    /// The loop's window, which the key hook asks whether the loop still answers.
+    main: HWND,
+    /// What the volume and media keys show.
+    level: level::Level,
+    /// New notifications, where Windows shows none.
+    toasts: toasts::Toasts,
     /// The foreground window last seen, to follow fullscreen apps for the Windows key.
     foreground: HWND,
     menu: Option<glaze_ui::Menu<PanelCommand>>,
@@ -803,13 +812,16 @@ impl Flyouts {
             replies,
             release_due: None,
             winkey: None,
+            main,
+            level: level::Level::new(waker),
+            toasts: toasts::Toasts::default(),
             foreground: HWND::default(),
             menu: Some(glaze_ui::Menu::new("App commands")?),
             index_due: Some(Instant::now() + Duration::from_secs(8)),
             _index_watch: Vec::new(),
             toggle: Toggle::default(),
         };
-        flyouts.follow_win_key(main);
+        flyouts.follow_session();
         for dir in providers::index::start_menu_dirs() {
             let waker = flyouts.lanes.waker.clone();
             if let Ok(watcher) = glaze_fswatch::Watch::directory(&dir, true, move |_| {
@@ -832,6 +844,8 @@ impl Flyouts {
             self.open.as_ref().and_then(|o| o.due),
             self.release_due,
             self.index_due,
+            self.level.due(),
+            self.toasts.due(),
             self.open
                 .as_ref()
                 .and_then(|o| o.held.as_ref().map(|h| h.deadline())),
@@ -852,10 +866,10 @@ impl Flyouts {
     }
 
     /// `bars.json` or the theme changed: the look is read again (and the Windows key).
-    pub fn config_changed(&mut self, ui: &Ui, bars: &Bars, main: HWND) {
+    pub fn config_changed(&mut self, ui: &Ui, bars: &Bars) {
         self.look = Look::load(&ui.text);
         self.look.install();
-        self.follow_win_key(main);
+        self.follow_session();
         if let Some(open) = &mut self.open {
             open.scale = scale(open.kind, &open.monitor, &self.look, bars);
             // A changed scale or presentation invalidates the reveal bitmap.
@@ -870,23 +884,29 @@ impl Flyouts {
         }
     }
 
-    fn follow_win_key(&mut self, main: HWND) {
+    /// Takes the keys that are ours, and shows new notifications where nobody else does.
+    fn follow_session(&mut self) {
+        let alone = glaze_tweaks::sign_in::running();
+        self.toasts.follow(alone, &self.lanes.waker, &self.lanes.icons);
         let hidden = glaze_bars::config::path()
             .and_then(|p| glaze_bars::BarsConfig::load(&p))
             .is_ok_and(|c| c.taskbar_mode() == glaze_bars::TaskbarMode::Hide);
-        let wants = wanted_keys().with(Wants::PANELS, self.look.win_key && hidden);
+        let wants = wanted_keys(alone).with(Wants::PANELS, self.look.win_key && hidden);
         WinKey::set_wants(wants);
         if wants.any() != self.winkey.is_some() {
             self.winkey = wants
                 .any()
-                .then(|| WinKey::start(self.lanes.waker.clone(), main))
+                .then(|| WinKey::start(self.lanes.waker.clone(), self.main))
                 .flatten();
         }
     }
 
-    /// Whether `id` is the flyout's window.
+    /// Whether `id` is one of the flyouts' windows.
     pub fn owns(&self, id: SurfaceId) -> bool {
-        self.surface.id() == id || self.menu.as_ref().is_some_and(|m| m.owns(id))
+        self.surface.id() == id
+            || self.menu.as_ref().is_some_and(|m| m.owns(id))
+            || self.level.owns(id)
+            || self.toasts.owns(id)
     }
 
     /// Opens queued requests, takes provider results and worker news, ticks the panel and
@@ -902,6 +922,9 @@ impl Flyouts {
             self.toggle(ui, bars, request);
         }
         self.toggle.settle(buttons_down);
+        if bars.take_explorer_change() {
+            self.follow_session();
+        }
         self.follow_fullscreen();
         self.follow_held(ui);
         if let Some(open) = &self.open {
@@ -921,15 +944,30 @@ impl Flyouts {
                 Msg::Flyout(Done::Changed(Watched::Apps)) => {
                     self.index_due = Some(Instant::now() + Duration::from_secs(3))
                 }
+                Msg::Flyout(Done::WinKey(_, winkey::Target::Switch(key))) => {
+                    self.close(ui);
+                    bars.switch(ui, key);
+                }
+                Msg::Flyout(Done::WinKey(_, winkey::Target::Sound(key))) => {
+                    self.level.sound(ui, &self.look, key, level_place(bars));
+                }
+                Msg::Flyout(Done::WinKey(_, winkey::Target::Media(action))) => self.level.media(action),
+                Msg::Flyout(Done::Arrived(notes)) => self.arrived(ui, notes),
                 Msg::Flyout(Done::WinKey(at, target)) => {
                     if at.elapsed() <= Duration::from_millis(500) && bars.can_open_flyouts() {
                         self.win_key(ui, bars, target);
                     } else {
                         match target {
-                            winkey::Target::Files | winkey::Target::Settings | winkey::Target::Tasks | winkey::Target::Capture => {
-                                self.win_key(ui, bars, target)
+                            winkey::Target::Files
+                            | winkey::Target::Settings
+                            | winkey::Target::Tasks
+                            | winkey::Target::Capture
+                            | winkey::Target::Switch(_)
+                            | winkey::Target::Sound(_)
+                            | winkey::Target::Media(_) => self.win_key(ui, bars, target),
+                            winkey::Target::Launcher | winkey::Target::Clipboard | winkey::Target::Emoji => {
+                                glaze_bars::system::start_menu()
                             }
-                            winkey::Target::Launcher | winkey::Target::Clipboard => glaze_bars::system::start_menu(),
                             winkey::Target::Quick => {
                                 glaze_bars::system::action_center(glaze_bars::actions::Panel::Quick)
                             }
@@ -940,13 +978,16 @@ impl Flyouts {
                     }
                 }
                 Msg::Flyout(Done::Changed(Watched::Core(Topic::Apps))) => {}
-                msg => self.with_panel(ui, bars, |panel, cx| {
-                    if panel.changed(&msg, cx) {
-                        Effect::Redraw
-                    } else {
-                        Effect::None
-                    }
-                }),
+                msg => {
+                    self.level.changed(ui, &self.look, &msg, || level_place(bars));
+                    self.with_panel(ui, bars, |panel, cx| {
+                        if panel.changed(&msg, cx) {
+                            Effect::Redraw
+                        } else {
+                            Effect::None
+                        }
+                    })
+                }
             }
         }
         while let Ok(reply) = self.replies.try_recv() {
@@ -977,6 +1018,8 @@ impl Flyouts {
             }
         });
         let now = Instant::now();
+        self.level.tick(now);
+        self.toasts.tick(&self.look, now);
         if self.index_due.is_some_and(|at| at <= now) {
             self.index_due = None;
             self.lanes.apps(|builder| Reply::Apps(builder.build()));
@@ -1134,36 +1177,25 @@ impl Flyouts {
         let (kind, command) = match target {
             winkey::Target::Launcher => (Kind::Launcher, None),
             winkey::Target::Clipboard => (Kind::Launcher, launcher::command("clipboard")),
+            winkey::Target::Emoji => (Kind::Launcher, launcher::command("emoji")),
             winkey::Target::Notifications => (Kind::Notifications, None),
             winkey::Target::Quick => (Kind::Quick, None),
             winkey::Target::Files => return open_files(),
             winkey::Target::Settings => return glaze_bars::system::open("ms-settings:".into()),
             winkey::Target::Tasks => return glaze_bars::system::open("taskmgr.exe".into()),
             winkey::Target::Capture => return open_capture(),
+            // `process` gives these to the switcher and the volume panel.
+            winkey::Target::Switch(_) | winkey::Target::Sound(_) | winkey::Target::Media(_) => return,
         };
-        let (found, center) = if kind == Kind::Launcher {
-            let mut cursor = windows::Win32::Foundation::POINT::default();
-            // SAFETY: a read-only query into a local.
-            let found = unsafe { GetCursorPos(&mut cursor) }.is_ok();
-            (found, (cursor.x, cursor.y))
+        let at = if kind == Kind::Launcher {
+            pointer()
         } else {
             let mut front = windows::Win32::Foundation::RECT::default();
             // SAFETY: read-only queries; `front` outlives the call.
             let found = unsafe { GetWindowRect(GetForegroundWindow(), &mut front) }.is_ok();
-            let center = (
-                (front.left + front.right) / 2,
-                (front.top + front.bottom) / 2,
-            );
-            (found, center)
+            found.then_some(((front.left + front.right) / 2, (front.top + front.bottom) / 2))
         };
-        let monitors = glaze_desktop::monitor_infos();
-        let monitor = monitors
-            .iter()
-            .find(|m| found && m.rect.contains_point(center.0, center.1))
-            .or_else(|| monitors.iter().find(|m| m.primary))
-            .or_else(|| monitors.first())
-            .cloned();
-        let Some(monitor) = monitor else { return };
+        let Some(monitor) = monitor_at(at) else { return };
         let work = monitor.work;
         let anchor = Rect::new(
             (work.x + work.width) as f32 - 1.0,
@@ -1182,6 +1214,18 @@ impl Flyouts {
                 command,
             },
         );
+    }
+
+    /// New notifications: shown unless their list is open or a fullscreen app is in front.
+    fn arrived(&mut self, ui: &mut Ui, notes: Vec<Notification>) {
+        if self.open.as_ref().is_some_and(|o| o.kind == Kind::Notifications)
+            || glaze_desktop::fullscreen_app_in_front()
+        {
+            return;
+        }
+        if let Some(monitor) = monitor_at(None) {
+            self.toasts.arrived(ui, &self.look, notes, &monitor);
+        }
     }
 
     /// Follow native menu mode and our own tray menu, including asynchronous menu startup/end.
@@ -1709,6 +1753,15 @@ impl Flyouts {
 
     /// Input for the flyout's window.
     pub fn event(&mut self, ui: &mut Ui, bars: &mut Bars, id: SurfaceId, event: &Event) {
+        if self.level.owns(id) {
+            return self.level.event(ui, &self.look, event);
+        }
+        if self.toasts.owns(id) {
+            if let Some(monitor) = monitor_at(None) {
+                self.toasts.event(ui, &self.look, id, event, &monitor);
+            }
+            return;
+        }
         if let Some(menu) = &mut self.menu
             && menu.owns(id)
         {
@@ -2099,6 +2152,74 @@ impl Flyouts {
     }
 }
 
+/// Shows a small panel of its own, `list` without a body, at `origin`: on the flyouts' body, with
+/// their glass under it.
+fn present_on_glass(
+    ui: &mut Ui,
+    look: &Look,
+    surface: &mut Surface,
+    origin: (i32, i32),
+    size: (u32, u32),
+    s: f32,
+    list: glaze_ui::DisplayList,
+) -> Result<()> {
+    let glass = glaze_ui::glass::style();
+    let list = on_body(list, size, look, s, glass.is_some());
+    surface.set_glass_style(look.glass_style);
+    surface.set_glass(glass.map(|material| Glass {
+        body: Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32),
+        radius: look.radius_px(s),
+        material: look.panel_material(material, s),
+    }));
+    surface.present(ui, origin, size, list).map(|_| ())
+}
+
+/// `list` on a body of its own, as [`build`] gives a panel.
+fn on_body(
+    mut list: glaze_ui::DisplayList,
+    size: (u32, u32),
+    look: &Look,
+    s: f32,
+    glass: bool,
+) -> glaze_ui::DisplayList {
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    Kit::body(&mut list, (width, height), look.radius_px(s), &look.theme(), glass);
+    glaze_ui::geom::continuous::surface(&mut list, Rect::new(0.0, 0.0, width, height), look.glass_style.smoothing);
+    list
+}
+
+/// The pointer, on the screen.
+fn pointer() -> Option<(i32, i32)> {
+    let mut cursor = windows::Win32::Foundation::POINT::default();
+    // SAFETY: a read-only query into a local.
+    unsafe { GetCursorPos(&mut cursor) }.ok()?;
+    Some((cursor.x, cursor.y))
+}
+
+/// The monitor at a point, else the primary one.
+fn monitor_at(point: Option<(i32, i32)>) -> Option<Monitor> {
+    let monitors = glaze_desktop::monitor_infos();
+    let at = |m: &&Monitor| point.is_some_and(|(x, y)| m.rect.contains_point(x, y));
+    monitors
+        .iter()
+        .find(at)
+        .or_else(|| monitors.iter().find(|m| m.primary))
+        .or_else(|| monitors.first())
+        .cloned()
+}
+
+/// Where the volume shows: on the pointer's monitor, over its dock. Nowhere over a fullscreen app.
+fn level_place(bars: &Bars) -> Option<level::Place> {
+    if glaze_desktop::fullscreen_app_in_front() {
+        return None;
+    }
+    let monitor = monitor_at(pointer())?;
+    let work = monitor.work;
+    let bottom = work.y + work.height;
+    let bottom = bars.dock_top(&monitor).map_or(bottom, |dock| dock.min(bottom));
+    Some(level::Place { bottom: (work.x + work.width / 2, bottom), scale: monitor.dpi.max(96) as f32 / 96.0 })
+}
+
 /// A panel's display list and window size at scale `s`, as the screen shows it: its content,
 /// cut at `max_height`, over its body (glass under an invisible hit fill, or the style's fill).
 /// `state` is the hovered, pressed and focused hits.
@@ -2256,9 +2377,10 @@ fn position(open: &Open, now: Instant) -> (i32, i32) {
 /// Hit ids: a panel's controls are small numbers; list items `LIST + index`.
 pub const LIST: HitId = 1000;
 
-/// The shortcuts of Windows' own tools that Glaze's apps have (`config.json`). An app that isn't
-/// installed leaves its shortcut to Windows.
-fn wanted_keys() -> Wants {
+/// The shortcuts of Windows' own tools that Glaze has (`config.json`). An app that isn't
+/// installed leaves its shortcut to Windows. `alone`: Explorer doesn't run, so what it showed for
+/// a key is ours in any case.
+fn wanted_keys(alone: bool) -> Wants {
     use glaze_config::programs::Program;
     let Ok(config) = glaze_config::Config::load() else {
         return Wants::default();
@@ -2270,6 +2392,9 @@ fn wanted_keys() -> Wants {
         .with(Wants::TASKS, config.replace.tasks && has(Program::Tasks))
         .with(Wants::SETTINGS, config.replace.settings && has(Program::Settings))
         .with(Wants::SEARCH, config.replace.search)
+        .with(Wants::SWITCHER, config.replace.switcher || alone)
+        .with(Wants::SOUND, config.replace.volume || alone)
+        .with(Wants::ALONE, alone)
 }
 
 fn open_files() {

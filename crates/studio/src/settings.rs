@@ -424,8 +424,12 @@ pub static SETTINGS: &[Setting] = &[
         .words("replace windows settings control panel shortcut"),
     sw("replace_tasks", "Task Manager", "Ctrl+Shift+Esc", C, "/replace/tasks", false, REPLACE)
         .words("replace windows task manager processes shortcut"),
-    sw("replace_search", "Search, Run and clipboard history", "Win+S, Win+Q, Win+R and Win+V", C, "/replace/search", false, REPLACE)
-        .words("replace windows launcher run box clipboard shortcut"),
+    sw("replace_search", "Search, Run, clipboard history and emoji", "Win+S, Win+Q, Win+R, Win+V and Win+.", C, "/replace/search", false, REPLACE)
+        .words("replace windows launcher run box clipboard emoji shortcut"),
+    sw("replace_switcher", "Window switcher", "Alt+Tab, with a live picture of each window", C, "/replace/switcher", false, REPLACE)
+        .words("replace windows alt tab task switch windows shortcut"),
+    sw("replace_volume", "Volume keys", "A small panel over the dock instead of Windows' own", C, "/replace/volume", false, REPLACE)
+        .words("replace windows volume keys sound osd popup overlay mute"),
     sw("replace_calculator", "Calculator", "The keyboard's calculator key", C, "/replace/calculator", false, REPLACE)
         .words("replace windows calculator key"),
     sw("replace_clock", "Clock", "Offers Clock for Windows clock links", C, "/replace/clock", false, REPLACE)
