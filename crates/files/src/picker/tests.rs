@@ -26,6 +26,7 @@ fn a_save_dialog_keeps_one_selection_and_can_cancel_during_validation() -> Resul
                     Filter::parse("Markdown (*.md)".into()).unwrap(),
                 ],
                 current: 0,
+                extras: vec!["Upload from mobile".into()],
                 answers,
             }),
         ))
@@ -33,6 +34,9 @@ fn a_save_dialog_keeps_one_selection_and_can_cancel_during_validation() -> Resul
     app.pick_update(Update::Several(true))?;
     assert!(!app.multiple());
     app.pick_filter(1)?;
+    // The asking program's own button is in the menu.
+    app.command(Command::Extra(0))?;
+    assert!(matches!(rx.try_recv(), Ok(Answer::Extra(0))));
     let picker = app.picker.as_mut().unwrap();
     assert_eq!(picker.name.text()?, "notes.2026.md");
     picker.pending = true;
@@ -59,6 +63,7 @@ fn render_picker() -> Result<()> {
                 name: "Winter collection.png".into(),
                 filters: vec![Filter::parse("Pictures (*.png; *.jpg)".into()).unwrap()],
                 current: 0,
+                extras: vec![],
                 answers,
             }),
         ))

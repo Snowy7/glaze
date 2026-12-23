@@ -70,6 +70,8 @@ pub const ITEM: u32 = 10_000;
 pub enum Command {
     Filter(usize),
     Windows,
+    /// One of the buttons of the program that asked for a file.
+    Extra(usize),
     Storage,
     StorageAction(storage::Action),
     Open,
@@ -1454,6 +1456,11 @@ impl App {
                     p.finish(Answer::Windows)
                 }
             }
+            Command::Extra(i) => {
+                if let Some(p) = &mut self.picker {
+                    p.finish(Answer::Extra(i))
+                }
+            }
             Command::StorageAction(a) => self.storage_action(a)?,
             Command::Storage => {
                 glaze_telemetry::used(glaze_telemetry::Feature::StorageMap);
@@ -2194,8 +2201,9 @@ impl App {
     }
 
     fn menu_items(&self) -> Vec<Entry<Command>> {
-        if self.picker.is_some() {
-            return vec![Entry::action("Use the Windows window", Command::Windows)];
+        if let Some(p) = &self.picker {
+            let extras = p.extras.iter().enumerate().map(|(i, label)| Entry::action(label, Command::Extra(i)));
+            return extras.chain([Entry::action("Use the Windows window", Command::Windows)]).collect();
         }
         let bin = self.in_bin();
         let mut items = if bin {

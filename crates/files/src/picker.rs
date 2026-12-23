@@ -58,6 +58,8 @@ impl Filter {
 pub enum Answer {
     Cancel,
     Windows,
+    /// One of the asking program's own buttons.
+    Extra(usize),
     Choose {
         paths: Vec<String>,
         filter: usize,
@@ -72,6 +74,8 @@ pub struct Request {
     pub name: String,
     pub filters: Vec<Filter>,
     pub current: usize,
+    /// What the asking program's own buttons say.
+    pub extras: Vec<String>,
     pub answers: Sender<Answer>,
 }
 
@@ -81,6 +85,7 @@ pub struct Picker {
     pub button: String,
     pub filters: Vec<Filter>,
     pub current: usize,
+    pub extras: Vec<String>,
     pub several: bool,
     pub replace: Option<String>,
     pub answers: Sender<Answer>,
@@ -98,6 +103,7 @@ impl Picker {
             button,
             filters,
             current,
+            extras,
             answers,
             ..
         } = request;
@@ -107,6 +113,7 @@ impl Picker {
             button,
             filters,
             current,
+            extras,
             several: false,
             replace: None,
             answers,
@@ -165,7 +172,7 @@ impl Picker {
     }
 
     pub fn finish(&mut self, answer: Answer) {
-        if !self.pending || matches!(answer, Answer::Cancel | Answer::Windows) {
+        if !self.pending || matches!(answer, Answer::Cancel | Answer::Windows | Answer::Extra(_)) {
             self.pending = true;
             let _ = self.answers.send(answer);
         }

@@ -344,11 +344,12 @@ everything** includes it. You can keep Explorer for opening folders.
   type to change the extension. **New folder** creates a folder in the current location.
   **Replace** confirms saving over an existing file.
 - Esc cancels after closing any preview, menu or search. **More actions → Use the
-  Windows window** returns to the app's original dialog.
+  Windows window** returns to the app's original dialog. Buttons the app adds of its own,
+  as **Upload from mobile** in Edge, stand in the same menu.
 
 The shell watches for standard Windows file dialogs. Elevated programs, full-screen
 games and apps with their own pickers keep their windows. Files hands control back
-to Windows for extra controls, unreadable file types and unexpected questions.
+to Windows for extra choices and fields, unreadable file types and unexpected questions.
 After **Replace**, Files answers only Windows' own question about that exact name,
 in whatever language Windows speaks. Other questions stay with Windows.
 

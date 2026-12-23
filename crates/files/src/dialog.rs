@@ -27,6 +27,7 @@ struct Dialog {
     current: usize,
     mode: Mode,
     list: HWND,
+    extras: Vec<HWND>,
 }
 
 pub struct Start {
@@ -79,6 +80,12 @@ fn serve(h: HWND, tx: mpsc::Sender<Start>) -> Result<()> {
     ensure!(lease::claimed(h), "Dialog closed");
     match answer {
         Answer::Windows => return Ok(()),
+        // What the button does is the program's own. If the dialog stays open, Windows shows it.
+        Answer::Extra(i) => {
+            let button = dialog.extras.get(i).copied().context("No such button")?;
+            // SAFETY: a pointer-free click on a child of the claimed dialog.
+            unsafe { PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0))? }
+        }
         Answer::Cancel => {
             // SAFETY: a pointer-free cancellation request to the claimed dialog.
             unsafe { PostMessageW(Some(h), WM_COMMAND, WPARAM(2), LPARAM(0))? }
@@ -138,6 +145,7 @@ fn header(h: HWND, answers: mpsc::Sender<Answer>) -> Option<Start> {
             name: String::new(),
             filters: vec![],
             current: 0,
+            extras: vec![],
             answers,
         },
     })
@@ -181,6 +189,12 @@ fn send(h: HWND, msg: u32, w: usize, l: isize) -> Result<usize> {
     Ok(result)
 }
 
+/// A plain button, not a check box or a choice.
+fn pushes(h: HWND) -> bool {
+    // SAFETY: a query on a child handle.
+    matches!(unsafe { GetWindowLongW(h, GWL_STYLE) } & BS_TYPEMASK, BS_PUSHBUTTON | BS_DEFPUSHBUTTON)
+}
+
 fn text(h: HWND, item: Option<usize>) -> Result<String> {
     let mut buf = vec![0u16; 32768];
     let ptr = buf.as_mut_ptr() as isize;
@@ -207,6 +221,7 @@ impl Dialog {
         let mut address = None;
         let mut list = None;
         let mut view = false;
+        let mut extras = Vec::new();
         for c in children(h) {
             // SAFETY: these are queries on enumerated child handles.
             let id = unsafe { GetDlgCtrlID(c) };
@@ -233,6 +248,10 @@ impl Dialog {
                 ("DUIViewWndClassName", _) => view = true,
                 ("SHELLDLL_DefView", 1121) => list = Some(c),
                 ("Static", 1089 | 1090) => {}
+                // A button of the program's own, as "Upload from mobile" in Edge, holds no choice
+                // that could get lost: it goes to the menu. An empty label stands beside it.
+                ("Button", _) if pushes(c) => extras.push(c),
+                ("Static", _) if text(c, None)?.trim().is_empty() => {}
                 (
                     "Edit" | "Button" | "ComboBox" | "ComboBoxEx32" | "Static" | "ListBox"
                     | "SysLink" | "SysDateTimePick32",
@@ -272,6 +291,8 @@ impl Dialog {
         let title = text(h, None)?;
         let button = text(ok, None)?.replace('&', "");
         let name = text(edit, None)?;
+        let labels = extras.iter().map(|&b| Ok(text(b, None)?.replace('&', "").trim().to_owned())).collect::<Result<Vec<_>>>()?;
+        ensure!(labels.iter().all(|label| !label.is_empty()), "A button without a name");
         let path = if let Some(path) = located(&place) {
             path.to_owned()
         } else if mode == Mode::Open {
@@ -310,6 +331,7 @@ impl Dialog {
             name,
             filters,
             current,
+            extras: labels,
             answers,
         };
         Ok((
@@ -321,6 +343,7 @@ impl Dialog {
                 current,
                 mode,
                 list,
+                extras,
             },
             Start {
                 request,

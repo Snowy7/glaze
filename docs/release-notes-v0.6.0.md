@@ -27,7 +27,8 @@ Coming from 0.5.0 or older, the first notice can still take up to 12 hours. **Ch
 
 - **The dock and the whole PC could stall around games and full-screen windows.** Glaze gave the tray icons back and took them again each time a full-screen window came or went, and every open program had to answer. It keeps them now.
 - **Glaze could keep a processor core busy for no reason.** After Windows corrected its clock, a widget covered by a window made Glaze check the time over and over until you saw the widget again.
-- **The window for opening and saving files came up behind the program that asked for it**, if you use Glaze's own. It belongs to that program now, stays in front of it and comes back with it.
+- **The window for opening and saving files came up behind the program that asked for it**, if you use Glaze's own. It belongs to that program now, stays in front of it and comes back with it. It also opens in Edge, where Windows' own window stayed because of one extra button.
+- **Starting a program never holds up the dock.** Windows can check a file it hasn't seen before for up to ten seconds. After an update, Glaze's shortcuts and tray menu could wait along with it.
 - **Clicking a program in the dock** brings its question to the front if it is waiting for an answer, instead of the blocked window behind it, and tries again if a minimized window doesn't come back.
 - **Start with Windows always looked off.** Studio never asked Windows, so its switch showed off although Glaze did start with you. It shows the real state now, and the startup lists in Tasks and Settings no longer leave Glaze out.
 - **Switches in Studio looked off right after you turned them on**, for as long as the pointer stayed on them.
