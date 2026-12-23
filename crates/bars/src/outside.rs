@@ -202,9 +202,9 @@ pub(crate) fn makes_pictures() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// The picture of the item with the parsing name `path`, made outside.
-pub(crate) fn picture(path: &str, side: i32, what: SIIGBF) -> Option<Pixels> {
-    let question = [&side.to_le_bytes()[..], &what.0.to_le_bytes(), path.as_bytes()].concat();
+/// The picture of the shell item with this `id` (`icons::item_of`), made outside.
+pub(crate) fn picture(id: &[u8], side: i32, what: SIIGBF) -> Option<Pixels> {
+    let question = [&side.to_le_bytes()[..], &what.0.to_le_bytes(), id].concat();
     let mut maker = MAKER.lock().ok()?;
     // Twice: the helper may just have ended because nobody asked it anything.
     for _ in 0..2 {
@@ -239,8 +239,8 @@ pub fn serve_pictures() {
     serve(|question| {
         let make = || {
             let (side, rest) = question.split_first_chunk::<4>()?;
-            let (what, path) = rest.split_first_chunk::<4>()?;
-            let item = crate::icons::shell_item(std::str::from_utf8(path).ok()?)?;
+            let (what, id) = rest.split_first_chunk::<4>()?;
+            let item = crate::icons::item_of(id)?;
             crate::icons::shell_image(&item, i32::from_le_bytes(*side), SIIGBF(i32::from_le_bytes(*what)))
         };
         make().map_or_else(Vec::new, |(width, height, mut pixels)| {

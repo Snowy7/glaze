@@ -28,8 +28,9 @@ use windows::Win32::UI::Shell::PropertiesSystem::{
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_ImplicitAppShortcuts, FOLDERID_Programs, IShellItem,
-    IShellItem2, IShellItemImageFactory, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
-    SHGetKnownFolderPath, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellLink,
+    ILGetSize, IShellItem2, IShellItemImageFactory, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromIDList,
+    SHCreateItemFromParsingName, SHGetIDListFromObject, SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIIGBF,
+    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellLink,
 };
 use windows::core::{GUID, HSTRING, Interface, PWSTR, w};
 
@@ -324,19 +325,32 @@ fn link_target(item: &IShellItem) -> Option<String> {
     }
 }
 
+/// What Windows itself knows `item` by, for [`item_of`] in another process. A name won't do: an
+/// app in the Start menu's list gives only its ID, which finds nothing.
+fn id_of(item: &IShellItem) -> Option<Vec<u8>> {
+    // SAFETY: the list is ours to free, and as long as Windows says.
+    unsafe {
+        let id = SHGetIDListFromObject(item).ok()?;
+        let bytes = std::slice::from_raw_parts(id.cast::<u8>(), ILGetSize(Some(id)) as usize).to_vec();
+        CoTaskMemFree(Some(id.cast()));
+        Some(bytes)
+    }
+}
+
+pub(crate) fn item_of(id: &[u8]) -> Option<IShellItem> {
+    // SAFETY: a list made by `id_of`; it ends with an empty entry.
+    id.ends_with(&[0; 2]).then(|| unsafe { SHCreateItemFromIDList(id.as_ptr().cast()) }.ok())?
+}
+
 pub(crate) fn shell_item(path: &str) -> Option<IShellItem> {
     // SAFETY: a valid string; the item is a new COM object we own.
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }.ok()
 }
 
 fn display_name(item: &IShellItem) -> Option<String> {
-    name_of(item, SIGDN_NORMALDISPLAY)
-}
-
-fn name_of(item: &IShellItem, form: SIGDN) -> Option<String> {
     // SAFETY: COM call; the returned string is ours to free.
     unsafe {
-        let name = item.GetDisplayName(form).ok()?;
+        let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
         let text = name.to_string().ok();
         CoTaskMemFree(Some(name.0.cast()));
         text.filter(|t| !t.is_empty())
@@ -539,7 +553,7 @@ pub(crate) fn image_at(item: &IShellItem, pixels: i32) -> Option<Pixels> {
 /// each one stays in the process that made it.
 fn picture(item: &IShellItem, pixels: i32, what: SIIGBF) -> Option<Pixels> {
     if crate::outside::makes_pictures() {
-        crate::outside::picture(&name_of(item, SIGDN_DESKTOPABSOLUTEPARSING)?, pixels, what)
+        crate::outside::picture(&id_of(item)?, pixels, what)
     } else {
         shell_image(item, pixels, what)
     }
@@ -655,6 +669,24 @@ impl Default for AppIconResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The process that makes the pictures must find what this one asks for.
+    #[test]
+    fn an_item_survives_the_way_to_another_process() {
+        let _com = glaze_desktop::desktop_view::Com::init();
+        // An app in the Start menu's list (Settings), a file and the Recycle Bin.
+        for path in [
+            r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+            r"C:\Windows\explorer.exe",
+            "::{645FF040-5081-101B-9F08-00AA002F954E}",
+        ] {
+            let item = shell_item(path).unwrap();
+            let there = item_of(&id_of(&item).unwrap()).expect(path);
+            assert_eq!(display_name(&there), display_name(&item));
+            assert!(shell_image(&there, 32, SIIGBF_ICONONLY).is_some(), "{path}");
+        }
+        assert!(item_of(b"").is_none());
+    }
 
     /// Read-only opt-in check for real shortcuts and windows, including shell namespace pins.
     #[test]
