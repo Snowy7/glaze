@@ -4,7 +4,7 @@ Download **GlazeSetup-0.6.0-x64.exe** for Windows x64 and run it over your exist
 
 ## A new welcome, and what's new
 
-- **What's new.** After this update Studio shows what 0.5.0 and 0.6.0 brought, with a switch beside each thing. Nothing changes until you switch it on, and **Studio → About → What's new** shows it again.
+- **What's new.** After this update Studio shows what 0.5.0 and 0.6.0 brought, with a switch beside each thing. Nothing changes until you switch it on, and **Studio → Settings → About** shows it again.
 - **A new first run.** Your screen turns into a Glaze desktop, with the greeting in the middle of it. The taskbar choice shows pictures instead of a list.
 
 ## Updates that work
@@ -19,7 +19,7 @@ Coming from 0.5.0 or older, the first notice can still take up to 12 hours. **Ch
 ## Recordings with sound
 
 - **Screen recordings have sound.** They were silent unless you found two small icons. What the PC plays is recorded now, and so is the pointer. Your microphone stays off until you switch it on.
-- **Labelled switches before you start:** PC sound, microphone, pointer and GIF. Glaze keeps your choice, and **Studio → Capture → Screen recordings** has them too.
+- **Labelled switches before you start:** PC sound, microphone, pointer and GIF. Glaze keeps your choice, and **Studio → Settings → Capture** has them too.
 - **You can see that you are heard.** The stop control has a level meter for the PC and for the microphone, says when Windows has no microphone for it, and switches either on or off in the middle of a recording.
 - **Sound stays in step with the picture**, also after a quiet part, and goes on when you plug in or change headphones.
 
