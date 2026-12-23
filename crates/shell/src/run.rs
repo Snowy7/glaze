@@ -133,8 +133,7 @@ fn run() -> Result<()> {
     // When the widgets last polled (see POINTER_POLL).
     let mut widgets_polled = Instant::now();
     let mut game = game::GameControl::new();
-    // Waits in a row for a time that had already passed (see STUCK_AFTER).
-    let mut overdue = 0u32;
+    let mut overdue = Overdue::default();
     'run: loop {
         game.set_enabled(shell.game_enabled);
         game.refresh();
@@ -180,11 +179,11 @@ fn run() -> Result<()> {
             .min()
             .unwrap_or((INFINITE, 4))
         };
-        overdue = if timeout == 0 { overdue + 1 } else { 0 };
-        if overdue == STUCK_AFTER {
+        let was_stuck = overdue.stuck;
+        let timeout = if overdue.wait(timeout == 0, start) { STUCK_WAIT_MS } else { timeout };
+        if overdue.stuck && !was_stuck {
             stuck(due);
         }
-        let timeout = if overdue < STUCK_AFTER { timeout } else { STUCK_WAIT_MS };
         wakes.spent("wait setup", start);
         // SAFETY: the parent's handle stays open for the whole loop.
         let woke = glaze_desktop::health::wait(|| unsafe {
@@ -349,11 +348,38 @@ fn run() -> Result<()> {
 /// work at once.
 const COALESCE: std::time::Duration = std::time::Duration::from_millis(25);
 
-/// A part that names a passed time this often in a row never acts on it. Its times then count only
-/// every [`STUCK_WAIT_MS`], so a mistake costs next to nothing instead of a whole core. Input and
-/// handles still wake the loop at once.
+/// A part that names a passed time this often in a row, this quickly, never acts on it. Its times
+/// then count only every [`STUCK_WAIT_MS`], so a mistake costs next to nothing instead of a whole
+/// core. Input and handles still wake the loop at once.
 const STUCK_AFTER: u32 = 200;
+const STUCK_WITHIN: std::time::Duration = std::time::Duration::from_millis(300);
 const STUCK_WAIT_MS: u32 = 100;
+
+/// Waits in a row for a time that had already passed.
+#[derive(Default)]
+struct Overdue {
+    waits: u32,
+    since: Option<Instant>,
+    stuck: bool,
+}
+
+impl Overdue {
+    /// Counts one wait and says whether the loop is stuck. A PC that needs longer to draw than its
+    /// frames last is always late as well, but never this fast.
+    fn wait(&mut self, passed: bool, now: Instant) -> bool {
+        if !passed {
+            *self = Self::default();
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        self.waits += 1;
+        if !self.stuck && self.waits >= STUCK_AFTER {
+            self.stuck = now - since < STUCK_WITHIN;
+            (self.waits, self.since) = (0, None);
+        }
+        self.stuck
+    }
+}
 
 /// Says whose time it is, each on a line of its own: reports carry the line, never the text.
 fn stuck(due: i32) {
@@ -640,4 +666,17 @@ fn parent_process() -> Option<HANDLE> {
             .inspect_err(|e| log::warn!("not watching the parent process: {e}"))
             .ok()
     }
+}
+
+#[test]
+fn only_a_loop_that_races_through_a_passed_time_is_stuck() {
+    let micros = std::time::Duration::from_micros;
+    let (start, mut slow, mut spin) = (Instant::now(), Overdue::default(), Overdue::default());
+    // Frames of 20 ms on a slow PC: late every time, for a minute.
+    assert!((0..3000).all(|i| !slow.wait(true, start + micros(20_000) * i)));
+    // The same time again and again, 50 µs apart.
+    let first = (0..3000).position(|i| spin.wait(true, start + micros(50) * i));
+    assert_eq!(first, Some(STUCK_AFTER as usize - 1));
+    assert!(spin.wait(true, start), "until the time is acted on");
+    assert!(!spin.wait(false, start) && !spin.wait(true, start));
 }
