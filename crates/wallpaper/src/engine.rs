@@ -217,11 +217,11 @@ impl Engine {
     /// The device the glass overlays draw with: the engine's own (plan Rule 1).
     pub fn overlay_gpu(&self) -> crate::overlay::Gpu {
         let gpu = &self.gpu;
-        let (adapter, device, queue) = (gpu.adapter.clone(), gpu.device.clone(), gpu.queue.clone());
         crate::overlay::Gpu {
-            adapter,
-            device,
-            queue,
+            adapter: gpu.adapter.clone(),
+            device: gpu.device.clone(),
+            queue: gpu.queue.clone(),
+            glass: gpu.glass.clone(),
         }
     }
 
@@ -517,7 +517,7 @@ impl Engine {
             .min_by_key(|(age, _)| *age)
             .map(|(_, kept)| kept);
         self.preview
-            .serve(&self.gpu, kept.map(|k| &k.texture), &mut self.glass);
+            .serve(&self.gpu, kept.map(|k| &k.texture));
         if refresh {
             // Answer Studio before dropping its temporary frame. No swapchain was opened.
             for screen in &mut self.screens {
@@ -669,6 +669,7 @@ impl Engine {
 
         self.sync_visibility();
         self.glass.reload();
+        self.glass.poll(&self.gpu);
         for (index, screen) in self.screens.iter_mut().enumerate() {
             let changed = self.source.take_dirty(index);
             screen.dirty |= changed;

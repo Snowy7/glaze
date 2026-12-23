@@ -1,6 +1,8 @@
 //! Input-free comparison of Files' former teardown and retained-frame resume paths.
 //! Launch at medium integrity under the desktop lock. Only owned no-activate windows change.
 #![allow(dead_code)]
+// As main.rs: proving that the glass renderer can move to another thread (`Send`).
+#![recursion_limit = "256"]
 use std::{
     sync::{
         Arc,
@@ -17,6 +19,8 @@ use windows::{
     },
     core::w,
 };
+#[path = "../src/glass_pipelines.rs"]
+mod glass_pipelines;
 #[path = "../src/device_slot.rs"]
 mod gpu;
 #[path = "../src/material.rs"]
@@ -84,7 +88,9 @@ fn gpu() -> anyhow::Result<Gpu> {
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         ..Default::default()
     }))?;
+    let format = wgpu::TextureFormat::Bgra8Unorm;
     Ok(Gpu {
+        glass: glass_pipelines::GlassPipelines::new(&device, format, None),
         adapter,
         device,
         queue,

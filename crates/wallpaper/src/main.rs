@@ -24,6 +24,7 @@ mod desktop_events;
 mod engine;
 mod game;
 mod glass_pass;
+mod glass_pipelines;
 mod gpu;
 #[cfg(test)]
 mod lab;

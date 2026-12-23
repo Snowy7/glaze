@@ -22,6 +22,16 @@ pub fn set_wake_thread(thread: u32) {
     WAKE_THREAD.store(thread, Ordering::Relaxed);
 }
 
+/// Wakes the engine loop, for work another thread finished (nothing without a loop: tests, labs).
+pub fn wake() {
+    let thread = WAKE_THREAD.load(Ordering::Relaxed);
+    if thread != 0 {
+        // SAFETY: posting a no-op wake to a thread id is safe; a gone thread rejects it.
+        let _ = unsafe { PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+use crate::glass_pipelines::GlassPipelines;
 use crate::sources::blit::Blitter;
 use crate::window::Window;
 
@@ -40,6 +50,8 @@ pub struct Gpu {
     pub format: wgpu::TextureFormat,
     /// Shared textured-quad pipeline with fit modes and opacity.
     pub blit: Blitter,
+    /// The desktop's glass, also the overlays'.
+    pub glass: Rc<GlassPipelines>,
     pub preference: GpuPreference,
 }
 
@@ -153,6 +165,7 @@ impl Gpu {
             preference,
         } = Opening::start(preference).wait()?;
         let blit = Blitter::new(&device, format);
+        let glass = GlassPipelines::new(&device, format, Some(wake));
         Ok(Self {
             _instance: instance,
             adapter,
@@ -161,6 +174,7 @@ impl Gpu {
             preference,
             format,
             blit,
+            glass,
         })
     }
 
@@ -211,6 +225,7 @@ impl Gpu {
             .context("surface has no formats")?;
 
         let blit = Blitter::new(&device, format);
+        let glass = GlassPipelines::new(&device, format, Some(wake));
         let gpu = Self {
             _instance: instance,
             adapter,
@@ -218,6 +233,7 @@ impl Gpu {
             queue,
             format,
             blit,
+            glass,
             preference,
         };
         Ok((gpu, surfaces))
@@ -240,6 +256,7 @@ impl Gpu {
         let (device, queue) = open_device(&adapter, true).ok()?;
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let blit = Blitter::new(&device, format);
+        let glass = GlassPipelines::new(&device, format, None);
         Some(Self {
             _instance: instance,
             adapter,
@@ -247,6 +264,7 @@ impl Gpu {
             queue,
             format,
             blit,
+            glass,
             preference: GpuPreference::Integrated,
         })
     }
@@ -273,6 +291,7 @@ impl Gpu {
         );
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let blit = Blitter::new(&device, format);
+        let glass = GlassPipelines::new(&device, format, None);
         Self {
             _instance: instance,
             adapter,
@@ -280,6 +299,7 @@ impl Gpu {
             queue,
             format,
             blit,
+            glass,
             preference,
         }
     }
@@ -296,6 +316,7 @@ impl Gpu {
         let (device, queue) = open_device(&adapter, false).expect("a device");
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let blit = Blitter::new(&device, format);
+        let glass = GlassPipelines::new(&device, format, None);
         Self {
             _instance: instance,
             adapter,
@@ -303,6 +324,7 @@ impl Gpu {
             queue,
             format,
             blit,
+            glass,
             preference: GpuPreference::Auto,
         }
     }
@@ -609,11 +631,7 @@ fn open_device(adapter: &wgpu::Adapter, _timing: bool) -> Result<(wgpu::Device, 
     }))?;
     device.on_uncaptured_error(std::sync::Arc::new(|e| {
         log::error!("GPU: {e}");
-        let thread = WAKE_THREAD.load(Ordering::Relaxed);
-        if thread != 0 {
-            // SAFETY: posting a no-op wake to a thread id is safe; a gone thread rejects it.
-            let _ = unsafe { PostThreadMessageW(thread, WM_NULL, WPARAM(0), LPARAM(0)) };
-        }
+        wake();
     }));
     Ok((device, queue))
 }

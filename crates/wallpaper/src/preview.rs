@@ -35,7 +35,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::w;
 
-use crate::glass_pass::GlassPass;
 use crate::gpu::Gpu;
 
 const MAGIC: u32 = 0x5650_504d; // "MPPV"
@@ -128,8 +127,8 @@ impl Preview {
 
     /// Answers a new request, or the parked one once there's a frame, from `kept`: a drawn
     /// wallpaper frame (`None`: a source that draws itself, or nothing drawn yet). The glass is
-    /// the desktop's own (`pass` lends its compiled pipelines).
-    pub fn serve(&mut self, gpu: &Gpu, kept: Option<&wgpu::Texture>, pass: &mut GlassPass) {
+    /// the desktop's own (on its compiled pipelines).
+    pub fn serve(&mut self, gpu: &Gpu, kept: Option<&wgpu::Texture>) {
         let Some(event) = self.event else { return };
         // SAFETY: our own event; a zero-timeout poll and a reset.
         let asked = unsafe {
@@ -143,7 +142,7 @@ impl Preview {
             return;
         }
         self.parked = false;
-        match answer(gpu, kept, &mut self.refused, pass) {
+        match answer(gpu, kept, &mut self.refused) {
             Ok(parked) => self.parked = parked,
             Err(e) => log::warn!("Studio preview: {e:#}"),
         }
@@ -165,7 +164,6 @@ fn answer(
     gpu: &Gpu,
     kept: Option<&wgpu::Texture>,
     refused: &mut Option<Asked>,
-    pass: &mut GlassPass,
 ) -> Result<bool> {
     // SAFETY: Studio's section, mapped whole and unmapped below; the header is checked before
     // the pixel range (inside the mapping Studio sized for MAX_SIZE) is written.
@@ -189,7 +187,7 @@ fn answer(
                         (view.Value as *mut u8).add(PIXELS),
                         w as usize * h as usize * 4,
                     );
-                    draw(gpu, kept, (w, h), &header.plates[..count], pixels, pass)?;
+                    draw(gpu, kept, (w, h), &header.plates[..count], pixels)?;
                     *refused = None;
                     0
                 } else {
@@ -228,7 +226,6 @@ fn draw(
     size: (u32, u32),
     plates: &[Plate],
     out: &mut [u8],
-    desktop: &mut GlassPass,
 ) -> Result<()> {
     let device = &gpu.device;
     let target = gpu.texture(
@@ -262,7 +259,7 @@ fn draw(
             plates,
             &target,
             &mut encoder,
-            desktop.fork(gpu),
+            gpu.glass.fork_now(),
         );
     }
     let row = (size.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

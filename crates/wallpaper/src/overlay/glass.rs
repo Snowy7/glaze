@@ -41,14 +41,16 @@ pub fn controls(material: &Material) -> glaze_glass_ipc::Material {
 
 /// The pipelines, shared by every overlay.
 pub struct Pipelines {
-    /// Compiled once; each overlay forks it.
+    /// The desktop's own; each overlay forks it.
     glass: lr::Renderer,
     compare: wgpu::ComputePipeline,
     compare_layout: wgpu::BindGroupLayout,
 }
 
 impl Pipelines {
-    pub fn new(device: &wgpu::Device) -> Self {
+    /// `glass` draws into the overlays' format, as sRGB ([`FORMAT`]).
+    pub fn new(device: &wgpu::Device, glass: lr::Renderer) -> Self {
+        debug_assert_eq!(glass.format(), SRGB);
         let entry = |binding: u32, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -92,7 +94,7 @@ impl Pipelines {
             cache: None,
         });
         Self {
-            glass: lr::Renderer::new(device, SRGB),
+            glass,
             compare,
             compare_layout,
         }

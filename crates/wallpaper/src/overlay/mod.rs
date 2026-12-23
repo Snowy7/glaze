@@ -190,6 +190,7 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    pub glass: Rc<crate::glass_pipelines::GlassPipelines>,
 }
 
 impl Gpu {
@@ -378,9 +379,11 @@ pub struct Overlays {
     timing: bool,
     /// Until when sessions without an overlay (and, with none open, `live`) are kept.
     warm_until: Option<Instant>,
-    /// The glass and compare pipelines, built at the first open and kept (small, and their
-    /// shader compile is the slowest part of a cold open).
+    /// The glass and compare pipelines, built at the first open and kept.
     pipes: Option<Rc<Pipelines>>,
+    /// What was asked for waits in `desired` and `plates` for the glass pipelines, which are
+    /// compiled on a thread of their own (`crate::glass_pipelines`).
+    waiting: bool,
     /// The shortest time between two captured frames ([`set_fps`](Self::set_fps)).
     interval: Duration,
     /// Last requests are independent of GPU objects, including an Open that failed midway.
@@ -468,6 +471,7 @@ impl Overlays {
         self.open.clear();
         self.live = None;
         self.pipes = None;
+        self.waiting = false;
         self.hooks.clear();
         self.inbox.placements.borrow_mut().clear();
         self.inbox.frames.set(false);
@@ -556,6 +560,7 @@ impl Overlays {
             timing: std::env::var_os("GLAZE_OVERLAY_TIMINGS").is_some(),
             warm_until: None,
             pipes: None,
+            waiting: false,
             interval: capture::MIN_INTERVAL,
             desired: recovery::Requests::default(),
             plates: Vec::new(),
@@ -584,7 +589,8 @@ impl Overlays {
         self.warm_until
             .into_iter()
             .chain(self.inbox.motion_deadline())
-            .chain(self.retry_at)
+            // Waiting ends with a wake, not at a time.
+            .chain(self.retry_at.filter(|_| !self.waiting))
             .min()
     }
 
@@ -729,16 +735,18 @@ impl Overlays {
                 }
             }
         }
-        if !self.gpu_lost && self.retry_at.is_some_and(|at| at <= Instant::now()) {
+        let due = self.waiting || self.retry_at.is_some_and(|at| at <= Instant::now());
+        if !self.gpu_lost && due && self.compiled() {
+            self.waiting = false;
             match self.reopen() {
                 Ok(()) => {
-                    self.retry_at = None;
+                    let what = match self.retry_at.take() {
+                        Some(_) => "device recovered",
+                        None => "pipelines compiled",
+                    };
                     self.retry_delay = Duration::from_secs(1);
                     self.failure = None;
-                    log::info!(
-                        "glass overlays: device recovered; reopened {} overlays",
-                        self.open.len()
-                    );
+                    log::info!("glass overlays: {what}; opened {}", self.open.len());
                 }
                 Err(e) => {
                     self.failed("reopen", e);
@@ -774,10 +782,21 @@ impl Overlays {
     /// Handles one request now (the window queues them for [`tick`](Self::tick)).
     pub fn handle(&mut self, request: Request) -> Result<()> {
         self.desired.remember(request);
-        if self.retry_at.is_some() {
+        if self.retry_at.is_some() || self.waiting || !self.compiled() {
             return Ok(());
         }
         self.apply(request)
+    }
+
+    /// Whether overlays can be drawn. If not, the glass pipelines are being compiled, and what
+    /// was asked for is opened by the [`tick`](Self::tick) after that.
+    fn compiled(&mut self) -> bool {
+        if self.pipes.is_none() {
+            let glass = self.gpu.glass.fork();
+            self.waiting = glass.is_none();
+            self.pipes = glass.map(|glass| Rc::new(Pipelines::new(&self.gpu.device, glass)));
+        }
+        self.pipes.is_some()
     }
 
     fn apply(&mut self, request: Request) -> Result<()> {
@@ -850,7 +869,7 @@ impl Overlays {
     /// rest, and closes those gone. Unchanged plates cost a comparison each.
     pub fn sync_plates(&mut self, plates: &[PlateOverlay]) {
         self.plates = plates.to_vec();
-        if self.retry_at.is_some() {
+        if self.retry_at.is_some() || self.waiting {
             return;
         }
         while let Some(o) = self.open.iter().position(|o| {
@@ -859,7 +878,7 @@ impl Overlays {
         }) {
             self.close_at(o);
         }
-        if self.retry_at.is_some() {
+        if self.retry_at.is_some() || plates.is_empty() || !self.compiled() {
             return;
         }
         for plate in plates {
@@ -1021,11 +1040,7 @@ impl Overlays {
             let capture = CaptureDevice::new(&self.gpu.adapter, &self.gpu.device, &self.gpu.queue)?;
             // Capture first: its first frame takes ~300 ms, the rest is built meanwhile.
             self.start_session(&capture, monitor, bounds)?;
-            // Compiled once per engine: rebuilding them made every cold open ~100 ms slower.
-            let pipes = self
-                .pipes
-                .get_or_insert_with(|| Rc::new(Pipelines::new(&self.gpu.device)))
-                .clone();
+            let pipes = self.pipes.clone().context("the glass pipelines")?;
             self.live = Some(Live::new(&self.gpu, capture, pipes, self.timing)?);
             take_sent();
         }

@@ -54,8 +54,8 @@ pub struct GlassPass {
     screens: Vec<Screen>,
     shared: Vec<Shared>,
     reader: Reader,
-    /// Compiled once; each kept frame's renderer forks it.
-    template: Option<lr::Renderer>,
+    /// Plates weren't drawn because the pipelines are still being compiled ([`poll`](Self::poll)).
+    waiting: bool,
     pub sequence: u64,
     pub published_qpc: u64,
 }
@@ -146,7 +146,7 @@ impl GlassPass {
             screens,
             shared: Vec::new(),
             reader: Reader::open()?,
-            template: None,
+            waiting: false,
             sequence: 0,
             published_qpc: 0,
         })
@@ -200,14 +200,15 @@ impl GlassPass {
         self.screens.get_mut(index).is_some_and(|s| std::mem::take(&mut s.dirty) || s.animating)
     }
 
-    /// A renderer of its own (buffers, blur pyramid) on the pipelines every plate's renderer
-    /// shares, compiled on first use: Studio's previews draw with one. Compiling them again
-    /// took 3-4 ms of every preview answer; a fork takes 0.02 ms (RTX, 2026-11-06).
-    pub fn fork(&mut self, gpu: &Gpu) -> lr::Renderer {
-        let srgb = gpu.format.add_srgb_suffix();
-        self.template
-            .get_or_insert_with(|| lr::Renderer::new(&gpu.device, srgb))
-            .fork(&gpu.device)
+    /// Has every screen draw the glass that waited for the pipelines, once they are compiled
+    /// (the engine is woken then).
+    pub fn poll(&mut self, gpu: &Gpu) {
+        if self.waiting && gpu.glass.ready() {
+            self.waiting = false;
+            for screen in &mut self.screens {
+                screen.dirty = true;
+            }
+        }
     }
 
     /// Whether a spring runs on screen `index` (the engine then keeps drawing it). Springs only
@@ -250,10 +251,14 @@ impl GlassPass {
             return false;
         }
         let srgb = gpu.format.add_srgb_suffix();
-        let template = self.template.get_or_insert_with(|| lr::Renderer::new(&gpu.device, srgb));
         let shared = match self.shared.iter().position(|s| s.texture == *behind) {
             Some(i) => &mut self.shared[i],
             None => {
+                // The wallpaper shows without its glass until then (see `glass_pipelines`).
+                let Some(renderer) = gpu.glass.fork() else {
+                    self.waiting = true;
+                    return false;
+                };
                 let view = behind.create_view(&wgpu::TextureViewDescriptor {
                     format: Some(srgb),
                     ..Default::default()
@@ -261,7 +266,7 @@ impl GlassPass {
                 self.shared.push(Shared {
                     texture: behind.clone(),
                     view,
-                    renderer: template.fork(&gpu.device),
+                    renderer,
                     drawn: None,
                 });
                 self.shared.last_mut().expect("just pushed")
@@ -326,7 +331,7 @@ mod tests {
             screens: monitors.iter().map(|m| Screen::new(*m, 1.5)).collect(),
             shared: Vec::new(),
             reader: Reader::open().unwrap(),
-            template: None,
+            waiting: false,
             sequence: 0,
             published_qpc: 0,
         }

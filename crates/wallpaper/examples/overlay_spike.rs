@@ -12,6 +12,9 @@
 //! is in a child process it kills before exiting. `desktop` expects a web wallpaper already
 //! showing on the primary monitor. Pictures go to `%TEMP%\glaze-overlay-spike\`.
 
+// As main.rs: proving that the glass renderer can move to another thread (`Send`).
+#![recursion_limit = "256"]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -39,6 +42,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetCursorPos, TranslateMessage, WM_APP, WindowFromPoint,
 };
 
+#[path = "../src/glass_pipelines.rs"]
+#[allow(dead_code)]
+mod glass_pipelines;
 #[path = "../src/device_slot.rs"]
 #[allow(dead_code)]
 mod gpu;
@@ -153,7 +159,9 @@ fn open_gpu() -> Result<Gpu> {
         ..Default::default()
     }))?;
     device.on_uncaptured_error(Arc::new(|e| log::error!("GPU: {e}")));
+    let format = wgpu::TextureFormat::Bgra8Unorm;
     Ok(Gpu {
+        glass: glass_pipelines::GlassPipelines::new(&device, format, None),
         adapter,
         device,
         queue,
