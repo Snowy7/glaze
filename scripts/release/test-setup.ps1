@@ -107,20 +107,19 @@ if ($PreviousArchive) {
     $source = (Get-ChildItem -LiteralPath $old -Directory | Select-Object -First 1).FullName
     & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
     $previous = (Read-InstallState $install).version
-    # An open app stops the update until Setup has closed it, here the previous version's Studio.
-    $setup = $assembly.GetType('Glaze.Installer')
-    $studio = Start-Process -FilePath "$install\glaze-studio.exe" -ArgumentList '--no-activate' -WindowStyle Hidden -PassThru
-    try {
+    # Setup, and then the update itself, close an open app: here the previous version's Studio.
+    $apps = [Activator]::CreateInstance($assembly.GetType('Glaze.OpenApps'), [object[]]@($install.psobject.BaseObject))
+    function Invoke-Apps([string]$Method, [object[]]$Arguments = @()) { $apps.GetType().GetMethod($Method).Invoke($apps, $Arguments) }
+    function Start-Studio {
+        $studio = Start-Process -FilePath "$install\glaze-studio.exe" -ArgumentList '--no-activate' -WindowStyle Hidden -PassThru
         $null = $studio.Handle
         for ($i = 0; $i -lt 150 -and !$studio.HasExited -and $studio.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 200; $studio.Refresh() }
-        if ($setup.GetMethod('OpenNames', $flags).Invoke($null, @($install.psobject.BaseObject)) -ne 'Studio') { throw 'Setup did not see the open Studio.' }
-        $refused = $false
-        try { & "$root\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install } catch { $refused = $_.Exception.Message -match 'glaze-studio' }
-        if ($studio.HasExited) { throw 'Studio was closed during the test. Run it again and leave its window alone.' }
-        if (-not $refused) { throw 'The update ran while Studio was open.' }
-        if ($setup.GetMethod('CloseApps', $flags).Invoke($null, @($install.psobject.BaseObject, 15000)) -ne '' -or !$studio.WaitForExit(1000) -or $studio.ExitCode -ne 0) {
-            throw 'Setup did not close Studio cleanly.'
-        }
+        $studio
+    }
+    $studio = Start-Studio
+    try {
+        if ((Invoke-Apps 'Names') -ne 'Studio') { throw 'Setup did not see the open Studio.' }
+        if ((Invoke-Apps 'Close' 15000) -ne '' -or !$studio.WaitForExit(1000) -or $studio.ExitCode -ne 0) { throw 'Setup did not close Studio cleanly.' }
     } finally { if (!$studio.HasExited) { $studio.Kill() } }
     Write-Host 'PASS Setup closes an open Studio before the update'
     $data = "$profile\Roaming\glaze"
@@ -144,7 +143,16 @@ if ($PreviousArchive) {
             throw 'Refused upgrade changed the locally modified shipped file.'
         }
     } finally { [IO.File]::WriteAllBytes($installedDoc, $originalDoc) }
-    & "$root\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
+    # A program started from an older Glaze's dock has its folder as its own, and Studio is open again.
+    $holder = Start-Process -FilePath "$env:SystemRoot\System32\ping.exe" -ArgumentList '-n','600','127.0.0.1' -WorkingDirectory $install -WindowStyle Hidden -PassThru
+    $studio = Start-Studio
+    try {
+        & "$root\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
+        if ($holder.HasExited) { throw 'The program that held the folder ended during the test.' }
+        if (!$studio.WaitForExit(1000) -or $studio.ExitCode -ne 0) { throw 'The update did not close Studio cleanly.' }
+    } finally { foreach ($process in $holder, $studio) { if (!$process.HasExited) { $process.Kill() } } }
+    if (Get-ChildItem -LiteralPath (Split-Path $install -Parent) -Force -Filter '.glaze-update-*') { throw 'The update left files behind.' }
+    Write-Host 'PASS an update closes what is open and replaces a folder that is in use'
     if ((Read-InstallState $install).version -ne $GlazeVersion -or !(Test-Path -LiteralPath "$install\GlazeUpdate.exe")) {
         throw 'Upgrade did not install the expected version.'
     }

@@ -10,6 +10,24 @@ namespace Glaze {
     internal sealed class SetupWindow : Form {
         public bool BackgroundNotice { get; set; }
         protected override bool ShowWithoutActivation { get { return BackgroundNotice; } }
+        /// The person closed it, rather than Windows ending the session.
+        public bool Dismissed { get; private set; }
+        protected override CreateParams CreateParams {
+            get {
+                var window = base.CreateParams;
+                // Windows ignores a program that asks for this later without being in front. The
+                // `TopMost` property would take the focus.
+                if (BackgroundNotice) window.ExStyle |= 0x8; // WS_EX_TOPMOST
+                return window;
+            }
+        }
+        protected override void OnLoad(EventArgs e) {
+            base.OnLoad(e);
+            if (!BackgroundNotice) return;
+            // Where notifications are, not in the middle of what the person is doing.
+            var area = Screen.PrimaryScreen.WorkingArea;
+            Location = new Point(area.Right - Width - 16, area.Bottom - Height - 16);
+        }
 
         internal static readonly string VersionName = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
         readonly Label title = new Label(), description = new Label(), status = new Label();
@@ -50,6 +68,7 @@ namespace Glaze {
             FormClosing += (s, e) => {
                 if (e.CloseReason != CloseReason.UserClosing) return;
                 e.Cancel = busy || closing != null;
+                Dismissed = !e.Cancel;
                 if (closing != null) Begin(closing);
             };
             action.Click += delegate { if (next == null) Close(); else Begin(next); };
@@ -119,7 +138,7 @@ namespace Glaze {
 #if UPDATER
                     return Updates.Run(window, args);
 #else
-                    return Installer.Run(window);
+                    return Installer.Run(window, args);
 #endif
                 }
             } catch (Exception e) {

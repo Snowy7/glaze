@@ -23,10 +23,11 @@ is unavailable. Both point to the installed executable, never a build folder. An
 Uninstall entry makes **Glaze 0.6.0** available in Windows Settings > Apps. Launching after
 install opens core and Studio; `install.ps1 -NoLaunch` leaves them stopped.
 
-Save your work in Studio and Files first. If a Glaze app is still open, Setup names it and
-offers to close it. Running setup over a previous release updates
-Glaze in place. It stages the new files before stopping Glaze, keeps startup preferences,
-the optional Windows identity, shortcuts and settings, and rolls back a failed swap.
+Running setup over a previous release updates Glaze in place. Setup closes the open Glaze apps the
+way their own X does. If one asks about unsaved work or is still copying, Setup waits for it and
+goes on by itself. It stages the new files before stopping Glaze, keeps startup preferences,
+the optional Windows identity, shortcuts and settings, and rolls back a failed swap. Programs that
+run from Glaze's folder or were started from it don't have to be closed.
 Glaze refuses to overwrite an unrelated installation or install an older version.
 You can delete the downloaded installer or extracted ZIP after installation.
 
@@ -50,9 +51,11 @@ what was fetched.
 ## Updates
 
 Installed copies check [GitHub Releases](https://docs.github.com/en/rest/releases/releases#list-releases)
-90 seconds after startup and every 12 hours while running. Choose **Check for updates** in
-Glaze's tray menu to check manually. Builds in the 0.x series include pre-releases.
-Click **Download** to get the installer. You can cancel before the download or before installation.
+90 seconds after startup and every hour while running. Choose **Check for updates** in Glaze's tray
+menu or under **Studio → About** to check manually. Builds in the 0.x series include pre-releases.
+The notice stands at the corner of the main display, and waits while something fills the screen.
+**Update** downloads the installer, closes Glaze's apps, updates and starts Glaze again without
+another question. **Later** puts that version off for a day.
 Glaze verifies the downloaded installer's name, version and SHA-256 against a detached RSA
 signature using the public key bundled with the currently installed updater.
 If verification fails, download a trusted installer manually after checking the release.

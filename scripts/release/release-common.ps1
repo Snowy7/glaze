@@ -136,23 +136,49 @@ function Invoke-GlazeCommand([string]$Exe, [string[]]$Arguments, [int]$TimeoutSe
     }
 }
 
+function Get-OpenGlazeApps([object[]]$Processes) {
+    @($Processes | Where-Object { "$($_.ProcessName).exe" -in $GlazeFormerApps -or $_.ProcessName -in $GlazeApps })
+}
+
+# Closes the apps people work in the way their own X does it, so each can still protect its work.
+# One that stays without a window for a while has nothing left to protect. Setup did this before
+# (setup\OpenApps.cs); here it is for what was opened since, and for install.cmd and uninstall.cmd.
+function Close-GlazeApps([string]$Directory, [int]$TimeoutSeconds = 15) {
+    $until = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $asked = @{}
+    $hidden = @{}
+    while ($open = Get-OpenGlazeApps @(Get-InstallProcesses $Directory)) {
+        foreach ($app in $open) {
+            $window = $app.MainWindowHandle
+            if ($window -ne 0) {
+                $hidden.Remove($app.Id)
+                if (-not $asked[$window]) { $asked[$window] = $true; $null = $app.CloseMainWindow() }
+            } elseif (-not $hidden[$app.Id]) { $hidden[$app.Id] = [DateTime]::UtcNow }
+            elseif ($hidden[$app.Id].AddSeconds(5) -lt [DateTime]::UtcNow) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
+        }
+        if ([DateTime]::UtcNow -ge $until) { return }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
 # The single contract with core's recovery command. Failure preserves the install for recovery.
 function Assert-GlazeSessionsClosed([object[]]$Processes) {
-    $open = @($Processes | Where-Object { "$($_.ProcessName).exe" -in $GlazeFormerApps -or
-        $_.ProcessName -in $GlazeApps })
+    $open = @(Get-OpenGlazeApps $Processes)
     if ($open.Count) {
         $names = ($open.ProcessName | Sort-Object -Unique) -join ', '
-        throw "Save your work, end any Glaze desktop session and close these apps before continuing ($names)."
+        throw "Still open: $names. Save your work there, close it and try again."
     }
 }
 
 # An update keeps the desktop of a session without Explorer: Glaze is back in a moment.
 function Invoke-GlazeRestore([string]$Directory, [switch]$KeepDesktop) {
+    Close-GlazeApps $Directory
     Assert-GlazeSessionsClosed @(Get-InstallProcesses $Directory)
     Invoke-GlazeCommand (Join-Path $Directory 'glaze-core.exe') (@('--restore') + @('--keep-desktop' | Where-Object { $KeepDesktop })) | Out-Host
 }
 
 function Stop-InstallProcesses([string]$Directory, [int]$TimeoutSeconds = 10) {
+    Close-GlazeApps $Directory
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ($true) {
         $running = @(Get-InstallProcesses $Directory)
@@ -188,6 +214,30 @@ function Move-DirectoryWithRetry([string]$Source, [string]$Destination, [int]$At
             if ($i -eq $Attempts -or -not (Test-Path -LiteralPath $Source) -or (Test-Path -LiteralPath $Destination)) { throw }
             Start-Sleep -Milliseconds $DelayMs
         }
+    }
+}
+
+# An installation's files, in one step where Windows allows it. It doesn't while another program has
+# the folder as its own, and everything started from the dock of Glaze 0.5 and older has. What is in
+# the folder still moves then, and moves back if a part of it can't.
+function Move-Installation([string]$Source, [string]$Destination) {
+    if (-not (Test-Path -LiteralPath $Destination)) {
+        try { Move-DirectoryWithRetry $Source $Destination 5; return }
+        catch { if (-not (Test-Path -LiteralPath $Source) -or (Test-Path -LiteralPath $Destination)) { throw } }
+        New-Item -ItemType Directory -Path $Destination | Out-Null
+    }
+    if (Get-ChildItem -LiteralPath $Destination -Force | Select-Object -First 1) { throw "Not empty: $Destination" }
+    $moved = New-Object Collections.Generic.List[string]
+    try {
+        foreach ($entry in [IO.Directory]::GetFileSystemEntries($Source)) {
+            $name = Split-Path $entry -Leaf
+            Move-DirectoryWithRetry $entry (Join-Path $Destination $name)
+            $moved.Add($name)
+        }
+    } catch {
+        $failure = $_
+        foreach ($name in $moved) { Move-DirectoryWithRetry (Join-Path $Destination $name) (Join-Path $Source $name) }
+        throw $failure
     }
 }
 

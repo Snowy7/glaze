@@ -19,7 +19,7 @@ using System.Reflection;
                 "/resource:$Resource,publisher.cer", "$PSScriptRoot\Updates.cs")
         } else {
             $options += @('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll',
-                "/resource:$Resource,Glaze.pack", "$PSScriptRoot\Installer.cs", "$PSScriptRoot\Pack.cs")
+                "/resource:$Resource,Glaze.pack", "$PSScriptRoot\Installer.cs", "$PSScriptRoot\OpenApps.cs", "$PSScriptRoot\Pack.cs")
         }
         & $compiler @options "$PSScriptRoot\Window.cs" $meta | Out-Host
         if ($LASTEXITCODE) { throw "Failed to compile $title" }

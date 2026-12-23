@@ -1,69 +1,14 @@
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Principal;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Glaze {
     internal static class Installer {
-        // The apps people work in. install.ps1 refuses to run while one is open
-        // (Assert-GlazeSessionsClosed has the same list), so Setup offers to close them first.
-        static readonly Dictionary<string, string> Apps = new Dictionary<string, string> {
-            { "glaze-studio", "Studio" }, { "glaze-files", "Files" }, { "glaze-photos", "Photos" },
-            { "glaze-capture", "Capture" }, { "glaze-media", "Media" }, { "glaze-tasks", "Task Manager" },
-            { "glaze-desktop", "Desktop Preview" }, { "glaze-settings", "Settings" },
-            { "glaze-notes", "Notes" }, { "glaze-calculator", "Calculator" }, { "glaze-clock", "Clock" }, { "glaze-tools", "System Tools" },
-            { "glaze-performance", "Performance" }
-        };
-
-        static List<Process> OpenApps(string folder) {
-            string root = Path.GetFullPath(folder).TrimEnd('\\') + "\\";
-            var open = new List<Process>();
-            foreach (string name in Apps.Keys) {
-                foreach (var app in Process.GetProcessesByName(name)) {
-                    try {
-                        if (app.MainModule.FileName.StartsWith(root, StringComparison.OrdinalIgnoreCase)) open.Add(app);
-                    } catch (Win32Exception) { // Another user's, or closing.
-                    } catch (InvalidOperationException) { }
-                }
-            }
-            return open;
-        }
-
-        /// The open apps' names, such as "Studio and Files", or "" when none is open.
-        internal static string OpenNames(string folder) {
-            var names = new List<string>();
-            foreach (var app in OpenApps(folder)) {
-                string name = Apps[app.ProcessName.ToLowerInvariant()];
-                if (!names.Contains(name)) names.Add(name);
-            }
-            if (names.Count < 2) return string.Concat(names);
-            return string.Join(", ", names.GetRange(0, names.Count - 1)) + " and " + names[names.Count - 1];
-        }
-
-        /// Asks every window once to close, as its X does, so an app can still protect its work.
-        /// Never ends a program. Returns the names of the apps that stay open.
-        internal static string CloseApps(string folder, int milliseconds) {
-            var asked = new HashSet<IntPtr>();
-            var time = Stopwatch.StartNew();
-            while (true) {
-                foreach (var app in OpenApps(folder)) {
-                    try {
-                        if (app.MainWindowHandle != IntPtr.Zero && asked.Add(app.MainWindowHandle)) app.CloseMainWindow();
-                    } catch (InvalidOperationException) { } // Closed meanwhile.
-                }
-                string open = OpenNames(folder);
-                if (open.Length == 0 || time.ElapsedMilliseconds >= milliseconds) return open;
-                Thread.Sleep(200);
-            }
-        }
-
         internal static string Extract(string work) {
             using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("Glaze.pack"))
             using (var zip = new ZipArchive(new MemoryStream(Pack.Read(data)), ZipArchiveMode.Read)) {
@@ -96,36 +41,72 @@ namespace Glaze {
             }
         }
 
-        public static int Run(SetupWindow window) {
+        public static int Run(SetupWindow window, string[] args) {
             if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new InvalidOperationException("Run Glaze Setup as your regular Windows user.");
             string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                          "Programs", "Glaze");
             bool upgrade = File.Exists(Path.Combine(folder, "glaze-install.json"));
             window.Text = "Glaze Setup";
-            window.Stage(upgrade ? "Update Glaze" : "Install Glaze",
-                upgrade ? "Setup restarts the bars and widgets and keeps your settings. It asks before it closes an open Glaze app."
-                        : "Install Glaze for your Windows account. Glaze will start at sign-in. Setup opens automatically so you can choose your desktop.",
-                folder, upgrade ? "Update" : "Install", () => Start(window, folder));
+            Welcome(window, folder, upgrade);
             if (!upgrade) window.Offer("Try it first", () => Try(window, folder));
+            // The updater already asked.
+            if (upgrade && Array.IndexOf(args, "--update") >= 0) window.Shown += delegate { window.Begin(() => Start(window, folder)); };
             Application.Run(window);
             return 0;
         }
 
+        static void Welcome(SetupWindow window, string folder, bool upgrade) {
+            window.Stage(upgrade ? "Update Glaze" : "Install Glaze",
+                upgrade ? "Setup closes Glaze's apps, updates, and starts everything again. Your settings stay as they are."
+                        : "Install Glaze for your Windows account. Glaze will start at sign-in. Setup opens automatically so you can choose your desktop.",
+                folder, upgrade ? "Update" : "Install", () => Start(window, folder));
+        }
+
         static async Task Start(SetupWindow window, string folder) {
-            string open = OpenNames(folder);
-            if (open.Length == 0) { await Unpack(window, folder); return; }
-            window.Stage("Close open Glaze apps?",
-                "Still open: " + open + ". Setup can close " + (open.Contains(" and ") ? "them" : "it") + " and then update Glaze. Save your work first: " +
-                "an unfinished wallpaper in Studio is lost when Studio closes.",
-                folder, "Close and update", async delegate {
-                    window.Report("Closing " + open + "...");
-                    string left = await Task.Run(() => CloseApps(folder, 10000));
-                    if (left.Length != 0)
-                        throw new InvalidOperationException("Still open: " + left + ".\n\nIt may be asking about unsaved work or still copying files. " +
-                            "Finish there and close it, then click Close and update again.\n\nIf you can't find its window, end it in Task Manager.");
-                    await Unpack(window, folder);
+            var apps = new OpenApps(folder);
+            string open = apps.Names();
+            if (open.Length != 0) {
+                window.Report("Closing " + open + "...");
+                open = await Task.Run(() => apps.Close(4000));
+                if (open.Length != 0) { Wait(window, folder, apps, open); return; }
+            }
+            await Unpack(window, folder);
+        }
+
+        /// An app asks about unsaved work or is still copying. The update goes on by itself once it
+        /// is closed.
+        static void Wait(SetupWindow window, string folder, OpenApps apps, string open) {
+            var clock = new System.Windows.Forms.Timer { Interval = 500 };
+            Action next = delegate {
+                clock.Stop();
+                Welcome(window, folder, true);
+                window.Begin(() => Unpack(window, folder));
+            };
+            bool many = open.Contains(" and ");
+            window.Stage("Still something open",
+                open + (many ? " are" : " is") + " still open, maybe with something to save or files to finish copying. Answer there: once " +
+                (many ? "they are" : "it is") + " closed, the update goes on by itself.",
+                "", "Show " + (many ? "them" : "it"), delegate {
+                    clock.Stop();
+                    string left = apps.Names();
+                    if (left.Length == 0) next();
+                    else Wait(window, folder, apps, left);
+                    return Task.FromResult(0);
                 });
+            // Loses what isn't saved.
+            window.Offer("Close anyway", async delegate {
+                clock.Stop();
+                string left = await Task.Run(() => apps.End());
+                if (left.Length == 0) { next(); return; }
+                clock.Start();
+                throw new InvalidOperationException("Windows doesn't let Setup close " + left + ", because it runs as administrator. " +
+                    "Close it yourself, and the update goes on by itself.");
+            });
+            clock.Tick += delegate { if (apps.Ask().Length == 0) next(); };
+            window.FormClosed += delegate { clock.Stop(); };
+            clock.Start();
+            apps.Show();
         }
 
         static async Task Unpack(SetupWindow window, string folder) {
@@ -168,7 +149,7 @@ namespace Glaze {
             Func<string, Task> close = async options => {
                 clock.Stop();
                 window.Report("Putting your desktop back...");
-                string left = await Task.Run(() => CloseApps(Path.Combine(root, "payload"), 10000));
+                string left = await Task.Run(() => new OpenApps(Path.Combine(root, "payload")).Close(10000));
                 if (left.Length != 0)
                     throw new InvalidOperationException("Still open: " + left + ".\n\nIt may be asking about unsaved work. Finish there and close it, then try again.");
                 await Task.Run(() => Script(root, "try.ps1", options));

@@ -103,27 +103,33 @@ function Update-GlazeInstallation {
             $stopped = $wasRunning
         }
         Stop-InstallProcesses $Directory
-        # Same-volume directory renames keep the old installation intact until commit.
-        Move-DirectoryWithRetry $Directory $backup
+        # Same-volume renames keep the old installation intact until commit.
+        Move-Installation $Directory $backup
         $moved = $true
-        Move-DirectoryWithRetry $next $Directory
+        Move-Installation $next $Directory
         $swapped = $true
         if (-not $TestOnly) {
             Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $GlazeVersion
+        }
+        # What an earlier update could not remove, because a program was still running from it.
+        foreach ($left in Get-ChildItem -LiteralPath $parent -Directory -Force -Filter '.glaze-update-*') {
+            if ($left.FullName -eq $work -or (Test-Path -LiteralPath "$($left.FullName)\keep")) { continue }
+            try { Assert-PlainTree $left.FullName; Remove-DirectoryWithRetry $left.FullName 1 } catch { }
         }
     } catch {
         $failure = $_
         try {
             if ($swapped) {
-                Move-DirectoryWithRetry $Directory $next
+                Move-Installation $Directory $next
                 $swapped = $false
             }
             if ($moved) {
-                Move-DirectoryWithRetry $backup $Directory
+                Move-Installation $backup $Directory
                 $moved = $false
             }
         } catch {
             $cleanup = $false
+            New-Item -ItemType File -Path "$work\keep" -Force | Out-Null
             throw "Could not roll back the update. The previous files were preserved at $backup. $_"
         }
         if ($stopped) {

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -96,12 +97,12 @@ namespace Glaze {
                     using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, true)) {
                         var buffer = new byte[81920];
                         int count;
-                        long previous = 0;
+                        long previous = 0, whole = (response.Content.Headers.ContentLength ?? 0) / 1048576;
                         while ((count = await input.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) > 0) {
                             if (output.Length + count > MaxSetupBytes) throw new InvalidDataException("Setup download too large.");
                             await output.WriteAsync(buffer, 0, count, timeout.Token);
                             long mb = output.Length / 1048576;
-                            if (mb != previous) window.Report("Downloaded " + mb + " MB...");
+                            if (mb != previous) window.Report("Downloaded " + mb + (whole > 0 ? " of " + whole : "") + " MB...");
                             previous = mb;
                         }
                         window.Report("Verifying the publisher and release...");
@@ -112,8 +113,9 @@ namespace Glaze {
                 }
                 if (File.Exists(setup)) File.Replace(partial, setup, null);
                 else File.Move(partial, setup);
-                Process.Start(new ProcessStartInfo(setup) { UseShellExecute = false, WorkingDirectory = folder });
-                window.Stage("Download complete", "Setup will ask you to confirm before updating.", "", "Done", null);
+                Process.Start(new ProcessStartInfo(setup, "--update") { UseShellExecute = false, WorkingDirectory = folder });
+                started = true;
+                window.Stage("Download complete", "Setup takes it from here.", "", "Done", null);
                 window.Close();
             } finally {
                 try { if (File.Exists(partial)) File.Delete(partial); }
@@ -122,13 +124,56 @@ namespace Glaze {
             }
         }
 
+        static bool started;
+
+        /// The notice for a version that was put off comes back after a day.
+        static string LaterFile {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "glaze", "updates", "later.txt"); }
+        }
+        internal static bool PutOff(string file, Version version, DateTime now) {
+            try { return File.Exists(file) && File.ReadAllText(file) == version.ToString() && now - File.GetLastWriteTimeUtc(file) < TimeSpan.FromDays(1); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+        static void PutOff(Version version) {
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(LaterFile));
+                File.WriteAllText(LaterFile, version.ToString());
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+
+        /// A game, a film or a presentation fills the screen, or nobody is signed in to see it.
+        static bool Busy() {
+            int state;
+            return SHQueryUserNotificationState(out state) == 0 && state >= 1 && state <= 4;
+        }
+
+        /// Whether this check may run. Asked for by hand while the notice is open, it brings that forward.
+        static bool Claim(Mutex gate, bool owner, bool wait) {
+            if (owner || !wait) return owner;
+            IntPtr open = FindWindow(null, Title);
+            if (open != IntPtr.Zero) {
+                ShowWindow(open, 9 /* SW_RESTORE */);
+                SetForegroundWindow(open);
+                return false;
+            }
+            try { return gate.WaitOne(TimeSpan.FromSeconds(20)); }
+            catch (AbandonedMutexException) { return true; }
+        }
+
+        const string Title = "Glaze updates";
+        [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string type, string title);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+
         public static int Run(SetupWindow window, string[] args) {
             bool background = Array.IndexOf(args, "--background") >= 0;
             bool checkOnly = Array.IndexOf(args, "--check-only") >= 0;
             window.BackgroundNotice = background;
             bool owner;
             using (var gate = new Mutex(true, @"Local\Glaze.Update.Check", out owner)) {
-                if (!owner) return checkOnly ? 2 : 0;
+                if (!Claim(gate, owner, !background && !checkOnly)) return checkOnly ? 2 : 0;
                 try {
                     var current = new Version(SetupWindow.VersionName);
                     Version newest;
@@ -136,17 +181,20 @@ namespace Glaze {
                         newest = Latest(client.GetStringAsync(Feed).GetAwaiter().GetResult(), current);
                     }
                     if (checkOnly) return 0;
-                    window.Text = "Glaze updates";
+                    window.Text = Title;
                     if (newest == current) {
                         if (background) return 0;
                         window.Stage("You're up to date", "You have the latest available build of Glaze.", "Checked GitHub Releases.", "Done", null);
                     } else {
-                        window.Stage("Glaze " + newest + " is available",
-                            "Download the new Windows installer from GitHub? You can review the update before Glaze restarts.",
-                            "Installed version " + current + "     /     " + (current.Major == 0 ? "Includes pre-releases" : "Stable releases"),
-                            "Download", () => Download(window, newest));
+                        // Core asks again within the hour.
+                        if (background && (Busy() || PutOff(LaterFile, newest, DateTime.UtcNow))) return 0;
+                        window.Stage("Glaze " + newest + " is here",
+                            "One click: Glaze downloads it from GitHub, closes its apps, updates and starts again. Your settings stay as they are.",
+                            "You have " + current + ".", "Update", () => Download(window, newest));
+                        window.BeforeClosing("Later", null);
                     }
                     Application.Run(window);
+                    if (background && !started && window.Dismissed) PutOff(newest);
                     return 0;
                 } finally {
                     gate.ReleaseMutex();

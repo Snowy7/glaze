@@ -213,7 +213,7 @@ fn run() -> Result<()> {
     let ended = loop {
         if update_due.is_some_and(|at| Instant::now() >= at) {
             check_for_updates(true);
-            update_due = Some(Instant::now() + Duration::from_secs(12 * 3600));
+            update_due = Some(Instant::now() + Duration::from_secs(3600));
         }
         let children = [
             Some(&wallpaper),
