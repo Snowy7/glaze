@@ -26,6 +26,7 @@ Coming from 0.5.0 or older, the first notice can still take up to 12 hours. **Ch
 ## Fixed
 
 - **Start with Windows always looked off.** Studio never asked Windows, so its switch showed off although Glaze did start with you. It shows the real state now, and the startup lists in Tasks and Settings no longer leave Glaze out.
+- **Switches in Studio looked off right after you turned them on**, for as long as the pointer stayed on them.
 - **A black screen at the first start.** The first run could stay behind its own black cover, so there was nothing to see or click. It always comes to the front now.
 - **The first widgets stay.** Going through the first run without picking a look could remove the clock and the weather from the desktop, and Studio's last step showed Start with Windows as off when it was on.
 - **Outlines on the dock, the top bar and widgets while you weren't editing.** Trying a theme or a preset in Studio could leave the desktop in editing mode: everything under the pointer got an outline, and a click selected it. Only the desktop editor does that now, and only while it is open.
