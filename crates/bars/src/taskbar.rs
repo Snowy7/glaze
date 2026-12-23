@@ -543,7 +543,7 @@ pub fn explorer_identity() -> Option<(isize, u32)> {
     (pid != 0).then_some((hwnd.0 as isize, pid))
 }
 
-/// Every top-level window of `class` that `explorer.exe` owns.
+/// Every top-level window of `class` that Explorer (or its stand-in) owns.
 fn explorer_windows(class: PCWSTR) -> Vec<HWND> {
     let mut found = Vec::new();
     let mut after = None;
@@ -576,7 +576,8 @@ pub fn is_taskbar_class(class: &str) -> bool {
     matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
-/// Whether process `pid` runs `explorer.exe`.
+/// Whether process `pid` runs `explorer.exe`, or `glaze-logon.exe`, which hosts the desktop and
+/// the taskbar's window where the person has switched Explorer off.
 fn is_explorer(pid: u32) -> bool {
     // SAFETY: a query handle we close; the buffer outlives the call.
     unsafe {
@@ -596,11 +597,11 @@ fn is_explorer(pid: u32) -> bool {
     }
 }
 
-/// `C:\Windows\explorer.exe`, whatever the folder or case.
+/// `C:\Windows\explorer.exe` or our stand-in for it, whatever the folder or case.
 fn is_explorer_path(path: &str) -> bool {
     path.rsplit(['\\', '/'])
         .next()
-        .is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+        .is_some_and(|name| ["explorer.exe", "glaze-logon.exe"].iter().any(|e| name.eq_ignore_ascii_case(e)))
 }
 
 #[cfg(test)]
@@ -631,6 +632,7 @@ mod tests {
     fn knows_explorer_by_its_image() {
         assert!(is_explorer_path(r"C:\Windows\explorer.exe"));
         assert!(is_explorer_path(r"C:\WINDOWS\EXPLORER.EXE"));
+        assert!(is_explorer_path(r"C:\Programs\Glaze\glaze-logon.exe"));
         assert!(!is_explorer_path(r"C:\Program Files\RetroBar\RetroBar.exe"));
         assert!(!is_explorer_path(r"C:\Tools\myexplorer.exe"));
         assert!(!is_explorer_path(""));

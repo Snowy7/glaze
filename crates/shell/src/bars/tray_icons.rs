@@ -138,7 +138,7 @@ pub fn resolve(item: &TrayItem, bitmap: Option<&Image>) -> Option<Themed> {
             state: State::Normal,
         }),
         // Explorer's StickyKeys / MouseKeys / FilterKeys / ToggleKeys tray icons.
-        "explorer.exe" if matches!(item.uid, Some(1228..=1231)) => Some(Themed {
+        "explorer.exe" | "glaze-logon.exe" if matches!(item.uid, Some(1228..=1231)) => Some(Themed {
             icon: Icon::Accessibility,
             state: State::Normal,
         }),

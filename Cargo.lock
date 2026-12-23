@@ -1810,6 +1810,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-logon"
+version = "0.5.1"
+dependencies = [
+ "anyhow",
+ "glaze-bars",
+ "glaze-desktop",
+ "log",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "glaze-media"
 version = "0.5.1"
 dependencies = [
@@ -2045,6 +2057,7 @@ dependencies = [
  "glaze-agent",
  "glaze-app",
  "glaze-assist",
+ "glaze-desktop",
  "serde",
  "serde_json",
  "windows",

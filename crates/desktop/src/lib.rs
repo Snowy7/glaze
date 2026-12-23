@@ -18,6 +18,7 @@ mod monitors;
 mod power;
 pub mod raw_input;
 pub mod startup;
+pub mod startup_programs;
 pub mod win_events;
 
 pub use config_watch::{ConfigWatcher, watch_config, watch_file};

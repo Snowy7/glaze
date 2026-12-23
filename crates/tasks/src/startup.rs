@@ -1,6 +1,6 @@
 //! StartupApproved values refer to registration names, including the extension of shortcuts.
 use anyhow::{Context, Result, ensure};
-use glaze_app::files;
+use glaze_desktop::startup_programs;
 use std::path::Path;
 use windows::{
     Win32::{
@@ -9,7 +9,7 @@ use windows::{
         System::{Com::*, Registry::*, SystemInformation::GetSystemTimeAsFileTime},
         UI::Shell::*,
     },
-    core::{HSTRING, Interface, PWSTR, w},
+    core::{HSTRING, Interface, w},
 };
 
 #[derive(Clone)]
@@ -33,42 +33,8 @@ impl Drop for Key {
     }
 }
 impl Startup {
-    fn hive(&self) -> HKEY {
-        if self.common {
-            HKEY_LOCAL_MACHINE
-        } else {
-            HKEY_CURRENT_USER
-        }
-    }
-    fn key(&self) -> HSTRING {
-        HSTRING::from(format!(
-            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{}",
-            self.source
-        ))
-    }
     fn state(&self) -> Option<bool> {
-        let mut bytes = [0u8; 12];
-        // SAFETY: bounded binary read. Missing means Windows' default, enabled.
-        let code = unsafe {
-            RegGetValueW(
-                self.hive(),
-                &self.key(),
-                &HSTRING::from(&self.name),
-                RRF_RT_REG_BINARY,
-                None,
-                Some(bytes.as_mut_ptr().cast()),
-                Some(&mut 12),
-            )
-        };
-        match code {
-            ERROR_SUCCESS => match bytes[0] {
-                2 | 6 => Some(true),
-                3 | 7 => Some(false),
-                _ => None,
-            },
-            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Some(true),
-            _ => None,
-        }
+        startup_programs::enabled(self.common, self.source, &self.name)
     }
     pub fn toggle(&self) -> Result<()> {
         let enabled = self.enabled.context("Windows manages this item")?;
@@ -95,8 +61,8 @@ impl Startup {
         // SAFETY: only StartupApproved for this registration. Never edit the command itself.
         unsafe {
             RegCreateKeyExW(
-                self.hive(),
-                &self.key(),
+                startup_programs::hive(self.common),
+                &startup_programs::states(self.source),
                 None,
                 None,
                 REG_OPTION_NON_VOLATILE,
@@ -223,105 +189,25 @@ pub fn list() -> Result<Vec<Startup>> {
         }
     }
     let _com = Com;
-    for common in [false, true] {
-        let mut add = |name: String, location: String, source| {
-            let mut entry = Startup {
-                name,
-                added: if source == "StartupFolder" {
-                    std::fs::metadata(&location)
-                        .and_then(|m| m.created())
-                        .map(|at| glaze_app::when::date(&glaze_app::when::local(at)))
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                },
-                image: target(&location),
-                publisher: publisher(&location).unwrap_or_else(|| "—".into()),
-                location,
-                common,
-                source,
-                enabled: None,
-            };
-            entry.enabled = entry.state();
-            rows.push(entry);
-        };
-        if let Some(folder) = files::known(if common {
-            &FOLDERID_CommonStartup
-        } else {
-            &FOLDERID_Startup
-        }) {
-            for f in std::fs::read_dir(folder)? {
-                let f = f?;
-                let name = f.file_name().to_string_lossy().into_owned();
-                if f.file_type()?.is_file() && !name.eq_ignore_ascii_case("desktop.ini") {
-                    add(name, f.path().display().to_string(), "StartupFolder");
-                }
-            }
-        }
-        for (source, view) in [("Run", KEY_WOW64_64KEY), ("Run32", KEY_WOW64_32KEY)] {
-            if !common && source == "Run32" {
-                continue;
-            }
-            let hive = if common {
-                HKEY_LOCAL_MACHINE
+    for program in startup_programs::list()? {
+        let location = program.command.clone();
+        rows.push(Startup {
+            added: if program.source == "StartupFolder" {
+                std::fs::metadata(&location)
+                    .and_then(|m| m.created())
+                    .map(|at| glaze_app::when::date(&glaze_app::when::local(at)))
+                    .unwrap_or_default()
             } else {
-                HKEY_CURRENT_USER
-            };
-            // SAFETY: enumerate the chosen Run view and read strings into bounded buffers.
-            unsafe {
-                let mut raw = HKEY::default();
-                let code = RegOpenKeyExW(
-                    hive,
-                    w!(r"Software\Microsoft\Windows\CurrentVersion\Run"),
-                    None,
-                    KEY_QUERY_VALUE | view,
-                    &mut raw,
-                );
-                if code == ERROR_FILE_NOT_FOUND {
-                    continue;
-                }
-                code.ok()?;
-                let key = Key(raw);
-                let mut buf = vec![0u16; 16384];
-                for i in 0.. {
-                    let mut len = buf.len() as u32;
-                    let code = RegEnumValueW(
-                        key.0,
-                        i,
-                        Some(PWSTR(buf.as_mut_ptr())),
-                        &mut len,
-                        None,
-                        None,
-                        None,
-                        None,
-                    );
-                    if code == ERROR_NO_MORE_ITEMS {
-                        break;
-                    }
-                    code.ok()?;
-                    if len == 0 {
-                        continue;
-                    }
-                    let name = String::from_utf16_lossy(&buf[..len as usize]);
-                    let mut size = buf.len() as u32 * 2;
-                    let command = if RegGetValueW(
-                        key.0,
-                        None,
-                        &HSTRING::from(&name),
-                        RRF_RT_REG_SZ,
-                        None,
-                        Some(buf.as_mut_ptr().cast()),
-                        Some(&mut size),
-                    ) == ERROR_SUCCESS
-                    {
-                        String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)])
-                    } else {
-                        String::new()
-                    };
-                    add(name, command, source);
-                }
-            }
-        }
+                String::new()
+            },
+            image: target(&location),
+            publisher: publisher(&location).unwrap_or_else(|| "—".into()),
+            enabled: program.enabled(),
+            location,
+            name: program.name,
+            common: program.common,
+            source: program.source,
+        });
     }
     if let Ok(root) = scheduler() {
         let mut folders = vec![root];
