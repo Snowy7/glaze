@@ -1,5 +1,6 @@
 //! What is left in the corner after a capture: a look at it, and what one may want next. It
 //! never takes the keyboard, and goes by itself unless the pointer is on it.
+use crate::codes::CodeAction;
 use glaze_app::{
     Model, Window,
     glaze_ui::{
@@ -7,7 +8,7 @@ use glaze_app::{
         el::{self, Align, El, Justify, Paint, Transition, col, el, row, text, token},
         icons::Icon,
     },
-    kit::{Menu, MenuItem},
+    kit::{Button, ButtonKind, Menu, MenuItem},
     parts,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -36,6 +37,7 @@ pub enum Act {
     Pin,
     Text,
     Snippet(usize),
+    Code(usize, CodeAction),
     History,
     CloseAll,
 }
@@ -49,6 +51,8 @@ pub struct Card {
     pub compact: bool,
     pub reading: Option<String>,
     pub snippets: Vec<(&'static str, String)>,
+    pub codes: Vec<String>,
+    pub show_codes: bool,
     pub dropped: Vec<PathBuf>,
     menu: bool,
     /// What happened to it, in a few words.
@@ -73,6 +77,8 @@ impl Card {
             stacked: false,
             compact: false,
             menu: false,
+            codes: vec![],
+            show_codes: false,
             dropped: vec![],
             shown: false,
             hover: false,
@@ -93,6 +99,39 @@ impl Card {
     }
     pub fn say(&mut self, line: impl Into<Arc<str>>) {
         self.line = line.into();
+    }
+
+    fn code_list(&self) -> El<Self> {
+        let mut list = col().key("codes").w(LOOK.0).h(LOOK.1).gap(10.).scroll(el::Axis::Vertical);
+        for (i, code) in self.codes.iter().enumerate() {
+            let button = |label, action| {
+                Button::new(label)
+                    .kind(if action == CodeAction::Open { ButtonKind::Filled } else { ButtonKind::Tinted })
+                    .key(format!("code/{i}/{action:?}"))
+                    .on_press(move |m: &mut Self| m.act = Some(Act::Code(i, action)))
+                    .build()
+            };
+            let mut actions = row().gap(6.);
+            let value = if let Some((name, password)) = crate::codes::wifi(code) {
+                actions = actions.child(button("Copy name", CodeAction::Name));
+                if !password.is_empty() {
+                    actions = actions.child(button("Copy password", CodeAction::Password));
+                }
+                format!("Join Wi-Fi · {name}")
+            } else {
+                if crate::codes::link(code) {
+                    actions = actions.child(button("Open link", CodeAction::Open));
+                }
+                actions = actions.child(button("Copy", CodeAction::Copy));
+                code.clone()
+            };
+            list = list.child(
+                col().w(260.).gap(6.)
+                    .child(text(value).wrap(code.len().max(1)).color(token::LABEL))
+                    .child(actions),
+            );
+        }
+        list
     }
 }
 
@@ -193,8 +232,25 @@ impl Model for Card {
             .on_drop_files(|m: &mut Self, paths| m.dropped = paths.to_vec())
             .on_context_menu(|m, _, _| m.menu = true)
             .overlay(self.menu.then(|| menu.overlay().at(92., 96.)));
+        let has_codes = !self.codes.is_empty() && !self.compact;
+        if has_codes {
+            let label = match (self.show_codes, self.codes.len()) {
+                (true, _) => "Back".to_owned(),
+                (_, 1) => "View QR code".to_owned(),
+                (_, n) => format!("View {n} QR codes"),
+            };
+            card = card.child(
+                Button::new(label)
+                    .kind(if self.show_codes { ButtonKind::Gray } else { ButtonKind::Tinted })
+                    .key("show-codes")
+                    .on_press(|m: &mut Self| m.show_codes = !m.show_codes)
+                    .build().h(34.),
+            );
+        }
         if self.compact {
             foot = foot.children(look);
+        } else if has_codes && self.show_codes {
+            card = card.child(self.code_list());
         } else if let Some(reading) = &self.reading {
             let mut details = col()
                 .w(LOOK.0)
@@ -242,7 +298,7 @@ impl Model for Card {
             .child(parts::tool(Icon::More, "More actions", |m: &mut Self| m.menu = true))
             .child(parts::tool(Icon::Close, "Close", Self::leave));
         let height = if self.small.is_some() && !self.compact {
-            240.
+            if has_codes { 282. } else { 240. }
         } else {
             60.
         };

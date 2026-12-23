@@ -76,11 +76,15 @@ pub fn main() -> ExitCode {
         Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {
             Ok(pin::Pin::new(Arc::new(open(args.last().map_or("", String::as_str))?)))
         }),
-        Some("card" | "text") => glaze_app::main(Process::Capture, options(card::SIZE), |args, _| {
+        Some("card" | "text" | "codes" | "qr") => glaze_app::main(Process::Capture, options(card::SIZE), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
             let mut card = card::Card::new(Some(session::small(&image, 2.0)));
             card.saved = Some("Screenshot.png".into());
-            if args.iter().any(|s| s == "text") {
+            if args.iter().any(|s| s == "codes" || s == "qr") {
+                card.codes = std::thread::spawn(move || codes::read(&image)).join().unwrap_or_default();
+                card.show_codes = args.iter().any(|s| s == "codes");
+                card.say("Copied and saved");
+            } else if args.iter().any(|s| s == "text") {
                 match std::thread::spawn(move || glaze_app::ocr::read(&image)).join().unwrap() {
                     Ok(words) => {
                         card.reading = Some(glaze_app::ocr::text(&words));

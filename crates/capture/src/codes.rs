@@ -58,6 +58,40 @@ pub fn wifi(value: &str) -> Option<(String, String)> {
     (!name.is_empty()).then_some((name, password))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeAction {
+    Copy,
+    Name,
+    Password,
+    Open,
+}
+
+pub fn perform(
+    action: CodeAction,
+    value: &str,
+    owner: windows::Win32::Foundation::HWND,
+) -> anyhow::Result<Option<String>> {
+    use anyhow::{Context, ensure};
+    use windows::{
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::{HSTRING, w},
+    };
+    let (text, line) = match action {
+        CodeAction::Open => {
+            ensure!(link(value), "This is not a web link.");
+            // SAFETY: only a displayed web address, after a press on Open link.
+            let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(value), None, None, SW_SHOWNORMAL) };
+            ensure!(result.0 as isize > 32, "Couldn’t open this link. Copy it instead.");
+            return Ok(None);
+        }
+        CodeAction::Name => (wifi(value).context("No network name")?.0, "Copied name"),
+        CodeAction::Password => (wifi(value).context("No password")?.1, "Copied password"),
+        CodeAction::Copy => (value.into(), "Copied code"),
+    };
+    glaze_app::picture::copy_text(owner, &text)?;
+    Ok(Some(line.into()))
+}
+
 #[test]
 fn only_web_links_can_open_and_wifi_fields_can_contain_punctuation() {
     assert!(link("HTTPS://example.org/x?a=1"));

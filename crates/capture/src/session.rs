@@ -57,6 +57,7 @@ struct Shot {
 enum Reply {
     Recorded(Result<PathBuf>),
     PinFile(Result<Image>),
+    Codes(usize, Vec<String>),
     Text(usize, Result<Vec<glaze_app::ocr::Word>>),
     Pinned(usize, Result<String>),
     Saved(Kept, bool),
@@ -654,10 +655,22 @@ impl Capture {
                     Act::Text => {
                         let (image, id, hwnd) = (shot.image.clone(), shot.taken, owner.0 as isize);
                         shot.busy += 1;
-                        card.update(|c| c.say("Reading text…"));
+                        card.update(|c| {
+                            c.show_codes = false;
+                            c.say("Reading text…");
+                        });
                         self.handle.spawn("read-text", move |h| {
                             h.send(Reply::Text(id, copy_text(&image, HWND(hwnd as _))))
                         });
+                    }
+                    Act::Code(i, action) => {
+                        if let Some(value) = card.touch(|c| c.codes.get(i).cloned()) {
+                            let (id, hwnd) = (shot.taken, owner.0 as isize);
+                            shot.busy += 1;
+                            self.handle.spawn("qr-action", move |h| {
+                                h.send(Reply::Action(id, crate::codes::perform(action, &value, HWND(hwnd as _))))
+                            });
+                        }
                     }
                     Act::Snippet(i) => {
                         if let Some((kind, value)) = card.touch(|c| c.snippets.get(i).cloned()) {
@@ -736,6 +749,13 @@ impl Capture {
         let (config, owner, shot) = (self.config.clone(), card.hwnd().0 as isize, image.clone());
         self.taken += 1;
         let taken = self.taken;
+        let scan = image.clone();
+        self.handle.spawn("read-codes", move |h| {
+            let codes = crate::codes::read(&scan);
+            if !codes.is_empty() {
+                h.send(Reply::Codes(taken, codes));
+            }
+        });
         if self.text {
             card.update(|c| c.say("Reading text…"));
             self.handle.spawn("read-text", move |h| {
@@ -772,6 +792,12 @@ impl Capture {
 
     fn reply(&mut self, reply: Reply) {
         let (kept, assist) = match reply {
+            Reply::Codes(id, codes) => {
+                if let Some(shot) = self.cards.iter_mut().find(|s| s.taken == id) {
+                    shot.card.update(|c| c.codes = codes);
+                }
+                return;
+            }
             Reply::PinFile(image) => {
                 self.keeping -= 1;
                 self.taken += 1;
