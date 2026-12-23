@@ -382,12 +382,12 @@ impl Shell {
 
     fn studio_tick(&mut self, ui: &mut Ui) {
         let mut targets = Vec::new();
-        if self.studio.active() {
+        if self.studio.editing() {
             targets = self.bars.studio_targets();
             if let Some(widgets) = &self.widgets { targets.extend(widgets.studio_targets()); }
         }
-        let revision = self.studio.active().then(|| self.widgets.as_ref().map(widgets::Widgets::studio_revision)).flatten();
-        let zones = if self.studio.active() {
+        let revision = self.studio.editing().then(|| self.widgets.as_ref().map(widgets::Widgets::studio_revision)).flatten();
+        let zones = if self.studio.editing() {
             self.bars.studio_zones()
         } else {
             Vec::new()
@@ -398,11 +398,11 @@ impl Shell {
         if warm { self.bars.warm_studio_preview(); }
         let (preview, module) = self.studio.bar_previews();
         self.bars.studio_preview(preview, module);
-        self.bars.studio_session(self.studio.active());
+        self.bars.studio_session(self.studio.editing());
         if let Some(widgets) = &mut self.widgets {
             let (preview, resize) = self.studio.previews();
             widgets.studio_preview(ui, preview, resize, warm);
-            widgets.studio_session(ui, self.studio.active(), self.studio.lifted());
+            widgets.studio_session(ui, self.studio.editing(), self.studio.lifted());
         }
         self.studio.wallpaper_preview(ui);
     }
@@ -437,7 +437,7 @@ impl Shell {
                     }
                 }
             } else if let Some((id, event)) = next_event() {
-                if self.studio.active() {
+                if self.studio.editing() {
                     let point = match event {
                         glaze_ui::Event::Move(p) | glaze_ui::Event::Press(p, _) => {
                             Some(glaze_ui::Point::new(p.screen.0 as f32, p.screen.1 as f32))

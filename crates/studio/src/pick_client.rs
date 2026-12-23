@@ -14,6 +14,8 @@ struct Client {
     endpoint: wire::Endpoint,
     shell: Option<HWND>,
     begun: bool,
+    /// An End the shell was too busy to take: it is sent again until it does.
+    ending: bool,
     panel: HWND,
     windowed: bool,
     highlighted: Option<String>,
@@ -73,22 +75,26 @@ impl Client {
         if !self.begun && let Some(shell) = self.shell {
             self.begun = wire::send(shell, self.endpoint.hwnd(), &Message::Begin {
                 panel: self.panel.0 as isize,
+                edit: !self.windowed,
             });
+            self.ending = false;
             if !self.begun && self.windowed {
                 // A timed-out Begin can still arrive. Retire that uncertain session too.
-                wire::send(shell, self.endpoint.hwnd(), &Message::End);
+                self.end();
             }
         }
         self.begun
     }
 
+    fn end(&mut self) {
+        self.begun = false;
+        self.ending = self.shell.is_some_and(|shell| !wire::send(shell, self.endpoint.hwnd(), &Message::End));
+    }
+
     /// The standalone window borrows the desktop only for a transient preview.
     fn end_window_preview(&mut self) {
         if self.windowed && self.begun {
-            if let Some(shell) = self.shell {
-                wire::send(shell, self.endpoint.hwnd(), &Message::End);
-            }
-            self.begun = false;
+            self.end();
         }
     }
 
@@ -579,6 +585,7 @@ fn connect_with(app: &App, find_shell: impl FnOnce() -> Option<HWND>) {
                 endpoint,
                 shell: None,
                 begun: false,
+                ending: false,
                 panel,
                 windowed: app.panel.as_ref().unwrap().windowed,
                 highlighted: None,
@@ -606,7 +613,7 @@ fn connect_with(app: &App, find_shell: impl FnOnce() -> Option<HWND>) {
         let shell = find_shell();
         if client.shell != shell {
             client.shell = shell;
-            client.begun = false;
+            (client.begun, client.ending) = (false, false);
             client.highlighted = None;
             client.preview = None;
             client.choice_preview = None;
@@ -619,6 +626,9 @@ fn connect_with(app: &App, find_shell: impl FnOnce() -> Option<HWND>) {
             client.flashed_display = None;
         }
         if client.windowed {
+            if client.ending {
+                client.end();
+            }
             if (client.choice_preview.is_some() || client.snapshot_preview.is_some())
                 && client.observed_version != app.docs.version
             {
@@ -1250,7 +1260,7 @@ mod tests {
         ] {
             let expected = choice_documents(&app, &action).unwrap();
             assert!(preview_action_with(&app, &action, || Some(peer.hwnd())));
-            assert!(matches!(peer.next(), Some((_, Message::Begin { panel })) if panel == surface.hwnd().0 as isize));
+            assert!(matches!(peer.next(), Some((_, Message::Begin { panel, edit: false })) if panel == surface.hwnd().0 as isize));
             assert!(matches!(peer.next(), Some((_, Message::Preview { documents, .. })) if documents == expected));
             assert!(preview_action_with(&app, &action, || Some(peer.hwnd())));
             assert!(peer.next().is_none(), "stationary hover is cached");
@@ -1607,6 +1617,7 @@ mod tests {
             endpoint: wire::Endpoint::new(false).unwrap(),
             shell: Some(receiver.hwnd()),
             begun: true,
+            ending: false,
             panel: HWND::default(),
             windowed: false,
             highlighted: None,
@@ -1839,6 +1850,7 @@ mod tests {
                 endpoint,
                 shell: Some(shell.hwnd()),
                 begun: true,
+                ending: false,
                 panel: HWND::default(),
                 windowed: false,
                 highlighted: None,

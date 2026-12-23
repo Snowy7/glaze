@@ -305,6 +305,10 @@ pub enum Message {
     },
     Begin {
         panel: isize,
+        /// Edit mode: the desktop's parts are outlined and picked by the pointer. Without it
+        /// the session only carries previews, and the desktop is used as always.
+        #[serde(default)]
+        edit: bool,
     },
     End,
     Highlight {

@@ -1,4 +1,5 @@
-//! Transient desktop picking while Studio's panel is open. Selection never writes config.
+//! Transient desktop picking in Studio's edit mode, and its previews on the desktop in any mode.
+//! Selection never writes config.
 //! Catchers sit below widgets in the desktop band; widget input still reaches its real HWND.
 mod chrome;
 mod display_flash;
@@ -40,18 +41,24 @@ pub struct Target {
 #[derive(Default, Debug)]
 struct Session {
     owner: Option<(isize, u32)>,
+    /// Whether Studio is in edit mode; a preview alone leaves the desktop's parts as they are.
+    edit: bool,
     selected: Option<Selection>,
     highlight: Option<String>,
 }
 
 impl Session {
-    fn begin(&mut self, owner: isize, pid: u32) {
-        if self.owner != Some((owner, pid)) {
+    /// Whether this is another session than before.
+    fn begin(&mut self, owner: isize, pid: u32, edit: bool) -> bool {
+        let new = (self.owner, self.edit) != (Some((owner, pid)), edit);
+        if new {
             *self = Self {
                 owner: Some((owner, pid)),
+                edit,
                 ..Default::default()
             };
         }
+        new
     }
     fn end(&mut self, owner: isize) {
         if self.owner.is_some_and(|o| o.0 == owner) {
@@ -65,6 +72,9 @@ impl Session {
     }
     fn active(&self) -> bool {
         self.owner.is_some()
+    }
+    fn editing(&self) -> bool {
+        self.active() && self.edit
     }
     fn lifted(&self) -> BTreeSet<String> {
         self.highlight
@@ -202,8 +212,9 @@ impl StudioPick {
     pub fn timeout_ms(&self) -> u32 {
         if self.panel_position.animating() { 16 } else if self.session.active() { 50 } else { u32::MAX }
     }
-    pub fn active(&self) -> bool {
-        self.session.active()
+    /// Whether the desktop's parts are being picked and changed in place (Studio's edit mode).
+    pub fn editing(&self) -> bool {
+        self.session.editing()
     }
 
     pub fn take_preview_warm(&mut self) -> bool {
@@ -263,12 +274,11 @@ impl StudioPick {
         let mut previous_owner = self.session.owner;
         while let Some((source, request)) = self.endpoint.next() {
             match request {
-                Message::Begin { panel } => {
+                Message::Begin { panel, edit } => {
                     let pid = wire::process(source);
                     let panel = HWND(panel as _);
                     if pid != 0 && wire::process(panel) == pid {
-                        self.session.begin(source.0 as isize, pid);
-                        if self.session.owner != previous_owner {
+                        if self.session.begin(source.0 as isize, pid, edit) {
                             self.reset_transients();
                             previous_owner = self.session.owner;
                         }
@@ -397,7 +407,8 @@ impl StudioPick {
         if self.resize_preview.as_ref().is_some_and(|p| !widget_revision.is_some_and(|r| p.current(r))) {
             self.resize_preview = None;
         }
-        if !self.session.active() {
+        let editing = self.session.editing();
+        if !editing {
             self.gesture = None;
             self.module_gesture=None;
             self.module_preview=None;
@@ -406,9 +417,11 @@ impl StudioPick {
             self.decorations.clear();
             self.hovered = None;
             self.hover_until = None;
+            self.pressed = false;
+        }
+        if !self.session.active() {
             self.monitors.clear();
             self.anchor = None;
-            self.pressed = false;
             return;
         }
         // Resolve Explorer only when its generation changes; find() asks it to create WorkerW.
@@ -421,8 +434,8 @@ impl StudioPick {
         } else {
             DesktopHost::find().ok().map(|h| h.icons_parent())
         };
-        let refresh =
-            self.catchers.is_empty() || !anchor_alive || self.geometry_due <= Instant::now();
+        let unplaced = if editing { self.catchers.is_empty() } else { self.monitors.is_empty() };
+        let refresh = unplaced || !anchor_alive || self.geometry_due <= Instant::now();
         let monitors = if refresh {
             monitor_infos()
         } else {
@@ -440,14 +453,14 @@ impl StudioPick {
             .iter()
             .map(|m| (&m.device, m.rect, m.work, m.dpi))
             .collect();
-        if self.catchers.is_empty() || anchor != self.anchor || geometry != previous {
+        if unplaced || anchor != self.anchor || geometry != previous {
             self.gesture = None;
             self.finish_module(false);
             self.catchers.clear();
             self.decorations.clear();
             self.monitors = monitors;
             self.anchor = anchor;
-            if let Some(parent) = self.anchor {
+            if let Some(parent) = self.anchor.filter(|_| editing) {
                 let icons = glaze_desktop::desktop_view::DesktopView::open()
                     .and_then(|v| v.icon_rects())
                     .unwrap_or_default();
@@ -496,6 +509,9 @@ impl StudioPick {
                     }
                 }
             }
+        }
+        if !editing {
+            return;
         }
         for catcher in &self.catchers {
             let _ = catcher.surface.keep_above_desktop();
@@ -663,7 +679,7 @@ impl StudioPick {
         target: Option<Target>,
         move_surface: Option<&Surface>,
     ) -> bool {
-        if !self.active() {
+        if !self.editing() {
             return false;
         }
         if let Some(gesture) = &mut self.module_gesture
@@ -1150,10 +1166,10 @@ mod tests {
     #[test]
     fn session_is_owned_and_disconnect_clears_all_transient_state() {
         let mut s = Session::default();
-        s.begin(10, 42);
+        assert!(s.begin(10, 42, true));
         s.selected = Some(widget());
         s.highlight = Some("clock-1".into());
-        s.begin(10, 42);
+        assert!(!s.begin(10, 42, true));
         assert_eq!(s.selected, Some(widget()));
         s.end(11);
         assert!(s.active());
@@ -1167,15 +1183,30 @@ mod tests {
     #[test]
     fn replacement_and_hwnd_reuse_start_a_fresh_session() {
         let mut s = Session::default();
-        s.begin(10, 42);
+        s.begin(10, 42, true);
         s.selected = Some(widget());
-        s.begin(10, 43);
+        s.begin(10, 43, true);
         assert!(s.selected.is_none());
         s.highlight = Some("clock-1".into());
-        s.begin(11, 43);
+        s.begin(11, 43, true);
         assert!(s.highlight.is_none());
         s.end(11);
         assert!(!s.active());
+    }
+    #[test]
+    fn a_preview_never_starts_editing_and_leaving_edit_mode_drops_its_selection() {
+        let mut s = Session::default();
+        s.begin(10, 42, false);
+        assert!(s.active() && !s.editing());
+        assert!(s.begin(10, 42, true) && s.editing());
+        s.selected = Some(widget());
+        assert!(s.begin(10, 42, false) && !s.editing());
+        assert!(s.lifted().is_empty());
+        // A Studio from before edit mode was told apart is taken at its least.
+        assert!(matches!(
+            serde_json::from_str(r#"{"message":"begin","panel":7}"#).unwrap(),
+            Message::Begin { panel: 7, edit: false }
+        ));
     }
     #[test]
     fn wallpaper_hit_regions_exclude_icons_and_use_exclusive_edges() {
@@ -1196,7 +1227,7 @@ mod tests {
     #[test]
     fn selected_and_hovered_rows_lift_only_widgets() {
         let mut s = Session::default();
-        s.begin(10, 42);
+        s.begin(10, 42, true);
         s.selected = Some(widget());
         s.highlight = Some("clock".into());
         assert_eq!(
