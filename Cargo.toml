@@ -66,8 +66,8 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
-# Built small: a third less code to download, load and keep in memory. What draws, decodes,
-# searches and hashes is built for speed below; nothing measured slower for the rest.
+# Built small: a third less code to download and load, and apps scroll and start as before.
+# What draws, decodes, searches and hashes is built for speed, below.
 [profile.release]
 opt-level = "s"
 lto = "thin"

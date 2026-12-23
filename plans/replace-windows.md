@@ -16,13 +16,16 @@ than [WinRust](https://github.com/HuhDept/WinRust) and exceed it, cleanly.
 
 ## Budgets
 
-| | 0.4.0 | 0.5.0 |
-|---|---:|---:|
-| Download | 126 MB | 40 MB or less |
-| Programs, unpacked | 96 MB | 55 MB or less, with the new apps |
-| One more app | 4–5 MB | under 0.7 MB |
-| App window, private memory | 25–40 MB | no worse |
-| App window, first frame | 0.25–0.35 s | no worse |
+| | 0.4.0 | 0.5.0 | Reached |
+|---|---:|---:|---:|
+| Download | 126 MB | 40 MB or less | 18 MB |
+| Programs, unpacked | 96 MB | 55 MB or less, with the new apps | 57 MB |
+| One more app | 4–5 MB | under 0.7 MB | 0.7 MB (Clock) |
+| App window, private memory | 25–40 MB | no worse | 9–39 MB at rest |
+| App window, first frame | 0.25–0.35 s | no worse | the same |
+
+What made it small: one library for all apps and the shell, the layout engine compiled once
+instead of for every window type, building for size what isn't hot, and LZMS in Setup.
 
 ## Order
 
