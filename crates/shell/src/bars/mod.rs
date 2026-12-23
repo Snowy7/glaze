@@ -2999,10 +2999,12 @@ impl Bars {
                     &b.config.dock.clock
                 })
         });
+        // Also in games: giving the tray back and taking it again makes every program add its
+        // icons anew, twice for each full-screen window.
         let tray = self
             .bars
             .iter()
-            .any(|b| !self.game_active && b.topics().contains(&providers::actions::Topic::Tray))
+            .any(|b| b.topics().contains(&providers::actions::Topic::Tray))
             && (self.config.tray.host || self.config.taskbar_mode() == TaskbarMode::Hide);
         self.services.subscribe(topics, &configs, seconds, tray);
         crate::integrations::bar_subscriptions(

@@ -112,6 +112,8 @@ const FORWARD_FLAGS: SEND_MESSAGE_TIMEOUT_FLAGS =
     SEND_MESSAGE_TIMEOUT_FLAGS(SMTO_ABORTIFHUNG.0 | SMTO_BLOCK.0 | SMTO_ERRORONEXIT.0);
 /// The same while the host stops: what's still queued gets a short chance.
 const SHUTDOWN_TIMEOUT_MS: u32 = FORWARD_TIMEOUT_MS;
+/// How long the ending shell waits for the host's thread. Core allows it three seconds.
+const LEAVE_WAIT: Duration = Duration::from_secs(1);
 /// Forwards nested inside forwards (Explorer's answer can make an app call us again). A deeper
 /// chain is a window bouncing messages back to us; it gets 0.
 const MAX_DEPTH: u32 = 4;
@@ -198,9 +200,12 @@ struct Worker {
     handle: JoinHandle<()>,
 }
 
-/// The main thread's handle on the host.
+/// The main thread's handle on the host. It never waits for the host's thread, which may be
+/// talking to Explorer or to an app.
 pub struct TrayHost {
     worker: Option<Worker>,
+    /// The thread that was told to stop: the next one starts after it.
+    leaving: Option<JoinHandle<()>>,
     waker: Waker,
     band: Option<Band>,
 }
@@ -209,6 +214,7 @@ impl TrayHost {
     pub fn new(waker: Waker) -> Self {
         Self {
             worker: None,
+            leaving: None,
             waker,
             band: None,
         }
@@ -224,6 +230,7 @@ impl TrayHost {
                 let (tx, rx) = mpsc::channel();
                 let (ready_tx, ready_rx) = mpsc::channel();
                 let (waker, band, own) = (self.waker.clone(), self.band, tx.clone());
+                let before = self.leaving.take();
                 let spawned =
                     std::thread::Builder::new()
                         .name("tray-host".into())
@@ -232,6 +239,9 @@ impl TrayHost {
                             crate::wake::make_queue();
                             // SAFETY: no preconditions.
                             let _ = ready_tx.send(unsafe { GetCurrentThreadId() });
+                            if let Some(before) = before {
+                                let _ = before.join();
+                            }
                             run(&rx, own, waker, band);
                         });
                 match spawned {
@@ -250,7 +260,9 @@ impl TrayHost {
                 }
             }
             (false, Some(worker)) => {
-                crate::wake::quit_thread(worker.thread, worker.handle);
+                // SAFETY: posting to a thread we started; its queue is there since it said so.
+                let _ = unsafe { PostThreadMessageW(worker.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+                self.leaving = Some(worker.handle);
                 log::info!("tray: stopped hosting; apps re-register with Explorer");
             }
             (_, worker) => self.worker = worker,
@@ -290,8 +302,13 @@ impl TrayHost {
 }
 
 impl Drop for TrayHost {
+    /// The shell ends: the apps should still hear that Explorer has the tray again.
     fn drop(&mut self) {
         self.set_active(false);
+        let until = Instant::now() + LEAVE_WAIT;
+        while self.leaving.as_ref().is_some_and(|t| !t.is_finished()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
