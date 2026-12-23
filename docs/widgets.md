@@ -370,7 +370,7 @@ Idle samples start after a full minute of warm-up with all six widgets visible; 
 measured separately. The earlier 18-second warm-up results remain in `evidence/before-full-warmup/`.
 The gate fixture prints hit/counter/cost checkpoints before and after external sampling. Its own
 periodic CPU/thread/window diagnostics run only in `-Profile`, so they do not pollute idle gates.
-GPU sampling uses raw PDH busy-time/timestamp deltas, with owned counter identities preserved across
+GPU sampling uses raw busy-time/timestamp deltas, with owned counter identities preserved across
 reordering and process churn. A live comparison against Windows' formatter checks identical values;
 the sampler opens no graphics device or vendor driver. Widget file watches use native directory
 signals and indefinite waits instead of the generic Windows backend's 100 ms worker tick. The
