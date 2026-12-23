@@ -113,9 +113,16 @@ namespace Glaze {
                 }
                 if (File.Exists(setup)) File.Replace(partial, setup, null);
                 else File.Move(partial, setup);
-                Process.Start(new ProcessStartInfo(setup, "--update") { UseShellExecute = false, WorkingDirectory = folder });
-                started = true;
-                window.Stage("Download complete", "Setup takes it from here.", "", "Done", null);
+                using (var next = Process.Start(new ProcessStartInfo(setup, "--update") { UseShellExecute = false, WorkingDirectory = folder })) {
+                    started = true;
+                    window.Stage("Download complete", "Setup takes it from here.", "", "Done", null);
+                    // Until Setup's window is there: closing now would hand the front to another program.
+                    AllowSetForegroundWindow(next.Id);
+                    await Task.Run(() => {
+                        try { next.WaitForInputIdle(10000); }
+                        catch (InvalidOperationException) { /* It has ended already. */ }
+                    });
+                }
                 window.Close();
             } finally {
                 try { if (File.Exists(partial)) File.Delete(partial); }
@@ -166,6 +173,7 @@ namespace Glaze {
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string type, string title);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int process);
 
         public static int Run(SetupWindow window, string[] args) {
             bool background = Array.IndexOf(args, "--background") >= 0;

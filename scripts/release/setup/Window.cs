@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -12,15 +13,24 @@ namespace Glaze {
         protected override bool ShowWithoutActivation { get { return BackgroundNotice; } }
         /// The person closed it, rather than Windows ending the session.
         public bool Dismissed { get; private set; }
+        bool opened;
         protected override CreateParams CreateParams {
             get {
                 var window = base.CreateParams;
-                // Windows ignores a program that asks for this later without being in front. The
-                // `TopMost` property would take the focus.
-                if (BackgroundNotice) window.ExStyle |= 0x8; // WS_EX_TOPMOST
+                // Windows ignores a program that asks for this later without being in front, and what
+                // started this one (the updater, the tray menu) has given its place away by now: the
+                // window would open behind a browser. The `TopMost` property would take the focus.
+                if (BackgroundNotice || !opened) window.ExStyle |= 0x8; // WS_EX_TOPMOST
                 return window;
             }
         }
+        protected override void OnShown(EventArgs e) {
+            base.OnShown(e);
+            opened = true;
+            // Open in front, and from here on a window like any other.
+            if (!BackgroundNotice) SetWindowPos(Handle, (IntPtr)(-2) /* HWND_NOTOPMOST */, 0, 0, 0, 0, 0x13 /* no size, move, activation */);
+        }
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
             if (!BackgroundNotice) return;
