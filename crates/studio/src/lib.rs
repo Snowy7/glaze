@@ -262,7 +262,7 @@ impl Studio {
                 .ok();
         }
         let Some(menu) = self.menu.as_mut() else { return };
-        menu.set_no_activate(std::env::args().any(|arg| arg == "--no-activate"));
+        menu.set_no_activate(inactive());
         let p = panel::palette_for(&self.app);
         let mut tokens = p.theme().tokens();
         // A popover over the window: the card fill, Studio's selected wash, no hairline in dark.
@@ -304,7 +304,7 @@ impl Studio {
             let front = GetForegroundWindow();
             let mut pid = 0;
             GetWindowThreadProcessId(front, Some(&mut pid));
-            if !std::env::args().any(|arg| arg == "--no-activate") && (front.is_invalid() || pid == std::process::id()) {
+            if !inactive() && (front.is_invalid() || pid == std::process::id()) {
                 let _ = SetForegroundWindow(self.surface.hwnd());
             }
         }
@@ -411,6 +411,11 @@ const WM_SETTINGS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 43;
 /// Opens one setting (wParam: its index in [`settings::SETTINGS`]).
 const WM_SETTING: u32 = WM_SETTINGS + 1;
 
+/// Started without taking the foreground (`--no-activate`, or `--inactive` as in the other apps).
+fn inactive() -> bool {
+    std::env::args().any(|arg| arg == "--no-activate" || arg == "--inactive")
+}
+
 /// `--setting <id>`: the launcher opens Studio at the setting that was picked.
 fn setting_index(mut args: impl Iterator<Item = String>) -> Option<usize> {
     args.find(|arg| arg == "--setting")?;
@@ -449,7 +454,7 @@ fn run() -> Result<()> {
     let setting = setting_index(std::env::args());
     let panel_mode = panel::enabled();
     // UI Automation can inspect and invoke Studio without interrupting the user's foreground app.
-    let no_activate = std::env::args().any(|arg| arg == "--no-activate");
+    let no_activate = inactive();
     let title = if panel_mode { panel::TITLE } else { TITLE };
     // SAFETY: a named mutex held (never closed) for the life of the process.
     unsafe {

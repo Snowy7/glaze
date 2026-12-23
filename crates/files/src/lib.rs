@@ -78,7 +78,7 @@ fn run() -> anyhow::Result<()> {
             }
             "--light" => scheme = Some(Scheme::Light),
             "--dark" => scheme = Some(Scheme::Dark),
-            "--no-activate" => no_activate = true,
+            "--no-activate" | "--inactive" => no_activate = true,
             // Started for a tab that is being dragged out: loads out of sight until it is dropped.
             "--carried" => {
                 carried = args
