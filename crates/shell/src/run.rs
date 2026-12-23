@@ -82,6 +82,11 @@ fn run() -> Result<()> {
     }
     let parent = parent_process();
     anyhow::ensure!(parent.is_some(), "could not watch the shell supervisor");
+    // What it opens starts where this process is: there, not in Glaze's folder, which would then
+    // be held open.
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let _ = std::env::set_current_dir(home);
+    }
     let bars_start = bars::prepare()?;
     startup::ready("shell", "prepared_ms");
     let _com = Com::init();

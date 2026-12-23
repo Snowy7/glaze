@@ -162,11 +162,12 @@ pub fn run_as_admin(path: &str) {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};
-    let target = HSTRING::from(path);
+    let (target, folder) = (HSTRING::from(path), system::folder_of(path));
     std::thread::spawn(move || {
         let _sta = glaze_desktop::desktop_wallpaper::Apartment::enter().ok();
-        // SAFETY: the worker owns target until the elevation prompt has closed.
-        unsafe { ShellExecuteW(None, w!("runas"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+        let folder = folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr()));
+        // SAFETY: the worker owns both strings until the elevation prompt has closed.
+        unsafe { ShellExecuteW(None, w!("runas"), &target, PCWSTR::null(), folder, SW_SHOWNORMAL) };
     });
 }
 

@@ -111,6 +111,15 @@ pub fn open_file(path: &str) -> bool {
     glaze_tweaks::app_routing::ours(path).is_some_and(|app| open_app(app, &[path]))
 }
 
+/// The folder in which what is at `path` starts, as from Explorer: its own. Scripts count on it.
+/// Shortcuts say where themselves, and the rest starts in this process's.
+pub fn folder_of(path: &str) -> Option<HSTRING> {
+    let path = std::path::Path::new(path);
+    let shortcut = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    let folder = path.parent().filter(|_| path.is_absolute() && !shortcut)?;
+    Some(HSTRING::from(folder))
+}
+
 /// Opens a path, `shell:` path or URI with its default handler, off the main thread (shell
 /// execution can block on slow shares and shell extensions). A tool of Windows that Glaze has an
 /// app for opens in that app, and so does a file one of Glaze's apps is for.
@@ -130,13 +139,14 @@ pub fn open(target: String) {
             let opened = unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
                 let run = |file: &str, args: Option<&str>| {
-                    let args = args.map(HSTRING::from);
+                    let text = |t: &Option<HSTRING>| t.as_ref().map_or(PCWSTR::null(), |t| PCWSTR(t.as_ptr()));
+                    let (args, folder) = (args.map(HSTRING::from), folder_of(file));
                     let result = ShellExecuteW(
                         None,
                         w!("open"),
                         &HSTRING::from(file),
-                        args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
-                        PCWSTR::null(),
+                        text(&args),
+                        text(&folder),
                         SW_SHOWNORMAL,
                     );
                     result.0 as isize > 32
@@ -417,6 +427,15 @@ impl Default for Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_start_in_their_own_folder() {
+        let folder = |path| folder_of(path).map(|f| f.to_string());
+        assert_eq!(folder(r"D:\Work\build.bat").as_deref(), Some(r"D:\Work"));
+        for path in [r"C:\Start\Mail.LNK", r"shell:AppsFolder\Mail!App", "https://example.com/a", "notepad.exe", r"C:\"] {
+            assert_eq!(folder(path), None, "{path}");
+        }
+    }
 
     #[test]
     fn batteries_are_hidden_on_desktops() {

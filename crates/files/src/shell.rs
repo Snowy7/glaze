@@ -504,6 +504,7 @@ pub fn open(path: &str) -> Result<()> {
     if glaze_bars::system::open_file(path) {
         return Ok(());
     }
+    let folder = glaze_bars::system::folder_of(path);
     // SAFETY: all terminated strings outlive the synchronous ShellExecuteW call.
     let result = unsafe {
         ShellExecuteW(
@@ -511,7 +512,7 @@ pub fn open(path: &str) -> Result<()> {
             windows::core::w!("open"),
             &HSTRING::from(path),
             PCWSTR::null(),
-            PCWSTR::null(),
+            folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
             SW_SHOWNORMAL,
         )
     };
