@@ -147,7 +147,10 @@ fn serve(
         }
     };
     let mut taskbar = Taskbar::native()?;
-    taskbar.restore()?;
+    // The journal keeps the originals, for the next change or for when the taskbar is there.
+    if let Err(error) = taskbar.restore() {
+        log::warn!("the last run's changes: {error:#}");
+    }
     let mut active: Vec<(Band, Reservation)> = Vec::new();
     let mut explorer = 0;
     let mut applied = None;

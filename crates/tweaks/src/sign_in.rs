@@ -178,22 +178,28 @@ impl<S: Store> SignIn<S> {
     }
 }
 
-/// Copies a program that may be running from where it goes.
+/// Copies a program that may be running from where it goes. The running one moves into a folder of
+/// its own and keeps its file's name, by which the bars know the process that hosts the desktop.
 fn place(from: &Path, to: &Path) -> Result<()> {
+    let (folder, name) = (to.parent().context("no folder")?, to.file_name().context("no name")?);
+    let mut before = (1..10).map(|n| folder.join(format!("before-{n}")));
+    // What still runs can't be removed.
+    before.clone().for_each(|f| drop(std::fs::remove_dir_all(f)));
     let new = std::fs::read(from).with_context(|| format!("reading {}", from.display()))?;
     if std::fs::read(to).is_ok_and(|old| old == new) {
         return Ok(());
     }
-    std::fs::create_dir_all(to.parent().context("no folder")?)?;
-    let (next, old) = (to.with_extension("new"), to.with_extension("old"));
+    std::fs::create_dir_all(folder)?;
+    let next = to.with_extension("new");
     std::fs::write(&next, new)?;
-    let _ = std::fs::remove_file(&old);
-    if to.exists() {
-        std::fs::rename(to, &old)?;
+    if !to.exists() {
+        return Ok(std::fs::rename(&next, to)?);
     }
-    std::fs::rename(&next, to).inspect_err(|_| drop(std::fs::rename(&old, to)))?;
-    // Fails while it runs; the next change removes it.
-    let _ = std::fs::remove_file(&old);
+    let before = before.find(|f| !f.exists()).context("too many older ones still run")?;
+    std::fs::create_dir(&before)?;
+    std::fs::rename(to, before.join(name))?;
+    std::fs::rename(&next, to).inspect_err(|_| drop(std::fs::rename(before.join(name), to)))?;
+    let _ = std::fs::remove_dir_all(&before);
     Ok(())
 }
 
@@ -238,5 +244,32 @@ mod tests {
         assert_eq!(registry.read(WINLOGON, "Shell").unwrap(), None);
         assert_eq!(registry.read(EXPLORER, "AltTabSettings").unwrap(), Some(Value::Dword(0)));
         assert!(!sign_in.set(false, &glaze).unwrap());
+    }
+
+    #[test]
+    fn a_running_program_is_replaced_and_keeps_its_name() {
+        let scratch = Scratch::new("sign-in-running");
+        let folder = scratch.0.join("logon");
+        let (new, program) = (scratch.0.join("new"), folder.join(PROGRAM));
+        let windows = std::env::var("SystemRoot").unwrap();
+        place(&Path::new(&windows).join(r"System32\ping.exe"), &program).unwrap();
+        let run = || {
+            let mut ping = Command::new(&program);
+            ping.args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap()
+        };
+        let mut running = [run(), run()];
+
+        // Two updates before the person signs out.
+        for text in ["two", "three"] {
+            std::fs::write(&new, text).unwrap();
+            place(&new, &program).unwrap();
+            assert_eq!(std::fs::read_to_string(&program).unwrap(), text);
+        }
+        assert!(folder.join("before-1").join(PROGRAM).exists());
+        assert!(!folder.join("before-2").exists(), "nothing runs from there");
+
+        running.iter_mut().for_each(|p| drop((p.kill(), p.wait())));
+        place(&new, &program).unwrap();
+        assert!(!folder.join("before-1").exists());
     }
 }
