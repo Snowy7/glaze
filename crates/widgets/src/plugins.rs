@@ -1250,14 +1250,15 @@ impl Plugins {
                 State::Starting { deadline } | State::Stopping { deadline } => Some(deadline),
                 State::Ready => None,
             };
-            let idle = (self.users(id, process) == 0)
+            let stopping = matches!(process.state, State::Stopping { .. });
+            let idle = (!stopping && self.users(id, process) == 0)
                 .then(|| process.idle_since.map_or(Instant::now(), |t| t + IDLE_STOP));
             [state, process.pending.deadline(), idle]
         });
         let restarts = self
             .restarts
             .iter()
-            .filter(|(id, _)| !self.held && !self.game_active && self.listened(id))
+            .filter(|(id, _)| !self.held && !self.game_active && !self.procs.contains_key(*id) && self.listened(id))
             .map(|(_, (at, _))| Some(*at));
         let dying = self.dying.iter().map(|(_, deadline)| Some(*deadline));
         per_process.chain(restarts).chain(dying).chain([self.helper_deadline()]).flatten().min()

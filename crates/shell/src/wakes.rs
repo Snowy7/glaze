@@ -13,6 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, MSG, WM_TIMER};
 
 const PERIOD: Duration = Duration::from_secs(60);
 const AUTO_REPORT_RATE: f32 = 240.0;
+/// Wakes a second that no use explains: something asks for work without a pause.
+const RUNAWAY_RATE: f32 = 2000.0;
 
 /// Why the loop woke.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,6 +118,9 @@ impl Wakes {
         let was_on = self.on;
         self.on = self.always || switched_on();
         cycles::set_counting(self.on);
+        if self.worked as f32 > RUNAWAY_RATE * elapsed.as_secs_f32() {
+            log::warn!("the shell never rests: {} wakes in {:.0} s", self.worked, elapsed.as_secs_f32());
+        }
         if self.on || self.worked as f32 > AUTO_REPORT_RATE * elapsed.as_secs_f32() {
             let mut causes: Vec<_> = self
                 .causes

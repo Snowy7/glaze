@@ -133,6 +133,8 @@ fn run() -> Result<()> {
     // When the widgets last polled (see POINTER_POLL).
     let mut widgets_polled = Instant::now();
     let mut game = game::GameControl::new();
+    // Waits in a row for a time that had already passed (see STUCK_AFTER).
+    let mut overdue = 0u32;
     'run: loop {
         game.set_enabled(shell.game_enabled);
         game.refresh();
@@ -178,6 +180,11 @@ fn run() -> Result<()> {
             .min()
             .unwrap_or((INFINITE, 4))
         };
+        overdue = if timeout == 0 { overdue + 1 } else { 0 };
+        if overdue == STUCK_AFTER {
+            stuck(due);
+        }
+        let timeout = if overdue < STUCK_AFTER { timeout } else { STUCK_WAIT_MS };
         wakes.spent("wait setup", start);
         // SAFETY: the parent's handle stays open for the whole loop.
         let woke = glaze_desktop::health::wait(|| unsafe {
@@ -341,6 +348,23 @@ fn run() -> Result<()> {
 /// `glaze_desktop::win_events`). Posted messages (input), handles and deadlines still run the
 /// work at once.
 const COALESCE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// A part that names a passed time this often in a row never acts on it. Its times then count only
+/// every [`STUCK_WAIT_MS`], so a mistake costs next to nothing instead of a whole core. Input and
+/// handles still wake the loop at once.
+const STUCK_AFTER: u32 = 200;
+const STUCK_WAIT_MS: u32 = 100;
+
+/// Says whose time it is, each on a line of its own: reports carry the line, never the text.
+fn stuck(due: i32) {
+    match due {
+        0 => log::warn!("the widgets wait for a time that has passed"),
+        1 => log::warn!("the bars wait for a time that has passed"),
+        2 => log::warn!("the flyouts wait for a time that has passed"),
+        3 => log::warn!("the held-back work waits for a time that has passed"),
+        _ => log::warn!("Studio's picker waits for a time that has passed"),
+    }
+}
 
 /// How often the widgets poll while the only input is the pointer over the bars or the dock.
 const POINTER_POLL: std::time::Duration = std::time::Duration::from_millis(100);

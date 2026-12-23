@@ -456,6 +456,21 @@ impl Model {
             .unwrap_or(target - 365 * 86_400_000);
         (target, start)
     }
+    /// When a poll next has something to do for this widget. Only times the poll then clears
+    /// count: every widget gets a redraw when Windows corrects its clock, and a covered one
+    /// leaves it. Waiting on that passed time would wake the shell without a pause.
+    pub fn deadline(&self, held: bool) -> Option<Instant> {
+        let live = self.visible && !held;
+        [
+            self.next.filter(|_| live),
+            self.fetch_at.filter(|_| live && !self.fetching),
+            self.save_at,
+            self.option_feedback.map(|(_, until)| until),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
     pub fn schedule(&mut self, now: Stamp, instant: Instant) {
         self.next = if !self.visible {
             None

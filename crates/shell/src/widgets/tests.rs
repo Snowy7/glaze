@@ -1055,6 +1055,21 @@ fn held_widgets_without_data_say_they_are_paused() {
     }
 }
 
+/// Windows corrects its clock while a window covers the widgets: the redraw everyone gets then
+/// must not keep the shell awake until the widget is seen again.
+#[test]
+fn a_covered_widget_asks_for_no_time_it_would_not_use() {
+    let past = Instant::now();
+    let mut m = fixture("weather", temp("covered-deadline"));
+    (m.next, m.fetch_at) = (Some(past), Some(past));
+    assert_eq!(m.deadline(false), Some(past));
+    assert_eq!(m.deadline(true), None, "held");
+    m.visible = false;
+    assert_eq!(m.deadline(false), None, "covered");
+    (m.visible, m.next, m.fetching) = (true, None, true);
+    assert_eq!(m.deadline(false), None, "the answer sets the next fetch");
+}
+
 #[test]
 fn scheduled_ticks_stop_when_hidden_and_minute_clock_never_ticks_faster() {
     let instant = Instant::now();

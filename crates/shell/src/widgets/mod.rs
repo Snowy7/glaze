@@ -122,6 +122,11 @@ impl Entry {
 /// or a game that switches resolution, drops it for a moment, and every widget on it would jump
 /// across and back.
 const DISPLAY_GRACE: Duration = Duration::from_secs(1);
+/// A repair of the widgets' place among the windows waits this long, and twice as long each time
+/// another was needed within [`ORDER_FIGHT`].
+const ORDER_WAIT: Duration = Duration::from_millis(50);
+const ORDER_WAIT_MAX: Duration = Duration::from_secs(5);
+const ORDER_FIGHT: Duration = Duration::from_secs(10);
 
 /// Whether `current` replaces the `known` monitors now. `gone` is when the wait for a display
 /// that left ends.
@@ -309,6 +314,9 @@ pub struct Widgets {
     hidden: bool,
     reconcile_needed: bool,
     order_due: Option<Instant>,
+    /// How long the next repair waits, and when the last one was.
+    order_wait: Duration,
+    order_last: Option<Instant>,
     /// One last desktop-band repair after a foreground change, once Explorer's asynchronous
     /// Show Desktop reorder has settled.
     order_final: Option<Instant>,
@@ -451,6 +459,8 @@ impl Widgets {
             hidden: false,
             reconcile_needed: true,
             order_due: None,
+            order_wait: ORDER_WAIT,
+            order_last: None,
             order_final: None,
             display_gone: None,
             health: health::Counters::default(),
@@ -793,18 +803,9 @@ impl Widgets {
         self.motion_frame = true;
     }
     pub fn timeout_ms(&self) -> u32 {
-        // `poll` takes neither a redraw nor a fetch while held. A widget painted once during a
-        // hold still schedules its next redraw, and waiting on that passed deadline would spin.
-        let live = !self.held;
-        let entries = self.entries.values().flat_map(move |e| {
-            [
-                e.model.next.filter(|_| live),
-                e.model.fetch_at.filter(|_| live),
-                e.model.save_at,
-                e.model.option_feedback.map(|(_, until)| until),
-            ]
-        });
-        entries
+        self.entries
+            .values()
+            .map(|e| e.model.deadline(self.held))
             .chain([
                 // One sample can take 30 ms: it waits while a widget is carried.
                 self.stats.deadline().filter(|_| self.drag.is_none()),
@@ -955,8 +956,7 @@ impl Widgets {
                 })
                 .is_some_and(|entry| !entry.surface.desktop_order_valid())
             {
-                self.order_due
-                    .get_or_insert(instant + Duration::from_millis(50));
+                self.order_due.get_or_insert(instant + self.order_wait);
             }
             let covered =
                 if std::env::var_os("GLAZE_WIDGETS_IGNORE_COVERED").is_some_and(|v| v == "1") {
@@ -1049,6 +1049,11 @@ impl Widgets {
                 .any(|e| e.model.visible && !e.topmost && !e.surface.desktop_order_valid())
             {
                 self.health.record(health::Cause::ZOrder, instant, self.monitors.len());
+                // Another program that puts its own windows on the desktop may answer each repair
+                // with one of its own: then ours come less and less often.
+                let again = self.order_last.is_some_and(|at| instant - at < ORDER_FIGHT);
+                self.order_wait = if again { (self.order_wait * 2).min(ORDER_WAIT_MAX) } else { ORDER_WAIT };
+                self.order_last = Some(instant);
             }
             // Moving a paired glass window can displace an earlier member of the band.
             // A second pass converges the group; an already ordered surface is a no-op.
