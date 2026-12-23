@@ -17,6 +17,7 @@ macro_rules! apps {
 apps! {
     glaze_calculator => glaze_calculator::main,
     glaze_capture => glaze_capture::main,
+    glaze_clock => glaze_clock::main,
     glaze_desktop => glaze_session::main,
     glaze_files => glaze_files::main,
     glaze_media => glaze_media::main,

@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 glaze-calculator = { path = "../calculator" }
 glaze-capture = { path = "../capture" }
+glaze-clock = { path = "../clock" }
 glaze-files = { path = "../files" }
 glaze-media = { path = "../media" }
 glaze-notes = { path = "../notes" }

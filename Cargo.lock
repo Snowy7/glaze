@@ -1579,6 +1579,7 @@ version = "0.5.0"
 dependencies = [
  "glaze-calculator",
  "glaze-capture",
+ "glaze-clock",
  "glaze-files",
  "glaze-media",
  "glaze-notes",

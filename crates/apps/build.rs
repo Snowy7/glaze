@@ -11,6 +11,7 @@ fn main() {
     for (exe, title, icon) in [
         ("glaze-calculator", "Glaze Calculator", "glaze-calculator.ico"),
         ("glaze-capture", "Glaze Capture", "glaze-capture.ico"),
+        ("glaze-clock", "Glaze Clock", "glaze-clock.ico"),
         ("glaze-desktop", "Glaze Desktop Preview", "glaze-desktop.ico"),
         ("glaze-files", "Glaze Files", "glaze-files.ico"),
         ("glaze-media", "Glaze Media", "glaze-media.ico"),
