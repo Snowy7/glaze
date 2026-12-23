@@ -8,6 +8,7 @@ mod end_task;
 pub use desk::{Desk, desk};
 pub use end_task::EndTask;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use glaze_config::programs::Program;
@@ -28,13 +29,14 @@ use windows::Win32::System::Shutdown::{
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetSystemTimes, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LEFT, VK_LWIN, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, IsIconic, IsWindow, PostMessageW, SC_MINIMIZE, SC_RESTORE, SC_TASKLIST, SW_SHOWNORMAL,
-    SetForegroundWindow, WM_CLOSE, WM_SYSCOMMAND,
+    AllowSetForegroundWindow, GetLastActivePopup, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SC_MINIMIZE, SC_RESTORE, SC_TASKLIST, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
+    WM_SYSCOMMAND,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -44,6 +46,9 @@ pub fn hwnd(raw: isize) -> HWND {
     HWND(raw as _)
 }
 
+/// Counts what was brought to the front or minimized, so a late look leaves a newer click alone.
+static TURN: AtomicU32 = AtomicU32::new(0);
+
 /// Brings a window to the front, restoring it if it's minimized.
 pub fn activate(window: HWND) -> bool {
     // SAFETY: plain calls on a window handle; a stale one just fails.
@@ -51,7 +56,12 @@ pub fn activate(window: HWND) -> bool {
         if !IsWindow(Some(window)).as_bool() {
             return false;
         }
-        let done = SetForegroundWindow(window).as_bool();
+        // A window that waits for an answer takes no input: its question comes to the front, as
+        // from the taskbar.
+        let popup = GetLastActivePopup(window);
+        let asks = popup != window && IsWindowVisible(popup).as_bool() && IsWindowEnabled(popup).as_bool();
+        let done = SetForegroundWindow(if asks { popup } else { window }).as_bool();
+        let turn = TURN.fetch_add(1, Ordering::Relaxed) + 1;
         if IsIconic(window).as_bool() {
             // What the taskbar sends. Chromium-based windows ignore a ShowWindow(SW_RESTORE)
             // from another process, but every app handles its own restore command (posted, so
@@ -62,6 +72,8 @@ pub fn activate(window: HWND) -> bool {
                 WPARAM(SC_RESTORE as usize),
                 LPARAM(0),
             );
+            let window = window.0 as isize;
+            std::thread::spawn(move || insist(hwnd(window), turn));
         }
         if !done {
             log::info!("Windows refused to bring {window:?} to the front");
@@ -70,8 +82,27 @@ pub fn activate(window: HWND) -> bool {
     }
 }
 
+/// A second later: restores a window in another way if it ignored the first.
+fn insist(window: HWND, turn: u32) {
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // SAFETY: plain calls on a window handle; a stale one just fails.
+    unsafe {
+        if TURN.load(Ordering::Relaxed) != turn || !IsIconic(window).as_bool() {
+            return;
+        }
+        log::warn!(
+            "{window:?} ignored its restore command (hung: {}, takes input: {}); showing it",
+            IsHungAppWindow(window).as_bool(),
+            IsWindowEnabled(window).as_bool()
+        );
+        let _ = ShowWindowAsync(window, SW_RESTORE);
+        let _ = SetForegroundWindow(window);
+    }
+}
+
 /// Minimizes a window the way its title bar button does.
 pub fn minimize(window: HWND) {
+    TURN.fetch_add(1, Ordering::Relaxed);
     // SAFETY: posting to a window; a stale handle just fails.
     let _ = unsafe {
         PostMessageW(
