@@ -10,6 +10,7 @@ Download **GlazeSetup-0.6.0-x64.exe** for Windows x64 and run it over your exist
 - **Icons of Store apps are back.** In 0.5.0 the dock and the launcher could show a letter instead of the icon of Paint, Terminal, Calculator and other apps from the Store.
 - **Widgets stay behind your windows.** When the lowest window belonged to a program running as administrator, widgets could stand in front of other windows after Glaze started.
 - **Programs start in your own folder.** What you opened from the dock, the launcher or Files started in Glaze's installation folder. A file now starts in its own folder, everything else in yours.
+- **"Glaze is busy with another desktop operation".** An update or an uninstall that was cut off no longer blocks the next one, and the uninstaller asks its question before it changes anything.
 - In Arabic and other right-to-left notes, signs such as `**` and `!` stand on the right side of the word they belong to.
 
 ## Glaze's apps open by themselves

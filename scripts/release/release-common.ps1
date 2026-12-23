@@ -220,6 +220,22 @@ function Write-JsonFile([string]$Path, $Object, [int]$Depth = 8) {
     }
 }
 
+# Whoever held the lock is gone: its window was closed, or the PC lost power. Without a name it is
+# another tool's or an older version's, and those take minutes.
+function Test-AbandonedLock([string]$Lock) {
+    $holder = @(Get-Content -LiteralPath "$Lock\holder" -ErrorAction SilentlyContinue)
+    if ($holder.Count -lt 2) {
+        return (Test-Path -LiteralPath $Lock) -and [IO.Directory]::GetCreationTimeUtc($Lock) -lt [DateTime]::UtcNow.AddHours(-12)
+    }
+    $process = Get-Process -Id $holder[0] -ErrorAction SilentlyContinue
+    -not $process -or ($process.StartTime -and "$($process.StartTime.ToFileTimeUtc())" -ne $holder[1])
+}
+
+function Remove-DesktopLock([string]$Lock) {
+    Remove-Item -LiteralPath "$Lock\holder" -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Lock -PathType Container) { [IO.Directory]::Delete($Lock) }
+}
+
 function Invoke-WithDesktopLock([scriptblock]$Action, [int]$TimeoutSeconds = 60) {
     $root = Join-Path $env:LOCALAPPDATA 'Temp\glaze-tools'
     New-Item -ItemType Directory -Path $root -Force | Out-Null
@@ -229,18 +245,18 @@ function Invoke-WithDesktopLock([scriptblock]$Action, [int]$TimeoutSeconds = 60)
         try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null; break }
         catch {
             if (-not (Test-Path -LiteralPath $lock -PathType Container)) { throw }
+            if (Test-AbandonedLock $lock) { Remove-DesktopLock $lock; continue }
             if ([DateTime]::UtcNow -gt $deadline) {
                 throw 'Glaze is busy with another desktop operation. Please try again later.'
             }
             Start-Sleep -Milliseconds 500
         }
     }
-    try { & $Action }
-    finally {
-        if (Test-Path -LiteralPath $lock -PathType Container) {
-            [IO.Directory]::Delete($lock)
-        }
+    try {
+        [IO.File]::WriteAllLines("$lock\holder", [string[]]@($PID, (Get-Process -Id $PID).StartTime.ToFileTimeUtc()))
+        & $Action
     }
+    finally { Remove-DesktopLock $lock }
 }
 
 function Read-InstallState([string]$Directory) {

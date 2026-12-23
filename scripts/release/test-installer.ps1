@@ -23,6 +23,18 @@ foreach ($appName in $GlazeApps + $GlazeFormerApps.Replace('.exe', '')) {
 }
 Assert-GlazeSessionsClosed @([pscustomobject]@{ProcessName='glaze-core'}, [pscustomobject]@{ProcessName='glaze-shell'})
 Must-Refuse { & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $profile } 'profile-root installation'
+$realLocal = $env:LOCALAPPDATA
+try {
+    $env:LOCALAPPDATA = Join-Path $TestRoot 'lock'
+    $lock = Join-Path $env:LOCALAPPDATA 'Temp\glaze-tools\desktop.lock'
+    New-Item -ItemType Directory -Path $lock | Out-Null
+    Must-Refuse { Invoke-WithDesktopLock { } 0 } 'a lock another tool just took'
+    # This process, but started at another time: the one that held the lock is gone.
+    [IO.File]::WriteAllLines("$lock\holder", [string[]]@($PID, 1))
+    $ran = Invoke-WithDesktopLock { Must-Refuse { Invoke-WithDesktopLock { } 0 } 'a lock in use'; 'ran' } 0
+    if ($ran -ne 'ran' -or (Test-Path -LiteralPath $lock)) { throw 'An abandoned lock must be taken over and given back.' }
+    Write-Host 'PASS an abandoned lock is taken over'
+} finally { $env:LOCALAPPDATA = $realLocal }
 $file = Join-Path $source 'payload\docs\release-test.md'
 $original = [IO.File]::ReadAllBytes($file)
 try {

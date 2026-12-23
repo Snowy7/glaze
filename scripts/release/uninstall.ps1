@@ -14,6 +14,17 @@ if ($state.isolated) {
     $env:LOCALAPPDATA = $state.local
 }
 
+# Asked before anything changes: closing the window here leaves Glaze as it is.
+$data = Join-Path $env:APPDATA 'glaze'
+$deleteData = $false
+if (-not $KeepUserData -and (Test-Path -LiteralPath $data)) {
+    try {
+        $deleteData = (Read-Host "Delete your Glaze settings, themes and plugin data at $data ? [y/N]") -cin 'y', 'yes'
+    } catch [System.InvalidOperationException] {
+        Write-Host "Non-interactive session: keeping user data at $data."
+    }
+}
+
 function Uninstall-Glaze {
     if (-not $state.isolated) {
         $other = @(Get-Process -Name 'glaze-*' -ErrorAction SilentlyContinue | Where-Object {
@@ -73,19 +84,10 @@ function Uninstall-Glaze {
             }
         }
     }
-    $data = Join-Path $env:APPDATA 'glaze'
-    if (-not $KeepUserData -and (Test-Path -LiteralPath $data)) {
-        $answer = ''
-        try {
-            $answer = Read-Host "Delete your Glaze settings, themes and plugin data at $data ? [y/N]"
-        } catch [System.InvalidOperationException] {
-            Write-Host "Non-interactive session: keeping user data at $data."
-        }
-        if ($answer -ceq 'y' -or $answer -ceq 'yes') {
-            $data = Assert-ChildPath $data $env:APPDATA
-            Assert-PlainTree $data
-            Remove-DirectoryWithRetry $data
-        }
+    if ($deleteData) {
+        $data = Assert-ChildPath $data $env:APPDATA
+        Assert-PlainTree $data
+        Remove-DirectoryWithRetry $data
     }
     if (-not $state.isolated) {
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glaze'
