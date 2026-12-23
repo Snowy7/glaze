@@ -229,9 +229,14 @@ pub fn change(edit: impl FnOnce(&mut Clock) -> Result<()>) -> Result<Clock> {
     let before = read()?;
     let mut after = before.clone();
     edit(&mut after)?;
-    let data = serde_json::to_vec(&after)?;
-    if data == serde_json::to_vec(&before)? {
-        return Ok(after);
+    commit(&path, &before, &after)?;
+    Ok(after)
+}
+
+fn commit(path: &std::path::Path, before: &Clock, after: &Clock) -> Result<()> {
+    let data = serde_json::to_vec(after)?;
+    if data == serde_json::to_vec(before)? {
+        return Ok(());
     }
     let temp = path.with_extension("tmp");
     fs::write(&temp, data)?;
@@ -244,13 +249,13 @@ pub fn change(edit: impl FnOnce(&mut Clock) -> Result<()>) -> Result<Clock> {
                 .iter()
                 .filter(|i| !before.items.iter().any(|old| old.id == i.id)),
         ) {
-            let (a, b) = (due(&before, item.id), due(&after, item.id));
+            let (a, b) = (due(before, item.id), due(after, item.id));
             if a != b {
                 tasks::set(item.id, b)?;
                 rollback.push((item.id, a));
             }
         }
-        fs::rename(&temp, &path)?;
+        fs::rename(&temp, path)?;
         Ok(())
     })();
     if let Err(e) = result {
@@ -259,7 +264,7 @@ pub fn change(edit: impl FnOnce(&mut Clock) -> Result<()>) -> Result<Clock> {
         }
         return Err(e);
     }
-    Ok(after)
+    Ok(())
 }
 
 #[test]

@@ -33,6 +33,8 @@ pub enum Message {
     Timeout,
 }
 
+type Change = Box<dyn FnOnce(&mut Clock) -> Result<()> + Send>;
+
 pub struct App {
     pub window: Window,
     handle: Handle<Message>,
@@ -216,6 +218,9 @@ impl App {
         }
     }
     pub fn update(&mut self, edit: impl FnOnce(&mut Clock) -> Result<()> + Send + 'static) {
+        self.apply(Box::new(edit))
+    }
+    fn apply(&mut self, edit: Change) {
         if self.busy {
             return;
         }
