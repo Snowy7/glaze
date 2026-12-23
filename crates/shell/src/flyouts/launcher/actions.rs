@@ -108,7 +108,7 @@ pub fn of(item: &Item, known: &Known) -> Vec<Action> {
                 add("Delete link", Icon::Delete, "", Act::DeleteLink);
             }
         }
-        Run::Tool(_) | Run::Page(_) | Run::Studio(_) | Run::Do(_) | Run::Theme(_) | Run::Terminal(_) | Run::Ask | Run::Copy(_) => {}
+        Run::Tool(_) | Run::Page(_) | Run::Studio(_) | Run::Do(_) | Run::Theme(_) | Run::Clock(_) | Run::Terminal(_) | Run::Ask | Run::Copy(_) => {}
     }
     if item.remembered() {
         match known.short_name {

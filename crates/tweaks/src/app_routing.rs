@@ -74,7 +74,7 @@ const MEDIA: Opener = opener!("Media", "Media", "Music and video", types!(
 const CALCULATOR_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AppKey\18";
 
 /// The apps that can be offered.
-pub const APPS: [Program; 4] = [Program::Notes, Program::Photos, Program::Media, Program::Calculator];
+pub const APPS: [Program; 5] = [Program::Notes, Program::Photos, Program::Media, Program::Calculator, Program::Clock];
 
 /// The name Windows' default apps know `app` by.
 pub fn registered_name(app: Program) -> Option<&'static str> {
@@ -83,6 +83,10 @@ pub fn registered_name(app: Program) -> Option<&'static str> {
 
 fn opener(app: Program) -> Option<Opener> {
     match app {
+        Program::Clock => Some(Opener {
+            associations: r"Software\Glaze\Apps\Clock\Capabilities\URLAssociations",
+            ..opener!("Clock", "Clock link", "Alarms, timers and world clocks", &[])
+        }),
         Program::Notes => Some(NOTES),
         Program::Photos => Some(PHOTOS),
         Program::Media => Some(MEDIA),
@@ -97,6 +101,7 @@ fn writes(app: Program, executable: &Path) -> Result<Vec<Write>> {
     if app == Program::Calculator {
         return Ok(vec![text(CALCULATOR_KEY, "ShellExecute", path.to_owned())]);
     }
+    let clock = app == Program::Clock;
     let Some(app) = opener(app) else { bail!("{app:?} has no files of its own") };
     let mut writes = vec![
         text(app.class_key, "", app.kind.into()),
@@ -107,6 +112,10 @@ fn writes(app: Program, executable: &Path) -> Result<Vec<Write>> {
         text(app.capabilities, "ApplicationIcon", format!("\"{path}\",0")),
         text(r"Software\RegisteredApplications", app.name, app.capabilities.into()),
     ];
+    if clock {
+        writes.push(text(app.class_key, "URL Protocol", String::new()));
+        writes.push(text(app.associations, "ms-clock", app.class.to_owned()));
+    }
     for &(extension, openers) in app.types {
         writes.push(text(app.associations, extension, app.class.into()));
         writes.push(text(openers, app.class, String::new()));

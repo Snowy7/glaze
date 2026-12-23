@@ -418,6 +418,8 @@ pub static SETTINGS: &[Setting] = &[
         .words("replace windows launcher run box clipboard shortcut"),
     sw("replace_calculator", "Calculator", "The keyboard's calculator key", C, "/replace/calculator", false, REPLACE)
         .words("replace windows calculator key"),
+    sw("replace_clock", "Clock", "Offers Clock for Windows clock links", C, "/replace/clock", false, REPLACE)
+        .words("replace windows clock alarms timers stopwatch"),
     sw("replace_notes", "Text and documents", "Offers Notes for them", C, "/replace/notes", false, REPLACE)
         .words("replace windows notepad notes txt markdown pdf word book default app"),
     sw("replace_photos", "Pictures", "Offers Photos for them", C, "/replace/photos", false, REPLACE)

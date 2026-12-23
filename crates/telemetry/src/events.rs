@@ -20,6 +20,7 @@ closed!(Process {
     Settings,
     Notes,
     Calculator,
+    Clock,
     Tools,
     Session,
     Plugins,
@@ -53,6 +54,7 @@ closed!(App {
     Settings,
     Notes,
     Calculator,
+    Clock,
     Tools
 });
 closed!(Feature {

@@ -11,6 +11,7 @@ pub enum Program {
     Files,
     Tasks,
     Calculator,
+    Clock,
     Notes,
     Settings,
     Tools,
@@ -27,6 +28,7 @@ impl Program {
             Self::Files => "glaze-files",
             Self::Tasks => "glaze-tasks",
             Self::Calculator => "glaze-calculator",
+            Self::Clock => "glaze-clock",
             Self::Notes => "glaze-notes",
             Self::Settings => "glaze-settings",
             Self::Tools => "glaze-tools",
@@ -96,6 +98,24 @@ use Program::{Ctl, Files, Media, Photos, Studio, Tasks};
 
 /// Named by what they are about, so that a sorted list keeps them together.
 pub static TOOLS: &[Tool] = &[
+    Tool {
+        name: "clock_read",
+        title: "Read Clock",
+        about: "Alarms, timers (due in Unix milliseconds), stopwatch, cities and missed reminders.",
+        program: Program::Clock,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "clock_set",
+        title: "Set Clock",
+        about: "Set a reminder or control the stopwatch. Returns clock_read.",
+        program: Program::Clock,
+        effect: Changes,
+        first: "command",
+        input: || object(&["command"], json!({"command": text("timer tea 4 min, alarm 7:30 (local), focus, stop <id>, stopwatch or pause")})),
+    },
     Tool {
         name: "calculate",
         title: "Calculate",
@@ -187,8 +207,8 @@ pub static TOOLS: &[Tool] = &[
         effect: Changes,
         first: "app",
         input: || object(&["app"], json!({
-            "app": {"type": "string", "enum": ["studio", "files", "storage", "photos", "media", "tasks", "settings", "notes", "calculator", "tools"]},
-            "at": text("studio: a setting's id. files and storage: a folder. photos and media: a file or folder. settings: a page (display, sound, network, bluetooth, power, storage, apps, notifications, mouse, keyboard, time and language, accessibility, privacy, updates, about). notes: a file. calculator: a sum. tools: registry, events, devices or disks"),
+            "app": {"type": "string", "enum": ["studio", "files", "storage", "photos", "media", "tasks", "settings", "notes", "calculator", "clock", "tools"]},
+            "at": text("studio: a setting's id. files and storage: a folder. photos and media: a file or folder. settings: a page (display, sound, network, bluetooth, power, storage, apps, notifications, mouse, keyboard, time and language, accessibility, privacy, updates, about). notes: a file. calculator: a sum. clock: alarms, timers, stopwatch or world. tools: registry, events, devices or disks"),
         })),
     },
     // --- Settings ---------------------------------------------------------------------------
@@ -713,6 +733,7 @@ mod tests {
                 Files => include_str!("../../files/src/agent.rs"),
                 Tasks => include_str!("../../tasks/src/agent.rs"),
                 Program::Calculator => include_str!("../../calculator/src/agent.rs"),
+                Program::Clock => include_str!("../../clock/src/agent.rs"),
                 Program::Notes => include_str!("../../notes/src/agent.rs"),
                 Program::Settings => include_str!("../../settings/src/agent.rs"),
                 Program::Tools => include_str!("../../tools/src/agent.rs"),

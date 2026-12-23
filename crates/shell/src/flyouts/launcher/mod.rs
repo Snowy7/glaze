@@ -749,6 +749,11 @@ impl Launcher {
     fn run(&mut self, item: &Item, cx: &mut Cx) -> Effect {
         match &item.run {
             Run::App { path, .. } => actions::open(path, &item.name),
+            Run::Clock(command) => {
+                if !item::launch("clock", &[command]) {
+                    return Effect::None;
+                }
+            }
             Run::Tool(key) => {
                 if !item::launch(key, &[]) {
                     return Effect::None;

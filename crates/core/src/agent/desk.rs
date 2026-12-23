@@ -468,6 +468,7 @@ fn open(input: &Open) -> Result<Value> {
         "settings" => ("glaze-settings", vec!["--inactive".to_owned()]),
         "notes" => ("glaze-notes", vec!["--inactive".to_owned()]),
         "calculator" => ("glaze-calculator", vec!["--inactive".to_owned()]),
+        "clock" => ("glaze-clock", vec!["--inactive".to_owned()]),
         "tools" => ("glaze-tools", vec!["--inactive".to_owned()]),
         other => bail!("There is no app {other:?}."),
     };
@@ -476,6 +477,10 @@ fn open(input: &Open) -> Result<Value> {
         ("storage", at) => args.push(format!("storage:{}", at.unwrap_or(r"C:\"))),
         ("tasks", Some(_)) => bail!("Task Manager opens as a whole; leave `at` out."),
         // The page or the sum is the first word: flags of the apps are not an agent's to give.
+        ("clock", Some(page)) => {
+            ensure!(matches!(page, "alarms" | "timers" | "stopwatch" | "world"), "Choose alarms, timers, stopwatch or world.");
+            args.push(page.to_owned());
+        }
         ("settings" | "calculator" | "tools", Some(at)) => {
             ensure!(!at.starts_with("--"), "{at} is not a place in {}.", input.app);
             args.insert(0, at.to_owned());

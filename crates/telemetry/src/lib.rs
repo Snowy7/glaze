@@ -282,6 +282,7 @@ pub fn init(process: Process) {
         Process::Settings => App::Settings,
         Process::Notes => App::Notes,
         Process::Calculator => App::Calculator,
+        Process::Clock => App::Clock,
         Process::Tools => App::Tools,
         _ => return,
     };

@@ -218,7 +218,7 @@ const REPLACED: [(&str, &[&str]); 2] = [
         "Shortcuts",
         &["experimental_files_default", "replace_file_dialogs", "replace_settings", "replace_tasks", "replace_search", "capture_shortcuts", "replace_calculator"],
     ),
-    ("Files", &["replace_notes", "replace_photos", "replace_media"]),
+    ("Files and links", &["replace_notes", "replace_photos", "replace_media", "replace_clock"]),
 ];
 
 fn replaced() -> impl Iterator<Item = &'static crate::settings::Setting> {
@@ -261,7 +261,7 @@ pub fn replace(app: &App, b: &mut B, c: &mut Col) {
         }
     });
     group(b, c, files, |b, c| {
-        for (&id, app_name) in kinds.iter().zip(["Notes", "Photos", "Media"]) {
+        for (&id, app_name) in kinds.iter().zip(["Notes", "Photos", "Media", "Clock"]) {
             rows(app, b, c, &[id]);
             let s = crate::settings::Setting::get(id).unwrap();
             if app.get(s.doc, s.path).and_then(Value::as_bool) == Some(true) {

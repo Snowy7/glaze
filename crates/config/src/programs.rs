@@ -14,6 +14,7 @@ pub enum Program {
     Settings,
     Notes,
     Calculator,
+    Clock,
     /// Registry, events, devices and disks.
     Tools,
 }
@@ -30,6 +31,7 @@ impl Program {
             Self::Settings => "glaze-settings.exe",
             Self::Notes => "glaze-notes.exe",
             Self::Calculator => "glaze-calculator.exe",
+            Self::Clock => "glaze-clock.exe",
             Self::Tools => "glaze-tools.exe",
         }
     }
@@ -58,6 +60,7 @@ impl Program {
         Some(match name.strip_suffix(".exe").or_else(|| name.strip_suffix(".msc")).unwrap_or(&name) {
             "taskmgr" => (Self::Tasks, None),
             "notepad" => (Self::Notes, None),
+            "ms-clock:" => (Self::Clock, None),
             "calc" | "calculator:" => (Self::Calculator, None),
             "regedit" => (Self::Tools, Some("registry")),
             "eventvwr" => (Self::Tools, Some("events")),

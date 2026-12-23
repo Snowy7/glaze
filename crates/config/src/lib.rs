@@ -149,6 +149,9 @@ pub struct Replace {
     pub media: bool,
     /// The keyboard's calculator key.
     pub calculator: bool,
+    /// Offer Clock for ms-clock links.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clock: bool,
 }
 
 impl Replace {
@@ -167,6 +170,7 @@ impl Replace {
             Program::Photos => self.photos,
             Program::Media => self.media,
             Program::Calculator => self.calculator,
+            Program::Clock => self.clock,
             _ => false,
         }
     }

@@ -16,6 +16,7 @@ replace_settings	Settings	In place of Windows	replace windows settings control p
 replace_tasks	Task Manager	In place of Windows	replace windows task manager processes shortcut
 replace_search	Search, Run and clipboard history	In place of Windows	replace windows launcher run box clipboard shortcut
 replace_calculator	Calculator	In place of Windows	replace windows calculator key
+replace_clock	Clock	In place of Windows	replace windows clock alarms timers stopwatch
 replace_notes	Text and documents	In place of Windows	replace windows notepad notes txt markdown pdf word book default app
 replace_photos	Pictures	In place of Windows	replace windows photos image viewer default app
 replace_media	Music and video	In place of Windows	replace windows media player movies default app

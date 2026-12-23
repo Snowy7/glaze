@@ -32,6 +32,7 @@ pub enum Run {
     App { path: String, packaged: bool },
     /// One of our own programs, by its short name.
     Tool(&'static str),
+    Clock(String),
     /// An `ms-settings:` address.
     Page(String),
     /// A setting in Studio, by its id.
@@ -111,7 +112,7 @@ impl Item {
             Run::File { .. } => "File",
             Run::Address(_) => "Web",
             Run::Ask => "Question",
-            Run::Do(_) | Run::Terminal(_) => "Command",
+            Run::Clock(_) | Run::Do(_) | Run::Terminal(_) => "Command",
             Run::Window(_) => "Window",
             Run::Snippet(_) => "Snippet",
             Run::Theme(_) => "Theme",
@@ -131,7 +132,7 @@ impl Item {
             Run::Address(_) => "Open browser",
             Run::Ask => "Ask",
             Run::Do(command) => command.verb(),
-            Run::Terminal(_) => "Run",
+            Run::Clock(_) | Run::Terminal(_) => "Run",
             Run::Window(_) => "Switch to window",
             Run::Theme(_) => "Use theme",
             Run::Snippet(_) | Run::Clip(_) | Run::Emoji(_) => "Paste",
@@ -160,7 +161,7 @@ impl Item {
 
     /// Whether choosing it is learned: it will be there again under the same id.
     pub fn remembered(&self) -> bool {
-        !matches!(self.run, Run::Window(_) | Run::Clip(_) | Run::Copy(_) | Run::Ask | Run::Terminal(_))
+        !matches!(self.run, Run::Window(_) | Run::Clip(_) | Run::Copy(_) | Run::Ask | Run::Clock(_) | Run::Terminal(_))
             && ![ELSEWHERE, "find:", "path:", "level:"].iter().any(|start| self.id.starts_with(start))
     }
 
@@ -351,6 +352,16 @@ pub fn typed(query: &str, links: &[Link]) -> Option<Item> {
     if let Some(line) = query.strip_prefix('>').map(str::trim).filter(|l| !l.is_empty()) {
         return Some(Item::new("terminal:", format!("Run “{line}”"), Art::Icon(Icon::Terminal), Run::Terminal(line.into())).detail("In the terminal"));
     }
+    let (verb, value) = query.split_once(char::is_whitespace).unwrap_or((query, ""));
+    let value = value.trim();
+    let command = match verb.to_ascii_lowercase().as_str() {
+        "alarm" | "timer" if !value.is_empty() => Some(format!("{} {value}", verb.to_ascii_lowercase())),
+        "stopwatch" if value.is_empty() => Some("stopwatch".to_owned()),
+        _ => None,
+    };
+    if let Some(command) = command {
+        return Some(Item::new("clock:", query, Art::Icon(Icon::Clock), Run::Clock(command)).detail("Glaze Clock"));
+    }
     let (word, rest) = query.split_once(char::is_whitespace)?;
     let link = links.iter().find(|l| l.address.contains("{}") && l.keyword.eq_ignore_ascii_case(word))?;
     let rest = rest.trim();
@@ -480,6 +491,7 @@ const TOOLS: &[(&str, &str, &str, Icon)] = &[
     ("desktop", "Glaze Desktop Preview", "independent desktop standalone shell", Icon::Desktop),
     ("files", "Glaze Files", "file explorer folders storage", Icon::Folder),
     ("notes", "Glaze Notes", "notepad text editor write txt markdown pdf word document reader", Icon::Notes),
+    ("clock", "Glaze Clock", "time alarm timer stopwatch focus world", Icon::Clock),
     ("calculator", "Glaze Calculator", "calc numbers math convert units", CALCULATOR),
     ("tools", "Glaze System Tools", "registry editor event viewer device manager disk management", Icon::Wrench),
 ];
