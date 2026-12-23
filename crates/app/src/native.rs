@@ -4,7 +4,10 @@ use std::cell::RefCell;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     Graphics::Gdi::ClientToScreen,
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Memory::{HeapOptimizeResources, HeapSetInformation},
+    },
     UI::{
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
@@ -13,6 +16,17 @@ use windows::Win32::{
         },
     },
 };
+
+/// Gives memory that was freed back to Windows, instead of keeping it for later.
+pub fn trim() {
+    // HEAP_OPTIMIZE_RESOURCES_INFORMATION: version 1, no flags.
+    let how = [1u32, 0];
+    // SAFETY: a documented request for all heaps of the process, with its own small struct.
+    let asked = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some((&raw const how).cast()), size_of_val(&how)) };
+    if let Err(error) = asked {
+        log::debug!("trimming heaps: {error}");
+    }
+}
 
 type Hook = Box<dyn FnMut()>;
 thread_local! {

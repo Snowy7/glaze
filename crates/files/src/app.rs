@@ -204,6 +204,8 @@ pub struct App {
     pub surface: Surface,
     pub backdrop: glaze_app::backdrop::Client,
     pub glass_active: bool,
+    /// When the window's pixels can go, because nothing in it moves.
+    pub rest: glaze_app::glass::Rest,
     first_frame: bool,
     window_geometry: Option<((u32, u32), f32, f32, bool)>,
     pub theme: Theme,
@@ -369,6 +371,7 @@ impl App {
             layered,
             backdrop,
             glass_active: false,
+            rest: glaze_app::glass::Rest::default(),
             first_frame: true,
             window_geometry: None,
             theme,
@@ -531,6 +534,16 @@ impl App {
                 self.surface.release();
             }
         }
+    }
+
+    /// Lets go of the window's pixels until something in it changes.
+    pub fn let_go(&mut self) {
+        if self.glass_active {
+            self.layered.rest();
+        } else {
+            self.surface.rest();
+        }
+        glaze_app::native::trim();
     }
 
     pub fn show(&mut self, no_activate: bool) {
@@ -2861,6 +2874,7 @@ impl App {
                 return Ok(false);
             }
             Event::Close => self.request_close(),
+            Event::VisibilityChanged => return Ok(true),
             Event::Activated => {
                 // Other programs delete too, and nothing watches the Recycle Bin.
                 if self.in_bin() && !self.loading && !self.busy {

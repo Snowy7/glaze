@@ -110,6 +110,8 @@ struct Studio {
     frame: Option<(bool, glaze_ui::Rgba)>,
     /// The blur under the window, when the theme is glass.
     glass: glaze_app::glass::Glass,
+    /// When the window's pixels can go, because nothing in it moves.
+    rest: glaze_app::glass::Rest,
     /// The full-screen first run, while it covers the displays.
     onboarding: Option<onboarding::Session>,
     /// Display frames wake the loop while the page glides, and when they were asked for.
@@ -150,6 +152,7 @@ impl Studio {
         }
         self.sync_frame();
         self.sync_frost();
+        self.rest.drawn();
         let Studio { app, ui, surface, glass, .. } = self;
         let size = surface.client_size();
         if size.0 == 0 || size.1 == 0 {
@@ -528,7 +531,7 @@ fn run() -> Result<()> {
     {
         app.message(msg);
     }
-    let studio = Rc::new(RefCell::new(Studio { app, ui, surface, menu: None, picking: None, edit: None, frame: None, glass, onboarding, frames: None }));
+    let studio = Rc::new(RefCell::new(Studio { app, ui, surface, menu: None, picking: None, edit: None, frame: None, glass, rest: glaze_app::glass::Rest::default(), onboarding, frames: None }));
     {
         let mut s = studio.borrow_mut();
         s.sync_frame();
@@ -613,7 +616,7 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
     loop {
         let deadline = {
             let s = studio.borrow();
-            s.app.deadline().into_iter().chain(s.edit.as_ref().and_then(edit_mode::Session::deadline)).min()
+            s.app.deadline().into_iter().chain(s.edit.as_ref().and_then(edit_mode::Session::deadline)).chain(s.rest.at()).min()
         };
         let timeout = deadline.map_or(u32::MAX, |d| {
             d.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128 - 1) as u32
@@ -687,6 +690,10 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
             return Ok(());
         }
         s.render();
+        let Studio { rest, glass, surface, .. } = &mut *s;
+        if rest.due() {
+            glass.rest(surface);
+        }
         s.sync_frames();
         if s.onboarding.is_some() && !matches!(s.app.overlay, Some(app::Overlay::FirstRun { .. })) {
             s.end_onboarding();

@@ -193,6 +193,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         app.surface
             .present(ui, app.surface.origin(), (width, height), list)?;
     }
+    app.rest.drawn();
     app.record_window_geometry((width, height), radius, app.surface.scale());
     app.painted();
     app.place_preview_handler();

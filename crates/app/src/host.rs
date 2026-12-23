@@ -1,6 +1,6 @@
 //! The window host: one surface, one runtime, the person's look, and nothing running while
 //! nothing happens. Headless flags drive the same view without a window (see the crate docs).
-use crate::{glass::{self, Glass}, look, native};
+use crate::{glass::{self, Glass, Rest}, look, native};
 use anyhow::{Context, Result, bail};
 use glaze_ui::{
     AnimationFrames, Chrome, Cursor, Event, FileWatch, Kind, Rect, Rgba, Role,
@@ -552,6 +552,7 @@ struct Host<M: Model> {
     stale_look: Arc<AtomicBool>,
     /// The window moved, was shown or changed its look: the frost has to follow.
     moved: bool,
+    rest: Rest,
     closed: bool,
 }
 
@@ -705,7 +706,11 @@ impl<M: Model> Host<M> {
         {
             self.frames = Some((self.surface.animation_frames(FRAMES), Instant::now()));
         }
-        system::wake_at(self.rt.wake_at().map(|at| self.started + at));
+        if self.rest.due() {
+            self.glass.rest(&mut self.surface);
+        }
+        let next = self.rt.wake_at().map(|at| self.started + at);
+        system::wake_at(next.into_iter().chain(self.rest.at()).min());
         Ok(self.requests())
     }
 
@@ -743,6 +748,7 @@ impl<M: Model> Host<M> {
     }
 
     fn present(&mut self) -> Result<()> {
+        self.rest.drawn();
         self.surface.set_chrome(&chrome(&self.rt));
         if self.rt.size() != self.surface.client_size() && self.surface.client_size() == (0, 0) {
             return Ok(()); // minimized
@@ -901,6 +907,7 @@ fn window<M: Model>(
         around: None,
         stale_look,
         moved: true,
+        rest: Rest::default(),
         closed: false,
     };
     host.dress(&theme);

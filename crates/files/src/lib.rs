@@ -321,7 +321,14 @@ fn run() -> anyhow::Result<()> {
         if app.closing {
             break;
         }
-        // No timer or periodic wake while idle. Scroll animation alone requests finite waits.
+        if app.rest.due() {
+            app.let_go();
+        }
+        if let Some(at) = app.rest.at() {
+            let left = at.saturating_duration_since(std::time::Instant::now());
+            next = Some(next.map_or(left, |d| d.min(left)));
+        }
+        // No timer or periodic wake while idle: only scrolling, and the one rest after a frame.
         let timeout = next.map_or(u32::MAX, |d| {
             d.as_millis().clamp(1, u32::MAX as u128) as u32
         });

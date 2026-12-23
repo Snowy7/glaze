@@ -5,6 +5,7 @@ use anyhow::Result;
 use glaze_ui::{
     DisplayList, GlassMaterial, Op, Rect, Rgba, Surface, Ui, glass::Shape, layered_app::LayeredApp,
 };
+use std::time::{Duration, Instant};
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
 
 pub struct Glass {
@@ -81,6 +82,16 @@ impl Glass {
             .follow_move_below(surface.hwnd(), underlay, surface.client_size(), surface.scale())
     }
 
+    /// Lets go of the window's pixels, on either canvas, while nothing in it moves.
+    pub fn rest(&mut self, surface: &mut Surface) {
+        if self.on {
+            self.canvas.rest();
+        } else {
+            surface.rest();
+        }
+        native::trim();
+    }
+
     /// Shows a frame of `size` on the alpha canvas, cut to the window's round corners.
     pub fn present(&mut self, surface: &mut Surface, ui: &mut Ui, mut list: DisplayList, size: (u32, u32)) -> Result<bool> {
         list.ops = vec![Op::RoundedClipped {
@@ -89,6 +100,26 @@ impl Glass {
             ops: list.ops.into(),
         }];
         self.canvas.present(surface, ui, list)
+    }
+}
+
+/// When a window's pixels can go: a while after its last frame, so that hovers and animations
+/// in between never wait for a whole one.
+#[derive(Default)]
+pub struct Rest(Option<Instant>);
+impl Rest {
+    const AFTER: Duration = Duration::from_secs(4);
+
+    pub fn drawn(&mut self) {
+        self.0 = Some(Instant::now());
+    }
+    /// When to look again.
+    pub fn at(&self) -> Option<Instant> {
+        self.0.map(|drawn| drawn + Self::AFTER)
+    }
+    /// True once, when the time has come.
+    pub fn due(&mut self) -> bool {
+        self.0.take_if(|drawn| drawn.elapsed() >= Self::AFTER).is_some()
     }
 }
 
