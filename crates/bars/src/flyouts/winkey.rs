@@ -9,9 +9,11 @@
 //! held) replace the action center, both while `launcher.winKey` is on and the native taskbar is
 //! hidden. The shortcuts of Windows' own tools are each a choice of the person (`config.json`,
 //! `replace`): Win+E, Win+I, Win+R, Win+S, Win+Q, Win+V and Win+. for the launcher, Ctrl+Shift+Esc,
-//! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys. Where Explorer doesn't run at all
-//! (docs/no-explorer.md), Win+Tab and the media keys are Glaze's too. Every other key passes
-//! through.
+//! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys. Win and a number are the dock's
+//! where it replaces the taskbar. Where Explorer doesn't run at all (docs/no-explorer.md), Win+Tab,
+//! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+Space,
+//! Win+X, Win+Pause) are Glaze's too; Win and an arrow and the virtual desktops still are
+//! Windows' own. Every other key passes through.
 //! - The release of a lone press is replayed as the unassigned key `vkE8`, then the release, and
 //!   swallowed only once the replay is in. Explorer sees a Windows key combination, so Start
 //!   stays closed (AutoHotkey's "menu mask key"), and the launcher opens.
@@ -22,6 +24,8 @@
 //!   with the user's own Win key still down, Windows refused it: measured). Win+Shift+S is the same.
 //! - Print Screen and Ctrl+Shift+Esc are swallowed whole and open their app at once; the mask key
 //!   is the last input then.
+//! - Win+D and the like need no right to the foreground: they act at once as well, and again with
+//!   every press while the Windows key stays down.
 //! - Alt+Tab opens the window switcher, which never has the keyboard: the hook keeps every key
 //!   while it is open, and Alt's release, replayed like the Windows key's, takes the window. After
 //!   Win+Tab and Ctrl+Alt+Tab it stays until Enter, Esc or a click ([`WinKey::reset`]).
@@ -43,7 +47,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
-    VK_DELETE, VK_DOWN, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
+    VK_DELETE, VK_DOWN, VK_HOME, VK_LEFT, VK_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
     VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -52,8 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN,
 };
 
-use crate::actions::MediaAction;
+use crate::actions::{Direction, MediaAction};
 use crate::flyouts::Done;
+use crate::system::Desk;
 use crate::wake::{Msg, Waker};
 
 /// Unassigned virtual key: pressed between the Windows key's press and release, it makes them a
@@ -88,6 +93,16 @@ pub enum Target {
     Switch(Switch),
     Sound(Sound),
     Media(MediaAction),
+    /// Win and a number: the dock's app at this place, from 0.
+    App(u8),
+    /// Win+D, Win+M and Win+Home: all windows.
+    Desk(Desk),
+    /// Win+Space: the next keyboard layout, with Shift the one before.
+    Layout(Direction),
+    /// Win+X.
+    Power,
+    /// Win+Pause.
+    About,
 }
 
 /// What a key means to the window switcher. The first of `Next`, `Back` and `Stay` opens it.
@@ -133,9 +148,11 @@ impl Wants {
     pub const SWITCHER: Self = Self(1 << 6);
     /// The volume keys.
     pub const SOUND: Self = Self(1 << 7);
-    /// Explorer doesn't run: Win+Tab and the media keys too, and the volume keys also in a
-    /// fullscreen app, as nobody else answers them.
+    /// Explorer doesn't run: its taskbar's shortcuts and the media keys too, and the volume keys
+    /// also in a fullscreen app, as nobody else answers them.
     pub const ALONE: Self = Self(1 << 8);
+    /// Win and a number.
+    pub const DOCK: Self = Self(1 << 9);
     /// What needs a bar that can open flyouts.
     const FLYOUTS: Self = Self(Self::PANELS.0 | Self::SEARCH.0);
 
@@ -175,6 +192,7 @@ impl Target {
         const TAB: u8 = VK_TAB.0 as u8;
         const PERIOD: u8 = VK_OEM_PERIOD.0 as u8;
         const SEMICOLON: u8 = VK_OEM_1.0 as u8;
+        const PAUSE: u8 = VK_PAUSE.0 as u8;
         let (target, needs) = match u8::try_from(vk).ok()? {
             b'N' => (Self::Notifications, Wants::PANELS),
             b'A' => (Self::Quick, Wants::PANELS),
@@ -184,9 +202,31 @@ impl Target {
             b'V' => (Self::Clipboard, Wants::SEARCH),
             PERIOD | SEMICOLON => (Self::Emoji, Wants::SEARCH),
             TAB => (Self::Switch(Switch::Stay), Wants::ALONE),
+            b'X' => (Self::Power, Wants::ALONE),
+            PAUSE => (Self::About, Wants::ALONE),
+            number @ b'1'..=b'9' => (Self::App(number - b'1'), Wants::DOCK),
+            b'0' => (Self::App(9), Wants::DOCK),
             _ => return None,
         };
         wants.has(needs).then_some(target)
+    }
+
+    /// A key with the Windows key that acts at once: none of these needs the foreground.
+    fn of_window_key(vk: u16, mods: Held, wants: Wants) -> Option<Self> {
+        const D: VIRTUAL_KEY = VIRTUAL_KEY(b'D' as u16);
+        const M: VIRTUAL_KEY = VIRTUAL_KEY(b'M' as u16);
+        if !wants.has(Wants::ALONE) || mods.ctrl || mods.alt || mods.win {
+            return None;
+        }
+        Some(match (VIRTUAL_KEY(vk), mods.shift) {
+            (D, false) => Self::Desk(Desk::Toggle),
+            (M, false) => Self::Desk(Desk::Clear),
+            (M, true) => Self::Desk(Desk::Back),
+            (VK_HOME, false) => Self::Desk(Desk::Others),
+            (VK_SPACE, false) => Self::Layout(Direction::Right),
+            (VK_SPACE, true) => Self::Layout(Direction::Left),
+            _ => return None,
+        })
     }
 
     /// A key of its own that has nothing to do with the others held.
@@ -232,8 +272,8 @@ pub enum Action {
     /// opens on Win's release). If the hook can't, [`Machine::cancel_swallow`] lets the letter
     /// through.
     Panel(Target),
-    /// A key that is no Windows key combination (Print Screen, Ctrl+Shift+Esc, Alt+Tab): swallow
-    /// it and do its thing now.
+    /// A key that is no Windows key combination (Print Screen, Ctrl+Shift+Esc, Alt+Tab), or one
+    /// that needs no right to the foreground: swallow it and do its thing now.
     Now(Target),
     /// The rest of a swallowed letter (its repeats and its release).
     Swallow,
@@ -332,6 +372,11 @@ impl Machine {
                 Action::Pass
             }
             (Some(_), true) => {
+                if let Some(target) = Target::of_window_key(vk, mods, wants) {
+                    self.combo = true;
+                    self.swallowing = Some(vk);
+                    return Action::Now(target);
+                }
                 // The first key after the Windows key, if it's a wanted one: only when no modifier
                 // was held before or during the Windows key press.
                 // Win+Shift+S has Shift, whichever of the two went down first.
@@ -527,7 +572,11 @@ fn can_open(target: Target) -> bool {
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut c_void);
     let over_fullscreen = match target {
         Target::Tasks => true,
-        Target::Sound(_) | Target::Media(_) => Wants(WANTS.load(Ordering::Relaxed)).has(Wants::ALONE),
+        Target::Sound(_)
+        | Target::Media(_)
+        | Target::App(_)
+        | Target::Desk(_)
+        | Target::Layout(_) => Wants(WANTS.load(Ordering::Relaxed)).has(Wants::ALONE),
         _ => false,
     };
     // SAFETY: a read-only query; a stale handle reads as not hung.
@@ -737,6 +786,35 @@ mod tests {
             .iter()
             .map(|&(vk, down, ours)| machine.on_key(vk, down, ours, PANELS, NONE))
             .collect()
+    }
+
+    #[test]
+    fn window_shortcuts_act_with_every_press_while_the_windows_key_is_down() {
+        const D: u16 = b'D' as u16;
+        let alone = PANELS.with(Wants::ALONE, true);
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, alone, NONE);
+        for _ in 0..2 {
+            assert_eq!(machine.on_key(D, true, false, alone, NONE), Action::Now(Target::Desk(Desk::Toggle)));
+            assert_eq!(machine.on_key(D, true, false, alone, NONE), Action::Swallow);
+            assert_eq!(machine.on_key(D, false, false, alone, NONE), Action::Swallow);
+        }
+        assert_eq!(machine.on_key(D, true, false, alone, CTRL), Action::Pass, "a virtual desktop, Windows' own");
+        assert_eq!(machine.on_key(LWIN, false, false, alone, NONE), Action::Pass, "no launcher after it");
+        machine.on_key(LWIN, true, false, PANELS, NONE);
+        assert_eq!(machine.on_key(D, true, false, PANELS, NONE), Action::Pass, "Explorer's own");
+    }
+
+    #[test]
+    fn numbers_are_the_docks_apps_and_open_with_the_release() {
+        let dock = PANELS.with(Wants::DOCK, true);
+        let mut machine = Machine::default();
+        for (key, place) in [(b'1', 0), (b'9', 8), (b'0', 9)] {
+            machine.on_key(LWIN, true, false, dock, NONE);
+            assert_eq!(machine.on_key(key.into(), true, false, dock, NONE), Action::Panel(Target::App(place)));
+            machine.on_key(key.into(), false, false, dock, NONE);
+            assert_eq!(machine.on_key(LWIN, false, false, dock, NONE), Action::Open(Target::App(place)));
+        }
     }
 
     #[test]

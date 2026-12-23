@@ -888,10 +888,12 @@ impl Flyouts {
     fn follow_session(&mut self) {
         let alone = glaze_tweaks::sign_in::running();
         self.toasts.follow(alone, &self.lanes.waker, &self.lanes.icons);
-        let hidden = glaze_bars::config::path()
-            .and_then(|p| glaze_bars::BarsConfig::load(&p))
-            .is_ok_and(|c| c.taskbar_mode() == glaze_bars::TaskbarMode::Hide);
-        let wants = wanted_keys(alone).with(Wants::PANELS, self.look.win_key && hidden);
+        let config = glaze_bars::config::path().and_then(|p| glaze_bars::BarsConfig::load(&p)).ok();
+        let hidden = config.as_ref().is_some_and(|c| c.taskbar_mode() == glaze_bars::TaskbarMode::Hide);
+        let ours = self.look.win_key && hidden;
+        let wants = wanted_keys(alone)
+            .with(Wants::PANELS, ours)
+            .with(Wants::DOCK, (ours || alone) && config.is_some_and(|c| c.dock.enabled));
         WinKey::set_wants(wants);
         if wants.any() != self.winkey.is_some() {
             self.winkey = wants
@@ -944,27 +946,13 @@ impl Flyouts {
                 Msg::Flyout(Done::Changed(Watched::Apps)) => {
                     self.index_due = Some(Instant::now() + Duration::from_secs(3))
                 }
-                Msg::Flyout(Done::WinKey(_, winkey::Target::Switch(key))) => {
-                    self.close(ui);
-                    bars.switch(ui, key);
-                }
-                Msg::Flyout(Done::WinKey(_, winkey::Target::Sound(key))) => {
-                    self.level.sound(ui, &self.look, key, level_place(bars));
-                }
-                Msg::Flyout(Done::WinKey(_, winkey::Target::Media(action))) => self.level.media(action),
                 Msg::Flyout(Done::Arrived(notes)) => self.arrived(ui, notes),
+                Msg::Flyout(Done::WinKey(_, target)) if self.windows_key(ui, bars, target) => {}
                 Msg::Flyout(Done::WinKey(at, target)) => {
                     if at.elapsed() <= Duration::from_millis(500) && bars.can_open_flyouts() {
                         self.win_key(ui, bars, target);
                     } else {
                         match target {
-                            winkey::Target::Files
-                            | winkey::Target::Settings
-                            | winkey::Target::Tasks
-                            | winkey::Target::Capture
-                            | winkey::Target::Switch(_)
-                            | winkey::Target::Sound(_)
-                            | winkey::Target::Media(_) => self.win_key(ui, bars, target),
                             winkey::Target::Launcher | winkey::Target::Clipboard | winkey::Target::Emoji => {
                                 glaze_bars::system::start_menu()
                             }
@@ -974,6 +962,7 @@ impl Flyouts {
                             winkey::Target::Notifications => glaze_bars::system::action_center(
                                 glaze_bars::actions::Panel::Notifications,
                             ),
+                            _ => self.win_key(ui, bars, target),
                         }
                     }
                 }
@@ -1170,6 +1159,32 @@ impl Flyouts {
         }
     }
 
+    /// A key that opens no flyout and no app: it moves windows, or has a small panel of its own.
+    /// Whether it is one.
+    fn windows_key(&mut self, ui: &mut Ui, bars: &mut Bars, target: winkey::Target) -> bool {
+        use glaze_bars::flyouts::language;
+        use winkey::Target;
+        match target {
+            Target::Switch(key) => {
+                self.close(ui);
+                bars.switch(ui, key);
+            }
+            Target::Sound(key) => self.level.sound(ui, &self.look, key, level_place(bars)),
+            Target::Media(action) => self.level.media(action),
+            Target::App(place) => bars.dock_app(place.into()),
+            Target::Desk(what) => glaze_bars::system::desk(what),
+            Target::Layout(side) => {
+                // SAFETY: no preconditions.
+                let front = unsafe { GetForegroundWindow() }.0 as isize;
+                if let (Some(layout), Some(place)) = (language::step(front, side), level_place(bars)) {
+                    self.level.layout(ui, &self.look, layout, place);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// A shortcut of the Windows key. An app opens as itself; the launcher, notifications and
     /// quick settings are anchored where Windows puts them (the top bar's right end). The launcher
     /// opens on the monitor under the mouse; the others on the monitor of the app in front.
@@ -1184,8 +1199,10 @@ impl Flyouts {
             winkey::Target::Settings => return glaze_bars::system::open("ms-settings:".into()),
             winkey::Target::Tasks => return glaze_bars::system::open("taskmgr.exe".into()),
             winkey::Target::Capture => return open_capture(),
-            // `process` gives these to the switcher and the volume panel.
-            winkey::Target::Switch(_) | winkey::Target::Sound(_) | winkey::Target::Media(_) => return,
+            winkey::Target::About => return glaze_bars::system::open("ms-settings:about".into()),
+            winkey::Target::Power => (Kind::Power, None),
+            // `windows_key` has the others.
+            _ => return,
         };
         let at = if kind == Kind::Launcher {
             pointer()

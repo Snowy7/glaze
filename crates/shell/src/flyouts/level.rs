@@ -1,10 +1,11 @@
-//! What the keyboard's volume and media keys show: a small panel over the dock with the volume,
-//! or with what is playing now. It takes no focus, goes by itself, and exists only meanwhile.
+//! What the keyboard's volume and media keys and Win+Space show: a small panel over the dock with
+//! the volume, what is playing now, or the keyboard layout. It takes no focus, goes by itself, and exists only meanwhile.
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use glaze_bars::actions::MediaAction;
 use glaze_bars::audio::{Audio, Volume};
+use glaze_bars::flyouts::language::Layout;
 use glaze_bars::flyouts::winkey::Sound;
 use glaze_bars::media::{Media, MediaInfo};
 use glaze_bars::wake::{Msg, Waker};
@@ -58,6 +59,7 @@ struct Shown {
 enum What {
     Volume(Volume),
     Playing(MediaInfo),
+    Layout(Layout),
 }
 
 impl Level {
@@ -89,6 +91,11 @@ impl Level {
         let media = self.media.get_or_insert_with(|| Media::new(self.waker.clone()));
         media.set_active(true);
         media.control(action);
+    }
+
+    /// Another keyboard layout was chosen.
+    pub fn layout(&mut self, ui: &mut Ui, look: &Look, layout: Layout, place: Place) {
+        self.show(ui, look, What::Layout(layout), place);
     }
 
     /// News from Core Audio or the players. `place` as in [`sound`](Self::sound).
@@ -223,7 +230,7 @@ fn view(text: &mut Text, look: &Look, s: f32, input: &Interaction, what: &What) 
     let pad = f.px(12.0);
     let (width, height) = match what {
         What::Volume(_) => (f.px(296.0), f.px(52.0)),
-        What::Playing(_) => (f.px(296.0), f.px(60.0)),
+        What::Playing(_) | What::Layout(_) => (f.px(296.0), f.px(60.0)),
     };
     let inside = Rect::new(pad, 0.0, width - pad * 2.0, height);
     match what {
@@ -238,28 +245,53 @@ fn view(text: &mut Text, look: &Look, s: f32, input: &Interaction, what: &What) 
             f.text_in(value, &percent, TextRole::Headline, c.label, Align::End);
         }
         What::Playing(info) => {
-            let size = f.px(36.0);
-            let art = Rect::new(inside.left, ((height - size) / 2.0).round(), size, size);
-            f.fill(art, f.control_radius(size), c.fill);
-            f.icon(art, if info.playing { Icon::Play } else { Icon::Pause }, 16.0, c.label);
-            let left = art.right + f.px(12.0);
-            let words = |top: f32, h: f32| Rect::new(left, top, inside.right - left, h);
+            let icon = if info.playing { Icon::Play } else { Icon::Pause };
             let by = if info.artist.is_empty() { &info.app } else { &info.artist };
-            f.text_in(words(f.px(11.0), f.px(19.0)), &info.title, TextRole::Headline, c.label, Align::Start);
-            f.text_in(words(f.px(30.0), f.px(18.0)), by, TextRole::Subheadline, c.secondary, Align::Start);
+            let sign = sign(&mut f, inside);
+            f.icon(sign, icon, 16.0, c.label);
+            words(&mut f, inside, sign, &info.title, by);
+        }
+        What::Layout(layout) => {
+            let sign = sign(&mut f, inside);
+            f.text_in(sign, &layout.short, TextRole::Footnote, c.label, Align::Center);
+            words(&mut f, inside, sign, &layout.language, &layout.layout);
         }
     }
     (f.list, (width as u32, height as u32))
+}
+
+/// The square at the left of `inside`.
+fn sign(f: &mut Frame, inside: Rect) -> Rect {
+    let size = f.px(36.0);
+    let at = Rect::new(inside.left, ((inside.height() - size) / 2.0).round(), size, size);
+    f.fill(at, f.control_radius(size), f.theme.color.fill);
+    at
+}
+
+/// A title and a line below it, beside the sign.
+fn words(f: &mut Frame, inside: Rect, sign: Rect, title: &str, below: &str) {
+    let (left, c) = (sign.right + f.px(12.0), f.theme.color);
+    let line = |top: f32, height: f32| Rect::new(left, top, inside.right - left, height);
+    f.text_in(line(f.px(11.0), f.px(19.0)), title, TextRole::Headline, c.label, Align::Start);
+    f.text_in(line(f.px(30.0), f.px(18.0)), below, TextRole::Subheadline, c.secondary, Align::Start);
 }
 
 /// Its forms for the golden pictures.
 #[cfg(test)]
 pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, DisplayList, (u32, u32))> {
     let playing = MediaInfo { title: "Clair de Lune".into(), artist: "Claude Debussy".into(), app: "Music".into(), playing: true };
+    let english = Layout {
+        id: "04090409".into(),
+        language: "English (United States)".into(),
+        layout: "US".into(),
+        short: "ENG".into(),
+        region: "US".into(),
+    };
     [
         ("volume", What::Volume(Volume { level: 0.64, muted: false })),
         ("muted", What::Volume(Volume { level: 0.64, muted: true })),
         ("playing", What::Playing(playing)),
+        ("layout", What::Layout(english)),
     ]
     .into_iter()
     .map(|(name, what)| {

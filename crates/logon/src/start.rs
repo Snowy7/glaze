@@ -33,7 +33,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
     Everything,
-    /// Settings and other Store apps won't open, all else works.
+    /// Settings and other Store apps won't open, and windows don't snap; all else works.
     WithoutStoreApps,
     Explorer,
 }

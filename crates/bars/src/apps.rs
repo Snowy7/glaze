@@ -414,6 +414,15 @@ pub fn front_window(except: Option<isize>) -> Option<isize> {
         .map(|hwnd| hwnd.0 as isize)
 }
 
+/// The app windows that aren't minimized, the topmost first.
+pub fn open_windows() -> Vec<HWND> {
+    let ours = std::process::id();
+    let mut windows = top_level_windows();
+    // SAFETY: a read-only query on a handle from EnumWindows.
+    windows.retain(|&hwnd| !unsafe { IsIconic(hwnd) }.as_bool() && taskbar_eligible(&facts(hwnd, ours).0));
+    windows
+}
+
 /// The top-level window that owns `hwnd` (itself if unowned).
 pub fn root_owner(hwnd: isize) -> isize {
     // SAFETY: a read-only query; an invalid handle gives a null result.

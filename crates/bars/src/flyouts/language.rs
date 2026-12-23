@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use crate::actions::Topic;
+use crate::actions::{Direction, Topic};
 use crate::flyouts::{Done, Watched};
 use crate::wake::{Msg, Waker};
 
@@ -285,6 +285,20 @@ pub fn switch(window: isize, id: &str) -> Result<(), String> {
         )
     }
     .map_err(|e| e.to_string())
+}
+
+/// Asks `window` for the layout after its own (or before it), and says which that is. `None` with
+/// only one.
+pub fn step(window: isize, side: Direction) -> Option<Layout> {
+    let mut all = layouts();
+    let now = current(Some(window))?;
+    let at = all.iter().position(|l| l.id == now)?;
+    let to = match side {
+        Direction::Right => (at + 1) % all.len(),
+        Direction::Left => (at + all.len() - 1) % all.len(),
+    };
+    switch(window, &all[to].id).ok().filter(|()| to != at)?;
+    Some(all.swap_remove(to))
 }
 
 thread_local! {

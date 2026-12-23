@@ -3,7 +3,9 @@
 //! Window activation runs on the bar's input thread. The user's click gives the process
 //! foreground rights to pass to the app; the bar itself remains nonactivating.
 
+mod desk;
 mod end_task;
+pub use desk::{Desk, desk};
 pub use end_task::EndTask;
 
 use std::time::Instant;
@@ -207,6 +209,9 @@ pub fn search() {
 
 /// Minimizes every window, or brings them back (Win+D), on the user's click.
 pub fn show_desktop() {
+    if glaze_tweaks::sign_in::running() {
+        return desk(Desk::Toggle);
+    }
     keys(&[VK_LWIN, VIRTUAL_KEY(u16::from(b'D'))]);
 }
 

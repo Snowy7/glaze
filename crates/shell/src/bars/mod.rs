@@ -600,6 +600,28 @@ impl Bars {
     pub fn take_explorer_change(&mut self) -> bool {
         std::mem::take(&mut self.explorer_changed)
     }
+    /// Win and a number: the dock's app at `place`. Its window comes to the front, then the next
+    /// of its windows, and one alone goes away again.
+    pub fn dock_app(&mut self, place: usize) {
+        let Some(index) = self.bars.iter().position(|b| b.kind == BarKind::Dock) else { return };
+        let Some(app) = self.bars[index].items.get(place).cloned() else { return };
+        match (app.windows.as_slice(), app.windows.iter().find(|w| w.active)) {
+            ([], _) => {
+                self.bars[index].animate_item(app.key, true, Instant::now());
+                system::open(app.path);
+            }
+            ([first, ..], None) => _ = system::activate(system::hwnd(first.hwnd)),
+            ([only], Some(_)) => system::minimize(system::hwnd(only.hwnd)),
+            _ => {
+                if let Some(next) = cycle_window_hwnd(&app.windows, true) {
+                    system::activate(system::hwnd(next));
+                }
+            }
+        }
+        self.services.refresh_apps();
+        self.update_items();
+    }
+
     /// The upper edge of the dock at the bottom of `monitor`, on the screen.
     pub fn dock_top(&self, monitor: &Monitor) -> Option<i32> {
         self.bars
