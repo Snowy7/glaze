@@ -51,6 +51,7 @@ pub struct Card {
     pub compact: bool,
     pub reading: Option<String>,
     pub snippets: Vec<(&'static str, String)>,
+    pub limit: Option<u32>,
     pub codes: Vec<String>,
     pub show_codes: bool,
     pub dropped: Vec<PathBuf>,
@@ -77,6 +78,7 @@ impl Card {
             stacked: false,
             compact: false,
             menu: false,
+            limit: None,
             codes: vec![],
             show_codes: false,
             dropped: vec![],
@@ -233,6 +235,9 @@ impl Model for Card {
             .on_context_menu(|m, _, _| m.menu = true)
             .overlay(self.menu.then(|| menu.overlay().at(92., 96.)));
         let has_codes = !self.codes.is_empty() && !self.compact;
+        if let Some(height) = self.limit.filter(|_| !self.compact) {
+            card = card.child(text(format!("Reached the {height} px limit")).h(20.).color(token::LABEL));
+        }
         if has_codes {
             let label = match (self.show_codes, self.codes.len()) {
                 (true, _) => "Back".to_owned(),
@@ -298,7 +303,7 @@ impl Model for Card {
             .child(parts::tool(Icon::More, "More actions", |m: &mut Self| m.menu = true))
             .child(parts::tool(Icon::Close, "Close", Self::leave));
         let height = if self.small.is_some() && !self.compact {
-            if has_codes { 282. } else { 240. }
+            240. + if has_codes { 42. } else { 0. } + if self.limit.is_some() { 28. } else { 0. }
         } else {
             60.
         };

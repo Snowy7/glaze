@@ -1,5 +1,6 @@
 //! Glaze Capture. `glaze-capture` freezes the screen to pick an area, a window or a display;
 //! `--display` takes the display the pointer is on at once, `--delay <seconds>` waits first.
+//! `--scroll` starts the picker in scrolling mode.
 //! `--color` picks a color and copies it; `--answer <window>` sends it to a window instead.
 //! Print Screen and Win+Shift+S start it when the person has said so (Studio, Settings, Capture).
 //!
@@ -9,10 +10,12 @@ mod agent;
 mod card;
 mod codes;
 mod encode;
+mod join;
 mod picker;
 mod pin;
 mod record;
 mod screen;
+mod scroll;
 mod session;
 
 use glaze_app::{Options, Process, picture};
@@ -31,7 +34,7 @@ pub fn main() -> ExitCode {
     };
     let open = |path: &str| -> anyhow::Result<_> { Ok(picture::open(path.as_ref())?.image) };
     match args.next().as_deref() {
-        Some(view @ ("picker" | "color")) => {
+        Some(view @ ("picker" | "color" | "scroll")) => {
             let color = view == "color";
             glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
@@ -56,6 +59,7 @@ pub fn main() -> ExitCode {
             };
             let session = picker::Session {
                 displays: 2,
+                scroll: view == "scroll",
                 color,
                 ..Default::default()
             };
@@ -68,6 +72,16 @@ pub fn main() -> ExitCode {
             ))
         })
         }
+        Some("progress" | "manual" | "denied") => glaze_app::main(Process::Capture, options(scroll::Strip::SIZE), |args, _| {
+            let mut strip = scroll::Strip::default();
+            if args.iter().any(|s| s == "denied") {
+                strip.error = Some("Can’t scroll an administrator or protected window.".into());
+            } else {
+                let image = open(args.last().map_or("", String::as_str))?;
+                strip.progress = Some(scroll::Progress::new(&image, 3742, args.iter().any(|s| s == "manual")));
+            }
+            Ok(strip)
+        }),
         Some("recording") => glaze_app::main(Process::Capture, options(record::Pill::SIZE), |_, _| {
             let mut p = record::Pill::new();
             p.label = "00:24".into();
@@ -76,10 +90,11 @@ pub fn main() -> ExitCode {
         Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {
             Ok(pin::Pin::new(Arc::new(open(args.last().map_or("", String::as_str))?)))
         }),
-        Some("card" | "text" | "codes" | "qr") => glaze_app::main(Process::Capture, options(card::SIZE), |args, _| {
+        Some("card" | "text" | "codes" | "qr" | "limit") => glaze_app::main(Process::Capture, options(card::SIZE), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
             let mut card = card::Card::new(Some(session::small(&image, 2.0)));
             card.saved = Some("Screenshot.png".into());
+            card.limit = args.iter().any(|s| s == "limit").then_some(20_000);
             if args.iter().any(|s| s == "codes" || s == "qr") {
                 card.codes = std::thread::spawn(move || codes::read(&image)).join().unwrap_or_default();
                 card.show_codes = args.iter().any(|s| s == "codes");

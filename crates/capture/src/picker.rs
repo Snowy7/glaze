@@ -42,6 +42,7 @@ pub struct Session {
     pub with_pointer: bool,
     pub text: bool,
     pub record: bool,
+    pub scroll: bool,
     /// Only a color is wanted: no bar and no areas, the magnifier follows the pointer.
     pub color: bool,
     pub audio: crate::record::Options,
@@ -155,10 +156,18 @@ impl Picker {
         let mut session = self.session.borrow_mut();
         session.text = !session.text;
         session.record = false;
+        session.scroll = false;
     }
     fn toggle_record(&self) {
         let mut s = self.session.borrow_mut();
         s.record = !s.record;
+        s.text = false;
+        s.scroll = false;
+    }
+    fn toggle_scroll(&self) {
+        let mut s = self.session.borrow_mut();
+        s.scroll = !s.scroll;
+        s.record = false;
         s.text = false;
     }
     fn whole(&self) -> Choice {
@@ -373,7 +382,14 @@ fn loupe(at: Point, image: Arc<Image>, scale: f32, (w, h): (f32, f32), colour: S
 }
 
 fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Picker> {
-    let wide = (width - 20.).min(812.);
+    let max = if width < 720. {
+        if session.scroll { 370. } else { 460. }
+    } else if session.scroll {
+        704.
+    } else {
+        864.
+    };
+    let wide = (width - 20.).min(max);
     use glaze_app::kit::{Menu, MenuItem};
     let mut menu = Menu::new().on_dismiss(|m: &mut Picker| m.sizes = false);
     for (i, name) in [
@@ -399,7 +415,7 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
                 }),
         );
     }
-    if session.repeat && !session.record {
+    if session.repeat && !session.record && !session.scroll {
         menu = menu.item(
             MenuItem::new("Repeat last area")
                 .shortcut("R")
@@ -407,10 +423,11 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
         );
     }
     let labelled = |key: &'static str, glyph: Icon, label: String, hint: &'static str| {
+        let compact = width < 720.;
         row()
             .key(key)
             .h(36.0)
-            .pad_x(12.0)
+            .pad_x(if compact { 9. } else { 12. })
             .gap(8.0)
             .radius(9.0)
             .align(Align::Center)
@@ -419,16 +436,18 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
             .tooltip(hint)
             .cursor(Cursor::Arrow)
             .child(el::icon(glyph).size(17.0).color(token::LABEL))
-            .child(text(label).color(token::LABEL))
+            .children((!compact).then(|| text(label).color(token::LABEL)))
     };
     let mut tools = row()
         .align(Align::Center)
         .gap(2.0)
         .child(
-            text(if width < 720. {
+            text(if width < 860. && !(session.scroll && width >= 720.) {
                 ""
             } else if session.record {
                 "Record an area or window"
+            } else if session.scroll {
+                "Pick a page to scroll"
             } else if session.text {
                 "Drag to copy text"
             } else {
@@ -448,11 +467,18 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
                 .on_press(|m: &mut Picker| m.toggle_text()),
             session.text,
         ))
-        .child(
+        .child(parts::chosen(
+            labelled("scroll", Icon::ArrowDown, "Scroll".into(), "Scroll down a page (L)")
+                .on_press(|m: &mut Picker| m.toggle_scroll()),
+            session.scroll,
+        ));
+    if !session.scroll {
+        tools = tools.child(
             labelled("display", Icon::Desktop, "Display".into(), "This whole display (Enter)")
                 .on_press(|m: &mut Picker| m.choose(m.whole())),
         );
-    if session.displays > 1 && !session.record {
+    }
+    if session.displays > 1 && !session.record && !session.scroll {
         tools = tools.child(
             labelled("everything", Icon::Layers, "All".into(), "Every display (Ctrl+A)")
                 .on_press(|m: &mut Picker| m.choose(Choice::Everything)),
@@ -510,7 +536,7 @@ fn bar(session: &Session, width: f32, sizes: bool, screen: (f32, f32)) -> El<Pic
                 }),
                 session.audio.gif,
             ));
-    } else {
+    } else if width >= 460. {
         tools = tools.children(delays);
     }
     tools = tools
@@ -580,7 +606,7 @@ fn pointer(m: &mut Picker, e: &PointerEvent, tx: &mut Tx) -> bool {
         }
         PointerPhase::Up => {
             m.at = Some(at);
-            if m.dragged().is_none() && m.pressed.is_some() && m.session.borrow().record {
+            if m.dragged().is_none() && m.pressed.is_some() {
                 m.session.borrow_mut().window = m
                     .display
                     .windows
@@ -623,6 +649,7 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
             let rect = m.dragged().or_else(|| m.under()).unwrap_or_else(|| m.display.whole());
             m.adjusted = Some(placed(rect, dx, dy, tx.modifiers().shift, m.display.size()));
         }
+        _ if key == KeyCode::of('L') => m.toggle_scroll(),
         _ if key == KeyCode::of('V') => m.toggle_record(),
         _ if key == KeyCode::of('S') => m.sizes = !m.sizes,
         _ if key == KeyCode::of('C') => {
@@ -630,13 +657,19 @@ fn keys(m: &mut Picker, key: KeyCode, tx: &mut Tx) -> Handled {
                 m.choose(Choice::Colour(pixel, tx.modifiers().shift));
             }
         }
-        _ if key == KeyCode::of('R') && m.session.borrow().repeat && !m.session.borrow().record => {
+        _ if key == KeyCode::of('R') && m.session.borrow().repeat && !m.session.borrow().record && !m.session.borrow().scroll => {
             m.choose(Choice::Repeat)
         }
         KeyCode::ESCAPE => m.choose(Choice::Cancel),
         _ if key == KeyCode::of('T') => m.toggle_text(),
+        KeyCode::ENTER if m.session.borrow().scroll && m.dragged().is_none() => {
+            if let Some(area) = m.under() {
+                m.session.borrow_mut().window = m.display.windows.iter().find(|(r, _)| *r == area).map(|(_, id)| *id);
+                m.choose(Choice::Area(m.index, area));
+            }
+        }
         KeyCode::ENTER => m.choose(m.dragged().map_or_else(|| m.whole(), |r| Choice::Area(m.index, r))),
-        _ if tx.modifiers().ctrl && key == KeyCode::of('A') && !m.session.borrow().record => {
+        _ if tx.modifiers().ctrl && key == KeyCode::of('A') && !m.session.borrow().record && !m.session.borrow().scroll => {
             m.choose(Choice::Everything)
         }
         _ => return Handled::No,

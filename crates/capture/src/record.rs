@@ -207,7 +207,7 @@ impl Drop for Input {
     }
 }
 
-struct Source {
+pub struct Source {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     context: ID3D11DeviceContext,
@@ -217,7 +217,7 @@ struct Source {
     pixels: Vec<u8>,
 }
 impl Source {
-    fn open(target: Target) -> Result<Self> {
+    pub fn open(target: Target, video: bool) -> Result<Self> {
         ensure!(
             GraphicsCaptureSession::IsSupported()?,
             "Recording is unavailable on this version of Windows."
@@ -245,7 +245,8 @@ impl Source {
                 let r = target.area;
                 (r.left as u32, r.top as u32, r.width() as u32, r.height() as u32)
             };
-            let (w, h) = (w & !1, h & !1);
+            // Only NV12 encoding requires even dimensions.
+            let (w, h) = if video { (w & !1, h & !1) } else { (w, h) };
             ensure!(
                 w >= 16 && h >= 16 && x + w <= size.Width as u32 && y + h <= size.Height as u32,
                 "Choose a larger area inside one display."
@@ -307,7 +308,19 @@ impl Source {
             })
         }
     }
-    fn read(&mut self) -> Result<bool> {
+    pub fn sample(&self) -> Vec<u8> {
+        self.pixels.as_chunks::<4>().0.iter().step_by(251).flat_map(|p| p[..3].iter().copied()).collect()
+    }
+
+    pub fn picture(&self) -> glaze_app::glaze_ui::Image {
+        glaze_app::glaze_ui::Image {
+            width: self.size.0,
+            height: self.size.1,
+            pixels: self.pixels.clone(),
+        }
+    }
+
+    pub fn read(&mut self) -> Result<bool> {
         let frame = match self.pool.TryGetNextFrame() {
             Ok(frame) => frame,
             Err(e) if e.code().0 == 0 => return Ok(false),
@@ -350,7 +363,7 @@ impl Drop for Source {
 
 pub fn run(target: Target, folder: &Path, name: &str, stop: &AtomicBool) -> Result<PathBuf> {
     let _media = Media::start()?;
-    let mut source = Source::open(target)?;
+    let mut source = Source::open(target, true)?;
     let timeout = Instant::now() + Duration::from_secs(5);
     while !source.read()? {
         ensure!(

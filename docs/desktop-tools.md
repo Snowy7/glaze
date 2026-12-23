@@ -34,6 +34,10 @@ The screen freezes. Drag an area, or click a window. Enter takes the display, Ct
 
 Use **S** for fixed pixel sizes and aspect ratios. Hold Space while dragging to move the selection. Arrows move it one pixel, Shift+arrows resize, and Ctrl changes the step to ten pixels. Press **C** for the pixel’s hex color or Shift+C for RGB. **R** or `glaze-capture --last` repeats the previous area if it still fits.
 
+For a long page, choose **Scroll** (**L** or `glaze-capture --scroll`). Click a window or drag around the part that scrolls. Keep it visible. Capture starts where you are and scrolls down, leaving the page there. If it says **Scroll down yourself**, scroll slowly so each view overlaps the last. Choose **Stop** or invoke Capture again to finish early. The card shows when you reach the limit of 20,000 pixels tall or 48 million pixels in all. Leave full screen first. Windows running as administrator can’t be scrolled.
+
+Choose **View QR code** on the card to see what a code contains. Capture reads codes on this PC. Check the full web address before choosing **Open link**. For Wi-Fi, copy the network name and password separately. Nothing opens or connects automatically.
+
 Choose **Text** (**T**, or `glaze-capture --text`) and drag to copy text without saving an image. The card also has **Copy text** and individual copy actions for links, email addresses and codes. Windows reads the picture locally. In Photos → Draw, choose **Cover private details**, check each suggestion and apply. Windows may miss entire lines. Use **Solid cover** over anything it misses. Blur can leave readable information.
 
 Hover over a card to keep it. Double-click the picture to edit it in Photos, drag a saved picture to another app to copy the file, or swipe right to dismiss it. Up to five cards stack with the newest on top. Right-click for more actions, including **Close all** on the top card. Drop pictures or a folder onto a card to open them in Photos. With the assistant enabled, choose Describe for a caption or Suggest a name for a saved capture. Photos asks before sending a resized image, and you can edit the result before copying or renaming.

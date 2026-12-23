@@ -5,6 +5,7 @@ use crate::{
     pin::{Action, Floating},
     record::{self, Pill, Target},
     screen::{self, Display},
+    scroll::{self, Strip},
 };
 use anyhow::{Context, Result};
 use glaze_app::{
@@ -41,6 +42,7 @@ pub struct Kept {
 
 enum Stage {
     Waiting(Overlay<Countdown>, Instant),
+    Scrolling(Overlay<Strip>, (i32, i32)),
     Recording(Overlay<Pill>, Instant, Option<Target>),
     Picking(Vec<Overlay<Picker>>, Rc<RefCell<Session>>, Vec<Rc<Display>>),
     Over,
@@ -55,6 +57,8 @@ struct Shot {
 }
 
 enum Reply {
+    Progress(scroll::Progress),
+    Scrolled(Result<scroll::Finished>),
     Recorded(Result<PathBuf>),
     PinFile(Result<Image>),
     Codes(usize, Vec<String>),
@@ -72,6 +76,7 @@ struct Capture {
     with_pointer: bool,
     text: bool,
     record: bool,
+    scroll: bool,
     color: bool,
     /// The window that asked for a color (`--answer`): it gets it, instead of the clipboard.
     answer: Option<isize>,
@@ -113,6 +118,7 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
         last,
         text: false,
         record: false,
+        scroll: false,
         color: false,
         answer: None,
         pins: vec![],
@@ -140,6 +146,8 @@ fn run(handle: Handle<Reply>, inbox: &Receiver<Reply>, mut instance: Instance, a
             }
             if let Stage::Recording(pill, ..) = &mut capture.stage {
                 pill.update(|p| p.stop.store(true, std::sync::atomic::Ordering::Relaxed));
+            } else if let Stage::Scrolling(strip, _) = &mut capture.stage {
+                strip.update(Strip::stop);
             } else if !matches!(capture.stage, Stage::Picking(..)) {
                 capture.start(&args)?;
             }
@@ -187,8 +195,9 @@ impl Capture {
         }
         self.clear();
         let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.get(i + 1));
-        self.text = after("--text").is_some();
-        self.record = after("--record").is_some();
+        self.scroll = after("--scroll").is_some();
+        self.record = !self.scroll && after("--record").is_some();
+        self.text = !self.scroll && after("--text").is_some();
         self.color = after("--color").is_some();
         self.answer = after("--answer").and_then(|window| window?.to_str()?.parse().ok());
         if let Some(seconds) = after("--delay") {
@@ -284,6 +293,7 @@ impl Capture {
         let here = displays.iter().position(|d| d.holds(at)).unwrap_or(0);
         let session = Session {
             record: self.record,
+            scroll: self.scroll,
             repeat: self.last.is_some(),
             text: self.text,
             color: self.color,
@@ -312,6 +322,13 @@ impl Capture {
 
     fn input(&mut self, id: glaze_app::glaze_ui::SurfaceId, event: &Event) {
         match &mut self.stage {
+            Stage::Scrolling(strip, _) if strip.id() == id => {
+                if matches!(event, Event::Close) {
+                    strip.update(Strip::stop);
+                } else {
+                    strip.handle(event);
+                }
+            }
             Stage::Recording(pill, ..) if pill.id() == id => pill.handle(event),
             Stage::Waiting(count, _) if count.id() == id => count.handle(event),
             Stage::Picking(_, session, _) if matches!(event, Event::Close) => {
@@ -348,6 +365,31 @@ impl Capture {
         }
     }
 
+    fn begin_scroll(&mut self, target: Target, window: Option<isize>) -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        self.clear();
+        let place = Strip::place(target);
+        let mut strip = Overlay::new("Scrolling capture", false, Strip::default(), place)?;
+        // SAFETY: only this process's own progress window is excluded.
+        if unsafe { SetWindowDisplayAffinity(strip.hwnd(), WDA_EXCLUDEFROMCAPTURE) }.is_err() {
+            strip.update(|s| s.error = Some("Windows can’t hide the stop control.".into()));
+        } else if let Some(window) = window {
+            let stop = strip.touch(|s| s.stop.clone());
+            self.handle.spawn("scroll-page", move |h| {
+                let result = scroll::run(target, window, &stop, |p| h.send(Reply::Progress(p)));
+                h.send(Reply::Scrolled(result.map(|(image, full)| scroll::Finished {
+                    preview: small(&image, place.scale),
+                    image,
+                    full,
+                })));
+            });
+        } else {
+            strip.update(|s| s.error = Some("Choose a window or an area inside it.".into()));
+        }
+        self.stage = Stage::Scrolling(strip, target.at);
+        Ok(())
+    }
+
     fn begin_recording(&mut self, target: Target) -> Result<()> {
         use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
         self.clear();
@@ -375,6 +417,21 @@ impl Capture {
     /// Draws, and moves on once something has been decided. Returns when to look again.
     fn step(&mut self) -> Result<Option<Instant>> {
         match &mut self.stage {
+            Stage::Scrolling(strip, at) => {
+                let wake = strip.frame()?;
+                if let Some(done) = strip.touch(|s| s.result.take()) {
+                    let at = *at;
+                    let mut card = Card::new(Some(done.preview));
+                    card.limit = done.full.then_some(done.image.height);
+                    self.keep_card(Arc::new(done.image), at, card)?;
+                    return self.cards();
+                }
+                if strip.touch(|s| s.closed) {
+                    self.stage = Stage::Over;
+                    return self.cards();
+                }
+                Ok(wake)
+            }
             Stage::Recording(pill, start, pending) => {
                 use std::sync::atomic::Ordering;
                 let now = Instant::now();
@@ -450,7 +507,8 @@ impl Capture {
                 };
                 self.text = session.borrow().text;
                 self.record = session.borrow().record;
-                if self.record
+                self.scroll = session.borrow().scroll;
+                if (self.record || self.scroll)
                     && let Choice::Area(index, area) = choice
                 {
                     let target = Target {
@@ -460,7 +518,13 @@ impl Capture {
                         pointer: self.with_pointer,
                         options: session.borrow().audio,
                     };
-                    self.begin_recording(target)?;
+                    if self.scroll {
+                        let window = target.window.or_else(|| displays[index].windows.iter()
+                            .find(|(r, _)| r.contains(area.center())).map(|(_, id)| *id));
+                        self.begin_scroll(target, window)?;
+                    } else {
+                        self.begin_recording(target)?;
+                    }
                     return self.step();
                 }
                 let displays = std::mem::take(displays);
@@ -735,6 +799,12 @@ impl Capture {
     /// Copies and saves what was picked, as the person has set, and shows the card for it on
     /// the display `at` is on.
     fn keep(&mut self, image: Arc<Image>, at: (i32, i32)) -> Result<()> {
+        let scale = screen_at(at.0, at.1).dpi as f32 / 96.;
+        let card = Card::new(Some(small(&image, scale)));
+        self.keep_card(image, at, card)
+    }
+
+    fn keep_card(&mut self, image: Arc<Image>, at: (i32, i32), card: Card) -> Result<()> {
         self.stage = Stage::Over;
         let screen = screen_at(at.0, at.1);
         let ((_, _, right, bottom), scale) = (screen.work, screen.dpi as f32 / 96.0);
@@ -744,7 +814,7 @@ impl Capture {
             size: (size.0 as u32, size.1 as u32),
             scale,
         };
-        let mut card = Overlay::new("Capture taken", false, Card::new(Some(small(&image, scale))), place)?;
+        let mut card = Overlay::new("Capture taken", false, card, place)?;
         card.update(Card::show);
         let (config, owner, shot) = (self.config.clone(), card.hwnd().0 as isize, image.clone());
         self.taken += 1;
@@ -792,6 +862,21 @@ impl Capture {
 
     fn reply(&mut self, reply: Reply) {
         let (kept, assist) = match reply {
+            Reply::Progress(progress) => {
+                if let Stage::Scrolling(strip, _) = &mut self.stage {
+                    strip.update(|s| s.progress = Some(progress));
+                }
+                return;
+            }
+            Reply::Scrolled(result) => {
+                if let Stage::Scrolling(strip, _) = &mut self.stage {
+                    strip.update(|s| match result {
+                        Ok(done) => s.result = Some(done),
+                        Err(error) => s.error = Some(error.to_string()),
+                    });
+                }
+                return;
+            }
             Reply::Codes(id, codes) => {
                 if let Some(shot) = self.cards.iter_mut().find(|s| s.taken == id) {
                     shot.card.update(|c| c.codes = codes);
