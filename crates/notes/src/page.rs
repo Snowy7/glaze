@@ -346,7 +346,7 @@ pub fn view(m: &App, tab: u64, page: &Page) -> El<App> {
         let first = if i == 0 { 26.0 } else { 0.0 };
         row().w_full().justify(Justify::Center).child(col().w(wide).child(el::el().h(first)).child(body))
     });
-    list.w(0.0).grow(1.0).h_full().fill(token::SURFACE)
+    list.focusable().focus_ring(false).w(0.0).grow(1.0).h_full().fill(token::SURFACE)
 }
 
 /// One line of the page, for whoever shows it.

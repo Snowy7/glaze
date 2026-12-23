@@ -19,7 +19,7 @@ use glaze_app::{
     },
     icons,
     kit::{Menu, MenuItem, Segmented, Tab, TabStrip},
-    parts::{self, TitleBar},
+    parts::{self, TitleBar, count},
 };
 use std::{
     path::Path,
@@ -75,19 +75,6 @@ fn field(key: &str, label: &str, value: &str, change: impl Fn(&mut App, &str) + 
 fn quiet(words: impl Into<Arc<str>>) -> View {
     text(words).font(TextRole::Footnote).color(token::SECONDARY)
 }
-/// A number with its thousands apart.
-fn count(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, d) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(d);
-    }
-    out
-}
-
 pub fn page(m: &App) -> View {
     let narrow = m.window.size().0 < NARROW;
     let tab = m.tab();
@@ -795,7 +782,11 @@ fn status(m: &App) -> View {
         }
         Show::Page(_) => {
             if words > 0 {
-                said = format!("{} words    {} min to read", count(words), words.div_ceil(220));
+                let time = match words.div_ceil(220) {
+                    minutes @ ..90 => format!("{minutes} min"),
+                    minutes => format!("{} hours", count((minutes + 30) / 60)),
+                };
+                said = format!("{} words    {time} to read", count(words));
             }
             bar
         }

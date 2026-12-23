@@ -424,7 +424,7 @@ pub fn view(m: &App, pdf: &RefCell<Pdf>) -> El<App> {
             let at = p.word_at(here);
             match e.phase {
                 PointerPhase::Down => {
-                    tx.focus("pages/focus");
+                    tx.focus("pages");
                     p.selection = None;
                     p.held = Some(here);
                     if e.clicks == 2 {
@@ -442,8 +442,8 @@ pub fn view(m: &App, pdf: &RefCell<Pdf>) -> El<App> {
         });
         row().w_full().justify(Justify::Center).pad_y(GAP / 2.0).child(sheet)
     });
-    let list = list.w((wide + 48.0).max(room)).h_full();
-    row().key("pages/focus").focusable().focus_ring(false).w(0.0).grow(1.0).h_full().fill(parts::STAGE).scroll(Axis::Horizontal).child(list)
+    let list = list.focusable().focus_ring(false).w((wide + 48.0).max(room)).h_full();
+    row().w(0.0).grow(1.0).h_full().fill(parts::STAGE).scroll(Axis::Horizontal).child(list)
 }
 const FOUND: Paint = Paint::Rgba(Rgba::new(1.0, 0.8, 0.2, 0.38));
 const HIT: Paint = Paint::Rgba(Rgba::new(1.0, 0.5, 0.0, 0.5));

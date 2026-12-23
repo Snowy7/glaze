@@ -402,7 +402,7 @@ pub fn draw(
             Some(Icon::Folder),
             &format!(
                 "{} item{}",
-                p.shown.len(),
+                glaze_app::parts::count(p.shown.len()),
                 if p.shown.len() == 1 { "" } else { "s" }
             ),
             Some("Select a file to preview or a folder to browse inside."),

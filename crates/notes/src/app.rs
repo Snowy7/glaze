@@ -659,12 +659,21 @@ impl App {
             TabEvent::New => self.action(Action::New),
         }
     }
+    /// Gives the keyboard to what is written or read, so keys scroll a page right away.
     fn focus(&mut self) {
-        if let Some(e) = &self.tab().edit
-            && self.tab().writing()
-        {
-            e.request_focus()
-        }
+        let key = match &self.tab().show {
+            Show::Page(_) => "page",
+            Show::Pdf(_) => "pages",
+            Show::Grid(_) => "grid",
+            Show::Text => {
+                if let Some(e) = &self.tab().edit {
+                    e.request_focus()
+                }
+                return;
+            }
+            Show::Locked(..) => return,
+        };
+        self.window.focus(key);
     }
     /// Hands the keyboard to the window's own controls.
     pub fn leave_text(&self) {
@@ -1583,6 +1592,8 @@ impl App {
                     }
                     if self.panel.is_some() {
                         self.look();
+                    } else if wrote && i == self.active {
+                        self.focus()
                     }
                 }
             }
@@ -1665,6 +1676,9 @@ impl App {
                         None => Show::Locked(String::new(), true),
                     };
                     self.tabs[i].show = show;
+                    if i == self.active {
+                        self.focus()
+                    }
                 }
             }
             Message::Stale => self.scan_notes(),

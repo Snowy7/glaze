@@ -201,6 +201,19 @@ pub fn rule<M>() -> El<M> {
     el::el().w(1.0).h(18.0).fill(token::SEPARATOR)
 }
 
+/// A number with its thousands apart: 12045 as 12,045.
+pub fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
 /// The quiet column down the left of a window.
 pub fn sidebar<M>(width: f32) -> El<M> {
     col()
@@ -282,4 +295,9 @@ pub fn empty<M: 'static>(
                 .color(token::SECONDARY),
         )
         .children(action.map(|action| row().pad_y(10.0).child(action)))
+}
+
+#[test]
+fn counts_have_their_thousands_apart() {
+    assert_eq!([0, 999, 1000, 1_204_500].map(count), ["0", "999", "1,000", "1,204,500"]);
 }

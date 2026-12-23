@@ -769,7 +769,7 @@ pub fn view(m: &Photos) -> El<Photos> {
     };
     tools = tools
         .child(text(name).font(TextRole::Title3).min_w(0.))
-        .child(text(grouped(library.photos.len())).color(token::SECONDARY).grow(1.))
+        .child(text(parts::count(library.photos.len())).color(token::SECONDARY).grow(1.))
         .child(size_switch(library.size))
         .child(parts::chosen(
             parts::tool(Icon::Layers, "Stack bursts", |m: &mut Photos| {
@@ -928,19 +928,6 @@ fn content(m: &Photos) -> El<Photos> {
     .w_full()
     .h_full()
     .on_key(keys)
-}
-
-/// 12045 as 12,045.
-fn grouped(count: usize) -> String {
-    let digits = count.to_string();
-    let mut text = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
 }
 
 fn tile(m: &Photos, index: usize) -> El<Photos> {
@@ -1178,7 +1165,6 @@ mod tests {
         assert_eq!(names(false), ["b.jpg", "a.PNG"]);
         assert_eq!(names(true), ["c.webp", "b.jpg", "a.PNG"]);
         std::fs::remove_dir_all(root)?;
-        assert_eq!(grouped(1_204_500), "1,204,500");
         Ok(())
     }
 }

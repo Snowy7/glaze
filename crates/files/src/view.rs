@@ -1160,9 +1160,10 @@ pub(crate) fn compose_scaled(
         let status_inner = status.inset(Insets::xy(px(18.0), 0.0));
         let n = app.shown.len();
         let suffix = if n == 1 { "" } else { "s" };
+        let shown = glaze_app::parts::count(n);
         let count = if !app.query_text.is_empty() {
             format!(
-                "{n} result{suffix} · {}",
+                "{shown} result{suffix} · {}",
                 if app.indexed {
                     "Indexed files"
                 } else if app.in_bin() {
@@ -1172,9 +1173,9 @@ pub(crate) fn compose_scaled(
                 }
             )
         } else if app.loading {
-            format!("{n} item{suffix} · Loading…")
+            format!("{shown} item{suffix} · Loading…")
         } else {
-            format!("{n} item{suffix}")
+            format!("{shown} item{suffix}")
         };
         let selected = if app.selection.items.is_empty() {
             String::new()
@@ -1194,7 +1195,7 @@ pub(crate) fn compose_scaled(
             );
             format!(
                 "  ·  {} selected · {}",
-                app.selection.items.len(),
+                glaze_app::parts::count(app.selection.items.len()),
                 total.label()
             )
         };
