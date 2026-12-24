@@ -180,6 +180,7 @@ Keep all three with any copy of the themes.
 | CC BY-SA 3.0 | GNOME backgrounds: pearl-petals, dark-ridges, light-ridges, ember-stripes, pixel-fire, neon-edges, golden-fold (Jakub Steiner) |
 | CC0 1.0 | great-wave (Katsushika Hokusai; The Metropolitan Museum of Art, Open Access) |
 | MIT | fluids (Pavel Dobryakov); star-nest (Pablo Román Andrioli); vanta-waves (Teng Bao, three.js authors) |
+| Apache 2.0 | mesh-gradient, mesh-beach, god-rays, warp, neuro-noise (Paper, [Paper Shaders](https://shaders.paper.design), with its NOTICE in [themes/licenses/](themes/licenses/paper-shaders-Apache-2.0.txt)) |
 | **CC BY-NC-SA 3.0** | rain-city, rain-city-amber, rain-city-midnight (Dani John; Martijn Steinrucken); seascape, seascape-midnight (Alexander Alekseev); snow-city, snow-forest, snowfall (Andrew Baldwin; Dani John) |
 
 The rain and snow themes use separately credited backgrounds: a Hong Kong photograph by David Iliff

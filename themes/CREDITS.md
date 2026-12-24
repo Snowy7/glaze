@@ -1,6 +1,6 @@
 # Bundled wallpaper credits and licenses
 
-Verified 22 December 2026. The curated gallery has **forty-four wallpapers**: fifteen live scenes and twenty-nine pictures, ten of them with a quiet live layer (snow, stars, floating lights, moving water) drawn by Glaze. Earlier themes and developer demos live in `examples/` and retain their selected IDs. Nothing in this file grants extra rights to Steam Workshop or gallery uploads. The research and exclusions are documented in [wallpaper-sources.md](../docs/research/wallpaper-sources.md).
+Verified 24 December 2026. The curated gallery has **forty-nine wallpapers**: twenty live scenes and twenty-nine pictures, ten of them with a quiet live layer (snow, stars, floating lights, moving water) drawn by Glaze. Earlier themes and developer demos live in `examples/` and retain their selected IDs. Nothing in this file grants extra rights to Steam Workshop or gallery uploads. The research and exclusions are documented in [wallpaper-sources.md](../docs/research/wallpaper-sources.md).
 
 **Commercial distribution:** the **eight** rain, snow and Seascape selections (including variants) form a separate **NON-COMMERCIAL** group. Their effects and adaptations are **CC BY-NC-SA 3.0**. Do not sell or commercially distribute the complete bundle without removing that group or obtaining separate permission. Each name includes “non-commercial”; each catalog record has `noncommercial: true`. A free download is not automatically a non-commercial use. [CC BY-NC-SA](https://creativecommons.org/licenses/by-nc-sa/3.0/), [CC FAQ](https://creativecommons.org/faq/).
 
@@ -27,6 +27,11 @@ New video is **H.264, yuv420p, muted, native 24/25 fps, at most 1920×1080**, CR
 | `snow-forest` — Snow in the Misty Forest (non-commercial) | shader / Nature | Andrew Baldwin; Lively adaptation by Dani John | [CC-BY-NC-SA-3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/) | [Source](https://github.com/rocksdanister/snow) | 89,820 |
 | `snowfall` — Snowfall (non-commercial) | shader / Nature | Andrew Baldwin; Lively adaptation by Dani John | [CC-BY-NC-SA-3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/) | [Source](https://github.com/rocksdanister/snow/blob/main/shaders/snow.frag) | 38,598 |
 | `spring-forest` — Spring — Misty Forest | video / Nature | Blender Foundation; director Andy Goralczyk | [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) | [Source](https://studio.blender.org/films/spring/) | 689,813 |
+| `mesh-gradient` — Mesh Gradient | shader / Abstract | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts) | 10,986 |
+| `mesh-beach` — Mesh Gradient — Beach | shader / Abstract | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts) | 11,538 |
+| `god-rays` — God Rays | shader / Abstract | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/god-rays.ts) | 41,232 |
+| `warp` — Warp | shader / Abstract | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/warp.ts) | 35,456 |
+| `neuro-noise` — Neuro Noise | shader / Abstract | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/neuro-noise.ts) | 32,084 |
 | `star-nest` — Star Nest | shader / Space | Pablo Román Andrioli (Kali) | [MIT](https://opensource.org/license/mit/) | [Source](https://defold.com/tutorials/shadertoy/#the-star-nest-shader) | 37,381 |
 | `vanta-waves` — Waves | web / Nature | Teng Bao and Vanta contributors | [MIT](https://opensource.org/license/mit/) | [Source](https://github.com/tengbao/vanta) | 653,166 |
 | `coast-night` — Paper Coast | image / Illustrated | Krystian Zajdel | [CC-BY-SA-4.0](https://creativecommons.org/licenses/by-sa/4.0/) | [Source](https://github.com/KDE/plasma-workspace-wallpapers/tree/master/Coast) | 443,817 |
@@ -531,6 +536,56 @@ A faithful port of an existing licensed GLSL effect.
 | `snowfall/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest; no external code or media. |
 | `snowfall/upstream.glsl` | Andrew Baldwin; Lively adaptation by Dani John | [CC-BY-NC-SA-3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/) | [Source](https://github.com/rocksdanister/snow/blob/main/shaders/snow.frag) | Unmodified. |
 
+### Mesh Gradient
+
+Four soft colors that flow through each other. Pick your own in Edit.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `mesh-gradient/preview.jpg` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts) | 640×360 JPEG of a frame drawn by Glaze. |
+| `mesh-gradient/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+| `mesh-gradient/mesh-gradient.wgsl` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts) | WGSL port with colors and motion as settings; see the file header for each change. |
+
+### Mesh Gradient — Beach
+
+The same slow mesh in sea and sand colors, for a bright desktop.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `mesh-beach/preview.jpg` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts) | 640×360 JPEG of a frame drawn by Glaze. |
+| `mesh-beach/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+| `mesh-beach/mesh-beach.wgsl` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts) | WGSL port with colors and motion as settings; see the file header for each change. |
+
+### God Rays
+
+Beams of colored light from above that shift slowly.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `god-rays/preview.jpg` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/god-rays.ts) | 640×360 JPEG of a frame drawn by Glaze. |
+| `god-rays/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+| `god-rays/god-rays.wgsl` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/god-rays.ts) | WGSL port with colors and motion as settings; see the file header for each change. |
+
+### Warp
+
+Dark violet ink, folding into itself.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `warp/preview.jpg` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/warp.ts) | 640×360 JPEG of a frame drawn by Glaze. |
+| `warp/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+| `warp/warp.wgsl` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/warp.ts) | WGSL port with colors and motion as settings; see the file header for each change. |
+
+### Neuro Noise
+
+A glowing web of light on black.
+
+| File | Author | License | Original source | Changes |
+|---|---|---|---|---|
+| `neuro-noise/preview.jpg` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/neuro-noise.ts) | 640×360 JPEG of a frame drawn by Glaze. |
+| `neuro-noise/theme.json` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Glaze manifest. |
+| `neuro-noise/neuro-noise.wgsl` | Paper (Paper Shaders) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/neuro-noise.ts) | WGSL port with colors and motion as settings; see the file header for each change. |
+
 ## Shared vendor permission notices
 
 Full notices below are shipped alongside the assets. The dat.gui file is **Apache-2.0**, not MIT. Vanta uses Three.js r134; Rain uses r150. Star Nest has its own MIT grant; Shadertoy’s default NC license must not be applied over its explicit license.
@@ -543,6 +598,7 @@ Full notices below are shipped alongside the assets. The dat.gui file is **Apach
 | `licenses/three-r150-MIT.txt` | Three.js authors | [MIT](https://github.com/mrdoob/three.js/blob/r150/LICENSE) | [Source](https://github.com/mrdoob/three.js/blob/r150/LICENSE) | Full upstream license/copyright notice preserved. |
 | `licenses/dat-gui-Apache-2.0.txt` | Data Arts Team, Google Creative Lab | [Apache-2.0](https://github.com/dataarts/dat.gui/blob/master/LICENSE) | [Source](https://github.com/dataarts/dat.gui/blob/master/LICENSE) | Full upstream license/copyright notice preserved. |
 | `licenses/star-nest-MIT.txt` | Pablo Román Andrioli (Kali) | [MIT](https://opensource.org/license/mit/) | [Source](https://defold.com/tutorials/shadertoy/#the-star-nest-shader) | Full MIT permission notice supplied with the author credit preserved by the licensed source. |
+| `licenses/paper-shaders-Apache-2.0.txt` | Paper (Paper Shaders) | [Apache-2.0](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/LICENSE) | [Source](https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/LICENSE) | Full upstream license and NOTICE preserved. |
 | `.gitattributes` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Canonical LF for attributed text; media marked binary. |
 | `verify-loops.py` | Glaze contributors | [MIT](https://opensource.org/license/mit/) | [Source](../LICENSE) | Read-only FFmpeg, SSIM/PSNR, per-pixel, registration and optical-flow measurement tool. |
 

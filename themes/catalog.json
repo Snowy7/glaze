@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "verified_date": "2026-12-22",
+  "verified_date": "2026-12-24",
   "notice": "Eight NC selections block commercial distribution of the complete bundle. Preserve ShareAlike and all notices.",
   "new_binary_bytes": 23947981,
   "curated_binary_bytes": 49832927,
-  "curated_bytes": 50606724,
+  "curated_bytes": 50738020,
   "themes": [
     {
       "id": "charge-city",
@@ -2770,6 +2770,246 @@
           "sha256": "d8f0db9f2de309cece79a3076c80cbcde3c1dc18c6c3d8334a1f094c41bbc036"
         }
       ]
+    },
+    {
+      "id": "mesh-gradient",
+      "name": "Mesh Gradient",
+      "kind": "stack",
+      "category": "Abstract",
+      "author": "Paper (Paper Shaders)",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts",
+      "noncommercial": false,
+      "description": "Four soft colors that flow through each other. Pick your own in Edit.",
+      "assets": [
+        {
+          "path": "mesh-gradient/preview.jpg",
+          "title": "Mesh Gradient",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts",
+          "changes": "640×360 JPEG of a frame drawn by Glaze.",
+          "bytes": 8227,
+          "sha256": "b7539a4a765fdb91960c0beed5459520aaf8a7b9efe770d84a286101ef796564"
+        },
+        {
+          "path": "mesh-gradient/theme.json",
+          "title": "Mesh Gradient",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "license_url": "https://opensource.org/license/mit/",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "bytes": 225,
+          "sha256": "ecb5dfc864a2880eaf2b830c414209e7d6440a154b34d0dc38f8673b6323473e"
+        },
+        {
+          "path": "mesh-gradient/mesh-gradient.wgsl",
+          "title": "Mesh Gradient",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts",
+          "changes": "WGSL port with colors and motion as settings; see the file header for each change.",
+          "bytes": 2534,
+          "sha256": "4b91d5321f4b2fb7f5e54be966c6b875316a1270930843fd41c22e5c7a2081ed"
+        }
+      ],
+      "bytes": 10986
+    },
+    {
+      "id": "mesh-beach",
+      "name": "Mesh Gradient — Beach",
+      "kind": "stack",
+      "category": "Abstract",
+      "author": "Paper (Paper Shaders)",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts",
+      "noncommercial": false,
+      "description": "The same slow mesh in sea and sand colors, for a bright desktop.",
+      "assets": [
+        {
+          "path": "mesh-beach/preview.jpg",
+          "title": "Mesh Gradient — Beach",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts",
+          "changes": "640×360 JPEG of a frame drawn by Glaze.",
+          "bytes": 8606,
+          "sha256": "ed61d57b0e43a68d2e978ab46f863444d4178f85a13318e0fcd25914c75c1cb0"
+        },
+        {
+          "path": "mesh-beach/theme.json",
+          "title": "Mesh Gradient — Beach",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "license_url": "https://opensource.org/license/mit/",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "bytes": 398,
+          "sha256": "9be30839087dbafc343f82ce71d1d6fe3506d0087c71fff9e73ed222dcd74c26"
+        },
+        {
+          "path": "mesh-beach/mesh-beach.wgsl",
+          "title": "Mesh Gradient — Beach",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/mesh-gradient.ts",
+          "changes": "WGSL port with colors and motion as settings; see the file header for each change.",
+          "bytes": 2534,
+          "sha256": "4b91d5321f4b2fb7f5e54be966c6b875316a1270930843fd41c22e5c7a2081ed"
+        }
+      ],
+      "bytes": 11538
+    },
+    {
+      "id": "god-rays",
+      "name": "God Rays",
+      "kind": "stack",
+      "category": "Abstract",
+      "author": "Paper (Paper Shaders)",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/god-rays.ts",
+      "noncommercial": false,
+      "description": "Beams of colored light from above that shift slowly.",
+      "assets": [
+        {
+          "path": "god-rays/preview.jpg",
+          "title": "God Rays",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/god-rays.ts",
+          "changes": "640×360 JPEG of a frame drawn by Glaze.",
+          "bytes": 37144,
+          "sha256": "4cd80152f88b0eac225bb34f957cd0b96281d320ed88a70a5485cb2c129d649c"
+        },
+        {
+          "path": "god-rays/theme.json",
+          "title": "God Rays",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "license_url": "https://opensource.org/license/mit/",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "bytes": 215,
+          "sha256": "2ac44392174e6fe7946af863758a511ffe3a53755570b783350fb672c46af23b"
+        },
+        {
+          "path": "god-rays/god-rays.wgsl",
+          "title": "God Rays",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/god-rays.ts",
+          "changes": "WGSL port with colors and motion as settings; see the file header for each change.",
+          "bytes": 3873,
+          "sha256": "4a3f3de8fdd3809b696a75d92df0271c4e5ddfffb51c7cbd97160c3e68dbb2a6"
+        }
+      ],
+      "bytes": 41232
+    },
+    {
+      "id": "warp",
+      "name": "Warp",
+      "kind": "stack",
+      "category": "Abstract",
+      "author": "Paper (Paper Shaders)",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/warp.ts",
+      "noncommercial": false,
+      "description": "Dark violet ink, folding into itself.",
+      "assets": [
+        {
+          "path": "warp/preview.jpg",
+          "title": "Warp",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/warp.ts",
+          "changes": "640×360 JPEG of a frame drawn by Glaze.",
+          "bytes": 32532,
+          "sha256": "0d8fd9271860228f30e11b6909ee7740b3b5382d003ae49969b8aa02b5f4fc9d"
+        },
+        {
+          "path": "warp/theme.json",
+          "title": "Warp",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "license_url": "https://opensource.org/license/mit/",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "bytes": 207,
+          "sha256": "3dbd176f35bc18482816b4d05bea84d13a35e4bb99e81ba2a0f4c29d50e9b97a"
+        },
+        {
+          "path": "warp/warp.wgsl",
+          "title": "Warp",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/warp.ts",
+          "changes": "WGSL port with colors and motion as settings; see the file header for each change.",
+          "bytes": 2717,
+          "sha256": "863b67ab372a4f4c87c668b02b3c59aae3c47355342b630ffe99f0355fab9fcb"
+        }
+      ],
+      "bytes": 35456
+    },
+    {
+      "id": "neuro-noise",
+      "name": "Neuro Noise",
+      "kind": "stack",
+      "category": "Abstract",
+      "author": "Paper (Paper Shaders)",
+      "license": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/neuro-noise.ts",
+      "noncommercial": false,
+      "description": "A glowing web of light on black.",
+      "assets": [
+        {
+          "path": "neuro-noise/preview.jpg",
+          "title": "Neuro Noise",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/neuro-noise.ts",
+          "changes": "640×360 JPEG of a frame drawn by Glaze.",
+          "bytes": 29756,
+          "sha256": "c9b0c99665fad58ed2ed549aea186b094c81ac5a26e525d1927cfdccbac35a02"
+        },
+        {
+          "path": "neuro-noise/theme.json",
+          "title": "Neuro Noise",
+          "author": "Glaze contributors",
+          "license": "MIT",
+          "license_url": "https://opensource.org/license/mit/",
+          "source": "../LICENSE",
+          "changes": "Glaze manifest.",
+          "bytes": 221,
+          "sha256": "a9153ab7e026066347b44ffe501c284d8e12cbb841a180c58f0822573ae948cf"
+        },
+        {
+          "path": "neuro-noise/neuro-noise.wgsl",
+          "title": "Neuro Noise",
+          "author": "Paper (Paper Shaders)",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/packages/shaders/src/shaders/neuro-noise.ts",
+          "changes": "WGSL port with colors and motion as settings; see the file header for each change.",
+          "bytes": 2107,
+          "sha256": "169db6d946d713d169cb24c2bc964a076b32aeb976c479bead89414327451ae9"
+        }
+      ],
+      "bytes": 32084
     }
   ],
   "legacy_assets": [
@@ -3424,6 +3664,17 @@
       "changes": "Read-only FFmpeg, SSIM/PSNR, per-pixel, registration and optical-flow measurement tool.",
       "bytes": 6020,
       "sha256": "d9273bccbe0e902a786decb082601787b91c78b0ec5358a4dd1b1fd47c1f8f55"
+    },
+    {
+      "path": "licenses/paper-shaders-Apache-2.0.txt",
+      "title": "Paper Shaders licence",
+      "author": "Paper (Paper Shaders)",
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/LICENSE",
+      "source": "https://github.com/paper-design/shaders/blob/6a745ab08e96aadab785e52923bab84d41a5f9fe/LICENSE",
+      "changes": "Full upstream license and NOTICE preserved.",
+      "bytes": 11422,
+      "sha256": "f820cbab86a96dc798cabff12a028b041e82ccd1e35e41f11a5a7891f7bef1db"
     }
   ]
 }

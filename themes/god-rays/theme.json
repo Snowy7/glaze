@@ -1,0 +1,14 @@
+{
+  "name": "God Rays",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 30,
+    "scale": 0.6,
+    "base": {
+      "kind": "shader",
+      "source": "god-rays.wgsl",
+      "params": {}
+    },
+    "layers": []
+  }
+}

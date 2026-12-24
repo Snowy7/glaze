@@ -1,0 +1,21 @@
+{
+  "name": "Mesh Gradient — Beach",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "scale": 0.5,
+    "base": {
+      "kind": "shader",
+      "source": "mesh-beach.wgsl",
+      "params": {
+        "first": "#bcecf6",
+        "second": "#00aaff",
+        "third": "#00f7ff",
+        "fourth": "#ffd447",
+        "swirl": 0.35,
+        "speed": 0.25
+      }
+    },
+    "layers": []
+  }
+}

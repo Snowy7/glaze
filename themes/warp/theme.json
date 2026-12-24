@@ -1,0 +1,14 @@
+{
+  "name": "Warp",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 30,
+    "scale": 0.6,
+    "base": {
+      "kind": "shader",
+      "source": "warp.wgsl",
+      "params": {}
+    },
+    "layers": []
+  }
+}

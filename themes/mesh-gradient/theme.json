@@ -1,0 +1,14 @@
+{
+  "name": "Mesh Gradient",
+  "wallpaper": {
+    "kind": "stack",
+    "fps": 24,
+    "scale": 0.5,
+    "base": {
+      "kind": "shader",
+      "source": "mesh-gradient.wgsl",
+      "params": {}
+    },
+    "layers": []
+  }
+}
