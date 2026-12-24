@@ -251,6 +251,14 @@ function Move-Installation([string]$Source, [string]$Destination) {
     }
 }
 
+# Every switch took its own values back; the keys that held them go once they are empty.
+function Remove-EmptyGlazeKeys {
+    foreach ($key in 'HKCU:\Software\Glaze\Apps', 'HKCU:\Software\Glaze') {
+        $item = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($item -and -not $item.SubKeyCount -and -not $item.ValueCount) { Remove-Item -LiteralPath $key }
+    }
+}
+
 function Remove-DirectoryWithRetry([string]$Path, [int]$Attempts = 10, [int]$DelayMs = 200) {
     for ($i = 1; $i -le $Attempts; $i++) {
         if (-not (Test-Path -LiteralPath $Path)) { return }

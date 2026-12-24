@@ -109,11 +109,7 @@ function Uninstall-Glaze {
             $entry.InstallLocation -and (Get-FullPath $entry.InstallLocation) -eq $directory) {
             Remove-Item -LiteralPath $key -Recurse -Force
         }
-        # Every switch took its own values back; the keys that held them go once they are empty.
-        foreach ($key in 'HKCU:\Software\Glaze\Apps', 'HKCU:\Software\Glaze') {
-            $item = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
-            if ($item -and -not $item.SubKeyCount -and -not $item.ValueCount) { Remove-Item -LiteralPath $key }
-        }
+        Remove-EmptyGlazeKeys
     }
     $temp = [IO.Path]::GetTempPath()
     $prefix = $directory + '\'

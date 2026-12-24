@@ -51,6 +51,7 @@ function Stop-Trial {
         try { Invoke-GlazeCommand (Join-Path $payload 'glaze-ctl.exe') @('disconnect','everything') | Out-Host }
         catch { Write-Warning "Could not disconnect every agent from Glaze. $($_.Exception.Message)" }
         Remove-ItemProperty -LiteralPath $runOnce -Name GlazeTrial -ErrorAction SilentlyContinue
+        Remove-EmptyGlazeKeys
     }
     if ($Keep) { return }
     foreach ($folder in (Get-Content -LiteralPath $state -Raw | ConvertFrom-Json).new) {
