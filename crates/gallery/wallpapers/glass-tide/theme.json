@@ -1,9 +1,0 @@
-{
-  "name": "Glass Tide",
-  "wallpaper": {
-    "kind": "shader",
-    "source": "glass-tide.wgsl",
-    "fps": 24,
-    "scale": 0.65
-  }
-}
