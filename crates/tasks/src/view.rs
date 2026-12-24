@@ -851,7 +851,7 @@ fn name(m: &App, r: &Row) -> View {
                 el::el().w(if r.child { 42. } else { 28. })
             });
             if r.app && !r.child {
-                title = title.trim_end_matches(".exe").into();
+                title = m.app_name(&p.info.path, &title);
             }
         }
         let glyph = if p.info.glaze {
@@ -868,6 +868,7 @@ fn name(m: &App, r: &Row) -> View {
     } else if m.page == Page::Users {
         leading = leading.child(icon(Icon::User).size(16.).color(token::SECONDARY));
     } else if m.page == Page::AppHistory {
+        title = m.app_name(&r.detail, &title);
         leading = leading.child(m.icon(&r.detail).map_or_else(
             || icon(Icon::Apps).size(15.).color(token::SECONDARY),
             |img| el::image(img).size(16.),
@@ -880,6 +881,8 @@ fn name(m: &App, r: &Row) -> View {
             m.sample.tasks[i].info.command.clone()
         } else if m.page == Page::Services && m.services[i].name != title {
             format!("{} ({})", title, m.services[i].name)
+        } else if m.page == Page::Processes && m.sample.tasks[i].info.name != title {
+            format!("{} ({})", title, m.sample.tasks[i].info.name)
         } else {
             title
         })

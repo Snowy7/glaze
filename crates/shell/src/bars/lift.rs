@@ -94,8 +94,9 @@ unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
         let ex = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
         let floats = IsWindowVisible(window).as_bool()
             && super::maximized::topmost_overlay(ex, GetWindowLongPtrW(window, GWL_STYLE) as u32)
-            // An owned one is a menu or a tip of a window that stays.
-            && !GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
+            // One with an owner on the screen is a menu or a tip of a window that stays. .NET gives
+            // a bar without a taskbar button an owner of its own that nobody sees.
+            && !GetWindow(window, GW_OWNER).is_ok_and(|owner| IsWindowVisible(owner).as_bool());
         if !floats {
             return true.into();
         }

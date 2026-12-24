@@ -504,13 +504,18 @@ pub fn section(b: &mut B, c: &mut Col, heading: &str) {
     c.y += b.paragraph(c.x, c.y, c.w, heading, &font(b, 12.0, 600), height(b, 18.0), b.p.ink3) + b.px(8.0);
 }
 
-/// One choice that narrows a list, as round chips that wrap: (label, chosen, action) each.
+/// One choice that narrows a list, as round chips: (label, chosen, action) each. They sit closer
+/// together where that keeps them on one line, and wrap where it doesn't.
 pub fn chips(b: &mut B, c: &mut Col, id: &'static str, choices: Vec<(String, bool, Action)>) {
     let (h, gap) = (height(b, 28.0), b.px(4.0));
     let (mut x, mut y) = (c.x, c.y);
+    let widths: Vec<f32> = choices.iter().map(|(label, ..)| b.measure(label, &font(b, 13.0, 500)).0).collect();
+    let words = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+    let pad = ((c.w - words) / widths.len().max(1) as f32).floor();
+    let pad = if pad >= b.px(14.0) { pad.min(b.px(24.0)) } else { b.px(24.0) };
     b.group(key(id), |b| {
-        for (label, on, action) in choices {
-            let w = b.measure(&label, &font(b, 13.0, 500)).0 + b.px(24.0);
+        for ((label, on, action), width) in choices.into_iter().zip(widths) {
+            let w = width + pad;
             if x > c.x && x + w > c.right() {
                 x = c.x;
                 y += h + gap;

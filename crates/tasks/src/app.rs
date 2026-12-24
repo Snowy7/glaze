@@ -60,7 +60,8 @@ pub enum Message {
     Services(u64, Result<Vec<Service>>),
     Startup(u64, Result<Vec<Startup>>),
     Boot(BootReport),
-    Icon(String, Option<Arc<Image>>),
+    /// A program's icon, and what it calls itself.
+    Icon(String, Option<Arc<Image>>, Option<Arc<str>>),
     Done(Result<Effect>),
     Dump(Task, PathBuf),
     Program(String),
@@ -139,7 +140,7 @@ pub struct App {
     pending: bool,
     typeahead: (String, Instant),
     sampler: Pool<Option<(u64, bool, Option<usize>)>>,
-    icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
+    icons: RefCell<HashMap<String, (Option<Arc<Image>>, Option<Arc<str>>)>>,
     images: Pool<String>,
     pub requested: HashSet<Id>,
     host: Option<Service>,
@@ -160,7 +161,8 @@ impl App {
         });
         let images = Pool::new(&handle, "tasks-icons", 1, |path: String, h| {
             let image = picture::icon(path.as_ref(), 32).map(Arc::new);
-            h.send(Message::Icon(path, image));
+            let name = crate::startup::program_name(&path).map(Arc::from);
+            h.send(Message::Icon(path, image, name));
         });
         let rail_wide = if fixture {
             args.iter().any(|a| a == "--rail-wide")
@@ -252,12 +254,18 @@ impl App {
             return None;
         }
         let mut icons = self.icons.borrow_mut();
-        if let Some(image) = icons.get(path) {
+        if let Some((image, _)) = icons.get(path) {
             return image.clone();
         }
-        icons.insert(path.into(), None);
+        icons.insert(path.into(), (None, None));
         self.images.push(path.to_string());
         None
+    }
+
+    /// What an app is called in the lists: its own name once [`icon`](Self::icon) has read it.
+    pub fn app_name(&self, path: &str, exe: &str) -> String {
+        let own = self.icons.borrow().get(path).and_then(|(_, name)| name.as_deref().map(str::to_owned));
+        own.unwrap_or_else(|| exe.trim_end_matches(".exe").to_owned())
     }
 
     pub fn storage(&mut self, path: String) {
@@ -927,9 +935,9 @@ impl App {
                 self.boot_loading = false;
                 self.boot_report = Some(report);
             }
-            Message::Icon(path, image) => {
+            Message::Icon(path, image, name) => {
                 if let Some(slot) = self.icons.borrow_mut().get_mut(&path) {
-                    *slot = image;
+                    *slot = (image, name);
                 }
             }
             Message::Journal(exists) => self.restore = exists?,

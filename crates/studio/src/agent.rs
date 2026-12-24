@@ -204,6 +204,8 @@ struct Changes {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
+    /// `settings_find` calls it `id`.
+    #[serde(alias = "id")]
     setting: String,
     value: Value,
 }

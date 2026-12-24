@@ -134,8 +134,15 @@ fn target(location: &str) -> Option<String> {
     Some(s[..s.to_ascii_lowercase().find(".exe")? + 4].into())
 }
 pub fn publisher(location: &str) -> Option<String> {
-    let path = target(location)?;
-    if path.as_bytes().get(1) != Some(&b':') || !Path::new(&path).is_absolute() {
+    version_text(&target(location)?, "CompanyName")
+}
+/// What a program calls itself ("Microsoft Edge" for `msedge.exe`).
+pub fn program_name(path: &str) -> Option<String> {
+    version_text(path, "FileDescription").map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+/// One of the texts in a program's version information.
+fn version_text(path: &str, what: &str) -> Option<String> {
+    if path.as_bytes().get(1) != Some(&b':') || !Path::new(path).is_absolute() {
         return None;
     }
     let file = HSTRING::from(path);
@@ -161,7 +168,7 @@ pub fn publisher(location: &str) -> Option<String> {
             return None;
         }
         let [lang, page] = ptr.cast::<[u16; 2]>().read_unaligned();
-        let key = HSTRING::from(format!(r"\StringFileInfo\{lang:04x}{page:04x}\CompanyName"));
+        let key = HSTRING::from(format!(r"\StringFileInfo\{lang:04x}{page:04x}\{what}"));
         if VerQueryValueW(bytes.as_ptr().cast(), &key, &mut ptr, &mut n).as_bool() && n > 1 {
             return Some(String::from_utf16_lossy(std::slice::from_raw_parts(
                 ptr.cast::<u16>(),
