@@ -332,7 +332,16 @@ pub fn view(app: &App) -> Vec<ui::V> {
         row.button(app, "Pair", move |app| start_pairing(app, &device))
     }));
     parts.extend(ui::group("", new));
-    parts.extend(ui::group("", [ui::windows(app, "Printers, cameras and other devices", "", "connecteddevices")]));
+    parts.extend(ui::group("More", [
+        ui::Row::new("Send or receive files").detail("Use Bluetooth File Transfer")
+            .link(app, Icon::External, |app| {
+                if let Some(root) = std::env::var_os("SystemRoot") {
+                    let tool = std::path::PathBuf::from(root).join("System32").join("fsquirt.exe");
+                    app.window.modal(move |owner| ui::shell_open(owner, &tool.to_string_lossy(), ""));
+                }
+            }),
+        ui::windows(app, "Printers, cameras and other devices", "", "connecteddevices"),
+    ]));
     parts
 }
 

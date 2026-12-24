@@ -47,6 +47,7 @@ struct Adapter {
     mac: String,
     /// Bits in a second.
     speed: u64,
+    traffic: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Default)]
@@ -130,7 +131,10 @@ fn adapters() -> Vec<Adapter> {
                 let servers = reg::text(Hive::Machine, &key, "NameServer").unwrap_or_default();
                 servers.split([',', ' ']).filter(|one| !one.is_empty()).map(str::to_owned).collect::<Vec<_>>()
             });
+            let mut counters = MIB_IF_ROW2 { InterfaceLuid: adapter.Luid, ..Default::default() };
+            let traffic = GetIfEntry2(&mut counters).is_ok().then_some((counters.InOctets, counters.OutOctets));
             found.push(Adapter {
+                traffic,
                 own_dns: own_dns.collect(),
                 id: guid(&id),
                 name: adapter.FriendlyName.to_string().unwrap_or_default(),
@@ -149,6 +153,14 @@ fn adapters() -> Vec<Adapter> {
         }
     }
     found
+}
+
+pub fn usage() -> serde_json::Value {
+    let rows: Vec<_> = adapters().into_iter().filter_map(|a| {
+        let (received, sent) = a.traffic?;
+        Some(serde_json::json!({"adapter": a.name, "received_bytes": received, "sent_bytes": sent}))
+    }).collect();
+    serde_json::json!({"adapters": rows})
 }
 
 /// The number in `{4D36E972-E325-11CE-BFC1-08002BE10318}`.
@@ -388,6 +400,10 @@ fn adapter(app: &App, one: &Adapter, many: bool) -> Option<ui::V> {
     ];
     rows.extend(fact("Address", list(&one.addresses)));
     rows.extend(fact("Router", list(&one.gateway)));
+    if let Some((received, sent)) = one.traffic {
+        use glaze_app::files::size;
+        rows.extend(fact("Data transferred", format!("{} received · {} sent", size(received), size(sent))));
+    }
     rows.extend(fact("Hardware address", one.mac.clone()));
     ui::group("Connected", rows)
 }
@@ -458,6 +474,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
         app.change("proxy", move || set_proxy(&now));
     }));
     more.push(ui::windows(app, "VPN", "Connections that Windows itself makes", "network-vpn"));
+    more.push(ui::windows(app, "Hotspot name and password", "Change what other devices use to connect", "network-mobilehotspot"));
     more.push(ui::windows(app, "Adapters, sharing and data use", "", "network-advancedsettings"));
     parts.extend(ui::group("More", more));
     parts

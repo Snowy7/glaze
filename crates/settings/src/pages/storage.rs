@@ -147,6 +147,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
     parts.extend(ui::group(
         "",
         [
+            ui::windows(app, "Cleanup recommendations", "Review temporary files before deleting them", "storagerecommendations"),
             ui::windows(app, "Where new things are saved", "Apps, documents, music, pictures and videos", "savelocations"),
             ui::Row::new("Partitions, letters and formatting").icon(super::DISK).link(app, Icon::ChevronRight, |app| {
                 if !system::open_app(Program::Tools, &["disks"]) {
