@@ -225,6 +225,66 @@ fn shard(
     top.into_iter().map(|c| c.0).collect()
 }
 
+pub(crate) fn prefix(store: &Store, end: usize, text: &str, limit: usize) -> Vec<Hit> {
+    let mut top = shard(store, &Query::parse(text), 0, end, limit.clamp(1, 100), 0);
+    top.sort_unstable_by(|a, b| b.cmp(a));
+    top.into_iter().map(|(_, _, std::cmp::Reverse(id))| store.hit(id)).collect()
+}
+
+/// Scan records are appended in ID order. Follow a repeated search from the
+/// previous high-water mark, without holding up writers for a whole drive.
+#[derive(Default)]
+pub(crate) struct Partial {
+    text: String,
+    limit: usize,
+    next: usize,
+    top: Vec<Candidate>,
+    hits: Vec<Hit>,
+}
+
+impl Partial {
+    pub(crate) fn search(&mut self, live: &crate::scan::Live, text: &str, limit: usize) -> &[Hit] {
+        let limit = limit.clamp(1, 100);
+        if self.text != text || self.limit != limit {
+            *self = Self { text: text.to_owned(), limit, ..Default::default() };
+        }
+        let query = Query::parse(text);
+        let start = std::time::Instant::now();
+        while start.elapsed().as_millis() < 40 {
+            let Ok(store) = live.store.try_read() else {
+                if live.total.get().is_some() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            };
+            let stop = store.len().min(self.next + 32_768);
+            if stop <= self.next { break; }
+            let more = shard(&store, &query, self.next, stop, limit, 0);
+            self.next = stop;
+            if !more.is_empty() {
+                self.top.extend(more);
+                self.top.sort_unstable_by(|a, b| b.cmp(a));
+                self.top.truncate(limit);
+                self.hits = self.top.iter().map(|(_, _, std::cmp::Reverse(id))| {
+                    let mut hit = store.hit(*id);
+                    hit.size_unknown |= hit.directory;
+                    hit
+                }).collect();
+            }
+        }
+        &self.hits
+    }
+}
+
+/// Each drive supplies its own top matches until the first snapshot is installed.
+pub(crate) fn merge_hits(hits: &mut Vec<Hit>, input: &str, limit: usize) {
+    let query = Query::parse(input);
+    let finders: Vec<_> = query.terms.iter().map(|term| memchr::memmem::Finder::new(term.as_bytes())).collect();
+    hits.sort_by_cached_key(|hit| {
+        std::cmp::Reverse((query.score(fold(&hit.name).as_bytes(), &finders), hit.modified))
+    });
+    hits.truncate(limit.clamp(1, 100));
+}
+
 pub fn search(store: &Store, input: &str, limit: usize) -> Vec<Hit> {
     let query = Query::parse(input);
     let limit = limit.clamp(1, 100);
@@ -339,7 +399,13 @@ mod tests {
         store.save(&path).unwrap();
         store.save(&other).unwrap();
         let quiet = std::sync::Arc::new(crate::quiet::Quiet::default());
-        let (mut deferred, pending) = Store::open_deferred(&path, quiet.clone()).unwrap();
+        let mut loading = crate::store::Loading::default();
+        loading.roots.push(r"X:\".into());
+        let (mut deferred, pending) = Store::open_deferred(&path, quiet.clone(), &loading).unwrap();
+        assert_eq!(loading.search("cargo", 1)[0].name, "cargo-2999.toml");
+        loading.roots.clear();
+        assert!(loading.search("cargo", 1).is_empty());
+        drop(loading);
         let full = Store::open(&path).unwrap();
         let hits = |s: &Store, text| {
             search(s, text, 50)
@@ -362,7 +428,7 @@ mod tests {
                 "before attach: {text}"
             );
         }
-        let (_, foreign) = Store::open_deferred(&other, quiet).unwrap();
+        let (_, foreign) = Store::open_deferred(&other, quiet, &Default::default()).unwrap();
         assert!(!deferred.attach(foreign.unwrap().build(None).unwrap()));
         assert!(deferred.attach(pending.unwrap().build(None).unwrap()));
         for text in queries {

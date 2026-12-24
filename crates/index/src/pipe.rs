@@ -14,10 +14,16 @@ use windows::Win32::System::Pipes::*;
 use windows::Win32::System::Threading::*;
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::{PIPE, Request, Response, query, scan::wide, service::State};
+use crate::{PIPE, Request, Response, scan::wide, service::State};
 
 const INPUT: usize = 8192;
 const OUTPUT: usize = 1024 * 1024;
+
+static TEST_PIPE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn isolate(id: u32) {
+    let _ = TEST_PIPE.set(format!("{PIPE}-bench-{id}"));
+}
 
 struct Owned(HANDLE);
 impl Drop for Owned {
@@ -156,7 +162,7 @@ fn create(first: bool) -> Result<Owned> {
         lpSecurityDescriptor: security.0,
         bInheritHandle: false.into(),
     };
-    let name = wide(PIPE);
+    let name = wide(TEST_PIPE.get().map_or(PIPE, String::as_str));
     let first_flag = if first {
         FILE_FLAG_FIRST_PIPE_INSTANCE
     } else {
@@ -203,7 +209,7 @@ fn serve_one(handle: HANDLE, state: &RwLock<State>) -> Result<()> {
                 Vec::new()
             }
             Request::Largest { path, limit } => state.store.largest(&path, limit),
-            Request::Search { query: text, limit } => query::search(&state.store, &text, limit),
+            Request::Search { query: text, limit } => state.search(&text, limit),
             Request::Sizes { path, limit } => state.store.sizes(&path, limit),
             Request::Status => Vec::new(),
             Request::Rescan => {
@@ -214,11 +220,13 @@ fn serve_one(handle: HANDLE, state: &RwLock<State>) -> Result<()> {
         if queried {
             state.queried();
         }
+        let progress = state.progress();
         Response {
             tree,
             hits,
             entries: state.store.len().saturating_sub(1),
-            scanning: state.scanning,
+            scanning: progress.busy(),
+            progress: Some(progress),
             ..Response::default()
         }
     };

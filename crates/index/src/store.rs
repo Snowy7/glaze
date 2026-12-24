@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
@@ -42,6 +43,14 @@ pub struct Record {
 }
 
 impl Record {
+    fn folded_range(self) -> (usize, usize) {
+        if self.fold_len == 0 {
+            (self.name as usize, self.name_len as usize)
+        } else {
+            (self.name as usize + self.name_len as usize, self.fold_len as usize)
+        }
+    }
+
     pub fn directory(self) -> bool {
         self.attributes & DIRECTORY != 0
     }
@@ -116,6 +125,33 @@ impl PathCache {
         }
         self.bytes += path.len();
         self.entries.insert(id, path.to_owned());
+    }
+}
+
+/// Only a validated, parent-closed prefix of an immutable generation may
+/// answer name requests. Never follow child/sibling links on this view.
+#[derive(Default)]
+pub(crate) struct Loading {
+    view: std::sync::OnceLock<Store>,
+    prefix: AtomicUsize,
+    checked: AtomicUsize,
+    pub roots: Vec<std::path::PathBuf>,
+}
+
+impl Loading {
+    pub fn progress(&self) -> crate::Progress {
+        crate::Progress::Loading {
+            checked: self.checked.load(Ordering::Relaxed),
+            total: self.view.get().map_or(0, Store::len),
+        }
+    }
+
+    pub fn search(&self, text: &str, limit: usize) -> Vec<Hit> {
+        let Some(store) = self.view.get() else { return Vec::new() };
+        let end = self.prefix.load(Ordering::Acquire);
+        let mut hits = crate::query::prefix(store, end, text, limit);
+        hits.retain(|hit| self.roots.iter().any(|root| Path::new(&hit.path).starts_with(root)));
+        hits
     }
 }
 
@@ -334,6 +370,38 @@ impl Store {
                 }
             }
         } else {
+            // During startup the compact column is still being built. Each lane
+            // streams its own record/name windows instead of evicting the others'
+            // pages on every record. Overlay names may live outside the mapping.
+            if let Some(map) = &self.mapping {
+                let records = self.base();
+                let names = HEADER + self.mapped_count * size_of::<Record>();
+                let windows = crate::residency::Windows::query_records();
+                let mut changes = self.changed.range(start as u32..end as u32).rev().peekable();
+                for high in (start..end).step_by(4096).rev() {
+                    let stop = (high + 4096).min(end);
+                    if high < records.len() {
+                        windows.touch(map.as_ptr(), map.len(), HEADER + high * size_of::<Record>(),
+                            (stop.min(records.len()) - high) * size_of::<Record>());
+                    }
+                    for id in (high..stop).rev() {
+                        if changes.peek().is_some_and(|(key, _)| **key == id as u32) {
+                            let r = *changes.next().expect("peeked change").1;
+                            visit(id as u32, r.parent, r.attributes, r.modified, self.folded(r), false);
+                        } else if let Some(&r) = records.get(id) {
+                            let (at, len) = r.folded_range();
+                            windows.touch(map.as_ptr(), map.len(), names + at, len);
+                            visit(id as u32, r.parent, r.attributes, r.modified,
+                                &map[names + at..names + at + len], false);
+                        } else {
+                            let r = self.records[id - records.len()];
+                            visit(id as u32, r.parent, r.attributes, r.modified, self.folded(r), false);
+                        }
+                    }
+                }
+                windows.release();
+                return;
+            }
             for (id, r) in self.reverse_range(start, end) {
                 visit(
                     id,
@@ -637,14 +705,8 @@ impl Store {
     }
 
     pub fn folded(&self, record: Record) -> &[u8] {
-        if record.fold_len == 0 {
-            self.bytes(record.name as usize, record.name_len as usize)
-        } else {
-            self.bytes(
-                record.name as usize + record.name_len as usize,
-                record.fold_len as usize,
-            )
-        }
+        let (at, len) = record.folded_range();
+        self.bytes(at, len)
     }
 
     fn intern(&mut self, name: &str) -> (u32, u16, u16) {
@@ -1481,7 +1543,7 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        Ok(Self::open_inner(path, None, false)?.0)
+        Ok(Self::open_inner(path, None, None)?.0)
     }
 
     pub(crate) fn open_quiet(
@@ -1489,7 +1551,7 @@ impl Store {
         quiet: std::sync::Arc<crate::quiet::Quiet>,
     ) -> Result<Self> {
         quiet.wait();
-        Ok(Self::open_inner(path, Some(quiet), false)?.0)
+        Ok(Self::open_inner(path, Some(quiet), None)?.0)
     }
 
     /// Opens a snapshot without building its names column, which dominates load time
@@ -1498,9 +1560,10 @@ impl Store {
     pub(crate) fn open_deferred(
         path: &Path,
         quiet: std::sync::Arc<crate::quiet::Quiet>,
+        loading: &Loading,
     ) -> Result<(Self, Option<PendingColumn>)> {
         quiet.wait();
-        Self::open_inner(path, Some(quiet), true)
+        Self::open_inner(path, Some(quiet), Some(loading))
     }
 
     /// Installs a column built from this store's snapshot. Returns false (and drops it)
@@ -1520,7 +1583,7 @@ impl Store {
     fn open_inner(
         path: &Path,
         quiet: Option<std::sync::Arc<crate::quiet::Quiet>>,
-        defer: bool,
+        loading: Option<&Loading>,
     ) -> Result<(Self, Option<PendingColumn>)> {
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -1555,29 +1618,36 @@ impl Store {
             generation,
             ..Self::default()
         };
-        // One streaming UTF-8 validation is much cheaper than two decoder calls for each
-        // short name. Record slices are then checked against character boundaries below.
         let names_start = HEADER + count * size_of::<Record>();
-        let blob_bytes =
-            &store.mapping.as_ref().expect("mapped snapshot")[names_start..names_start + names];
-        let mut start = 0;
-        while start < blob_bytes.len() {
-            if let Some(quiet) = &store.quiet {
-                quiet.wait();
-            }
-            let mut end = (start + 4 * 1024 * 1024).min(blob_bytes.len());
-            while end < blob_bytes.len() && end > start && blob_bytes[end] & 0xc0 == 0x80 {
-                end -= 1;
-            }
-            ensure!(end > start, "invalid UTF-8 name blob");
-            store.touch_mapping(names_start + start, end - start);
-            std::str::from_utf8(&blob_bytes[start..end])?;
-            start = end;
+        let blob = &store.mapping.as_ref().expect("mapped snapshot")[names_start..names_start + names];
+        if let Some(loading) = loading {
+            let mut preview = store.fork()?;
+            preview.clear_quiet();
+            preview.windows = Some(crate::residency::Windows::query_records());
+            let _ = loading.view.set(preview);
         }
-        // SAFETY: every byte was decoded above, splitting only at UTF-8 character boundaries.
-        let blob = unsafe { std::str::from_utf8_unchecked(blob_bytes) };
         let validate = |start: usize, end: usize| -> Result<()> {
-            for (id, r) in store.range(start, end) {
+            let records = store.base();
+            let map = store.mapping.as_ref().expect("snapshot mapping");
+            let windows = crate::residency::Windows::query_records();
+            let mut reported = start;
+            for index in start..end {
+                if index == start || index % 4096 == 0 {
+                    if let Some(loading) = loading {
+                        loading.checked.fetch_add(index - reported, Ordering::Relaxed);
+                        reported = index;
+                        if start == 0 {
+                            loading.prefix.store(index, Ordering::Release);
+                        }
+                    }
+                    if let Some(quiet) = &store.quiet {
+                        quiet.wait();
+                    }
+                    windows.touch(map.as_ptr(), map.len(), HEADER + index * size_of::<Record>(),
+                        (end - index).min(4096) * size_of::<Record>());
+                }
+                let r = records[index];
+                let id = index as u32;
                 ensure!(
                     (r.name as usize)
                         .checked_add(r.name_len as usize + r.fold_len as usize)
@@ -1596,21 +1666,25 @@ impl Store {
                 }
                 if r.next != NONE {
                     ensure!(
-                        r.next < id && store.record(r.next).parent == r.parent,
+                        r.next < id && records[r.next as usize].parent == r.parent,
                         "cyclic sibling"
                     );
                 }
                 let start = r.name as usize;
                 let middle = start + r.name_len as usize;
                 let end = middle + r.fold_len as usize;
-                store.touch_mapping(names_start + start, end - start + usize::from(end < names));
-                ensure!(
-                    blob.is_char_boundary(start)
-                        && blob.is_char_boundary(middle)
-                        && blob.is_char_boundary(end),
-                    "name splits a UTF-8 character"
-                );
+                windows.touch(map.as_ptr(), map.len(), names_start + start, end - start);
+                // Validate each accessible string before publishing the prefix.
+                std::str::from_utf8(&blob[start..middle])?;
+                std::str::from_utf8(&blob[middle..end])?;
             }
+            if let Some(loading) = loading {
+                loading.checked.fetch_add(end - reported, Ordering::Relaxed);
+                if start == 0 {
+                    loading.prefix.store(end, Ordering::Release);
+                }
+            }
+            windows.release();
             Ok(())
         };
         if crate::budget::Budget::active() {
@@ -1637,6 +1711,9 @@ impl Store {
                 Ok(())
             })?;
         }
+        if let Some(loading) = loading {
+            loading.prefix.store(count, Ordering::Release);
+        }
         if let Some(windows) = store.windows.take() {
             windows.release();
         }
@@ -1650,7 +1727,7 @@ impl Store {
                 start: names_start + names,
                 count,
             };
-            if defer {
+            if loading.is_some() {
                 pending = Some(column);
             } else {
                 let built = column.build_from(map, store.quiet.as_deref())?;

@@ -39,6 +39,9 @@ const BENCH_QUERIES: [&str; 11] = [
 pub struct State {
     pub store: Store,
     pub scanning: bool,
+    phase: crate::Progress,
+    loading: Option<Arc<crate::store::Loading>>,
+    reading: BTreeMap<PathBuf, Arc<scan::Live>>,
     cache: PathBuf,
     activity: Option<mpsc::SyncSender<Change>>,
     rules: Arc<RwLock<Rules>>,
@@ -48,6 +51,43 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn progress(&self) -> crate::Progress {
+        use crate::Progress;
+        if let Some(load) = &self.loading { return load.progress(); }
+        if !self.room.waiting.is_empty() || self.phase == Progress::NoRoom {
+            return Progress::NoRoom;
+        }
+        if let Some((root, live)) = self.reading.iter()
+            .min_by_key(|(_, live)| live.total.get().is_some()) {
+            return Progress::Reading {
+                drive: root.to_string_lossy().trim_end_matches('\\').to_owned(),
+                files: live.files.load(std::sync::atomic::Ordering::Relaxed),
+                total: live.total.get().copied(),
+            };
+        }
+        if self.phase == Progress::Ready && self.scanning {
+            return Progress::Updating;
+        }
+        self.phase.clone()
+    }
+
+    pub(crate) fn search(&self, text: &str, limit: usize) -> Vec<crate::Hit> {
+        if let Some(load) = &self.loading { return load.search(text, limit); }
+        let mut hits = query::search(&self.store, text, limit);
+        for (root, live) in &self.reading {
+            if self.offline.contains(root) || self.store.find(&root.to_string_lossy()).is_some() {
+                continue;
+            }
+            if let Ok(mut partial) = live.search.try_lock() {
+                hits.extend_from_slice(partial.search(live, text, limit));
+            }
+        }
+        if !self.reading.is_empty() {
+            query::merge_hits(&mut hits, text, limit);
+        }
+        hits
+    }
+
     pub(crate) fn rescan(&self) -> Result<()> {
         self.activity
             .as_ref()
@@ -368,31 +408,27 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<bool>
         .read()
         .expect("index rules")
         .clone();
-    let mut streamed = parallel;
-    if parallel && waits_for_space(state, root) {
-        return Ok(false);
-    }
-    let scanned = if parallel {
-        let cache = state.read().expect("index state").cache.clone();
-        scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet, Pace::Background)?
-    } else {
-        match scan::subtree(root, Fetch::Basic, &rules, &quiet) {
-            Ok(scan) => scan,
-            Err(error) if error.is::<scan::LargeSubtree>() => {
-                if waits_for_space(state, root) {
-                    return Ok(false);
-                }
-                streamed = true;
-                let cache = state.read().expect("index state").cache.clone();
-                event(&cache, format_args!("stream subtree {}", root.display()));
-                scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet, Pace::Background)?
-            }
-            Err(error) => return Err(error),
+    if parallel {
+        if waits_for_space(state, root) {
+            return Ok(false);
         }
-    };
-    if streamed {
-        return install_streamed(state, root, scanned, parallel).map(|()| true);
+        let scan = read_drive(state, root, &rules, Pace::Background);
+        install_drive(state, root, scan)?;
+        return Ok(true);
     }
+    let scanned = match scan::subtree(root, Fetch::Basic, &rules, &quiet) {
+        Ok(scan) => scan,
+        Err(error) if error.is::<scan::LargeSubtree>() => {
+            if waits_for_space(state, root) {
+                return Ok(false);
+            }
+            let cache = state.read().expect("index state").cache.clone();
+            event(&cache, format_args!("stream subtree {}", root.display()));
+            let scanned = scan::scan_cached(root, Fetch::Basic, &cache, &rules, &quiet, Pace::Background)?;
+            return install_subtree(state, root, scanned).map(|()| true);
+        }
+        Err(error) => return Err(error),
+    };
     let mut state = state.write().expect("index state");
     if state.store.is_empty() {
         // First volume: move its buffers instead of allocating a duplicate full index.
@@ -402,55 +438,56 @@ fn reconcile(state: &RwLock<State>, root: &Path, parallel: bool) -> Result<bool>
     merge(&mut state.store, &scanned.store, root).map(|()| true)
 }
 
-/// Writes a streamed volume (`volume`) or subtree scan into a new snapshot generation and
-/// swaps it in.
-fn install_streamed(
-    state: &RwLock<State>,
-    root: &Path,
-    mut scanned: scan::Scanned,
-    volume: bool,
-) -> Result<()> {
+/// The pipe borrows the scan's existing file-backed store. Keep it visible right
+/// through the atomic snapshot swap, including the time spent writing the column.
+fn read_drive(state: &RwLock<State>, root: &Path, rules: &Rules, pace: Pace) -> Result<Arc<scan::Live>> {
+    let live = Arc::new(scan::Live::default());
     let (cache, quiet) = {
-        let state = state.read().expect("index state");
+        let mut state = state.write().expect("index state");
+        state.reading.insert(root.to_owned(), live.clone());
         (state.cache.clone(), state.quiet.clone())
     };
-    event(
-        &cache,
-        format_args!(
-            "scan {}: {} entries, {:.3}s, {} inaccessible directories",
-            root.display(),
-            scanned.store.len() - 1,
-            scanned.seconds,
-            scanned.denied
-        ),
-    );
-    let snapshot = cache.join("snapshot.bin");
-    if volume {
-        state
-            .read()
-            .expect("index state")
-            .store
-            .save_replacing_volume(&snapshot, &scanned.store, root)?;
-    } else {
-        let mut record = scanned.store.record(1);
-        record.modified = scan::metadata(root).map_or(0, |entry| entry.modified);
-        scanned.store.set(1, record);
-        if !state
-            .read()
-            .expect("index state")
-            .store
-            .save_replacing_subtree(&snapshot, &mut scanned.store, root)?
-        {
-            return Ok(());
-        }
+    let mut store = Store::temporary(&cache.join("scan"))?;
+    store.set_quiet(quiet);
+    let (seconds, denied) = scan::scan_into(root, Fetch::Basic, store, rules, pace, &live)?;
+    let count = live.store.read().expect("scan store").len() - 1;
+    event(&cache, format_args!("scan {}: {count} entries, {seconds:.3}s, {denied} inaccessible directories", root.display()));
+    Ok(live)
+}
+
+fn install_drive(state: &RwLock<State>, root: &Path, scan: Result<Arc<scan::Live>>) -> Result<()> {
+    let result = scan.and_then(|live| {
+        let current = state.read().expect("index state");
+        let snapshot = current.cache.join("snapshot.bin");
+        let store = live.store.read().expect("scan store");
+        current.store.save_replacing_volume(&snapshot, &store, root)?;
+        drop(store);
+        drop(current);
+        install_snapshot(state, &snapshot)
+    });
+    state.write().expect("index state").reading.remove(root);
+    result
+}
+
+fn install_subtree(state: &RwLock<State>, root: &Path, mut scanned: scan::Scanned) -> Result<()> {
+    let current = state.read().expect("index state");
+    let snapshot = current.cache.join("snapshot.bin");
+    let mut record = scanned.store.record(1);
+    record.modified = scan::metadata(root).map_or(0, |entry| entry.modified);
+    scanned.store.set(1, record);
+    if !current.store.save_replacing_subtree(&snapshot, &mut scanned.store, root)? {
+        return Ok(());
     }
-    // The scan is now durable. Close its views before touching the new full snapshot,
-    // and release old query pages to avoid retaining both generations in resident RAM.
+    drop(current);
     drop(scanned);
+    install_snapshot(state, &snapshot)
+}
+
+fn install_snapshot(state: &RwLock<State>, snapshot: &Path) -> Result<()> {
     trim_working_set();
-    let replacement = Store::open_quiet(&snapshot, quiet)?;
-    let old = replace_store(state, replacement);
-    drop(old);
+    let quiet = state.read().expect("index state").quiet.clone();
+    let replacement = Store::open_quiet(snapshot, quiet)?;
+    drop(replace_store(state, replacement));
     let _ = std::fs::remove_file(snapshot.with_file_name("changes.json"));
     Ok(())
 }
@@ -470,10 +507,10 @@ fn first_builds(
     if roots.is_empty() {
         return;
     }
-    let (cache, rules, quiet) = {
+    let (cache, rules) = {
         let state = state.read().expect("index state");
         let rules = state.rules.read().expect("index rules").clone();
-        (state.cache.clone(), rules, state.quiet.clone())
+        (state.cache.clone(), rules)
     };
     event(
         &cache,
@@ -482,20 +519,19 @@ fn first_builds(
     std::thread::scope(|scope| {
         let (done, finished) = mpsc::channel();
         for root in roots {
-            let (done, cache, rules, quiet) = (done.clone(), &cache, &rules, &quiet);
+            let (done, rules) = (done.clone(), &rules);
             std::thread::Builder::new()
                 .name(format!("index-first-{}", root.display()))
                 .spawn_scoped(scope, move || {
                     let until = journal::cursor(root).ok();
-                    let scanned =
-                        scan::scan_cached(root, Fetch::Basic, cache, rules, quiet, Pace::First);
+                    let scanned = read_drive(state, root, rules, Pace::First);
                     let _ = done.send((root, until, scanned));
                 })
                 .expect("first-build thread");
         }
         drop(done);
         for (root, until, scanned) in finished {
-            match scanned.and_then(|scanned| install_streamed(state, root, scanned, true)) {
+            match install_drive(state, root, scanned) {
                 Ok(()) => complete.push((root.to_owned(), until)),
                 Err(error) => {
                     event(
@@ -660,6 +696,8 @@ fn checkpoint_changes(state: &RwLock<State>, path: &Path) -> Result<bool> {
     let current = state.read().expect("index state");
     let compact = current.store.should_compact();
     if !current.room.fits(&current.cache, u64::from(compact)) {
+        drop(current);
+        state.write().expect("index state").phase = crate::Progress::NoRoom;
         return Ok(false);
     }
     if compact {
@@ -703,6 +741,28 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
     let quiet = crate::quiet::Quiet::start(tx.clone())?;
     let config = glaze_config::Config::load()?;
     let rules = Arc::new(RwLock::new(Rules::new(&config.index, &cache)?));
+    let state = Arc::new(RwLock::new(State {
+        store: Store::new(),
+        scanning: false,
+        phase: crate::Progress::Starting,
+        loading: None,
+        reading: BTreeMap::new(),
+        cache: cache.clone(),
+        activity: Some(tx.clone()),
+        rules: rules.clone(),
+        quiet: quiet.clone(),
+        offline: BTreeSet::new(),
+        room: Room::default(),
+    }));
+    let weak = Arc::downgrade(&state);
+    quiet.on_pause(move || {
+        if let Some(state) = weak.upgrade()
+            && let Ok(state) = state.try_read()
+        {
+            state.store.release_query_paths();
+        }
+    });
+    pipe::start(state.clone())?;
     // Arm notifications before loading/validating the snapshot, closing the startup gap
     // even when a recent volume will skip offline reconciliation completely.
     let mut watches = BTreeMap::new();
@@ -728,7 +788,11 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
     // Search starts on the record path; the names column is built right after the pipe opens.
     let (mut store, column) = loop {
         crate::budget::memory_checkpoint();
-        match Store::open_deferred(&snapshot, quiet.clone()) {
+        let mut loading = crate::store::Loading::default();
+        loading.roots.clone_from(&roots);
+        let loading = Arc::new(loading);
+        state.write().expect("index state").loading = Some(loading.clone());
+        match Store::open_deferred(&snapshot, quiet.clone(), &loading) {
             Ok(opened) => break opened,
             // A failed mapping under memory pressure says nothing about the file.
             // Keep the generation intact and retry without building a new index.
@@ -758,25 +822,13 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
         started.elapsed().as_secs_f64() * 1000.0
     );
     let offline = hide_missing_roots(&mut store, &roots);
-    let state = Arc::new(RwLock::new(State {
-        store,
-        scanning: false,
-        cache: cache.clone(),
-        activity: Some(tx.clone()),
-        rules: rules.clone(),
-        quiet: quiet.clone(),
-        offline,
-        room: Room::default(),
-    }));
-    let weak = Arc::downgrade(&state);
-    quiet.on_pause(move || {
-        if let Some(state) = weak.upgrade()
-            && let Ok(state) = state.try_read()
-        {
-            state.store.release_query_paths();
-        }
-    });
-    pipe::start(state.clone())?;
+    {
+        let mut current = state.write().expect("index state");
+        current.offline = offline;
+        current.store = store;
+        current.phase = crate::Progress::Updating;
+        current.loading = None;
+    }
     if let Some(column) = column {
         let (state, quiet, cache) = (state.clone(), quiet.clone(), cache.clone());
         std::thread::Builder::new()
@@ -871,6 +923,13 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
             config.index.startup_rescan_delay
         ),
     );
+    if !scheduled.values().any(|at| *at <= quiet.now()) {
+        state.write().expect("index state").phase = if watches.is_empty() {
+            crate::Progress::Failed
+        } else {
+            crate::Progress::Ready
+        };
+    }
     let config_tx = tx.clone();
     let _config_watch =
         glaze_fswatch::Watch::files(&glaze_config::dir()?, &["config.json"], move || {
@@ -928,7 +987,9 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
             let (first, selected): (Vec<_>, Vec<_>) =
                 selected.into_iter().partition(|root| !present(root));
             std::thread::Builder::new().name("index-catchup".into()).spawn(move || {
-                let _background = Background::enter();
+                // An initial journal replay is on the critical path. Very-low-priority
+                // disk reads can starve for minutes during builds. Keep the CPU
+                // budget, and reserve background I/O for subsequent full scans.
                 let mut complete = Vec::new();
                 let mut retry = Vec::new();
                 first_builds(&initial, &first, &mut complete);
@@ -964,6 +1025,7 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     }
                     // Markers are hints, not recursive change tokens. Do not lose deep
                     // edits/size changes by treating a matching ancestor as proof.
+                    let _background = Background::enter();
                     match reconcile(&initial, &root, true) {
                         Ok(true) => complete.push((root, until)),
                         Ok(false) => {}
@@ -1304,7 +1366,16 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                     }
                 }
                 if catchup_finished {
-                    state.write().expect("index state").scanning = false;
+                    let mut current = state.write().expect("index state");
+                    current.scanning = false;
+                    current.phase = if full {
+                        crate::Progress::NoRoom
+                    } else if roots.iter().any(|root| current.offline.contains(root)) {
+                        crate::Progress::Failed
+                    } else {
+                        crate::Progress::Ready
+                    };
+                    drop(current);
                     event(
                         &cache,
                         "initial reconciliation and notification replay complete",
@@ -1319,6 +1390,9 @@ fn run_roots(roots: Vec<PathBuf>, cache: PathBuf, discover: bool) -> Result<()> 
                 }
                 let mut current = state.write().expect("index state");
                 if !initializing && full && current.room.fits(&current.cache, 2) {
+                    if current.phase == crate::Progress::NoRoom {
+                        current.phase = crate::Progress::Ready;
+                    }
                     let waiting = std::mem::take(&mut current.room.waiting);
                     if !waiting.is_empty() {
                         // Applying a part again finds it still missing, and scans it.
@@ -1415,6 +1489,9 @@ pub fn cli(args: Vec<String>) -> Result<()> {
                 offline,
                 room: Room::default(),
                 scanning: false,
+                phase: crate::Progress::Ready,
+                loading: None,
+                reading: BTreeMap::new(),
                 cache: cache.clone(),
                 activity: None,
                 rules: Arc::new(RwLock::new(Rules::new(
@@ -1681,6 +1758,16 @@ pub fn cli(args: Vec<String>) -> Result<()> {
             }
             Ok(())
         }
+        Some("--bench-service") => {
+            let cache = PathBuf::from(args.get(1).context("--bench-service CACHE")?);
+            anyhow::ensure!(cache != cache_dir()?, "use a private benchmark folder");
+            pipe::isolate(std::process::id());
+            if let Some(root) = args.get(2) {
+                run_roots(vec![PathBuf::from(root)], cache, false)
+            } else {
+                run(scan::volumes(), cache)
+            }
+        }
         Some("--root") => run_roots(
             vec![PathBuf::from(args.get(1).context("--root PATH [CACHE]")?)],
             args.get(2).map(PathBuf::from).unwrap_or(cache_dir()?),
@@ -1820,6 +1907,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn drive_search_continues_from_the_visible_prefix_and_old_replies_still_parse() {
+        let old: crate::Response = serde_json::from_str(
+            r#"{"hits":[],"entries":0,"scanning":true,"elapsed_us":4}"#,
+        ).unwrap();
+        assert!(old.progress.is_none() && old.scanning);
+        let live = scan::Live::default();
+        let mut store = Store::new();
+        let drive = store.insert(0, "D:", DIRECTORY, 0, 0);
+        store.insert(drive, "report.txt", 32, 1, 1);
+        *live.store.write().unwrap() = store;
+        let mut search = live.search.lock().unwrap();
+        assert_eq!(search.search(&live, "report", 5).len(), 1);
+        live.store.write().unwrap().insert(drive, "report.pdf", 32, 2, 2);
+        let hits = search.search(&live, "report", 5);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].name, "report.pdf");
+        assert_eq!(search.search(&live, "ext:txt", 5)[0].name, "report.txt");
+    }
+
+    #[test]
     fn transient_commit_failure_is_not_snapshot_corruption() {
         let oom =
             anyhow::Error::from(std::io::Error::from_raw_os_error(1455)).context("map snapshot");
@@ -1876,6 +1983,9 @@ mod tests {
         let state = RwLock::new(State {
             store,
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache,
             activity: None,
             rules: rules.clone(),
@@ -2025,6 +2135,9 @@ mod tests {
             offline: BTreeSet::new(),
             room: Room::default(),
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache: cache.clone(),
             activity: None,
             rules,
@@ -2072,6 +2185,9 @@ mod tests {
             offline: BTreeSet::new(),
             room: Room::default(),
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache: root.join("cache"),
             activity: None,
             rules: rules.clone(),
@@ -2169,6 +2285,9 @@ mod tests {
             offline,
             room: Room::default(),
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache: PathBuf::new(),
             activity: None,
             rules: Arc::new(RwLock::new(
@@ -2193,16 +2312,22 @@ mod tests {
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("before.txt"), b"1").unwrap();
+        // The test directory itself may be inside an excluded build tree.
+        let rules = Rules::new(&glaze_config::IndexConfig {
+            include: vec![dir.to_string_lossy().into_owned()],
+            ..Default::default()
+        }, &cache).unwrap();
         let mut state = State {
-            store: scan::scan(&dir, Fetch::Basic, Pace::Background)
+            store: scan::scan_rules(&dir, Fetch::Basic, &rules, Pace::Background)
                 .unwrap()
                 .store,
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache: cache.clone(),
             activity: None,
-            rules: Arc::new(RwLock::new(
-                Rules::new(&Default::default(), &cache).unwrap(),
-            )),
+            rules: Arc::new(RwLock::new(rules)),
             quiet: Arc::new(crate::quiet::Quiet::default()),
             offline: BTreeSet::new(),
             room: Room::default(),
@@ -2219,6 +2344,7 @@ mod tests {
         };
         std::fs::write(dir.join("after.txt"), b"2").unwrap();
         assert!(!reconcile(&state, &dir, true).unwrap());
+        assert_eq!(state.read().unwrap().progress(), crate::Progress::NoRoom);
         assert!(!checkpoint_changes(&state, &cache.join("snapshot.bin")).unwrap());
         assert_eq!(
             std::fs::read_dir(&cache)
@@ -2250,6 +2376,9 @@ mod tests {
         let state = RwLock::new(State {
             store: scanned.store,
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache: dir.join("cache"),
             activity: None,
             rules: Arc::new(RwLock::new(
@@ -2290,6 +2419,9 @@ mod tests {
                 .unwrap()
                 .store,
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache: dir.join("cache"),
             activity: None,
             rules: Arc::new(RwLock::new(rules.clone())),
@@ -2349,6 +2481,9 @@ mod tests {
         let state = RwLock::new(State {
             store: scanned.store,
             scanning: false,
+            phase: crate::Progress::Ready,
+            loading: None,
+            reading: BTreeMap::new(),
             cache: dir.join("cache"),
             activity: None,
             rules: Arc::new(RwLock::new(

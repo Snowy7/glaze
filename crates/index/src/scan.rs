@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, RwLock, atomic::{AtomicUsize, Ordering}};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -389,13 +389,34 @@ pub(crate) fn scan_cached(
     scan_with_store(root, fetch, store, rules, pace)
 }
 
+#[derive(Default)]
+pub(crate) struct Live {
+    pub store: RwLock<Store>,
+    pub search: Mutex<crate::query::Partial>,
+    pub files: AtomicUsize,
+    pub total: std::sync::OnceLock<usize>,
+}
+
 fn scan_with_store(
+    root: &Path,
+    fetch: Fetch,
+    store: Store,
+    rules: &Rules,
+    pace: Pace,
+) -> Result<Scanned> {
+    let live = Live::default();
+    let (seconds, denied) = scan_into(root, fetch, store, rules, pace, &live)?;
+    Ok(Scanned { store: live.store.into_inner().expect("finished scan"), seconds, denied })
+}
+
+pub(crate) fn scan_into(
     root: &Path,
     fetch: Fetch,
     mut store: Store,
     rules: &Rules,
     pace: Pace,
-) -> Result<Scanned> {
+    live: &Live,
+) -> Result<(f64, usize)> {
     let started = Instant::now();
     let conditional = crate::rules::Markers::default().directory(root);
     let root_decision = rules.decide_known(root, true, conditional);
@@ -412,15 +433,14 @@ fn scan_with_store(
         0,
     );
     struct Work {
-        store: Store,
         pending: VecDeque<(u32, PathBuf, String, bool, Parent)>,
         active: usize,
         denied: usize,
     }
     let quiet = store.quiet();
+    *live.store.write().expect("scan store") = store;
     let shared = (
         Mutex::new(Work {
-            store,
             pending: if root_decision == Decision::Excluded {
                 VecDeque::new()
             } else {
@@ -456,11 +476,14 @@ fn scan_with_store(
             let children = enumerate_quiet(&path, fetch, work_quiet.as_deref())
                 .map(|entries| decide_children(rules, &path, &text, conditional, decided, entries));
             let mut work = shared.0.lock().expect("scan queue");
+            let mut store = live.store.write().expect("scan store");
             match children {
                 Ok(children) => {
+                    let mut files = 0;
                     for child in children {
                         let entry = child.entry;
-                        let id = work.store.insert(
+                        files += usize::from(entry.attributes & DIRECTORY == 0 && child.decision != Decision::Excluded);
+                        let id = store.insert(
                             id,
                             &entry.name,
                             entry.attributes | flags(&child.decision),
@@ -475,12 +498,13 @@ fn scan_with_store(
                             work.pending.push_back((id, path, text, condition, decided));
                         }
                     }
+                    live.files.fetch_add(files, Ordering::Relaxed);
                 }
                 Err(_) => {
                     work.denied += 1;
-                    let mut record = work.store.record(id);
+                    let mut record = store.record(id);
                     record.attributes |= EXCLUDED | SIZE_UNKNOWN;
-                    work.store.set(id, record);
+                    store.set(id, record);
                 }
             }
             work.active -= 1;
@@ -514,13 +538,10 @@ fn scan_with_store(
             }
         });
     }
-    let mut work = shared.0.into_inner().expect("completed scan");
-    work.store.roll_up();
-    Ok(Scanned {
-        store: work.store,
-        seconds: started.elapsed().as_secs_f64(),
-        denied: work.denied,
-    })
+    let work = shared.0.into_inner().expect("completed scan");
+    let _ = live.total.set(live.files.load(Ordering::Relaxed));
+    live.store.write().expect("scan store").roll_up();
+    Ok((started.elapsed().as_secs_f64(), work.denied))
 }
 
 #[cfg(test)]

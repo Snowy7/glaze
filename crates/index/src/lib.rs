@@ -50,6 +50,25 @@ pub struct Hit {
     pub excluded: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum Progress {
+    Starting,
+    Loading { checked: usize, total: usize },
+    Reading { drive: String, files: usize, total: Option<usize> },
+    Updating,
+    Ready,
+    Off,
+    Failed,
+    NoRoom,
+}
+
+impl Progress {
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Starting | Self::Loading { .. } | Self::Reading { .. } | Self::Updating)
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +76,8 @@ pub struct Response {
     pub hits: Vec<Hit>,
     pub entries: usize,
     pub scanning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
     pub elapsed_us: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
