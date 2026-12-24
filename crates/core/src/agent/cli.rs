@@ -1,7 +1,7 @@
 //! Command-line parsing and JSON envelope formatting for `glaze-ctl`.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -57,7 +57,8 @@ pub fn run_from_env() -> ExitCode {
         return serve(&global);
     }
     let out = execute(&args, None);
-    print!("{}", out.stdout);
+    // Whoever asked may be gone by now: some answers wait for the person at the desktop.
+    let _ = std::io::stdout().write_all(out.stdout.as_bytes());
     ExitCode::from(out.exit_code)
 }
 

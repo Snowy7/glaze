@@ -33,8 +33,9 @@ pub struct Look {
 }
 
 pub struct Writing {
-    field: TextField,
+    /// Before `field`: the document may not outlive it ([`TextField::document`]).
     document: ITextDocument,
+    field: TextField,
     dresser: Dresser,
     look: RefCell<Option<Look>>,
     /// The heading level of each line, as they were spaced last.

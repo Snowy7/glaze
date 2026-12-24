@@ -99,18 +99,12 @@ unsafe extern "system" fn hook(
                 }
                 post(Message::Edit(l.0));
             }
-            WM_COMMAND if w.0 >> 16 == EN_VSCROLL as usize => {
-                if let Some(e) = editor(l.0) {
-                    e.mark_line();
-                }
-                post(Message::Caret);
-            }
+            WM_COMMAND if w.0 >> 16 == EN_VSCROLL as usize => post(Message::Caret),
             WM_NOTIFY => {
                 // SAFETY: a notification points to its header.
                 let from = unsafe { (l.0 as *const NMHDR).as_ref() }.map_or(0, |n| n.hwndFrom.0 as isize);
                 if let Some(e) = editor(from) {
                     e.left();
-                    e.mark_line();
                 }
                 post(Message::Caret)
             }
@@ -146,15 +140,12 @@ unsafe extern "system" fn hook(
                 return LRESULT(0);
             }
         }
-        if matches!(msg, WM_PAINT | WM_SETFOCUS | WM_KILLFOCUS)
+        if msg == WM_PAINT
             && let Some(e) = &here
         {
-            // SAFETY: let RichEdit place its caret and paint text before drawing in the margin.
+            // SAFETY: let RichEdit paint its text before the dots go under it.
             let result = unsafe { DefSubclassProc(hwnd, msg, w, l) };
-            if msg == WM_PAINT {
-                e.underline();
-            }
-            e.mark_line();
+            e.underline();
             return result;
         }
         if let Some(e) = &here {
@@ -488,7 +479,6 @@ impl Editor {
                 self.focus.set(GetFocus() != self.hwnd);
             }
         }
-        self.mark_line();
     }
     pub fn type_unit(&self, unit: u16) {
         self.send(WM_CHAR, unit as usize, 1);
@@ -722,44 +712,6 @@ impl Editor {
             }
             w.end < from
         });
-    }
-    /// Keep a small mark alongside the active line, outside the text and undo history.
-    fn mark_line(&self) {
-        if self.bounds.get().is_none() || MUTE.get() {
-            return;
-        }
-        let style = self.style.borrow();
-        let Some(style) = style.as_ref() else { return };
-        let mut inside = RECT::default();
-        self.send(EM_GETRECT, 0, &raw mut inside as isize);
-        if inside.left < 10 {
-            return;
-        }
-        // SAFETY: read only our thread's caret and draw in our own editor's empty margin.
-        unsafe {
-            let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-            let focused = GetGUIThreadInfo(GetWindowThreadProcessId(self.hwnd, None), &mut info).is_ok()
-                && info.hwndCaret == self.hwnd && info.hwndFocus == self.hwnd;
-            let dc = GetDC(Some(self.hwnd));
-            let scale = GetDpiForWindow(self.hwnd) as f32 / 96.0;
-            let mut strip = RECT {
-                left: inside.left - (9.0 * scale) as i32,
-                right: inside.left - (6.0 * scale) as i32,
-                top: 0,
-                bottom: inside.bottom,
-            };
-            let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
-            let old = SetDCBrushColor(dc, style.background);
-            FillRect(dc, &strip, brush);
-            if focused {
-                strip.top = info.rcCaret.top.max(inside.top);
-                strip.bottom = info.rcCaret.bottom.min(inside.bottom);
-                SetDCBrushColor(dc, style.wear.inks.faint);
-                FillRect(dc, &strip, brush);
-            }
-            SetDCBrushColor(dc, old);
-            ReleaseDC(Some(self.hwnd), dc);
-        }
     }
     /// Draws a row of dots under each misspelt word in sight.
     fn underline(&self) {

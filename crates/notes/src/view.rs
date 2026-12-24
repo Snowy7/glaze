@@ -454,7 +454,6 @@ fn notes(m: &App) -> View {
     let half = |glyph: Icon, label: &'static str, tip: &'static str, a: Action| {
         row()
             .key(format!("side/{label}"))
-            .w(0.0)
             .grow(1.0)
             .h(NOTE)
             .gap(7.0)
