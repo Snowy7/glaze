@@ -6,16 +6,82 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use glaze_agent::{Answer, Call, SoFar};
+use glaze_app::ask;
+use glaze_tweaks::windows_apps as tweaks;
+use pages::windows_apps::{self, packages};
 use glaze_config::programs::Page;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
-pub fn answer(call: &Call, _: SoFar) -> Result<Answer> {
+pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
     lane::com();
     match call.tool.as_str() {
         "windows_settings" => list(&call.read()?),
         "windows_setting_change" => change(&call.read()?),
+        "windows_apps" => Ok(json!(windows_apps::read()?).into()),
+        "windows_app_change" => app_change(call, so_far),
+        "windows_network_usage" => Ok(pages::network::usage().into()),
         other => anyhow::bail!("Settings has no tool {other}."),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", tag = "action", deny_unknown_fields)]
+enum Action {
+    Stop { id: String },
+    Undo { id: String },
+    Safe,
+    Remove { id: String },
+    GetBack { id: String },
+}
+
+fn app_change(call: &Call, so_far: SoFar) -> Result<Answer> {
+    let action = call.read::<Action>()?;
+    let confirm = |title: String, items: Vec<(String, String, String)>, note: String, yes: &str| -> Result<()> {
+        so_far(json!({"waiting_for": "the person to confirm in Glaze"}));
+        let question = ask::Question { title, items, note, yes: yes.into(), why: None };
+        // Even a trusted agent cannot consent to removing programs on the person's behalf.
+        // The package manager runs in an MTA. The consent window needs its own OLE apartment.
+        let who = call.who().to_owned();
+        let reply = std::thread::Builder::new().name("settings-consent".into())
+            .spawn(move || ask::ask(&who, question))?
+            .join().map_err(|_| anyhow::anyhow!("The confirmation window closed."))??;
+        ensure!(reply == ask::Reply::Yes, "No approval. Nothing changed. Do not ask again.");
+        Ok(())
+    };
+    let choice = |id: &str| tweaks::CHOICES.iter().find(|c| c.id == id).context("Use a choice id from windows_apps.");
+    match action {
+        Action::Undo { id } => Ok(json!({"restored": tweaks::undo(*choice(&id)?)?}).into()),
+        Action::Stop { .. } | Action::Safe => {
+            let preview = match action {
+                Action::Stop { id } => vec![choice(&id)?.status()?],
+                _ => windows_apps::safe(&tweaks::CHOICES.iter().map(|c| c.status()).collect::<Result<Vec<_>>>()?),
+            };
+            ensure!(!preview.is_empty() && preview.iter().all(|s| s.state == tweaks::State::Available), "Nothing to turn off.");
+            let items = preview.iter().map(|s| (s.choice.label.into(), String::new(), "Off".into())).collect();
+            confirm("Turn off these Windows features?".into(), items, windows_apps::effects(&preview), "Turn off")?;
+            tweaks::apply(&preview)?;
+            Ok(json!({"stopped": preview.iter().map(|s| s.choice.id).collect::<Vec<_>>()}).into())
+        }
+        Action::Remove { id } => {
+            let item = windows_apps::read()?.apps.into_iter().find(|a| a.app.family == id)
+                .context("Use an app family from windows_apps.")?;
+            let full = item.full.context("This app is not installed.")?;
+            ensure!(!item.protected && item.cost.processes == 0, "This app is protected or running.");
+            ensure!(!item.needs_editor, "Choose Glaze Notes or another editor for .txt first.");
+            let row = (item.app.name.into(), "This account only".into(), item.file_bytes.map(glaze_app::files::size).unwrap_or_default());
+            confirm(format!("Remove {}?", item.app.name), vec![row], item.app.warning(), "Remove")?;
+            packages::remove(item.app, full)?;
+            Ok(json!({"removed": id, "store": item.store}).into())
+        }
+        Action::GetBack { id } => {
+            let app = packages::allowed(&id).context("Use an app family from windows_apps.")?;
+            let store = format!("ms-windows-store://pdp/?PFN={}", app.family);
+            match packages::restore(app) {
+                Ok(restored) => Ok(json!({"restored": restored, "store": store}).into()),
+                Err(error) => Ok(json!({"restored": false, "store": store, "reason": error.to_string()}).into()),
+            }
+        }
     }
 }
 

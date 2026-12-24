@@ -12,6 +12,7 @@ glaze-app.workspace = true
 glaze-bars.workspace = true
 glaze-config.workspace = true
 glaze-desktop.workspace = true
+glaze-tweaks.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true

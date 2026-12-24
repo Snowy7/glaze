@@ -68,18 +68,32 @@ impl App {
     }
 
     pub fn go(&mut self, page: Page) {
+        self.navigate(page, false);
+    }
+
+    pub fn windows_apps(&mut self, replaced: bool) {
+        self.state.windows.replaced = replaced;
+        self.navigate(Page::Apps, true);
+    }
+
+    fn navigate(&mut self, page: Page, windows: bool) {
         pages::left(self);
+        self.state.windows.open = windows;
         self.page = page;
         self.open = None;
         self.search.clear();
         self.found = None;
         self.notice = None;
-        self.window.set_title(format!("{} – Settings", pages::name(page)));
+        let title = if windows { pages::windows_apps::TITLE } else { pages::name(page) };
+        self.window.set_title(format!("{title} – Settings"));
         self.load();
     }
 
     /// Goes to a row somewhere else, and marks it.
     pub fn show(&mut self, page: Page, row: &str) {
+        if page == Page::Apps && matches!(row, pages::windows_apps::TITLE | pages::windows_apps::REPLACED) {
+            return self.windows_apps(row == pages::windows_apps::REPLACED);
+        }
         self.go(page);
         self.found = Some(row.into());
         self.window.focus(ui::control(row));
@@ -193,6 +207,9 @@ impl Model for App {
     /// The first argument is a page by the name Windows has for it, or ours.
     fn opened(&mut self, args: &[String]) {
         let asked = args.iter().find(|arg| !arg.starts_with("--"));
+        if matches!(asked.map(String::as_str), Some("windows-apps" | pages::windows_apps::TITLE)) {
+            return self.windows_apps(args.iter().any(|arg| arg == "--replaced"));
+        }
         let page = asked.and_then(|name| {
             Page::of(name).or_else(|| Page::ALL.into_iter().find(|&page| pages::name(page).eq_ignore_ascii_case(name)))
         });

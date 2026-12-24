@@ -10,7 +10,7 @@ use glaze_app::{
         el::{self, Align, Axis, El, Justify, Overlay, TextAlign, col, icon, row, text, token},
         icons::Icon,
     },
-    kit::{AlertDialog, Button, ButtonKind, SearchField, Select, Slider, Switch},
+    kit::{AlertDialog, Button, ButtonKind, SearchField, Select, Slider},
     parts,
 };
 use glaze_config::programs::Page;
@@ -79,39 +79,47 @@ pub fn window(app: &App) -> V {
 }
 
 fn sidebar(app: &App, narrow: bool) -> V {
-    let wide = if narrow { 60.0 } else { 220.0 };
+    let wide = if narrow { 52.0 } else { 200.0 };
     let mut side = parts::sidebar(wide).min_w(wide);
     for page in Page::ALL {
         let (name, glyph) = (pages::name(page), pages::glyph(page));
-        let here = page == app.page && app.search.is_empty();
+        let here = page == app.page && app.search.is_empty() && !app.state.windows.open;
         side = side.child(if narrow {
             parts::chosen(parts::tool(glyph, name, move |app: &mut App| app.go(page)), here).w_full()
         } else {
             parts::place(glyph, name, None, here, move |app: &mut App| app.go(page))
         });
+        if page == Page::Apps {
+            let here = app.state.windows.open && app.search.is_empty();
+            let name = pages::windows_apps::TITLE;
+            side = side.child(if narrow {
+                parts::chosen(parts::tool(Icon::Grid, name, |app: &mut App| app.windows_apps(false)), here).w_full()
+            } else {
+                parts::place(Icon::Grid, name, None, here, |app: &mut App| app.windows_apps(false))
+            });
+        }
     }
     side
 }
 
 fn content(app: &App) -> V {
     let (title, parts) = if app.search.is_empty() {
-        (pages::name(app.page), pages::view(app))
+        (if app.state.windows.open { pages::windows_apps::TITLE } else { pages::name(app.page) }, pages::view(app))
     } else {
         ("Found", vec![find::results(app)])
     };
-    let mut page = col().w_full().max_w(COLUMN).gap(22.0).child(
+    let mut page = col().w_full().max_w(COLUMN).gap(12.0).child(
         text(title).font(TextRole::Title1).color(token::LABEL).role(Role::Heading).level(1),
     );
     if let Some(notice) = &app.notice {
         page = page.child(problem(notice));
     }
     col()
-        .key(format!("page/{title}"))
+        .key(format!("page/{title}/{}", app.state.windows.open && app.state.windows.replaced))
         .h_full()
         .scroll(Axis::Vertical)
         .align(Align::Center)
-        .pad_x(28.0)
-        .pad_y(24.0)
+        .pad(16.0)
         .child(page.children(parts))
 }
 
@@ -201,16 +209,21 @@ impl Row {
         self.build(app, None)
     }
     fn build(self, app: &App, control: Option<V>) -> V {
-        let mut words = col().grow(1.0).min_w(90.0).gap(2.0).child(text(self.label).wrap(2).color(token::LABEL));
+        let room = (app.window.size().0 - 232.0).min(COLUMN) - 252.0;
+        let wide = (self.label.chars().count() + self.detail.chars().count()) as f32 * 7.5;
+        let inline = !narrow(app) && wide <= room && !self.detail.is_empty();
+        let mut words = if inline { row().align(Align::Center).gap(10.0) } else { col() };
+        words = words.grow(1.0).min_w(90.0).child(text(self.label).wrap(2).color(token::LABEL));
         if !self.detail.is_empty() {
-            words = words.child(text(self.detail).font(TextRole::Callout).wrap(4).color(token::SECONDARY));
+            let detail = text(self.detail).font(TextRole::Callout).wrap(4).color(token::SECONDARY);
+            words = words.child(if inline { detail.grow(1.0).min_w(0.0) } else { detail });
         }
         let line = row()
             .w_full()
-            .min_h(if app.window.size().1 < 560.0 { 44.0 } else { 52.0 })
-            .pad_x(16.0)
-            .pad_y(9.0)
-            .gap(14.0)
+            .min_h(40.0)
+            .pad_x(12.0)
+            .pad_y(3.0)
+            .gap(10.0)
             .align(Align::Center)
             .children(self.lead)
             .child(words)
@@ -228,11 +241,15 @@ impl Row {
     }
 
     pub fn switch(self, app: &App, on: bool, set: impl Fn(&mut App, bool) + 'static) -> V {
-        let switch = Switch::new(self.label.clone(), on)
+        // Keep the kit's 40 × 24 track inside a larger hit target.
+        let track = el::el().w(40.0).h(24.0).radius(12.0)
+            .fill(if on { token::ACCENT } else { token::FILL })
+            .child(el::el().size(20.0).radius(10.0).fill(token::KNOB).absolute(if on { 18.0 } else { 2.0 }, 2.0));
+        let switch = row().h(30.0).min_w(40.0).align(Align::Center)
             .key(control(&self.key))
-            .on_toggle(move |app: &mut App| set(app, !on))
-            .build()
-            .min_w(40.0);
+            .role(Role::Switch).label(self.label.clone()).checked(on)
+            .on_press(move |app: &mut App| set(app, !on))
+            .child(track);
         self.end(app, switch)
     }
     /// A slider from 0 to 1, with its value in words when there are any.

@@ -7,7 +7,7 @@ mod display;
 mod home;
 mod keyboard;
 mod mouse;
-mod network;
+pub mod network;
 mod notifications;
 mod power;
 mod privacy;
@@ -15,6 +15,7 @@ mod sound;
 mod storage;
 mod time;
 pub mod updates;
+pub mod windows_apps;
 
 use crate::{app::App, find::Place, setting::Group, ui};
 use glaze_app::{
@@ -39,6 +40,7 @@ pub struct State {
     pub controls: Option<controls::State>,
     pub about: Option<about::Facts>,
     pub apps: apps::Apps,
+    pub windows: windows_apps::State,
     pub bluetooth: bluetooth::State,
     pub display: display::State,
     pub drives: Option<Vec<storage::Drive>>,
@@ -137,6 +139,8 @@ pub const ROWS: &[Place] = &[
     Place { page: Page::Bluetooth, row: "Add a device", words: "pair new connect headphones" },
     Place { page: Page::Power, row: "Power mode", words: "performance balanced efficiency" },
     Place { page: Page::Apps, row: "Programs that start with Windows", words: "startup boot autostart" },
+    Place { page: Page::Apps, row: windows_apps::TITLE, words: "windows own apps background memory startup phone link copilot widgets edge search tips game bar" },
+    Place { page: Page::Apps, row: windows_apps::REPLACED, words: "remove reinstall calculator photos notepad snipping tool media player clock clipchamp weather news solitaire help" },
     Place { page: Page::Apps, row: "Default apps", words: "browser open with file types" },
     Place { page: Page::Keyboard, row: "Add a keyboard", words: "language layout arabic" },
     Place { page: Page::Time, row: "Time zone", words: "utc" },
@@ -176,6 +180,7 @@ pub fn load(app: &mut App) {
         Page::Bluetooth => bluetooth::load(app),
         Page::Power => power::load(app),
         Page::Storage => storage::load(app),
+        Page::Apps if app.state.windows.open => windows_apps::load(app),
         Page::Apps => apps::load(app),
         Page::Notifications => notifications::load(app),
         Page::Keyboard => keyboard::load(app),
@@ -196,6 +201,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
         Page::Bluetooth => bluetooth::view(app),
         Page::Power => power::view(app),
         Page::Storage => storage::view(app),
+        Page::Apps if app.state.windows.open => windows_apps::view(app),
         Page::Apps => apps::view(app),
         Page::Notifications => notifications::view(app),
         Page::Mouse => mouse::view(app),
@@ -215,6 +221,7 @@ pub fn dialogs(app: &App) -> impl Iterator<Item = ui::Dialog> {
 
 /// Ends what a page only does while it shows.
 pub fn left(app: &mut App) {
+    app.state.windows.open = false;
     bluetooth::stop(app);
 }
 

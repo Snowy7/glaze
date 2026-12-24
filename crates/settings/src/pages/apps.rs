@@ -42,6 +42,8 @@ enum Remove {
     Command(String, Hive, String),
     /// A Store app, by its package's full name.
     Package(String),
+    Windows,
+    Protected,
 }
 
 #[derive(Clone)]
@@ -118,7 +120,8 @@ fn packages(found: &mut Vec<Installed>) -> windows::core::Result<()> {
     for package in PackageManager::new()?
         .FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main)?
     {
-        if package.SignatureKind().is_ok_and(|kind| kind == windows::ApplicationModel::PackageSignatureKind::System) {
+        if !package.SignatureKind().is_ok_and(|kind| kind != windows::ApplicationModel::PackageSignatureKind::System)
+            || !package.IsFramework().is_ok_and(|is| !is) || !package.IsResourcePackage().is_ok_and(|is| !is) {
             continue;
         }
         let id = package.Id()?;
@@ -132,7 +135,13 @@ fn packages(found: &mut Vec<Installed>) -> windows::core::Result<()> {
             size: 0,
             day: package.InstalledDate().map(|at| day(at.UniversalTime)).unwrap_or(0),
             icon: Some(format!(r"shell:AppsFolder\{app}")),
-            remove: Remove::Package(id.FullName()?.to_string()),
+            remove: if super::windows_apps::packages::allowed(&id.FamilyName()?.to_string()).is_some() {
+                Remove::Windows
+            } else if matches!(id.PublisherId()?.to_string().as_str(), "8wekyb3d8bbwe" | "cw5n1h2txyewy") {
+                Remove::Protected
+            } else {
+                Remove::Package(id.FullName()?.to_string())
+            },
         });
     }
     Ok(())
@@ -187,6 +196,7 @@ fn split(command: &str) -> (String, String) {
 /// Runs the uninstaller and waits until the program is off the list, or its window is closed.
 fn uninstall(remove: &Remove) -> Result<()> {
     let (command, hive, key) = match remove {
+        Remove::Windows | Remove::Protected => anyhow::bail!("Review this in Windows’ own apps."),
         Remove::Package(name) => {
             let done = PackageManager::new()?.RemovePackageAsync(&HSTRING::from(name))?.join()?;
             let why = done.ErrorText()?.to_string();
@@ -261,6 +271,8 @@ fn ask(app: &mut App, one: &Installed) {
         });
     };
     match one.remove {
+        Remove::Windows => app.windows_apps(true),
+        Remove::Protected => return,
         Remove::Command(..) => remove(app),
         Remove::Package(_) => {
             app.confirm(&format!("Uninstall {}?", one.name), "The app and what it keeps on this PC go away.", "Uninstall", remove)
@@ -289,6 +301,9 @@ fn sorted<'a>(list: &'a [Installed], filter: &str, order: Order) -> Vec<&'a Inst
 fn row(app: &App, one: &Installed) -> ui::V {
     let state = &app.state.apps;
     let mut facts = vec![one.publisher.clone(), one.version.clone()];
+    if one.day >= 19000101 && one.day <= 99991231 {
+        facts.push(format!("Installed {:04}-{:02}-{:02}", one.day / 10000, one.day / 100 % 100, one.day % 100));
+    }
     if one.size > 0 {
         facts.push(size(one.size));
     }
@@ -305,6 +320,12 @@ fn row(app: &App, one: &Installed) -> ui::V {
     if state.removing.as_ref() == Some(&one.name) {
         return line.fact(app, "Uninstalling…");
     }
+    if one.remove == Remove::Windows {
+        return line.button(app, "Review", |app| app.windows_apps(true));
+    }
+    if one.remove == Remove::Protected {
+        return line.fact(app, "Managed by Windows");
+    }
     let one = one.clone();
     let label = format!("Uninstall {}", one.name);
     line.end(app, ui::button("Uninstall", move |app| ask(app, &one)).label(label))
@@ -315,6 +336,8 @@ pub fn view(app: &App) -> Vec<ui::V> {
     let more = ui::group(
         "",
         [
+            ui::Row::new(super::windows_apps::TITLE).icon(Icon::Grid).detail("Background work, replacements and removal")
+                .link(app, Icon::ChevronRight, |app| app.windows_apps(false)),
             ui::Row::new("Programs that start with Windows").icon(Icon::Power).link(app, Icon::ChevronRight, |app| {
                 if !system::open_app(Program::Tasks, &["--startup"]) {
                     app.windows_page("startupapps");

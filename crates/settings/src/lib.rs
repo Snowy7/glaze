@@ -11,6 +11,16 @@ mod spi;
 mod ui;
 
 pub fn main() -> std::process::ExitCode {
+    if std::env::args().nth(1).as_deref() == Some(glaze_tweaks::windows_apps::RESTORE_PACKAGES) {
+        lane::com();
+        return match pages::windows_apps::packages::restore_all() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }

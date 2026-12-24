@@ -70,6 +70,7 @@ pub fn results(app: &App) -> El<App> {
 pub fn shortcut(app: &mut App, event: &Event, mods: Modifiers) -> bool {
     const F5: u16 = 0x74;
     match event {
+        Event::Key(0x1B) if app.ask.is_none() && app.search.is_empty() && app.state.windows.open => app.go(Page::Apps),
         Event::Key(F5) => app.load(),
         Event::Key(0x46) if mods.ctrl => app.window.focus(ui::SEARCH),
         _ => return false,
