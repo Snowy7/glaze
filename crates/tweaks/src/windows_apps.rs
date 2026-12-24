@@ -52,6 +52,14 @@ pub const CHOICES: &[Choice] = &[
         effect: "Apps and alerts may stop when you close Edge.",
     },
     Choice {
+        id: "edge-tab", label: "Edge new tab preload", key: EDGE, name: "NewTabPagePrerenderEnabled", safe: false,
+        effect: "Edge won’t prepare the new tab page in advance. New tabs may open more slowly.",
+    },
+    Choice {
+        id: "edge-prediction", label: "Edge page prediction", key: EDGE, name: "NetworkPredictionOptions", safe: false,
+        effect: "Edge won’t make predicted connections or load pages ahead of time. Sites may open more slowly.",
+    },
+    Choice {
         id: "start-tips", label: "Start menu suggestions", key: START, name: "Start_IrisRecommendations", safe: true,
         effect: "Start won’t recommend apps, tips or shortcuts.",
     },
@@ -97,7 +105,11 @@ pub fn lock() -> Result<File> {
 impl Choice {
     fn off(self) -> Value {
         // StartupTaskState.DisabledByUser, as opposed to Disabled or DisabledByPolicy.
-        Value::Dword(u32::from(self.name == "State"))
+        Value::Dword(match self.name {
+            "State" => 1,
+            "NetworkPredictionOptions" => 2,
+            _ => 0,
+        })
     }
 
     fn undo(self) -> Result<Undo<Registry>> {
@@ -116,7 +128,7 @@ impl Choice {
             (PHONE | DEVICES, Some(Value::Dword(0 | 1))) => State::AlreadyOff,
             (PHONE | DEVICES, Some(Value::Dword(3 | 4))) => State::Managed,
             (PHONE | DEVICES, _) => State::Unavailable,
-            (_, Some(Value::Dword(0))) => State::AlreadyOff,
+            (_, Some(current)) if *current == self.off() => State::AlreadyOff,
             (EDGE, Some(_)) => State::Managed,
             (_, None | Some(Value::Dword(1))) => State::Available,
             _ => State::Unavailable,
@@ -231,6 +243,22 @@ mod tests {
         store.write(PHONE, "State", &Value::Dword(3))?;
         assert!(!undo.restore_if_unchanged()?);
         assert_eq!(store.read(PHONE, "State")?, Some(Value::Dword(3)));
+        Ok(())
+    }
+
+    #[test]
+    fn network_prediction_respects_existing_policies_and_restores_absence() -> Result<()> {
+        let choice = *CHOICES.iter().find(|c| c.id == "edge-prediction").unwrap();
+        assert_eq!(choice.state(&Some(Value::Dword(0)), false, false), State::Managed);
+        assert_eq!(choice.state(&Some(Value::Dword(2)), false, false), State::AlreadyOff);
+        assert_eq!(choice.state(&None, false, true), State::Managed);
+        let scratch = Scratch::new("edge-prediction");
+        let store = Memory::default();
+        let mut undo = Undo::new(store.clone(), scratch.journal(), Duration::ZERO);
+        stop(&mut undo, &Status { choice, state: choice.state(&None, false, false), before: None })?;
+        assert_eq!(store.read(EDGE, choice.name)?, Some(Value::Dword(2)));
+        assert!(undo.restore_if_unchanged()?);
+        assert_eq!(store.read(EDGE, choice.name)?, None);
         Ok(())
     }
 

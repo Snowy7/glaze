@@ -69,8 +69,14 @@ policy, a task controlled by policy or an already-disabled item stays alone.
 | Mobile devices at sign-in | Same root, `MicrosoftWindows.CrossDevice_cw5n1h2txyewy\CrossDevice.Start\State` | Same state transition. Affects the cross-device startup task only. |
 | Edge startup boost | `Software\Policies\Microsoft\Edge\StartupBoostEnabled` = 0 | [Startup boost](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/startupboostenabled) controls preloading. |
 | Edge background mode | `Software\Policies\Microsoft\Edge\BackgroundModeEnabled` = 0 | [Background mode](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/backgroundmodeenabled) controls running after closing Edge and at sign-in. Both use [user policy](https://learn.microsoft.com/en-us/deployedge/configure-microsoft-edge). |
+| Edge new tab preload | `Software\Policies\Microsoft\Edge\NewTabPagePrerenderEnabled` = 0 | [New tab preload](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/newtabpageprerenderenabled). Stops preparing the page before a tab opens. |
+| Edge page prediction | `Software\Policies\Microsoft\Edge\NetworkPredictionOptions` = 2 | [Network prediction](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/networkpredictionoptions). Stops speculative connections and page loading. |
 | Start suggestions | `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_IrisRecommendations` = 0 | [Start recommendations](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11#personalization---start---recommendations). Stops suggested apps and tips. |
 | Game Bar controller button | `Software\Microsoft\GameBar\UseNexusForGameBarEnabled` = 0 | [Controller activation](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11#gaming-game-bar-game-mode-gaming-shortcuts). Win+G still works. |
+
+Both new Edge policies are optional and can slow browsing. Microsoft excludes profiles signed
+in with a personal Microsoft account. The switch shows Glaze’s policy, not whether an Edge
+profile honors it. Neither policy is a measured memory saving.
 
 The startup task names and package families above were read from both installed Appx manifests.
 Both declare enabled startup tasks. Both persisted user choices in SystemAppData read State 1 and
@@ -85,7 +91,12 @@ Windows owns [per-app background permissions](https://support.microsoft.com/en-u
 The page opens [the specific app's advanced options](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings)
 with `appsfeatures-app?<family>`. Windows decides whether to offer Never. The [deny list](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy#letappsruninbackground_forcedenytheseapps)
 and [Search policies](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search)
-are device-wide. Local Search.admx and NewsAndInterests.admx also put web results, highlights
+are device-wide. [Search highlights](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search#allowsearchhighlights)
+and [web results](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search#donotusewebresults)
+stay in Windows. The Search link opens the user controls Windows offers on this device.
+[DisableSearchBoxSuggestions](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-windowsexplorer#disablesearchboxsuggestions)
+documents File Explorer history only. Hiding the [Widgets button](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11#personalization---taskbar---widgets-button)
+does not promise to stop the board. Local Search.admx and NewsAndInterests.admx also put web results, highlights
 and the Widgets board under Machine. No verified per-user write was identified for those, the
 current [Copilot app](https://learn.microsoft.com/en-us/windows/client-management/manage-windows-copilot),
 Snipping Tool preloading, Game Bar as a whole, general tip notifications or OneDrive's signed-out
@@ -116,8 +127,8 @@ serializes writes. Packages use a virtual Store with the old full name and a rem
 On restore a later reinstall wins. A missing payload keeps its journal and reports failure until
 the person reinstalls the app. Run `glaze_tweaks::windows_apps::restore` before removing file
 associations or the Settings binary. It uses headless `glaze-settings --restore-windows-apps`
-only for pending packages. Do not replay on ordinary quit or startup. The uninstaller should
-stop on restore failure, retaining Glaze Notes if Windows Notepad is still missing.
+only for pending packages. Do not replay on ordinary quit or startup. If Windows cannot register a removed app again,
+the uninstaller logs a warning and continues. Reinstall the app from the Store.
 
 ## Comparison and tools
 

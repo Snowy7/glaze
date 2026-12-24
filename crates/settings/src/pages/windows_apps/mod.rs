@@ -85,7 +85,7 @@ pub fn read() -> Result<Inventory> {
             cost: now.cost("", &["msedge.exe"]), settings: None },
         Activity { name: "Start menu", about: "Windows’ app launcher",
             cost: now.cost("", &["startmenuexperiencehost.exe"]), settings: None },
-        Activity { name: "Windows Search", about: "Local and web results, highlights",
+        Activity { name: "Windows Search", about: "Search highlights and web results",
             cost: now.cost("", &["searchhost.exe", "searchapp.exe"]), settings: Some("search-permissions") },
         Activity { name: "Widgets", about: "News and weather board",
             cost: now.cost("", &["widgets.exe", "widgetservice.exe", "widgetsplatformruntime.exe"]), settings: None },
@@ -160,7 +160,7 @@ fn background(app: &App, data: &Inventory) -> Vec<ui::V> {
         tools.insert(0, ui::main_button(SAFE, move |app| apply(app, preview.clone())).key("safe-choices"));
     }
     parts.push(ui::buttons(tools));
-    parts.push(ui::note("Private memory now and CPU time since each process started. Includes open apps. Press F5 to refresh."));
+    parts.push(ui::note("Private memory and CPU time since launch, including open apps."));
     parts.extend(ui::group("This session", data.activity.iter().map(|a| {
         let row = ui::Row::new(a.name).detail(a.about);
         let text = a.cost.summary();
@@ -173,12 +173,13 @@ fn background(app: &App, data: &Inventory) -> Vec<ui::V> {
             row.fact(app, text)
         }
     })));
-    parts.push(ui::note("On lets Windows or the app decide. Off blocks that action from the next sign-in. Switch back to restore your settings. Edge uses a policy for your account."));
+    parts.push(ui::note("Switch back to restore your settings. Edge uses policies for this account and may ignore them in personal profiles."));
     parts.extend(ui::group("Automatic actions", data.choices.iter().map(|s| switch(app, s))));
     let expanded = app.state.windows.details;
     parts.extend(ui::group("More choices", [
         ui::Row::new("Store app permissions").detail("Choose Never in Windows to stop background work. Alerts may wait.")
             .button(app, if expanded { "Hide" } else { "Choose an app" }, |app| app.state.windows.details = !app.state.windows.details),
+        ui::windows(app, "Search highlights", "Turn off daily highlights in Search. Web results depend on your region and policies.", "search-permissions"),
         ui::Row::new("Start, Search and Widgets").detail("Signing in without Explorer also gives up Win + Z and Store startup tasks.")
             .button(app, "Review in Studio", studio),
         ui::windows(app, "Tips and suggestions", "In Additional settings, turn off tips to stop advice from Windows.", "notifications"),
