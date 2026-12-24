@@ -123,9 +123,9 @@ impl Snapshot {
         self.sum(|p| (!family.is_empty() && family.eq_ignore_ascii_case(&p.family)) || files.contains(&p.file.as_str()))
     }
 
-    /// Only include WebView2 descendants with an unbroken chain to Search.
+    /// The programs `files` with the WebView2 processes they started, by an unbroken chain.
     /// Require strictly older parents so a reused process id cannot claim a child.
-    pub fn search(&self) -> Cost {
+    pub fn with_web_views(&self, files: &[&str]) -> Cost {
         self.sum(|item| {
             let mut p = item;
             while p.file == "msedgewebview2.exe" {
@@ -133,7 +133,7 @@ impl Snapshot {
                     else { return false };
                 p = parent;
             }
-            matches!(p.file.as_str(), "searchhost.exe" | "searchapp.exe")
+            files.contains(&p.file.as_str())
         })
     }
 
@@ -157,7 +157,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_only_counts_its_own_web_views() {
+    fn an_app_only_counts_its_own_web_views() {
         let process = |pid, parent, born, file: &str| Process {
             pid, parent, born, file: file.into(), family: String::new(), counts: Some((1, 1.)),
         };
@@ -171,6 +171,6 @@ mod tests {
             process(6, 5, 11, web),
             process(7, 1, 12, "browser.exe"),
         ]);
-        assert_eq!(snapshot.search().private_bytes, 3);
+        assert_eq!(snapshot.with_web_views(&["searchhost.exe"]).private_bytes, 3);
     }
 }

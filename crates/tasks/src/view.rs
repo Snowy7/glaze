@@ -1160,18 +1160,23 @@ fn inspector(m: &App, r: &Row) -> View {
                 let (w, h) = m.window.size();
                 m.menu = Some((w - 260., h - 56.));
             }));
-            format!(
-                "{} · PID {} · {} · {} private · {}",
-                t.info.name,
-                t.id.0,
-                t.info.user,
-                size(t.private),
-                if m.page == Page::Details {
-                    &t.info.command
-                } else {
-                    &t.info.path
-                }
-            )
+            let place = if m.page == Page::Details {
+                &t.info.command
+            } else {
+                &t.info.path
+            };
+            // Windows keeps some of these from other programs: leave out what is unknown.
+            [
+                t.info.name.clone(),
+                format!("PID {}", t.id.0),
+                t.info.user.to_string(),
+                format!("{} private", size(t.private)),
+                place.to_string(),
+            ]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
         }
     };
     let tooltip = if m.page.process() {
