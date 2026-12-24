@@ -404,6 +404,13 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a == b || key(a) == key(b)
 }
 
+#[test]
+fn a_file_reopened_from_the_shell_keeps_its_original_tab() {
+    assert!(same_file(Path::new(r"\\?\D:\Notes\File.TXT"), Path::new("d:/notes/file.txt")));
+    assert!(same_file(Path::new(r"\\?\UNC\host\share\file"), Path::new(r"\\host\share\file")));
+    assert!(!same_file(Path::new("d:/notes/file.txt"), Path::new("d:/other/file.txt")));
+}
+
 impl App {
     pub fn new(args: &[String], handle: Handle<Message>) -> Result<Self> {
         let plain = args == ["--plain"];
@@ -718,6 +725,8 @@ impl App {
             Show::Text => {
                 if let Some(e) = &self.tab().edit {
                     e.request_focus()
+                } else if self.window.is_headless() && self.tab().doc.text.is_empty() {
+                    self.window.focus("document");
                 }
                 return;
             }
@@ -1969,7 +1978,7 @@ impl Model for App {
             self.activate(0);
         }
         self.restoring = true;
-        let restore = self.blank_start && !self.tab().notepad();
+        let restore = self.blank_start && !std::env::args().take_while(|a| a != "--").any(|a| a == "--inactive");
         self.handle.spawn("notes-restore", move |h| {
             let session = document::folder().and_then(|d| {
                 if restore {

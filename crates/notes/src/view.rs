@@ -33,7 +33,7 @@ type View = El<App>;
 pub const SIDE: f32 = 200.0;
 /// Under this, the window keeps to the document.
 const NARROW: f32 = 560.0;
-const NOTE: f32 = 30.0;
+const NOTE: f32 = parts::ROW;
 /// How much of a text is shown without a window to edit it in.
 const SAMPLE: usize = 16384;
 
@@ -87,12 +87,15 @@ pub fn page(m: &App) -> View {
         tab
     });
     let strip = TabStrip::new("tabs", tabs, tab.id.to_string(), &m.strip, |m: &mut App| &mut m.strip, App::strip_event);
-    let mut title = TitleBar::new("").leading(side).strip(strip.build());
+    let mut title = TitleBar::new("").strip(strip.build());
+    if m.window.size().0 >= 420.0 + SIDE {
+        title = title.leading(side);
+    }
     if tab.writing() && !tab.note && !narrow {
         let save = parts::tool(icons::SAVE, "Save (Ctrl+S)", |m: &mut App| m.action(Save)).key("save");
         title = title.trailing(parts::enabled(save, tab.dirty || tab.doc.path.is_none()));
     }
-    if tab.kind.reads() {
+    if tab.kind.reads() && !narrow {
         let tool = if tab.writing() {
             parts::tool(icons::READ, "Read (Ctrl+E)", |m: &mut App| m.action(Read))
         } else {
@@ -103,10 +106,8 @@ pub fn page(m: &App) -> View {
     if !narrow {
         title = title.trailing(parts::tool(Icon::Search, "Find (Ctrl+F)", |m: &mut App| m.action(Find)).key("find"));
     }
-    if !tab.notepad() {
-        let open = m.menu == Some(OpenMenu::File);
-        let more = parts::tool(Icon::More, "More", |m: &mut App| toggle(m, OpenMenu::File)).key("more");
-        title = title.trailing(parts::chosen(more, open).overlay(open.then(|| file_menu(m))));
+    if !tab.notepad() && m.window.size().0 >= 450.0 {
+        title = title.trailing(more(m));
     }
 
     let mut content = col().h_full().children(tab.notepad().then(|| menu_bar(m)))
@@ -157,6 +158,12 @@ fn toggle(m: &mut App, menu: OpenMenu) {
     }
 }
 
+fn more(m: &App) -> View {
+    let open = m.menu == Some(OpenMenu::File);
+    let more = parts::tool(Icon::More, "More", |m: &mut App| toggle(m, OpenMenu::File)).key("more");
+    parts::chosen(more, open).overlay(open.then(|| file_menu(m)))
+}
+
 // Menus.
 
 fn menu() -> Menu<App> {
@@ -166,7 +173,7 @@ fn menu() -> Menu<App> {
     })
 }
 fn item(label: &str, keys: &str, a: Action) -> MenuItem<App> {
-    let item = MenuItem::new(label).on_press(move |m: &mut App| m.action(a));
+    let item = MenuItem::new(label).key(format!("menu/{a:?}")).on_press(move |m: &mut App| m.action(a));
     if keys.is_empty() { item } else { item.shortcut(keys) }
 }
 fn menu_bar(m: &App) -> View {
@@ -801,7 +808,7 @@ fn writing(m: &App) -> View {
     } else {
         // Without a window of Windows' own there is no editor: show the text's beginning.
         let sample = &part[..part.floor_char_boundary(SAMPLE)];
-        let mut field = el::text_area("document").label("Document").value(sample.to_owned()).text_size(size).pad(16.0).on_input(|m: &mut App, s| {
+        let mut field = el::text_area("document").label("Document").focus_ring(false).value(sample.to_owned()).text_size(size).pad(16.0).on_input(|m: &mut App, s| {
             let t = m.current();
             if t.doc.text.len() > SAMPLE {
                 return;
@@ -827,7 +834,7 @@ fn status(m: &App) -> View {
     let t = m.tab();
     let narrow = m.room() < NARROW;
     let (chars, words) = t.count;
-    let bar = line().w_full().h(30.0).pad_x(6.0).fill(parts::SIDE);
+    let bar = line().w_full().h(parts::ROW).pad_x(6.0).fill(parts::SIDE);
     let small = |label: &str, key: &str, tip: &'static str, press: fn(&mut App)| {
         line()
             .key(key.to_owned())
@@ -901,7 +908,7 @@ fn status(m: &App) -> View {
             .children((!narrow).then(|| parts::tool(Icon::Add, "Zoom in (Ctrl++)", zoom(10)).size(28.0).color(token::SECONDARY)));
     }
     if !t.writing() || t.note {
-        return bar;
+        return bar.children((m.window.size().0 < 450.0).then(|| more(m)));
     }
     let endings = m.menu == Some(OpenMenu::Endings);
     let ending = small(t.doc.ending.name(), "ending", "Line endings", |m| toggle(m, OpenMenu::Endings)).overlay(endings.then(|| {
@@ -932,5 +939,5 @@ fn status(m: &App) -> View {
         }
         list.overlay()
     }));
-    bar.child(ending).child(encoding)
+    bar.child(ending).child(encoding).children((!t.notepad() && m.window.size().0 < 450.0).then(|| more(m)))
 }

@@ -235,6 +235,8 @@ fn agents_find_read_and_write_notes_and_never_lose_one() -> Result<()> {
     let found = find(&folder, &Find { words: "water".into(), limit: None });
     assert_eq!((&found["found"], &found["notes"][0]["note"]), (&json!(1), &json!("Plan spring")));
     let all = read(&folder, &Read { note: "Plan spring".into(), from: Some(3) })?;
+    assert_eq!(all["format"]["line_endings"], "CRLF");
+    assert_eq!(all["format"]["encoding"], "UTF-8");
     assert_eq!(all["text"], "Plant the #garden.\n\nWater it.\n");
     write(&folder, &ask("Plan spring", "Anew.", Some(How::Replace)), bin)?;
     assert!(kept.borrow()[0].contains("Water it."));

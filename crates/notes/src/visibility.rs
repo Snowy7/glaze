@@ -48,12 +48,16 @@ fn visible_typing() -> Result<()> {
                             let place = || e.place(Rect::new(0., 0., 450., 260.), &theme, "", 16, zoom, true);
                             place();
                             let _ = SetFocus(Some(e.hwnd));
+                            if e.len() != 0 {
+                                check(&e, &theme, true)?;
+                            }
                             e.all();
                             e.replace("");
                             check(&e, &theme, false)?;
                             for _ in 0..5 {
                                 e.type_unit(b'M' as u16);
                             }
+                            assert_eq!(e.text()?, "MMMMM");
                             if glass {
                                 present()?;
                             }

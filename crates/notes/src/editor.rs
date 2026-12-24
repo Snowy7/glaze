@@ -116,7 +116,8 @@ unsafe extern "system" fn hook(
                 }
                 post(Message::Caret)
             }
-            WM_SETFOCUS => post(Message::Focus),
+            // A transfer from our own child was requested by a menu or a search field.
+            WM_SETFOCUS if editor(w.0 as isize).is_none() => post(Message::Focus),
             WM_NCDESTROY => CHANNEL.with_borrow_mut(|h| *h = None),
             _ => {}
         }
@@ -765,17 +766,22 @@ impl Editor {
         self.replace(text);
     }
     pub fn selected_count(&self) -> usize {
-        let range = self.selection();
-        if range.cpMin == range.cpMax {
-            return 0;
-        }
-        self.selected().chars().count()
+        char::decode_utf16(self.selected_units()).count()
     }
     pub fn selected(&self) -> String {
+        String::from_utf16_lossy(&self.selected_units()).replace(['\r', '\u{b}'], "\n")
+    }
+    // The status bar follows the selection even on mouse moves. Leave the rest of the file alone.
+    fn selected_units(&self) -> Vec<u16> {
         let range = self.selection();
-        let all = self.wide().unwrap_or_default();
-        let part = all.get(range.cpMin.max(0) as usize..range.cpMax.max(0) as usize).unwrap_or_default();
-        String::from_utf16_lossy(part).replace(['\r', '\u{b}'], "\n")
+        if range.cpMin >= range.cpMax {
+            return Vec::new();
+        }
+        let mut units = vec![0u16; (range.cpMax - range.cpMin) as usize + 1];
+        let mut request = TEXTRANGEW { chrg: range, lpstrText: windows::core::PWSTR(units.as_mut_ptr()) };
+        let n = self.send(EM_GETTEXTRANGE, 0, &raw mut request as isize);
+        units.truncate(n.max(0) as usize);
+        units
     }
     /// Whether a key means something here that the editor would do otherwise.
     fn key(&self, key: u16, mods: Modifiers) -> bool {
@@ -1130,6 +1136,9 @@ fn rich_edit_round_trip() -> Result<()> {
     let s = "مرحبا\n🚀\n";
     let e = Editor::new(HWND_MESSAGE, s, None)?;
     assert_eq!(e.text()?, s);
+    e.select(4, 8);
+    assert_eq!(e.selected(), "ا\n🚀");
+    assert_eq!(e.selected_count(), 3);
     e.select(0, 5);
     e.replace("hello");
     assert_eq!(e.text()?, "hello\n🚀\n");
