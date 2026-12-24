@@ -74,6 +74,30 @@ mismatched journal ID. On the development PC (C:, D: and E:, 6.3M entries), the 
 same restart of Glaze: the full walk took 23 minutes and 206 CPU-seconds, the replay **8 seconds and
 5.5 CPU-seconds**, loading included.
 
+### Saved-index comparison (2026-12-24)
+
+The single 6.74 s versus 18.19 s comparison around `5f098a5b` did not repeat as a
+consistent slowdown. These runs used the saved release executables, an isolated profile
+and `--bench-service CACHE` on C:, D: and E:. Each run copied the same private
+snapshot, changes and freshness files for its series, read the snapshot sequentially
+to warm it, then started a new process. First hit measures time from launch until a
+`Windows` search (limit 50) returned results. Completion includes the initial replay and
+checkpoint, observed by polling status and the service log every 25 ms after the first hit.
+
+| Workload | Runs per build | Median first hit before / after | Median completion before / after |
+|---|---:|---:|---:|
+| 6,336,089 saved entries, 190 to 366 queued paths | 4 | 1.279 / 0.298 s | 2.969 / 1.356 s |
+| Same saved index later, 1,530 to 1,618 paths | 6 | 0.925 / 0.393 s | 2.874 / 2.617 s |
+| 6,343,530 saved entries, 5,000 offline file edits in 250 folders, 5,644 to 5,932 paths | 6 | 1.418 / 0.425 s | 6.914 / 4.778 s |
+
+The first series alternated before/after/after/before. The other two repeated
+after/before/before/after. The journal continued to receive ordinary desktop and build
+changes. On the last series, completion ranged from 3.110 to 9.305 s before and 2.818 to
+24.637 s after. The slowest run returned its first hit at 4.207 s and spent 15.458 s
+between the final journal queue event and completion. Long waits remain possible under
+load. This comparison does not isolate their cause or establish a latency bound.
+No scheduling change was made.
+
 ## First build, startup and live bursts (2026-11-07)
 
 **First build.** A volume with nothing indexed has nothing to search, so it starts at once, all
