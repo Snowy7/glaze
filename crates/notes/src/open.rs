@@ -97,10 +97,36 @@ pub fn open(path: PathBuf) -> Result<Opened> {
     if matches!(ending.as_str(), "doc" | "xls" | "ppt") {
         bail!("Office’s older files can’t be read here. Save it as .{ending}x first.");
     }
-    let doc = Document::open(path.clone())?;
+    let doc = Document::load(path.clone())?;
+    if doc.text.contains('\0') {
+        let text = preview(&doc.text)?;
+        let title = block::Span { text: "Read only · ␀ marks a null character".into(), ..Default::default() };
+        let blocks = vec![
+            Block::new(block::Kind::Heading(3, vec![title])),
+            Block::new(block::Kind::Code { lang: String::new(), text }),
+        ];
+        return fixed(Content::Page(Paper { blocks, ..Paper::default() }));
+    }
     let kind = Kind::of(&path);
     let content = kind.reads().then(|| read(kind, &doc, false)).transpose()?;
     Ok(Opened { doc, kind, content })
+}
+fn preview(text: &str) -> Result<String> {
+    let nulls = text.bytes().filter(|b| *b == 0).count();
+    if nulls > (text.len() / 32).max(1)
+        || text.chars().any(|c| c.is_control() && !matches!(c, '\0' | '\n' | '\t'))
+    {
+        bail!("This file contains binary data. Choose a text file.");
+    }
+    Ok(text.replace('\0', "␀"))
+}
+
+#[test]
+fn a_stray_null_is_visible_but_binary_data_is_refused() -> Result<()> {
+    assert_eq!(preview("before\0after")?, "before␀after");
+    assert!(preview("abc\0\0\0def").is_err());
+    assert!(preview("abc\0\u{1}def").is_err());
+    Ok(())
 }
 /// Files that are archives of markup: Office's, OpenDocument and e-books.
 fn packed(path: &Path, ending: &str) -> Result<Option<Content>> {
@@ -177,10 +203,9 @@ pub fn paper(path: &Path) -> Result<Paper> {
 }
 
 /// All of a file as text, for agents: documents and tables as Markdown, PDFs page by page.
-pub fn text(path: &Path, from: usize, pages: usize) -> Result<(String, Option<usize>)> {
-    let opened = open(path.into())?;
+pub fn text(opened: Opened, from: usize, pages: usize) -> Result<(String, Option<usize>)> {
     if !matches!(opened.kind, Kind::Fixed | Kind::Web) {
-        return Ok((opened.doc.text.as_ref().clone(), None));
+        return Ok((std::sync::Arc::unwrap_or_clone(opened.doc.text), None));
     }
     Ok(match opened.content.context("nothing to read")? {
         Content::Page(page) => (block::markdown(&page.blocks, str::to_owned), None),

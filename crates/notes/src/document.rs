@@ -32,7 +32,7 @@ impl Encoding {
             Self::Bom => "UTF-8 BOM",
             Self::Le => "UTF-16 LE",
             Self::Be => "UTF-16 BE",
-            Self::System => "System",
+            Self::System => "ANSI",
         }
     }
 }
@@ -120,6 +120,12 @@ impl Document {
             .map_or_else(|| "Untitled".into(), |p| p.to_string_lossy().into_owned())
     }
     pub fn open(path: PathBuf) -> Result<Self> {
+        let doc = Self::load(path)?;
+        ensure!(!doc.text.contains('\0'), "This file contains binary data. Choose a text file.");
+        Ok(doc)
+    }
+    /// Only for the viewer, which can show stray NULs without handing them to RichEdit.
+    pub fn load(path: PathBuf) -> Result<Self> {
         let modified = fs::metadata(&path)?.modified()?;
         let mut doc = Self::decode(fs::read(&path)?)?;
         doc.path = Some(path);
@@ -163,10 +169,6 @@ impl Document {
                 Err(e) => (System, system_decode(e.as_bytes())?),
             }
         };
-        ensure!(
-            !body.contains('\0'),
-            "This file contains binary data. Choose a text file."
-        );
         let ending = match body.find(['\r', '\n']).map(|i| &body[i..]) {
             Some(s) if s.starts_with('\n') => Ending::Lf,
             Some(s) if !s.starts_with("\r\n") => Ending::Cr,

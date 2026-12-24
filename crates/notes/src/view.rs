@@ -2,7 +2,7 @@
 use crate::{
     app::{
         Action::{self, *},
-        App, OpenMenu, Show, shortcut,
+        App, BarMenu, OpenMenu, Show, shortcut,
     },
     document::{Encoding, Ending},
     grid,
@@ -30,10 +30,10 @@ use std::{
 type View = El<App>;
 
 /// The sidebar's width.
-pub const SIDE: f32 = 248.0;
+pub const SIDE: f32 = 200.0;
 /// Under this, the window keeps to the document.
 const NARROW: f32 = 560.0;
-const NOTE: f32 = 46.0;
+const NOTE: f32 = 30.0;
 /// How much of a text is shown without a window to edit it in.
 const SAMPLE: usize = 16384;
 
@@ -65,7 +65,7 @@ fn field(key: &str, label: &str, value: &str, change: impl Fn(&mut App, &str) + 
         .placeholder(label.to_string())
         .value(value.to_owned())
         .on_input(change)
-        .h(32.0)
+        .h(30.0)
         .pad_x(10.0)
         .fill(token::WELL)
         .radius(7.0)
@@ -103,11 +103,14 @@ pub fn page(m: &App) -> View {
     if !narrow {
         title = title.trailing(parts::tool(Icon::Search, "Find (Ctrl+F)", |m: &mut App| m.action(Find)).key("find"));
     }
-    let open = m.menu == Some(OpenMenu::File);
-    let more = parts::tool(Icon::More, "More", |m: &mut App| toggle(m, OpenMenu::File)).key("more");
-    title = title.trailing(parts::chosen(more, open).overlay(open.then(|| file_menu(m))));
+    if !tab.notepad() {
+        let open = m.menu == Some(OpenMenu::File);
+        let more = parts::tool(Icon::More, "More", |m: &mut App| toggle(m, OpenMenu::File)).key("more");
+        title = title.trailing(parts::chosen(more, open).overlay(open.then(|| file_menu(m))));
+    }
 
-    let mut content = col().h_full().children(tab.formats().then(formatting)).children(m.panel.map(|p| panel(m, p)));
+    let mut content = col().h_full().children(tab.notepad().then(|| menu_bar(m)))
+        .children(tab.formats().then(formatting)).children(m.panel.map(|p| panel(m, p)));
     if !m.notice.is_empty() {
         content = content.child(notice(m));
     }
@@ -147,24 +150,83 @@ fn glyph(kind: &Kind, show: &Show, note: bool) -> Icon {
     }
 }
 fn toggle(m: &mut App, menu: OpenMenu) {
+    m.leave_text();
     m.menu = if m.menu.as_ref() == Some(&menu) { None } else { Some(menu) };
+    if m.menu.is_none() {
+        m.return_to_text();
+    }
 }
 
 // Menus.
 
 fn menu() -> Menu<App> {
-    Menu::new().on_dismiss(|m: &mut App| m.menu = None)
+    Menu::new().on_dismiss(|m: &mut App| {
+        m.menu = None;
+        m.return_to_text();
+    })
 }
 fn item(label: &str, keys: &str, a: Action) -> MenuItem<App> {
     let item = MenuItem::new(label).on_press(move |m: &mut App| m.action(a));
     if keys.is_empty() { item } else { item.shortcut(keys) }
 }
-/// Everything that can be done with what is open, and nothing that can't.
+fn menu_bar(m: &App) -> View {
+    let button_for = |label: &'static str, which| {
+        let open = m.menu == Some(OpenMenu::Bar(which));
+        let button = action(label, Bar(which)).role(Role::MenuItem).h(28.0);
+        parts::chosen(button, open).overlay(open.then(|| match which {
+            BarMenu::File => file_menu(m),
+            BarMenu::Edit => menu()
+                .item(item("Undo", "Ctrl+Z", Undo))
+                .item(item("Redo", "Ctrl+Y", Redo))
+                .separator()
+                .item(item("Cut", "Ctrl+X", Cut))
+                .item(item("Copy", "Ctrl+C", Copy))
+                .item(item("Paste", "Ctrl+V", Paste))
+                .item(item("Select all", "Ctrl+A", All))
+                .separator()
+                .item(item("Find…", "Ctrl+F", Find))
+                .item(item("Find next", "F3", Again))
+                .item(item("Find previous", "Shift+F3", Previous))
+                .item(item("Replace…", "Ctrl+H", Replace))
+                .item(item("Go to line…", "Ctrl+G", Line))
+                .item(item("Date and time", "F5", Date))
+                .overlay(),
+            BarMenu::View => {
+                let mut list = menu()
+                    .item(item("Zoom in", "Ctrl++", Zoom(10)))
+                    .item(item("Zoom out", "Ctrl+−", Zoom(-10)))
+                    .item(item("Reset zoom", "Ctrl+0", Zoom(0)))
+                    .separator()
+                    .item(item("Word wrap", "Alt+Z", Wrap).checked(m.settings.wrap))
+                    .item(item("Line numbers", "", Numbers).checked(m.settings.numbers));
+                if matches!(m.tab().kind, Kind::Plain) {
+                    list = list.item(item("Check spelling", "", Spelling).checked(m.settings.spelling));
+                }
+                list.item(item("Font…", "", Font))
+                    .item(item("Notes sidebar", "Ctrl+\\", Side).checked(m.side))
+                    .overlay()
+            }
+        }))
+    };
+    line().role(Role::MenuBar).label("Notepad").w_full().h(30.0).pad_x(6.0).fill(parts::SIDE)
+        .child(button_for("File", BarMenu::File))
+        .child(button_for("Edit", BarMenu::Edit))
+        .child(button_for("View", BarMenu::View))
+        .child(el::el().grow(1.0))
+        .child(quiet("Notepad").pad_x(10.0))
+}
+
 fn file_menu(m: &App) -> Overlay<App> {
     let tab = m.tab();
-    let mut list = menu()
-        .item(item("New note", "Ctrl+N", New).icon(Icon::Add))
-        .item(item("Today’s note", "Ctrl+D", Today).icon(Icon::Calendar))
+    let list = if tab.notepad() {
+        menu().item(item("New text file", "Ctrl+N", Plain).icon(Icon::Add))
+            .item(item("New note", "", New).icon(Icon::Notes))
+    } else {
+        menu().item(item("New note", "Ctrl+N", New).icon(Icon::Add))
+            .item(item("New text file", "Ctrl+T", Plain).icon(Icon::File))
+            .item(item("Today’s note", "Ctrl+D", Today).icon(Icon::Calendar))
+    };
+    let mut list = list
         .item(item("Open…", "Ctrl+O", Open).icon(Icon::Folder))
         .separator();
     if matches!(tab.show, Show::Page(_)) && matches!(tab.kind, Kind::Fixed) {
@@ -182,21 +244,17 @@ fn file_menu(m: &App) -> Overlay<App> {
         }
         list = list.item(item("Print…", "Ctrl+P", Print));
     }
-    list = list.item(item("Find", "Ctrl+F", Find).icon(Icon::Search));
-    if tab.writing() {
+    if tab.notepad() {
+        list = list.separator().item(item("Close tab", "Ctrl+W", Close)).item(item("Exit", "Alt+F4", Exit));
+    } else {
+        list = list.item(item("Find", "Ctrl+F", Find).icon(Icon::Search));
+    }
+    if tab.writing() && !tab.notepad() {
         list = list
             .item(item("Replace", "Ctrl+H", Replace))
             .item(item("Go to line", "Ctrl+G", Line))
             .separator();
-        if !tab.formats() {
-            list = list
-                .item(item("Word wrap", "Alt+Z", Wrap).checked(m.settings.wrap))
-                .item(item("Line numbers", "", Numbers).checked(m.settings.numbers));
-        }
-        if !matches!(tab.kind, Kind::Code(_)) {
-            list = list.item(item("Check spelling", "", Spelling).checked(m.settings.spelling));
-        }
-        list = list.item(item("Font…", "", Font));
+        list = list.item(item("Check spelling", "", Spelling).checked(m.settings.spelling)).item(item("Font…", "", Font));
     } else if matches!(tab.show, Show::Pdf(_)) {
         list = list
             .item(item("Go to page", "Ctrl+G", Line))
@@ -207,7 +265,9 @@ fn file_menu(m: &App) -> Overlay<App> {
     if let Some(path) = &tab.doc.path {
         list = file_items(list, path, tab.note, m.settings.pins.contains(path));
     }
-    list = list.item(item("Notes folder…", "", Folder));
+    if !tab.notepad() {
+        list = list.item(item("Notes folder…", "", Folder));
+    }
     let recent: Vec<_> = m.settings.recent.iter().filter(|p| tab.doc.path.as_ref() != Some(p)).collect();
     if !recent.is_empty() {
         list = list.section("Recent files");
@@ -309,7 +369,7 @@ fn contents(page: &page::Page) -> View {
     let top = page.top();
     let here = page.outline.iter().rposition(|(block, ..)| *block <= top).unwrap_or(0);
     let base = page.outline.iter().map(|(_, level, _)| *level).min().unwrap_or(1);
-    el::virtual_list("contents", page.outline.len(), 32.0, |range| {
+    el::virtual_list("contents", page.outline.len(), NOTE, |range| {
         range
             .map(|i| {
                 let (block, level, name) = &page.outline[i];
@@ -319,7 +379,7 @@ fn contents(page: &page::Page) -> View {
                 let line = row()
                     .key(format!("heading/{i}"))
                     .w_full()
-                    .h(32.0)
+                    .h(NOTE)
                     .radius(7.0)
                     .align(Align::Center)
                     .role(Role::Button)
@@ -388,7 +448,7 @@ fn notes(m: &App) -> View {
             .key(format!("side/{label}"))
             .w(0.0)
             .grow(1.0)
-            .h(32.0)
+            .h(NOTE)
             .gap(7.0)
             .radius(7.0)
             .align(Align::Center)
@@ -425,7 +485,7 @@ fn notes(m: &App) -> View {
             let on = m.query == query;
             let chip = row()
                 .key(format!("tag/{tag}"))
-                .h(24.0)
+                .h(28.0)
                 .pad_x(9.0)
                 .radius(12.0)
                 .align(Align::Center)
@@ -467,12 +527,7 @@ fn note_row(note: &Note, line: &str, here: bool) -> View {
         ("", tags) => format!("#{}", tags.join("  #")),
         _ => line.to_owned(),
     };
-    let words = col()
-        .w(0.0)
-        .grow(1.0)
-        .gap(1.0)
-        .child(text(note.name.clone()).font(TextRole::Callout).weight(600).color(token::LABEL).w_full())
-        .child(quiet(under).w_full());
+    let words = text(note.name.clone()).font(TextRole::Callout).weight(if here { 600 } else { 400 }).min_w(0.0).grow(1.0);
     let row = row()
         .key(format!("note/{}", note.path.display()))
         .w_full()
@@ -482,6 +537,7 @@ fn note_row(note: &Note, line: &str, here: bool) -> View {
         .align(Align::Center)
         .role(Role::Button)
         .label(note.name.clone())
+        .tooltip(under)
         .on_press(move |m: &mut App| m.open(vec![open.clone()]))
         .on_context_menu(move |m: &mut App, x, y| m.menu = Some(OpenMenu::Note(menu.clone(), x, y)))
         .child(words);
@@ -509,13 +565,14 @@ fn formatting() -> View {
         .child(row().pad_x(6.0).child(parts::rule()))
         .child(tool(icons::LINK, "Link (Ctrl+K)", Link))
         .child(tool(icons::CODE, "Code", Mark("`")));
-    row().w_full().h(38.0).pad_x(8.0).fill(token::SURFACE).align(Align::Center).justify(Justify::Center).scroll(Axis::Horizontal).child(bar)
+    row().w_full().h(30.0).pad_x(8.0).fill(token::SURFACE).align(Align::Center).justify(Justify::Center).scroll(Axis::Horizontal).child(bar)
 }
 
 fn panel(m: &App, p: Panel) -> View {
     let close = parts::tool(Icon::Close, "Dismiss", App::dismiss).key("dismiss");
-    let bar = line().w_full().h(48.0).pad_x(12.0).gap(8.0);
-    let wide = (m.room() - 330.0).clamp(110.0, 400.0);
+    let bar = line().w_full().h(40.0).pad_x(10.0).gap(4.0);
+    let compact = m.room() < NARROW;
+    let wide = (m.room() - if compact { 230.0 } else { 390.0 }).clamp(100.0, 400.0);
     let panel = col().w_full().fill(parts::SIDE);
     match p {
         Panel::Close => question(
@@ -523,10 +580,11 @@ fn panel(m: &App, p: Panel) -> View {
             [main("Save", "confirm", |m| m.save(false, true)), button("Don’t save", "discard", App::discard)],
         ),
         Panel::Disk => question(
-            "This file changed on disk since you opened it.",
+            if m.comparison.is_some() { "− Your version     + On disk" } else { "This file changed on disk." },
             [
+                button("Compare", "compare", App::compare),
                 main("Keep mine", "keep", App::keep_mine),
-                button("Use the one on disk", "reload", App::reload),
+                button("Reload", "reload", App::reload).tooltip("Discard your changes and reload from disk"),
                 action("Save as…", SaveAs),
             ],
         ),
@@ -562,19 +620,25 @@ fn panel(m: &App, p: Panel) -> View {
                     .child(parts::tool(Icon::ChevronUp, "Previous match (Shift+F3)", |m: &mut App| m.find(Task::Previous)))
                     .child(parts::tool(Icon::ChevronDown, "Next match (F3)", |m: &mut App| m.find(Task::Next)));
             }
+            let mut extra = None;
             if m.tab().writing() {
                 let option = |label: &str, tip: &'static str, on: bool, press: fn(&mut App)| {
                     parts::chosen(button(label, tip, press).label(tip).tooltip(tip), on)
                 };
-                find = find
+                let mut options = line()
                     .child(option("Aa", "Match case", m.search.case, |m| m.search.case = !m.search.case))
                     .child(option("Word", "Whole words", m.search.word, |m| m.search.word = !m.search.word))
                     .child(option(".*", "Regular expression", m.search.regex, |m| m.search.regex = !m.search.regex));
                 if p == Panel::Find {
-                    find = find.child(action("Replace", Replace));
+                    options = options.child(action("Replace", Replace));
+                }
+                if compact {
+                    extra = Some(options.pad_x(10.0).h(34.0));
+                } else {
+                    find = find.child(options);
                 }
             }
-            let mut panel = panel.child(find.child(row().grow(1.0)).child(close));
+            let mut panel = panel.child(find.child(row().grow(1.0)).child(close)).children(extra);
             if p == Panel::Replace {
                 let with = field("replace", "Replace with", &m.search.replacement, |m, s| m.search.replacement = s.into())
                     .on_submit(|m, _| m.find(Task::Replace));
@@ -594,7 +658,7 @@ fn panel(m: &App, p: Panel) -> View {
     }
 }
 fn question<const N: usize>(words: &str, answers: [View; N]) -> View {
-    let answers = line().gap(6.0).children(answers).child(button("Cancel", "cancel", App::dismiss));
+    let answers = line().w_full().scroll(Axis::Horizontal).gap(6.0).children(answers).child(button("Cancel", "cancel", App::dismiss));
     col()
         .w_full()
         .pad(14.0)
@@ -640,7 +704,7 @@ fn sections(m: &App) -> View {
     let place = format!("Line {}  ·  {}", count(t.section.line as usize + 1), glaze_app::files::size(t.doc.text.len() as u64));
     line()
         .w_full()
-        .h(36.0)
+        .h(30.0)
         .pad_x(10.0)
         .fill(parts::SIDE)
         .child(parts::enabled(action("Previous part", Section(false)).tooltip("Ctrl+Page Up"), range.start > 0))
@@ -652,12 +716,16 @@ fn sections(m: &App) -> View {
 
 fn body(m: &App) -> View {
     let t = m.tab();
-    if (m.closing || !t.writing())
+    let comparing = m.panel == Some(Panel::Disk) && m.comparison.is_some();
+    if (m.closing || !t.writing() || comparing)
         && let Some(e) = &t.edit
     {
         e.hide();
     }
     let whole = |v: View| v.w(0.0).grow(1.0).h_full();
+    if comparing && let Some(diff) = &m.comparison {
+        return whole(el::text_area("comparison").label("Changes on disk").value(diff.clone()).read_only().family("Consolas").pad(16.0));
+    }
     if m.closing {
         return whole(parts::empty(Icon::File, "Keeping what you wrote…", "", None));
     }
@@ -733,7 +801,7 @@ fn writing(m: &App) -> View {
     } else {
         // Without a window of Windows' own there is no editor: show the text's beginning.
         let sample = &part[..part.floor_char_boundary(SAMPLE)];
-        let mut field = el::text_area("document").label("Document").value(sample.to_owned()).text_size(size).pad(14.0).on_input(|m: &mut App, s| {
+        let mut field = el::text_area("document").label("Document").value(sample.to_owned()).text_size(size).pad(16.0).on_input(|m: &mut App, s| {
             let t = m.current();
             if t.doc.text.len() > SAMPLE {
                 return;
@@ -759,12 +827,12 @@ fn status(m: &App) -> View {
     let t = m.tab();
     let narrow = m.room() < NARROW;
     let (chars, words) = t.count;
-    let bar = line().w_full().h(32.0).pad_x(8.0).fill(parts::SIDE);
+    let bar = line().w_full().h(30.0).pad_x(6.0).fill(parts::SIDE);
     let small = |label: &str, key: &str, tip: &'static str, press: fn(&mut App)| {
         line()
             .key(key.to_owned())
-            .h(24.0)
-            .pad_x(8.0)
+            .h(28.0)
+            .pad_x(5.0)
             .radius(6.0)
             .role(Role::Button)
             .label(format!("{tip}: {label}"))
@@ -777,7 +845,14 @@ fn status(m: &App) -> View {
         Show::Text => {
             let (line, column) = t.edit.as_ref().map_or((1, 1), |e| e.position());
             let place = format!("Ln {}, Col {column}", count((line + t.section.line) as usize));
-            said = if narrow { format!("{} words", count(words)) } else { format!("{} words    {} characters", count(words), count(chars)) };
+            let selected = t.edit.as_ref().map_or(0, |e| e.selected_count());
+            said = if selected > 0 {
+                format!("{} selected of {}", count(selected), count(chars))
+            } else if narrow || t.notepad() {
+                format!("{} characters", count(chars))
+            } else {
+                format!("{} words    {} characters", count(words), count(chars))
+            };
             bar.child(small(&place, "position", "Go to line", |m| m.action(Line)))
         }
         Show::Page(_) => {
@@ -804,7 +879,12 @@ fn status(m: &App) -> View {
         }
         Show::Locked(..) => bar,
     };
-    bar = bar.child(quiet(said.clone()).label(said).pad_x(8.0).min_w(0.0).grow(1.0));
+    if t.kind.reads() {
+        let mode = if t.writing() { "Writing" } else { "Reading" };
+        let tip = if t.writing() { "Read (Ctrl+E)" } else { "Write (Ctrl+E)" };
+        bar = bar.child(parts::chosen(small(mode, "mode", tip, |m| m.action(Read)), t.writing()));
+    }
+    bar = bar.child(quiet(said.clone()).label(said.clone()).tooltip(said).pad_x(4.0).min_w(0.0).grow(1.0));
     if t.note && !m.window.is_headless() {
         let kept = match (t.saving || t.dirty, &t.doc.path) {
             (true, _) => "Saving…",
@@ -816,9 +896,9 @@ fn status(m: &App) -> View {
     if !matches!(t.show, Show::Grid(_) | Show::Locked(..)) {
         let zoom = |by| move |m: &mut App| m.action(Zoom(by));
         bar = bar
-            .child(parts::tool(Icon::Remove, "Zoom out (Ctrl+-)", zoom(-10)).size(24.0).color(token::SECONDARY))
+            .children((!narrow).then(|| parts::tool(Icon::Remove, "Zoom out (Ctrl+-)", zoom(-10)).size(28.0).color(token::SECONDARY)))
             .child(small(&format!("{}%", m.zoom), "zoom", "Reset zoom", |m| m.action(Zoom(0))))
-            .child(parts::tool(Icon::Add, "Zoom in (Ctrl++)", zoom(10)).size(24.0).color(token::SECONDARY));
+            .children((!narrow).then(|| parts::tool(Icon::Add, "Zoom in (Ctrl++)", zoom(10)).size(28.0).color(token::SECONDARY)));
     }
     if !t.writing() || t.note {
         return bar;
@@ -852,5 +932,5 @@ fn status(m: &App) -> View {
         }
         list.overlay()
     }));
-    if narrow { bar.child(encoding) } else { bar.child(ending).child(encoding) }
+    bar.child(ending).child(encoding)
 }

@@ -1,5 +1,5 @@
-//! The video underlay is click-through and has no GDI surface. RichEdit needs both
-//! input and GDI, so place a real child over the rectangle measured by el::paint.
+//! The glass host presents its own bitmap. Give RichEdit a separate redirected GDI
+//! surface so its text, native caret, IME and selection survive every parent frame.
 //!
 //! Markdown and code are dressed as they are written ([`style`]): the editor holds rich text,
 //! but only plain text goes in and comes out.
@@ -42,7 +42,11 @@ use windows::{
 thread_local! {
     static CHANNEL:RefCell<Option<Handle<Message>>>=const{RefCell::new(None)};
     static MUTE:Cell<bool>=const{Cell::new(false)};
+    static READING: Cell<Option<u64>> = const { Cell::new(None) };
     static EDITORS:RefCell<Vec<Weak<Editor>>>=const{RefCell::new(Vec::new())};
+}
+pub fn reading(tab: Option<u64>) {
+    READING.set(tab);
 }
 fn editor(hwnd: isize) -> Option<Rc<Editor>> {
     EDITORS.with_borrow(|all| all.iter().filter_map(Weak::upgrade).find(|e| e.hwnd.0 as isize == hwnd))
@@ -67,6 +71,27 @@ unsafe extern "system" fn hook(
 ) -> LRESULT {
     if id == 0 {
         match msg {
+            WM_CHAR if (w.0 >= 32 || w.0 == 13) && READING.get().is_some() => {
+                // The sidebar and find fields have a windowless edit with a caret on the host.
+                let mut state = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                // SAFETY: only read this window thread's keyboard state into a local.
+                if unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, None), &mut state) }.is_ok()
+                    && state.hwndFocus == hwnd && state.hwndCaret != hwnd
+                    && let Some(tab) = READING.get()
+                {
+                    post(Message::Typed(tab, w.0 as u16));
+                    return LRESULT(0);
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if let Some(tab) = READING.get() {
+                    post(Message::PagePoint(tab, l.0 as i16 as f32, (l.0 >> 16) as i16 as f32));
+                }
+            }
+            WM_SYSCOMMAND if w.0 & 0xfff0 == SC_KEYMENU as usize && l.0 == 0 => {
+                post(Message::Action(Action::Bar(crate::app::BarMenu::File)));
+                return LRESULT(0);
+            }
             WM_COMMAND if w.0 >> 16 == EN_CHANGE as usize => {
                 if !MUTE.get()
                     && let Some(e) = editor(l.0)
@@ -76,12 +101,18 @@ unsafe extern "system" fn hook(
                 }
                 post(Message::Edit(l.0));
             }
-            WM_COMMAND if w.0 >> 16 == EN_VSCROLL as usize => post(Message::Caret),
+            WM_COMMAND if w.0 >> 16 == EN_VSCROLL as usize => {
+                if let Some(e) = editor(l.0) {
+                    e.mark_line();
+                }
+                post(Message::Caret);
+            }
             WM_NOTIFY => {
                 // SAFETY: a notification points to its header.
                 let from = unsafe { (l.0 as *const NMHDR).as_ref() }.map_or(0, |n| n.hwndFrom.0 as isize);
                 if let Some(e) = editor(from) {
                     e.left();
+                    e.mark_line();
                 }
                 post(Message::Caret)
             }
@@ -111,17 +142,20 @@ unsafe extern "system" fn hook(
             let eaten = here.as_ref().is_some_and(|e| e.eaten.take());
             if (eaten && w.0 < 32)
                 || (mods.ctrl && !mods.alt && (dressed && w.0 < 32 || matches!(w.0, 6 | 7 | 8 | 9 | 14 | 15 | 16 | 19 | 20 | 23)))
-                || (mods.alt && matches!(w.0, 90 | 122))
+                || (mods.alt && matches!(w.0, 69 | 70 | 86 | 90 | 101 | 102 | 118 | 122))
             {
                 return LRESULT(0);
             }
         }
-        if msg == WM_PAINT
+        if matches!(msg, WM_PAINT | WM_SETFOCUS | WM_KILLFOCUS)
             && let Some(e) = &here
         {
-            // SAFETY: the editor draws its text first; the marks go under it.
+            // SAFETY: let RichEdit place its caret and paint text before drawing in the margin.
             let result = unsafe { DefSubclassProc(hwnd, msg, w, l) };
-            e.underline();
+            if msg == WM_PAINT {
+                e.underline();
+            }
+            e.mark_line();
             return result;
         }
         if let Some(e) = &here {
@@ -199,17 +233,26 @@ struct ThemeInks {
 impl ThemeInks {
     fn of(t: &Theme) -> Self {
         use crate::code::Tone::*;
+        use glaze_app::glaze_ui::theme::{contrast, over};
         // RichEdit draws opaque ink: what the page shows through is worked out here.
+        let surface = t.color.surface;
+        let label = over(t.color.label, surface);
         let on = |c: Rgba| {
-            let (s, a) = (t.color.surface, c.a);
-            color(Rgba::new(s.r + (c.r - s.r) * a, s.g + (c.g - s.g) * a, s.b + (c.b - s.b) * a, 1.0))
+            let mut ink = over(c, surface);
+            for _ in 0..8 {
+                if contrast(ink, surface) >= 4.6 {
+                    break;
+                }
+                ink = over(label.with_alpha(0.2), ink);
+            }
+            color(ink)
         };
         Self {
             text: on(t.color.label),
             faint: on(t.color.tertiary),
             quiet: on(t.color.secondary),
             link: on(t.color.accent),
-            marker: on(page::marker(t)),
+            marker: color(over(page::marker(t), surface)),
             code: [Comment, Text, Number, Word, Name].map(|tone| on(page::ink(tone, t))),
         }
     }
@@ -316,6 +359,14 @@ impl Editor {
                 None,
                 None,
             )?;
+            if parent != HWND_MESSAGE {
+                let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+                if let Err(error) = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) {
+                    let _ = DestroyWindow(hwnd);
+                    return Err(error).context("Giving the editor its own drawing surface");
+                }
+            }
             let _ = SetWindowSubclass(hwnd, Some(hook), 1, 0);
             hwnd
         };
@@ -395,6 +446,7 @@ impl Editor {
     }
     pub fn place(&self, r: Rect, t: &Theme, font: &str, size: i32, zoom: usize, wrap: bool) {
         let notes = matches!(self.dress, Some(Dress::Markdown));
+        let theme = ThemeInks::of(t);
         let style = Style {
             family: match font {
                 "" if notes => "Segoe UI Variable Text".into(),
@@ -403,14 +455,15 @@ impl Editor {
             },
             size,
             background: color(t.color.surface),
-            foreground: color(t.color.label),
+            foreground: theme.text,
             dark: t.dark(),
             zoom,
             wrap: wrap || notes,
-            theme: ThemeInks::of(t),
+            theme,
         };
         let wrap = style.wrap;
-        if self.style.borrow().as_ref() != Some(&style) {
+        let restyle = self.style.borrow().as_ref() != Some(&style);
+        if restyle {
             MUTE.set(true);
             let modified = self.modified();
             let mut f = CHARFORMATW {
@@ -429,6 +482,10 @@ impl Editor {
             self.send(EM_SETBKGNDCOLOR, 0, style.background.0 as isize);
             self.send(EM_SETCHARFORMAT, SCF_DEFAULT as usize, &f as *const _ as isize);
             self.send(EM_SETCHARFORMAT, SCF_ALL as usize, &f as *const _ as isize);
+            let selection = self.selection();
+            if selection.cpMin == selection.cpMax {
+                self.send(EM_SETCHARFORMAT, SCF_SELECTION as usize, &raw const f as isize);
+            }
             self.send(EM_SETZOOM, zoom, 100);
             self.send(EM_SETTARGETDEVICE, 0, if wrap { 0 } else { 1 });
             // SAFETY: theme names are static and the window belongs to us.
@@ -468,7 +525,7 @@ impl Editor {
         }
         // SAFETY: never activate a background window, even when it was opened by an agent.
         unsafe {
-            if self.bounds.replace(Some(r)) != Some(r) {
+            if self.bounds.replace(Some(r)) != Some(r) || restyle {
                 let _ = SetWindowPos(
                     self.hwnd,
                     None,
@@ -482,23 +539,26 @@ impl Editor {
                 let scale = GetDpiForWindow(self.hwnd) as f32 / 96.0;
                 let (across, down) = (r.width(), r.height());
                 let side = if notes {
-                    ((across - page::MEASURE * zoom as f32 / 100.0 * scale) / 2.0).max(26.0 * scale)
+                    ((across - page::MEASURE * zoom as f32 / 100.0 * scale) / 2.0).max(16.0 * scale)
                 } else {
-                    14.0 * scale
+                    16.0 * scale
                 };
                 let inside = RECT {
                     left: side as i32,
-                    top: (if notes { 22.0 } else { 10.0 } * scale) as i32,
+                    top: (if notes { 16.0 } else { 10.0 } * scale) as i32,
                     right: (across - side.min(across / 3.0)) as i32,
                     bottom: down as i32,
                 };
                 self.send(EM_SETRECT, 0, &raw const inside as isize);
+                self.redraw();
             }
             if self.focus.get() && GetForegroundWindow() == self.parent {
-                self.focus.set(false);
+                use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
                 let _ = SetFocus(Some(self.hwnd));
+                self.focus.set(GetFocus() != self.hwnd);
             }
         }
+        self.mark_line();
     }
     pub fn len(&self) -> isize {
         let args = GETTEXTLENGTHEX {
@@ -543,6 +603,9 @@ impl Editor {
     pub fn replace(&self, s: &str) {
         let text = HSTRING::from(s.replace('\n', "\r"));
         self.send(EM_REPLACESEL, 1, text.as_ptr() as isize);
+    }
+    pub fn type_unit(&self, unit: u16) {
+        self.send(WM_CHAR, unit as usize, 1);
     }
     /// The caret's line and column. A line is what the file has as one, however it wraps.
     pub fn position(&self) -> (isize, isize) {
@@ -700,6 +763,13 @@ impl Editor {
         let range = CHARRANGE { cpMin: start, cpMax: end };
         self.send(EM_EXSETSEL, 0, &range as *const _ as isize);
         self.replace(text);
+    }
+    pub fn selected_count(&self) -> usize {
+        let range = self.selection();
+        if range.cpMin == range.cpMax {
+            return 0;
+        }
+        self.selected().chars().count()
     }
     pub fn selected(&self) -> String {
         let range = self.selection();
@@ -937,6 +1007,44 @@ impl Editor {
             w.end < from
         });
     }
+    /// Keep a small mark alongside the active line, outside the text and undo history.
+    fn mark_line(&self) {
+        if self.bounds.get().is_none() || MUTE.get() {
+            return;
+        }
+        let style = self.style.borrow();
+        let Some(style) = style.as_ref() else { return };
+        let mut inside = RECT::default();
+        self.send(EM_GETRECT, 0, &raw mut inside as isize);
+        if inside.left < 10 {
+            return;
+        }
+        // SAFETY: read only our thread's caret and draw in our own editor's empty margin.
+        unsafe {
+            let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let focused = GetGUIThreadInfo(GetWindowThreadProcessId(self.hwnd, None), &mut info).is_ok()
+                && info.hwndCaret == self.hwnd && info.hwndFocus == self.hwnd;
+            let dc = GetDC(Some(self.hwnd));
+            let scale = GetDpiForWindow(self.hwnd) as f32 / 96.0;
+            let mut strip = RECT {
+                left: inside.left - (9.0 * scale) as i32,
+                right: inside.left - (6.0 * scale) as i32,
+                top: 0,
+                bottom: inside.bottom,
+            };
+            let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
+            let old = SetDCBrushColor(dc, style.background);
+            FillRect(dc, &strip, brush);
+            if focused {
+                strip.top = info.rcCaret.top.max(inside.top);
+                strip.bottom = info.rcCaret.bottom.min(inside.bottom);
+                SetDCBrushColor(dc, style.theme.faint);
+                FillRect(dc, &strip, brush);
+            }
+            SetDCBrushColor(dc, old);
+            ReleaseDC(Some(self.hwnd), dc);
+        }
+    }
     /// Draws a row of dots under each misspelt word in sight.
     fn underline(&self) {
         let wrong = self.wrong.borrow();
@@ -1116,3 +1224,7 @@ fn typed_signs_read_as_the_words_around_them_whatever_the_keyboard() -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "visibility.rs"]
+mod visibility;

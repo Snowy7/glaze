@@ -44,6 +44,10 @@ use windows::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     New,
+    Plain,
+    NewTab,
+    Bar(BarMenu),
+    Exit,
     Today,
     Section(bool),
     Open,
@@ -96,7 +100,8 @@ pub fn shortcut(key: u16, mods: Modifiers) -> Option<Action> {
     use Action::*;
     Some(if mods.ctrl && !mods.alt {
         match key {
-            78 | 84 => New,
+            78 => NewTab,
+            84 => Plain,
             68 => Today,
             33 | 34 => Section(key == 34),
             79 => Open,
@@ -126,6 +131,10 @@ pub fn shortcut(key: u16, mods: Modifiers) -> Option<Action> {
         }
     } else {
         match key {
+            121 if !mods.shift => Bar(BarMenu::File),
+            70 if mods.alt => Bar(BarMenu::File),
+            69 if mods.alt => Bar(BarMenu::Edit),
+            86 if mods.alt => Bar(BarMenu::View),
             90 if mods.alt => Wrap,
             114 if mods.shift => Previous,
             114 => Again,
@@ -138,6 +147,8 @@ pub fn shortcut(key: u16, mods: Modifiers) -> Option<Action> {
 
 pub enum Message {
     Edit(isize),
+    Typed(u64, u16),
+    PagePoint(u64, f32, f32),
     Caret,
     Focus,
     Action(Action),
@@ -150,7 +161,8 @@ pub enum Message {
     SaveTo(u64, PathBuf, bool),
     Watch(u64, PathBuf, Option<FileWatch>),
     Disk(u64, PathBuf, Option<SystemTime>),
-    Reload(u64, u64, Result<Opened>),
+    Compared(u64, u64, Option<SystemTime>, Result<String>),
+    Reload(u64, u64, bool, Result<Opened>),
     /// What a text reads as now.
     Ready(u64, u64, Result<Content>),
     Count(u64, u64, (usize, usize)),
@@ -315,12 +327,23 @@ impl Tab {
     pub fn formats(&self) -> bool {
         self.writing() && matches!(self.kind, Kind::Markdown)
     }
+    pub fn notepad(&self) -> bool {
+        self.writing() && !self.formats()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarMenu {
+    File,
+    Edit,
+    View,
 }
 
 /// An open menu, and where it was asked for.
 #[derive(Clone, PartialEq)]
 pub enum OpenMenu {
     File,
+    Bar(BarMenu),
     Encoding,
     Endings,
     Edit(f32, f32),
@@ -344,6 +367,7 @@ pub struct App {
     top: usize,
     pub zoom: usize,
     pub notice: String,
+    pub comparison: Option<String>,
     pub loading: usize,
     pub closing: bool,
     pub parent: Option<HWND>,
@@ -367,14 +391,28 @@ pub struct App {
     blank_start: bool,
 }
 
+fn same_file(a: &Path, b: &Path) -> bool {
+    let key = |path: &Path| {
+        let path = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        let path = path.trim_end_matches('\\');
+        if let Some(rest) = path.strip_prefix(r"\\?\unc\") {
+            format!(r"\\{rest}")
+        } else {
+            path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
+        }
+    };
+    a == b || key(a) == key(b)
+}
+
 impl App {
     pub fn new(args: &[String], handle: Handle<Message>) -> Result<Self> {
-        let paths = args.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let plain = args == ["--plain"];
+        let paths = args.iter().filter(|s| !plain && s.as_str() != "--separate").map(PathBuf::from).collect::<Vec<_>>();
         let settings = Settings::load();
         let blank = paths.is_empty();
         let mut app = Self {
             window: Window::default(),
-            tabs: vec![Tab::note(0)],
+            tabs: vec![if plain { Tab::new(0, Document::default(), Kind::Plain) } else { Tab::note(0) }],
             active: 0,
             strip: TabStripState::default(),
             panel: None,
@@ -382,11 +420,12 @@ impl App {
             search: Search::default(),
             dark_pages: settings.dark_pages,
             // A file opened from somewhere else has the window to itself.
-            side: settings.side && blank,
+            side: settings.side && blank && !plain,
             contents: false,
             top: 0,
             zoom: 100,
             notice: String::new(),
+            comparison: None,
             loading: 0,
             closing: false,
             parent: None,
@@ -430,7 +469,7 @@ impl App {
     }
     /// Whether there is room for the sidebar that was asked for.
     pub fn sided(&self) -> bool {
-        self.side && self.window.size().0 >= 560.0
+        self.side && self.window.size().0 >= 420.0 + view::SIDE
     }
 
     fn count(&self, i: usize) {
@@ -478,7 +517,8 @@ impl App {
         pool.keep(1);
     }
     fn name(&mut self) {
-        let title = format!("{} — Notes", self.tab().name());
+        let app = if self.tab().notepad() { "Notepad" } else { "Notes" };
+        let title = format!("{} — {app}", self.tab().name());
         self.window.set_title(title);
     }
     fn watch(&self, i: usize) {
@@ -506,7 +546,7 @@ impl App {
             return;
         }
         if let [path] = &paths[..]
-            && let Some(i) = self.tabs.iter().position(|t| t.doc.path.as_ref() == Some(path))
+            && let Some(i) = self.tabs.iter().position(|t| t.doc.path.as_ref().is_some_and(|p| same_file(p, path)))
         {
             self.activate(i);
             return;
@@ -524,7 +564,7 @@ impl App {
         if self.ours(&path) {
             return;
         }
-        self.settings.recent.retain(|p| *p != path);
+        self.settings.recent.retain(|p| !same_file(p, &path));
         self.settings.recent.insert(0, path);
         self.settings.recent.truncate(12);
     }
@@ -533,16 +573,22 @@ impl App {
         library::is_note(path) && self.folder.as_ref().is_some_and(|f| path.starts_with(f))
     }
     fn add(&mut self, opened: Opened, dirty: bool) {
+        if !dirty && let Some(path) = &opened.doc.path
+            && let Some(i) = self.tabs.iter().position(|t| t.doc.path.as_ref().is_some_and(|p| same_file(p, path)))
+        {
+            self.activate(i);
+            return;
+        }
         self.serial += 1;
         let Opened { doc, kind, content } = opened;
         let mut tab = Tab::new(self.serial, doc, kind);
         tab.dirty = dirty;
         if let Some(path) = tab.doc.path.clone() {
-            tab.note = self.ours(&path);
+            tab.note = matches!(kind, Kind::Markdown) && self.ours(&path);
             self.remember(path)
         }
         // Notes open to be written in, everything else to be read.
-        if !dirty && !tab.note && let Some(content) = content {
+        if !dirty && !tab.note && !(tab.kind.reads() && tab.doc.text.is_empty()) && let Some(content) = content {
             tab.show = self.showing(tab.id, content);
         }
         let locked = matches!(tab.show, Show::Locked(..));
@@ -594,6 +640,7 @@ impl App {
             self.contents = !self.tabs[i].note;
         }
         self.active = i;
+        self.comparison = None;
         self.menu = None;
         self.panel = if self.tab().conflict {
             Some(Panel::Disk)
@@ -650,17 +697,20 @@ impl App {
                     self.activate(i);
                     if let (Some(path), false) = (&self.tab().doc.path, self.tab().dirty)
                         && let Ok(program) = std::env::current_exe()
-                        && std::process::Command::new(program).arg("--").arg(path).spawn().is_ok()
+                        && std::process::Command::new(program).args(["--separate", "--"]).arg(path).spawn().is_ok()
                     {
                         self.discard();
                     }
                 }
             }
-            TabEvent::New => self.action(Action::New),
+            TabEvent::New => self.action(Action::NewTab),
         }
     }
     /// Gives the keyboard to what is written or read, so keys scroll a page right away.
     fn focus(&mut self) {
+        if self.menu.is_some() {
+            return;
+        }
         let key = match &self.tab().show {
             Show::Page(_) => "page",
             Show::Pdf(_) => "pages",
@@ -681,7 +731,13 @@ impl App {
             e.toolbar_focus()
         }
     }
+    pub fn return_to_text(&mut self) {
+        if self.panel.is_none() && self.tab().writing() {
+            self.focus();
+        }
+    }
     pub fn dismiss(&mut self) {
+        self.comparison = None;
         self.panel = None;
         self.menu = None;
         self.focus()
@@ -690,10 +746,11 @@ impl App {
         if self.tab().saving {
             return;
         }
+        let plain = self.tab().notepad();
         self.tabs.remove(self.active);
         if self.tabs.is_empty() {
             self.serial += 1;
-            self.tabs.push(Tab::note(self.serial));
+            self.tabs.push(if plain { Tab::new(self.serial, Document::default(), Kind::Plain) } else { Tab::note(self.serial) });
         }
         self.active = self.active.min(self.tabs.len() - 1);
         self.activate(self.active)
@@ -868,12 +925,28 @@ impl App {
             ))
         });
     }
+    pub fn compare(&mut self) {
+        if let Err(error) = self.current().sync() {
+            self.notice = error.to_string();
+            return;
+        }
+        let t = self.tab();
+        let Some(path) = t.doc.path.clone() else { return };
+        let (id, version, disk, doc) = (t.id, t.version, t.disk, t.doc.clone());
+        self.handle.spawn("note-compare", move |h| {
+            h.send(Message::Compared(id, version, disk, crate::compare::disk(&doc, &path)));
+        });
+    }
     pub fn reload(&mut self) {
+        if let Err(error) = self.current().sync() {
+            self.notice = error.to_string();
+            return;
+        }
         let (id, path) = (self.tab().id, self.tab().doc.path.clone());
         let version = self.tab().version;
         if let Some(path) = path {
             self.handle.spawn("note-reload", move |h| {
-                h.send(Message::Reload(id, version, open::open(path)))
+                h.send(Message::Reload(id, version, true, open::open(path)))
             });
         }
     }
@@ -1117,6 +1190,17 @@ impl App {
             return;
         }
         use Action::*;
+        if let Bar(which) = a {
+            if self.tab().notepad() {
+                self.leave_text();
+                let next = OpenMenu::Bar(which);
+                self.menu = (self.menu.as_ref() != Some(&next)).then_some(next);
+                if self.menu.is_none() {
+                    self.focus();
+                }
+            }
+            return;
+        }
         self.notice.clear();
         self.menu = None;
         let edit = self.tab().edit.clone().filter(|_| self.tab().writing());
@@ -1205,11 +1289,18 @@ impl App {
                 self.current().edit = None;
                 self.activate(self.active);
             }
-            New => {
+            New | Plain | NewTab => {
                 self.serial += 1;
-                self.tabs.push(Tab::note(self.serial));
+                let tab = if a == Plain || (a == NewTab && self.tab().notepad()) {
+                    self.side = false;
+                    Tab::new(self.serial, Document::default(), Kind::Plain)
+                } else {
+                    Tab::note(self.serial)
+                };
+                self.tabs.push(tab);
                 self.activate(self.tabs.len() - 1);
             }
+            Exit => { self.may_close(); }
             Today => {
                 let now = glaze_app::when::local(SystemTime::now());
                 let name = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
@@ -1365,6 +1456,22 @@ impl App {
             self.panel = Some(Panel::Close);
         }
     }
+    /// The first character received by a page in the portable input path.
+    pub fn start_writing(&mut self, c: char) {
+        let Show::Page(page) = &self.tab().show else { return };
+        let at = page.source();
+        self.switch();
+        if let Some(e) = &self.tab().edit {
+            e.replace(c.encode_utf8(&mut [0; 4]));
+        } else if self.window.is_headless() && self.tab().doc.text.is_char_boundary(at) {
+            let t = self.current();
+            Arc::make_mut(&mut t.doc.text).insert(at, c);
+            t.section.bytes.end += c.len_utf8();
+            t.changed();
+            self.refresh();
+            self.window.focus("document");
+        }
+    }
     /// From writing to reading, or back, at the same place.
     fn switch(&mut self) {
         if !self.tab().kind.reads() {
@@ -1383,16 +1490,19 @@ impl App {
             Show::Page(p) => p.source(),
             _ => 0,
         };
+        let t = self.current();
+        if !t.section.bytes.contains(&at) && at != t.section.bytes.end && t.doc.text.is_char_boundary(at) {
+            t.section = Section::at(&t.doc.text, at);
+            t.edit = None;
+        }
         self.current().show = Show::Text;
         self.contents = false;
         self.activate(self.active);
         let t = self.tab();
         if let Some(e) = &t.edit
-            && at > 0
-            && t.section.whole(&t.doc.text)
-            && t.doc.text.is_char_boundary(at)
+            && let Some(prefix) = t.doc.text.get(t.section.bytes.start..at)
         {
-            let at = t.doc.text[..at].encode_utf16().count() as i32;
+            let at = prefix.encode_utf16().count() as i32;
             e.select(at, at);
         }
     }
@@ -1409,6 +1519,20 @@ impl App {
         match message {
             Message::Say(e) => self.notice = e,
             Message::Caret => {}
+            Message::PagePoint(id, x, y) => {
+                if self.tab().id == id && let Some(page) = self.current().page() {
+                    page.point.set(Some(glaze_app::glaze_ui::Point::new(x, y)));
+                }
+            }
+            Message::Typed(id, unit) if self.tab().id == id => {
+                if matches!(self.tab().show, Show::Page(_)) && self.tab().kind.reads() {
+                    self.switch();
+                }
+                if self.tab().writing() && let Some(e) = &self.tab().edit {
+                    e.type_unit(unit);
+                }
+            }
+            Message::Typed(..) => {}
             Message::Spelled(id, version, places) => {
                 let tab = self.tabs.iter().find(|t| t.id == id && t.version == version);
                 if let Some(e) = tab.and_then(|t| t.edit.as_ref()) {
@@ -1425,7 +1549,7 @@ impl App {
                 self.fix = Some(fix);
             }
             Message::Focus => {
-                if self.panel.is_none() {
+                if self.panel.is_none() && self.menu.is_none() {
                     self.focus()
                 }
             }
@@ -1520,6 +1644,14 @@ impl App {
                     self.tabs[i].watch = w
                 }
             }
+            Message::Compared(id, version, disk, result) => {
+                let t = self.tab();
+                if self.panel == Some(Panel::Disk) && (t.id, t.version, t.disk) == (id, version, disk) {
+                    self.comparison = Some(result?);
+                    self.leave_text();
+                    self.window.focus("comparison");
+                }
+            }
             Message::Disk(id, path, modified) => {
                 if let Some(i) = self.index(id) {
                     let t = &mut self.tabs[i];
@@ -1529,31 +1661,36 @@ impl App {
                             t.conflict = true;
                             t.disk = modified;
                             if self.active == i {
+                                self.comparison = None;
                                 self.panel = Some(Panel::Disk)
                             }
                         } else {
                             let v = t.version;
                             self.handle.spawn("note-reload", move |h| {
-                                h.send(Message::Reload(id, v, open::open(path)))
+                                h.send(Message::Reload(id, v, false, open::open(path)))
                             });
                         }
                     }
                 }
             }
-            Message::Reload(id, v, result) => {
+            Message::Reload(id, v, confirmed, result) => {
                 if let Some(i) = self.index(id) {
                     let opened = result?;
                     let t = &mut self.tabs[i];
                     if t.saving || t.doc.path != opened.doc.path {
                         return Ok(());
                     }
-                    if t.version != v || ((t.dirty || t.edited()) && !t.conflict) {
+                    if t.version != v || t.edited() || (t.dirty && !confirmed) {
                         t.conflict = true;
                         t.disk = opened.doc.modified;
                         if i == self.active {
                             self.panel = Some(Panel::Disk)
                         }
                     } else {
+                        let write = !matches!(opened.kind, Kind::Fixed)
+                            && (t.writing() || opened.doc.text.is_empty() || opened.content.is_none());
+                        t.kind = opened.kind;
+                        t.note &= matches!(t.kind, Kind::Markdown);
                         t.section = Section::at(&opened.doc.text, 0);
                         t.doc = opened.doc;
                         t.edit = None;
@@ -1561,9 +1698,9 @@ impl App {
                         t.pending = false;
                         t.conflict = false;
                         t.version += 1;
-                        if !t.writing()
-                            && let Some(content) = opened.content
-                        {
+                        if write {
+                            t.show = Show::Text;
+                        } else if let Some(content) = opened.content {
                             let show = self.showing(id, content);
                             self.show(i, show);
                         }
@@ -1766,9 +1903,28 @@ impl Model for App {
         &mut self.window
     }
     fn view(&self) -> El<Self> {
+        let t = self.tab();
+        let reading = t.kind.reads() && matches!(t.show, Show::Page(_)) && self.panel.is_none() && self.menu.is_none();
+        editor::reading(reading.then_some(t.id));
         view::page(self)
     }
     fn shortcut(&mut self, event: &glaze_app::glaze_ui::Event, mods: Modifiers) -> bool {
+        if let glaze_app::glaze_ui::Event::Key(key) = event
+            && let Some(OpenMenu::Bar(menu)) = self.menu
+        {
+            use BarMenu::*;
+            let next = match (*key, menu) {
+                (37, File) | (39, Edit) => View,
+                (37, Edit) | (39, View) => File,
+                (37, View) | (39, File) => Edit,
+                (70, _) => File,
+                (69, _) => Edit,
+                (86, _) => View,
+                _ => return false,
+            };
+            self.action(Action::Bar(next));
+            return true;
+        }
         if let glaze_app::glaze_ui::Event::Key(k) = event
             && self.menu.is_none()
             && let Some(action) = shortcut(*k, mods)
@@ -1794,6 +1950,15 @@ impl Model for App {
         };
         std::mem::replace(&mut self.top, top) != top
     }
+    fn opened(&mut self, args: &[String]) {
+        if args == ["--plain"] {
+            self.action(Action::Plain);
+        } else if args.is_empty() {
+            self.action(Action::NewTab);
+        } else {
+            self.open(args.iter().map(PathBuf::from).collect());
+        }
+    }
     fn attached(&mut self, parent: HWND) {
         if let Err(e) = editor::attach(parent, self.handle.clone()) {
             self.notice = e.to_string();
@@ -1804,7 +1969,7 @@ impl Model for App {
             self.activate(0);
         }
         self.restoring = true;
-        let restore = self.blank_start;
+        let restore = self.blank_start && !self.tab().notepad();
         self.handle.spawn("notes-restore", move |h| {
             let session = document::folder().and_then(|d| {
                 if restore {

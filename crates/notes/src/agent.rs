@@ -60,6 +60,12 @@ struct ToPdf {
 struct Open {
     path: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Compare {
+    left: String,
+    right: String,
+}
 
 pub fn answer(call: &Call, _: SoFar) -> Result<Answer> {
     let folder = Settings::load().notes()?;
@@ -69,6 +75,13 @@ pub fn answer(call: &Call, _: SoFar) -> Result<Answer> {
         "notes_write" => write(&folder, &call.read()?, recycle)?,
         "notes_pdf" => pdf(&folder, &call.read()?)?,
         "notes_open" => show(&folder, &call.read()?)?,
+        "notes_compare" => {
+            let ask: Compare = call.read()?;
+            let left = Document::open(resolve(&folder, &ask.left)?)?;
+            let right = resolve(&folder, &ask.right)?;
+            let changes = crate::compare::disk(&left, &right)?;
+            json!({"left": left.path, "right": right, "changes": changes})
+        }
         _ => bail!("Unknown Notes tool."),
     };
     Ok(value.into())
@@ -108,7 +121,13 @@ fn resolve(folder: &Path, name: &str) -> Result<PathBuf> {
 fn read(folder: &Path, ask: &Read) -> Result<Value> {
     let path = resolve(folder, &ask.note)?;
     let from = ask.from.unwrap_or(1).max(1);
-    let (text, pages) = open::text(&path, from - 1, PAGES)?;
+    let opened = open::open(path.clone())?;
+    let format = (!matches!(opened.kind, open::Kind::Fixed)).then(|| json!({
+        "encoding": opened.doc.encoding.name(), "line_endings": opened.doc.ending.name(),
+        "characters": opened.doc.text.chars().count(), "words": opened.doc.text.split_whitespace().count(),
+        "unmarked_utf16": opened.doc.unmarked,
+    }));
+    let (text, pages) = open::text(opened, from - 1, PAGES)?;
     if let Some(pages) = pages {
         let last = (from + PAGES - 1).min(pages);
         return Ok(json!({"path": path, "pages": pages, "from": from, "text": text, "next": (last < pages).then_some(last + 1)}));
@@ -124,7 +143,7 @@ fn read(folder: &Path, ask: &Read) -> Result<Value> {
         out.push_str(&line[..line.floor_char_boundary(MOST)]);
         out.push('\n');
     }
-    Ok(json!({"path": path, "lines": lines, "from": from, "text": out, "next": next}))
+    Ok(json!({"path": path, "lines": lines, "from": from, "text": out, "next": next, "format": format}))
 }
 
 /// Writes only in the folder of notes. What is replaced goes to the Recycle Bin first.
@@ -182,17 +201,17 @@ fn pdf(folder: &Path, ask: &ToPdf) -> Result<Value> {
         None => files::free_name(path.parent().unwrap_or(folder), &name, "pdf")?,
     };
     Work::Page(open::paper(&path)?).print(&Printer::file(&to)?, &name)?;
-    Ok(json!({"path": path, "pdf": to, "pages": open::text(&to, 0, 0)?.1}))
+    Ok(json!({"path": path, "pdf": to, "pages": open::text(open::open(to.clone())?, 0, 0)?.1}))
 }
 
 fn show(folder: &Path, ask: &Open) -> Result<Value> {
-    let path = resolve(folder, &ask.path)?;
+    let path = if ask.path.is_empty() { PathBuf::from("--plain") } else { resolve(folder, &ask.path)? };
     Command::new(std::env::current_exe()?)
         // The window outlives the agent's request. Do not hold its reply pipe open.
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .args(["--inactive", "--"])
+        .arg("--inactive")
         .arg(&path)
         .spawn()?;
     Ok(json!({"opened": path}))

@@ -19,6 +19,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ops::Range,
+    rc::Rc,
     sync::Arc,
 };
 
@@ -47,6 +48,8 @@ pub struct Page {
     pub paper: Paper,
     pub outline: Vec<(usize, u8, String)>,
     pub rows: VirtualRows,
+    pub point: Rc<Cell<Option<glaze_app::glaze_ui::Point>>>,
+    insertion: Rc<Cell<Option<usize>>>,
     lines: Vec<Line>,
     /// How a table shares its width, by its block.
     shares: HashMap<usize, Vec<f32>>,
@@ -94,6 +97,8 @@ impl Page {
         let mut page = Self {
             outline: block::outline(&paper.blocks),
             rows: VirtualRows::new(34.0),
+            point: Rc::default(),
+            insertion: Rc::default(),
             lines: Vec::new(),
             shares: HashMap::new(),
             pictures: RefCell::default(),
@@ -168,11 +173,12 @@ impl Page {
             _ => self.paper.blocks.len().saturating_sub(1),
         }
     }
-    /// Where the page's first block in sight is in the source.
+    /// Where typing resumes, or the first visible block after scrolling.
     pub fn source(&self) -> usize {
-        self.paper.blocks.get(self.top()).map_or(0, |b| b.source.start)
+        self.insertion.get().unwrap_or_else(|| self.paper.blocks.get(self.top()).map_or(0, |b| b.source.start))
     }
     pub fn show_source(&self, at: usize) {
+        self.insertion.set(Some(at));
         let block = self.paper.blocks.iter().rposition(|b| b.source.start <= at && b.source.end > 0);
         if let Some(block) = block.filter(|b| *b > 0) {
             self.show_block(block);
@@ -337,16 +343,105 @@ fn runs(spans: &[Span], size: f32) -> Vec<Run> {
 pub fn view(m: &App, tab: u64, page: &Page) -> El<App> {
     let zoom = m.zoom as f32 / 100.0;
     let room = m.room();
-    let wide = (room - 56.0).min(MEASURE * zoom).max(160.0);
+    let wide = (room - 32.0).min(MEASURE * zoom).max(160.0);
     if page.laid.replace((wide, m.zoom)) != (wide, m.zoom) {
         page.rows.invalidate();
     }
     let list = el::variable_list("page", &page.rows, |i| {
         let body = if i == page.count() { end(m, zoom) } else { line(m, tab, page, i, wide, zoom) };
-        let first = if i == 0 { 26.0 } else { 0.0 };
-        row().w_full().justify(Justify::Center).child(col().w(wide).child(el::el().h(first)).child(body))
+        let first = if i == 0 { 16.0 } else { 0.0 };
+        let mut content = col().w(wide).child(el::el().h(first)).child(body);
+        // Measure on the click only. An on_pointer ancestor would disable links and selection.
+        if let Some(point) = page.point.get() {
+            let insertion = page.insertion.clone();
+            let target = page.point.clone();
+            let doc = m.tab().doc.text.clone();
+            let block = match &page.lines[i] {
+                Line::Block(at, _) => Some(page.paper.blocks[*at].clone()),
+                Line::End => None,
+            };
+            let measure = el::paint(move |frame, rect, _| {
+                if !rect.contains(point) || target.take().is_none() {
+                    return;
+                }
+                let Some(b) = &block else {
+                    insertion.set(Some(doc.len()));
+                    return;
+                };
+                let Some(source) = doc.get(b.source.clone()) else { return };
+                let words = b.text();
+                let mut style = frame.theme.font.style(TextRole::Body, frame.s);
+                let heading = matches!(b.kind, Kind::Heading(..));
+                let scale = zoom * frame.s;
+                style.size = match b.kind {
+                    Kind::Heading(1, _) => 30.0,
+                    Kind::Heading(2, _) => 23.0,
+                    Kind::Heading(3, _) => 19.0,
+                    _ => 16.0,
+                } * scale;
+                if heading {
+                    style.weight = 680;
+                }
+                let indent = f32::from(b.depth) * 26.0 * scale;
+                let lines = frame.text.lines(&words, &style, rect.width() - indent, 2048);
+                let y = point.y - rect.top - first * frame.s;
+                let row = (y / (style.size * if heading { 1.3 } else { 1.6 })) as usize;
+                let x = if rtl(&words) { rect.right - point.x } else { point.x - rect.left } - indent;
+                let mut offset = 0;
+                for (index, line) in lines.iter().enumerate() {
+                    let Some(start) = words[offset..].find(line.as_ref()) else { break };
+                    offset += start;
+                    if index == row {
+                        let edges: Vec<_> = line.char_indices().map(|(i, _)| i).collect();
+                        let at = edges.partition_point(|&end| frame.text.measure(&line[..end], &style).0 < x);
+                        offset += edges.get(at).copied().unwrap_or(line.len());
+                        break;
+                    }
+                    offset += line.len();
+                }
+                insertion.set(Some(b.source.start + source_offset(source, &words, offset)));
+            });
+            content = content.child(measure.absolute(0.0, 0.0).w_full().h_full());
+        }
+        row().w_full().justify(Justify::Center).child(content)
     });
     list.focusable().focus_ring(false).w(0.0).grow(1.0).h_full().fill(token::SURFACE)
+        .on_char(|m: &mut App, c, _| {
+            if m.tab().kind.reads() && m.panel.is_none() && m.menu.is_none() {
+                m.start_writing(c);
+                el::Handled::Yes
+            } else {
+                el::Handled::No
+            }
+        })
+}
+
+/// Follow the displayed characters past Markdown delimiters without splitting UTF-8.
+fn source_offset(source: &str, words: &str, offset: usize) -> usize {
+    if let Some(at) = source.find(words) {
+        return at + offset;
+    }
+    let mut at = 0;
+    for (i, c) in words.char_indices() {
+        if let Some(skip) = source[at..].find(c) {
+            at += skip;
+            if i == offset {
+                break;
+            }
+            at += c.len_utf8();
+        }
+    }
+    at
+}
+
+#[test]
+fn insertion_tracks_marked_words_in_the_source() {
+    let source = "A **short** 🚀 flight\n";
+    let words = "A short 🚀 flight";
+    for target in ["short", "🚀", "flight"] {
+        let at = source_offset(source, words, words.find(target).unwrap());
+        assert!(source[at..].starts_with(target));
+    }
 }
 
 /// One line of the page, for whoever shows it.
