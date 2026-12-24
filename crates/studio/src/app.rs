@@ -988,7 +988,10 @@ impl App {
     }
 
     fn activate(&mut self, space: bool) {
-        let Some(t) = self.input.focus.and_then(|k| self.target(k)) else {
+        let focused = self.input.focus.and_then(|k| self.target(k));
+        // Enter presses a welcome page's main button while nothing else has the focus.
+        let main = || self.frame.targets.iter().find(|t| t.action == Action::FirstRunNext);
+        let Some(t) = focused.or_else(|| if space || crate::panel::first_run::asks(self) { None } else { main() }) else {
             return;
         };
         if space && matches!(t.behavior, Behavior::Slider { .. }) {

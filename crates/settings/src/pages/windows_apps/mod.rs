@@ -132,7 +132,7 @@ fn apply(app: &mut App, choices: Vec<Status>) {
 
 fn switch(app: &App, status: &Status) -> ui::V {
     let choice = status.choice;
-    let row = ui::Row::new(choice.label).key(choice.id).detail(choice.effect);
+    let row = ui::Row::new(choice.label).key(choice.id).detail(format!("When off: {}", choice.effect));
     let back = move |app: &mut App| app.change(choice.id, move || tweaks::undo(choice).map(|_| ()));
     match status.state {
         Mode::Available | Mode::Stopped => {

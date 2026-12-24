@@ -1429,6 +1429,7 @@ pub fn performance(m: &App) -> El<App> {
         }
         for (program, v) in top.iter().flatten() {
             let p = program.clone();
+            let name = m.own_name(p.id, &p.name);
             let value = match current.rank {
                 1 => size(*v as u64),
                 2 => rate(Some(*v as f64)),
@@ -1438,14 +1439,14 @@ pub fn performance(m: &App) -> El<App> {
                 row()
                     .key(format!("top/{}", p.id.0))
                     .role(Role::Button)
-                    .label(p.name.clone())
+                    .label(name.clone())
                     .h(28.)
                     .pad_x(6.)
                     .gap(10.)
                     .align(Align::Center)
                     .radius(5.)
                     .hovered(|e| e.fill(parts::HOVER))
-                    .child(text(p.name.clone()).font(TextRole::Callout).grow(1.).min_w(0.))
+                    .child(text(name).font(TextRole::Callout).grow(1.).min_w(0.))
                     .child(
                         text(p.status(h.last()))
                             .font(TextRole::Caption)

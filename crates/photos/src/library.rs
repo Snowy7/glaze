@@ -530,10 +530,7 @@ impl Library {
             if !self.expanded
                 && !video(&p.path)
                 && let Some(first) = self.photos.last()
-                && first
-                    .changed
-                    .duration_since(p.changed)
-                    .is_ok_and(|delta| delta.as_millis() <= 1000)
+                && one_burst(first, &p)
             {
                 self.bursts
                     .entry(first.path.clone())
@@ -1098,6 +1095,18 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
     Handled::Yes
 }
 
+/// Taken within a second of each other and named alike but for their numbers, as a camera does.
+/// Different pictures that were copied at once share only the time.
+fn one_burst(newer: &Photo, older: &Photo) -> bool {
+    let words = |photo: &Photo| -> String {
+        let name = photo.path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        name.chars().filter(|c| !c.is_ascii_digit() && !"() _-".contains(*c)).collect()
+    };
+    newer.changed.duration_since(older.changed).is_ok_and(|delta| delta.as_millis() <= 1000)
+        && newer.path.parent() == older.path.parent()
+        && words(newer) == words(older)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,13 +1123,19 @@ mod tests {
     #[test]
     fn burst_members_remain_accessible_and_expansion_is_reversible() {
         let mut library = Library::new();
-        let photos = vec![photo("one.jpg", 5), photo("two.jpg", 5), photo("three.jpg", 3)];
+        let photos = vec![photo("IMG_0013.jpg", 5), photo("IMG_0012.jpg", 5), photo("IMG_0011.jpg", 3)];
         library.set_results(photos.clone());
         assert_eq!(library.burst(0).unwrap(), photos[..2]);
         assert_eq!(library.photos.len(), 2);
         library.expanded = true;
         library.set_results(photos.clone());
         assert_eq!(library.photos, photos);
+
+        // Copied in one go, these aren't one burst.
+        library.expanded = false;
+        let copied = vec![photo("lake.jpg", 5), photo("forest.jpg", 5)];
+        library.set_results(copied.clone());
+        assert_eq!(library.photos, copied);
     }
 
     #[test]

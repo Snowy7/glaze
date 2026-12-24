@@ -158,7 +158,7 @@ pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
                 .map(|&(i, _)| (items[i].name.as_str(), items[i].active && app.wallpaper_enabled(), Action::UseWallpaper(i)))
                 .collect();
             let lines: Vec<_> = shown.iter().map(|(_, line)| line.clone()).collect();
-            super::choosers::tiles(app, b, c, key("news-wallpapers"), &picks, &lines, |b, i, r| photo(app, b, r, shown[i].0));
+            super::choosers::tiles(app, b, c, key("news-wallpapers"), 3, &picks, &lines, |b, i, r| photo(app, b, r, shown[i].0));
             group(b, c, "And many more", |b, c| {
                 info_row(b, c, glyph::SEARCH, "Discover, under Wallpapers", "Wikimedia Commons\u{2019} featured photographs, Wallhaven, and Wallpaper Engine\u{2019}s Workshop");
             });
@@ -312,13 +312,15 @@ mod tests {
 
     #[test]
     fn an_update_shows_what_is_new_once_and_changes_only_what_is_switched_on() {
-        let ui = glaze_ui::Ui::new().unwrap();
+        let mut ui = glaze_ui::Ui::new().unwrap();
         let mut app = crate::goldens::window_app(true, &ui, (1280, 800));
         assert!(due(&app.docs));
         app.overlay = Some(Overlay::FirstRun { step: OPENING, starter: None, taskbar: 0 });
         let before = [DocId::Config, DocId::Bars, DocId::Widgets].map(|doc| app.docs.doc(doc).raw.clone());
         for step in STEPS {
-            app.run(Action::FirstRunNext);
+            // Enter is the main button.
+            crate::goldens::shot(&mut app, &mut ui);
+            app.key_with(0x0D, (false, false, false));
             assert!(matches!(app.overlay, Some(Overlay::FirstRun { step: s, .. }) if s == step));
         }
         app.run(Action::Panel(super::super::Command::FirstRunBack));

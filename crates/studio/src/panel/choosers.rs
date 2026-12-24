@@ -544,20 +544,23 @@ fn popover(
     c.y = c.y.max(rect.bottom + b.px(16.0));
 }
 
-/// Starter desktops use a single column when larger type needs room for the contents line.
+/// Up to `most` columns; a single one when larger type needs room for the contents line.
 pub fn tiles(
     app: &App,
     b: &mut B,
     c: &mut Col,
     id: Key,
+    most: usize,
     choices: &[(&str, bool, Action)],
     details: &[String],
     mut picture: impl FnMut(&mut B, usize, Rect),
 ) {
     let columns = if c.w < b.px(340.0) || b.t.text_scale > 1.0 {
         1
-    } else {
+    } else if c.w < b.px(600.0) {
         2
+    } else {
+        most
     };
     app.panel
         .as_ref()

@@ -426,7 +426,7 @@ fn choices(app: &App, b: &mut B, c: &mut Col) {
             let picks = ["Use Glaze's bars", "Keep Windows' taskbar", "Just the wallpaper"];
             let picks: Vec<_> = (0..3).map(|i| (picks[i], taskbar == i, Action::FirstRunTaskbar(i))).collect();
             let details = ["A top bar and a dock, on all displays", "With widgets on your desktop", "No widgets, and Windows' own taskbar"];
-            super::choosers::tiles(app, b, c, key("panel-taskbar"), &picks, &details.map(str::to_owned), |b, i, r| {
+            super::choosers::tiles(app, b, c, key("panel-taskbar"), 2, &picks, &details.map(str::to_owned), |b, i, r| {
                 let widgets: &[(&str, [u32; 2])] = if i == 2 { &[] } else { &[("clock", [2, 1])] };
                 // Glaze's Windows 11 design stands for Windows' own taskbar.
                 super::specimens::desktop_card(app, b, r, if i == 0 { "macos" } else { "windows11" }, widgets, Style::Liquid, true);
@@ -440,7 +440,7 @@ fn choices(app: &App, b: &mut B, c: &mut Col) {
                 .map(|(i, (name, _))| (*name, starter == Some(i), Action::FirstRunPick(i)))
                 .collect();
             let details: Vec<_> = (0..starters.len()).map(|index| contents(index, taskbar)).collect();
-            super::choosers::tiles(app, b, c, key("panel-starters"), &picks, &details, |b, i, r| {
+            super::choosers::tiles(app, b, c, key("panel-starters"), 2, &picks, &details, |b, i, r| {
                 starter_preview(app, b, i, r)
             });
         }
@@ -737,6 +737,11 @@ fn step_screen(app: &App, b: &mut B, full: Rect, step: u8) {
         true,
         Action::Panel(super::Command::FirstRunBack),
     );
+}
+
+/// Whether the page puts a question that only a click or a chosen button may answer.
+pub fn asks(app: &App) -> bool {
+    current(app).0 == PRIVACY
 }
 
 /// The whole-screen onboarding: the welcome, or a step on the desktop's blurred picture, in One

@@ -408,6 +408,13 @@ impl App {
         self.notice = "App history reset for this session.".into();
     }
 
+    /// What a running program calls itself, else its file's name. Windows' own parts share names
+    /// like "Host Process", so they keep their files'.
+    pub fn own_name(&self, id: Id, file: &str) -> String {
+        let task = self.sample.tasks.iter().find(|t| t.id == id && t.info.session != 0 && !t.info.windows);
+        task.and_then(|t| self.table.names.get(&t.info.path)).map_or_else(|| file.to_owned(), |name| name.to_string())
+    }
+
     pub fn arrange(&mut self, freeze: bool) {
         // With its icon comes a program's name, which rows out of sight are sorted by too.
         if self.page == Page::Processes {
