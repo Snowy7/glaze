@@ -31,7 +31,12 @@ impl Cost {
         if self.incomplete {
             return "Running · some counts unavailable".into();
         }
-        format!("{:.1} MiB · {:.1} s CPU", self.private_bytes as f64 / 1048576., self.cpu_seconds)
+        let time = match self.cpu_seconds {
+            s if s < 60. => format!("{s:.0} s"),
+            s if s < 3600. => format!("{:.0} min", s / 60.),
+            s => format!("{:.1} h", s / 3600.),
+        };
+        format!("{} · {time} of processor time", glaze_app::files::size(self.private_bytes))
     }
 }
 

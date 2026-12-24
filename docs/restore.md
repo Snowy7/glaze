@@ -20,8 +20,10 @@ The installer, the uninstaller and "Restore Windows defaults" call this. It show
 2. **It holds core's single-instance mutex** (`Local\glaze-core`) until it finishes. A core started
    during the restore, for example by autostart at sign-in, refuses to run.
 3. **It replays every journal**, in this order: it stops a leftover shell, then restores the
-   taskbar, styling, preferences, classic menu, folder routing, wallpaper and desktop. The steps
-   are independent, so one failing does not skip the rest. Running it again does nothing.
+   taskbar, styling, preferences, classic menu, Windows' own apps, folder and file routing,
+   sign-in, wallpaper and desktop. The steps are independent, so one failing does not skip the
+   rest. Running it again does nothing. An update passes `--keep-desktop`, which leaves Windows'
+   own apps and a session without Explorer as they are.
 4. **It prints one JSON line and exits with a status code.** Example line:
    `{"stopped":true,"restored":["taskbar","styling"],"failed":[]}`. The exit codes:
    - `0` means everything was restored, or there was nothing to undo.
@@ -64,6 +66,8 @@ Some cells share a ★ marker:
 | Windows preferences: Game Mode, extensions, hidden files, separate process, power mode (`undo-system.json`) | Restored | Restored | Persists until ★ next start | Restored | **Persists** until ★ next start |
 | Classic context menu, an opt-in HKCU CLSID key (`undo-shell.json`) | Kept on purpose | Restored | Kept | Restored | Kept |
 | Folder and Win+E routing to Glaze Files, experimental (`undo-folders.json`) | Kept on purpose | Restored, unless another app changed it since | Kept | Restored | Kept |
+| Windows' own background work, turned off in Settings: Phone Link and Mobile devices at sign-in, Edge's startup boost and background mode, Start's suggestions, Game Bar's controller button (`windows-apps\*.json`) | Kept on purpose | Restored in Settings, unless changed since | Kept | Restored, but not by an update | Kept |
+| Windows apps removed in Settings for this account, each confirmed (`windows-apps\packages`) | Kept on purpose | **Get back** in Settings | Kept | Registered again where Windows still has the files, else only the Store has them. Not by an update | Kept |
 | Sign-in program: `Winlogon\Shell` in HKCU, with `AltTabSettings`, `SnapAssist` and `IsPrelaunchEnabled` ([no-explorer.md](no-explorer.md), `undo-sign-in.json`) | Kept; Explorer takes the running session | Restored, from the next sign-in on | The desktop is started again; after two early ends Explorer comes back for good | Restored; Explorer starts at once | `glaze-logon` starts, and Explorer where Glaze is gone |
 | Windows wallpaper set to the theme's still (`wallpaper.json`) | Kept on purpose (what Windows shows until Glaze starts) | Restored | Kept | Restored | The still stays |
 | Desktop host: Progman's WorkerW, Glaze's windows behind the icons | Our windows close; the old-style WorkerW is repainted | Not applicable | The windows die with their process | Repainted | Gone |

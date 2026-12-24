@@ -189,6 +189,11 @@ fn restore_all(report: &mut Report, keep_desktop: bool) {
         let mut menu = glaze_tweaks::classic_menu::ClassicMenu::new()?;
         Ok(menu.set(false)? == glaze_tweaks::classic_menu::Change::Applied)
     });
+    // An update keeps them: these are the person's choices about Windows, which no setting of
+    // Glaze's would make again. Before the file types, which a returning Notepad takes back.
+    if !keep_desktop {
+        step("windows-apps", &mut glaze_tweaks::windows_apps::restore);
+    }
     step("folder-routing", &mut || crate::desktop_extras::route_folders(false));
     step("app-routing", &mut || {
         let mut changed = false;

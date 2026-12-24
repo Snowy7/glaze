@@ -177,6 +177,8 @@ pub const RESTORE_PACKAGES: &str = "--restore-windows-apps";
 
 /// Called by core before it withdraws Glaze's file associations. Only Settings needs WinRT
 /// deployment. Run it without a window and only if there are package registrations to restore.
+/// An app Windows no longer keeps a copy of fails nothing: its removal said that only the Store
+/// has it then, and it must not hold up uninstalling Glaze.
 pub fn restore() -> Result<bool> {
     if !folder()?.try_exists()? {
         return Ok(false);
@@ -196,7 +198,9 @@ pub fn restore() -> Result<bool> {
     if dir.try_exists()? && std::fs::read_dir(dir)?.next().transpose()?.is_some() {
         let exe = Program::Settings.path().context("Glaze Settings is missing. Reinstall Glaze to restore Windows apps.")?;
         let result = Command::new(exe).arg(RESTORE_PACKAGES).output()?;
-        ensure!(result.status.success(), "Restoring Windows apps failed. {}", String::from_utf8_lossy(&result.stderr));
+        if !result.status.success() {
+            log::warn!("some Windows apps are only in the Store now: {}", String::from_utf8_lossy(&result.stderr));
+        }
         changed = true;
     }
     ensure!(errors.is_empty(), "{}", errors.join("\n"));
