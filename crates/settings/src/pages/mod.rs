@@ -11,13 +11,16 @@ pub mod network;
 mod notifications;
 mod power;
 mod privacy;
-mod sound;
+mod routes;
+pub mod security;
+pub mod sound;
 mod storage;
 mod time;
 pub mod updates;
+pub mod vpn;
 pub mod windows_apps;
 
-use crate::{app::App, find::Place, setting::Group, ui};
+use crate::{app::{App, Subpage}, find::Place, setting::Group, ui};
 use glaze_app::{
     glaze_ui::icons::{Icon, IconPath},
     when,
@@ -49,6 +52,7 @@ pub struct State {
     /// What is typed as this PC's new name.
     pub new_name: Option<String>,
     pub senders: Option<Vec<notifications::Sender>>,
+    pub security: Option<[security::Check; 5]>,
     pub sound: sound::State,
     pub time: time::State,
     pub updates: updates::State,
@@ -102,7 +106,7 @@ pub fn words(page: Page) -> &'static str {
     match page {
         Page::Home => "start overview",
         Page::Display => "screen monitor resolution refresh rate scale hdr brightness multiple displays",
-        Page::Sound => "audio volume speakers headphones microphone mixer",
+        Page::Sound => "audio volume speakers headphones microphone mixer routes per app devices",
         Page::Network => "wifi wi-fi internet ethernet ip dns airplane hotspot proxy vpn",
         Page::Bluetooth => "pair devices headset controller",
         Page::Power => "battery sleep energy screen timeout",
@@ -134,18 +138,20 @@ pub const ROWS: &[Place] = &[
     Place { page: Page::Network, row: "Airplane mode", words: "flight radios off" },
     Place { page: Page::Network, row: "Mobile hotspot", words: "tethering share internet" },
     Place { page: Page::Network, row: "DNS servers", words: "cloudflare google 1.1.1.1 8.8.8.8 resolver" },
+    Place { page: Page::Network, row: "VPN", words: "virtual private network connect disconnect" },
     Place { page: Page::Network, row: "Proxy", words: "server" },
     Place { page: Page::Bluetooth, row: "Bluetooth", words: "radio on off" },
     Place { page: Page::Bluetooth, row: "Add a device", words: "pair new connect headphones" },
     Place { page: Page::Power, row: "Power mode", words: "performance balanced efficiency" },
     Place { page: Page::Apps, row: "Programs that start with Windows", words: "startup boot autostart" },
-    Place { page: Page::Apps, row: windows_apps::TITLE, words: "windows own apps background memory startup phone link copilot widgets edge search tips game bar" },
+    Place { page: Page::Apps, row: windows_apps::TITLE, words: "windows own apps background memory startup phone link copilot widgets edge preload search highlights web results tips game bar" },
     Place { page: Page::Apps, row: windows_apps::REPLACED, words: "remove reinstall calculator photos notepad snipping tool media player clock clipchamp weather news solitaire help" },
     Place { page: Page::Apps, row: "Default apps", words: "browser open with file types" },
     Place { page: Page::Keyboard, row: "Add a keyboard", words: "language layout arabic" },
     Place { page: Page::Time, row: "Time zone", words: "utc" },
     Place { page: Page::Time, row: "Set the clock now", words: "sync time ntp server" },
     Place { page: Page::Time, row: "Country or region", words: "location" },
+    Place { page: Page::Privacy, row: security::TITLE, words: "antivirus firewall disk encryption bitlocker secure boot windows update defender" },
     Place { page: Page::Updates, row: "Check for updates", words: "windows update" },
     Place { page: Page::Updates, row: "Pause updates", words: "stop delay" },
     Place { page: Page::About, row: "This PC’s name", words: "rename computer hostname" },
@@ -180,11 +186,12 @@ pub fn load(app: &mut App) {
         Page::Bluetooth => bluetooth::load(app),
         Page::Power => power::load(app),
         Page::Storage => storage::load(app),
-        Page::Apps if app.state.windows.open => windows_apps::load(app),
+        Page::Apps if app.subpage == Some(Subpage::WindowsApps) => windows_apps::load(app),
         Page::Apps => apps::load(app),
         Page::Notifications => notifications::load(app),
         Page::Keyboard => keyboard::load(app),
         Page::Time => time::load(app),
+        Page::Privacy if app.subpage == Some(Subpage::Security) => security::load(app),
         Page::Privacy => privacy::load(app),
         Page::Updates => updates::load(app),
         Page::About => about::load(app),
@@ -201,13 +208,14 @@ pub fn view(app: &App) -> Vec<ui::V> {
         Page::Bluetooth => bluetooth::view(app),
         Page::Power => power::view(app),
         Page::Storage => storage::view(app),
-        Page::Apps if app.state.windows.open => windows_apps::view(app),
+        Page::Apps if app.subpage == Some(Subpage::WindowsApps) => windows_apps::view(app),
         Page::Apps => apps::view(app),
         Page::Notifications => notifications::view(app),
         Page::Mouse => mouse::view(app),
         Page::Keyboard => keyboard::view(app),
         Page::Time => time::view(app),
         Page::Access => access::view(app),
+        Page::Privacy if app.subpage == Some(Subpage::Security) => security::view(app),
         Page::Privacy => privacy::view(app),
         Page::Updates => updates::view(app),
         Page::About => about::view(app),
@@ -221,7 +229,6 @@ pub fn dialogs(app: &App) -> impl Iterator<Item = ui::Dialog> {
 
 /// Ends what a page only does while it shows.
 pub fn left(app: &mut App) {
-    app.state.windows.open = false;
     bluetooth::stop(app);
 }
 

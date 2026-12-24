@@ -1,4 +1,5 @@
 //! What plays where, and how loud.
+use super::routes::{self, Route};
 use crate::{
     app::App,
     lane,
@@ -27,7 +28,7 @@ pub const GROUPS: &[Group] = &[Group {
     settings: &[Setting {
         id: "call-ducking",
         label: "Other sounds get",
-        detail: "While Windows sees a call.",
+        detail: "",
         words: "communications ducking lower volume",
         kind: Kind::Choice(
             &["No quieter", "A little quieter", "Much quieter", "Muted"],
@@ -51,6 +52,7 @@ struct End {
 pub struct State {
     now: Option<[End; 2]>,
     apps: Vec<Session>,
+    routes: Vec<Route>,
 }
 
 /// Core Audio's objects, which stay on the worker's thread. They tell when something changes.
@@ -77,7 +79,7 @@ fn desk<T>(handle: &Handle<crate::app::Message>, work: impl FnOnce(&mut Desk) ->
     })
 }
 
-fn read(desk: &mut Desk) -> ([End; 2], Vec<Session>) {
+fn read(desk: &mut Desk) -> State {
     let mixer = &desk.mixer;
     let mut ends = SIDES.map(|side| End { devices: mixer.devices_of(side), volume: None });
     for (end, audio) in ends.iter_mut().zip(&mut desk.ends) {
@@ -86,15 +88,35 @@ fn read(desk: &mut Desk) -> ([End; 2], Vec<Session>) {
             audio.read()
         });
     }
-    (ends, desk.mixer.read(true).sessions)
+    let routes = routes::read(ends.each_ref().map(|end| end.devices.as_slice()));
+    State { now: Some(ends), apps: desk.mixer.read(true).sessions, routes }
 }
 
 pub fn load(app: &mut App) {
     let handle = app.handle.clone();
-    app.read("sound", move || desk(&handle, read), |app, (now, apps)| {
-        app.state.sound.now = Some(now);
-        app.state.sound.apps = apps;
+    app.read("sound", move || desk(&handle, read), |app, state| app.state.sound = state);
+}
+
+pub fn route(app: &mut App, route: Route, id: String) {
+    change(app, route.id(), move |desk| {
+        let devices = SIDES.map(|side| desk.mixer.devices_of(side));
+        route.change(&id, devices.each_ref().map(Vec::as_slice))
     });
+}
+
+pub fn agent_routes(change: Option<(&str, &str)>) -> Result<serde_json::Value> {
+    let waker = glaze_bars::wake::Waker::new(std::sync::mpsc::channel().0, 0);
+    let mixer = MixerLane::new(waker, std::env::temp_dir());
+    let devices = SIDES.map(|side| mixer.devices_of(side));
+    let devices = devices.each_ref().map(Vec::as_slice);
+    let rows = routes::read(devices);
+    if let Some((id, to)) = change {
+        let row = rows.iter().find(|row| row.id() == id).context("Refresh the app audio settings first.")?;
+        row.change(to, devices)?;
+        return Ok(serde_json::json!({"id":id, "before":row.current, "value":to}));
+    }
+    let settings: Vec<_> = rows.iter().map(|row| row.setting(devices)).collect();
+    Ok(serde_json::json!({"settings":settings}))
 }
 
 fn change(app: &mut App, key: String, work: impl FnOnce(&mut Desk) -> Result<()> + Send + 'static) {
@@ -203,6 +225,8 @@ pub fn view(app: &App) -> Vec<ui::V> {
                 })
         }),
     ));
+    let devices = now.each_ref().map(|end| end.devices.as_slice());
+    parts.extend(ui::group("App devices", state.routes.iter().map(|route| route.row(app, devices))));
     parts.extend(ui::groups(app, GROUPS));
     parts.extend(ui::group(
         "",

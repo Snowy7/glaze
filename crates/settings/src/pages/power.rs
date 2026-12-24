@@ -218,7 +218,6 @@ pub fn view(app: &App) -> Vec<ui::V> {
             .build();
         top.push(
             ui::Row::new("Power mode")
-                .detail("How much energy the PC may use to be fast.")
                 .below(pick)
                 .plain(app),
         );

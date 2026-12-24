@@ -30,7 +30,9 @@ The table groups the current session's `Get-Process` entries by executable, usin
 `PrivateMemorySize64` and `CPU`. Settings also matches package families, folding the proxy into
 Phone Link. See [PrivateUsage](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)
 and [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes).
-WebView2 and shared Windows hosts are excluded from executable matching. Foreground work counts.
+The historical sample excluded WebView2 and shared Windows hosts. The current Search row
+also counts WebView2 descendants when every parent in the same session is still present and
+older than its child. Shared Windows hosts remain excluded. Foreground work counts.
 Search features, tips, background permissions and Edge modes have no independent counters.
 Some apps appear in more than one list. These are costs observed once. Savings need a separate
 controlled measurement after sign-in. No setting was changed to obtain these numbers.
@@ -138,10 +140,32 @@ storage, Wi-Fi, proxy, Bluetooth, installed apps and updates. This pass adds ins
 [adapter byte counts](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/ns-netioapi-mib_if_row2),
 [Bluetooth file transfer](https://learn.microsoft.com/en-us/windows-hardware/drivers/bluetooth/bluetooth-user-interface)
 and [hotspot credentials and cleanup review](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings).
-Glaze hands VPN, advanced network sign-in and cleanup to Windows. It has no native per-adapter
-enterprise Wi-Fi setup, per-app output routing, security dashboard or context-menu extension
-manager here. Wallpaper, themes and shortcuts belong to Studio. No antivirus or firewall action
-was added.
+Glaze hands enterprise Wi-Fi setup and cleanup to Windows. Wallpaper, themes and shortcuts
+belong to Studio.
+
+### Network, sound and security
+
+Network lists [Windows VPN profiles](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumentriesw)
+and matches [active connections](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumconnectionsw)
+by entry GUID. [Windows dials](https://learn.microsoft.com/en-us/windows/win32/api/rasdlg/nf-rasdlg-rasdialdlgw)
+and handles sign-in. Glaze never asks for a VPN password. Windows also owns adding and editing
+profiles. Disconnect uses [RasHangUp](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rashangupw).
+
+Sound lists per-app output and microphone preferences for running audio sessions. Default
+clears the preference. An app can choose a device itself. This uses the undocumented Windows
+11 audio policy interface identified by [EarTrumpet](https://github.com/File-New-Project/EarTrumpet/tree/0e647c0fd44654bbff47973d7a4c51f9a1b53bac).
+On unrecognized builds or where the interface cannot be read, the controls stay hidden.
+
+Security is read-only. [Security Center](https://learn.microsoft.com/en-us/windows/win32/api/wscapi/nf-wscapi-wscgetsecurityproviderhealth)
+reports antivirus, firewall and automatic update settings. This does not scan for missing updates.
+[BitLocker protection](https://learn.microsoft.com/en-us/windows/win32/secprov/win32-encryptablevolume)
+is for the Windows drive. Off can include suspended protection. The
+[Secure Boot state](https://learn.microsoft.com/en-us/windows-hardware/test/hlk/testref/b0ea1e01-f036-4a87-9b8d-bae338e56086)
+is read without changing firmware. Missing or inaccessible data appears as Unknown.
+
+Use `windows_settings` with an explicit `query` of `security`, `vpn` or `audio routes`.
+With the returned id, `windows_setting_change` takes a boolean for VPN (always asks before
+changing connectivity), or a device id or `Default` for sound.
 
 Settings answers `windows_apps` and `windows_network_usage` without arguments.
 `windows_app_change` accepts action `safe`, `stop` or `undo` with a choice id for the latter two,

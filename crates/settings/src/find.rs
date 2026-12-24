@@ -70,7 +70,7 @@ pub fn results(app: &App) -> El<App> {
 pub fn shortcut(app: &mut App, event: &Event, mods: Modifiers) -> bool {
     const F5: u16 = 0x74;
     match event {
-        Event::Key(0x1B) if app.ask.is_none() && app.search.is_empty() && app.state.windows.open => app.go(Page::Apps),
+        Event::Key(0x1B) if app.ask.is_none() && app.search.is_empty() && app.subpage.is_some() => app.go(app.page),
         Event::Key(F5) => app.load(),
         Event::Key(0x46) if mods.ctrl => app.window.focus(ui::SEARCH),
         _ => return false,
@@ -89,6 +89,8 @@ mod tests {
         assert_eq!(first("blue light"), Some((Page::Display, "Night light")));
         assert_eq!(first("NIGHT light"), Some((Page::Display, "Night light")));
         assert_eq!(first("uninstall").map(|(page, _)| page), Some(Page::Apps));
+        assert_eq!(first("vpn"), Some((Page::Network, "VPN")));
+        assert_eq!(first("bitlocker"), Some((Page::Privacy, "Security")));
         assert!(found("no such thing").is_empty());
     }
 }

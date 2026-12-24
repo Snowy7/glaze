@@ -19,7 +19,6 @@ pub const SAFE: &str = "Use the safe choices";
 
 #[derive(Default)]
 pub struct State {
-    pub open: bool,
     pub replaced: bool,
     details: bool,
     busy: bool,
@@ -85,8 +84,8 @@ pub fn read() -> Result<Inventory> {
             cost: now.cost("", &["msedge.exe"]), settings: None },
         Activity { name: "Start menu", about: "Windows’ app launcher",
             cost: now.cost("", &["startmenuexperiencehost.exe"]), settings: None },
-        Activity { name: "Windows Search", about: "Search highlights and web results",
-            cost: now.cost("", &["searchhost.exe", "searchapp.exe"]), settings: Some("search-permissions") },
+        Activity { name: "Windows Search", about: "Includes web content in Search",
+            cost: now.search(), settings: Some("search-permissions") },
         Activity { name: "Widgets", about: "News and weather board",
             cost: now.cost("", &["widgets.exe", "widgetservice.exe", "widgetsplatformruntime.exe"]), settings: None },
         Activity { name: "Copilot", about: "Microsoft’s AI assistant",

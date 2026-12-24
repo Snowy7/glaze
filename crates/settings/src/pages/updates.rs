@@ -278,7 +278,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
         match found {
             Some([]) => row.detail("Windows has every update there is.").icon(Icon::Check),
             Some(list) => row.detail(format!("{} to install.", count(list.len()))).icon(Icon::Download),
-            None => row.detail("Windows also looks by itself about once a day.").icon(Icon::Refresh),
+            None => row.icon(Icon::Refresh),
         }
         .button(app, if found.is_some() { "Check again" } else { "Check now" }, check)
     };
@@ -320,7 +320,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
         }),
         None => {
             let names = ["Not paused"].into_iter().chain(PAUSES.map(|(name, _)| name));
-            pause.detail("Windows installs none until then.").choice(app, names, 0, |app, at| {
+            pause.choice(app, names, 0, |app, at| {
                 if at > 0 {
                     app.change("pause", move || {
                         admin::ask(&["updates", "pause", &PAUSES[at - 1].1.to_string()]).map(|_| ())

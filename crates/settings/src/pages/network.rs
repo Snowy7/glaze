@@ -59,6 +59,7 @@ struct Proxy {
 #[derive(Default)]
 pub struct State {
     adapters: Option<Vec<Adapter>>,
+    vpn: Option<Vec<super::vpn::Profile>>,
     proxy: Proxy,
     wifi: Option<WifiState>,
     /// The network whose password is being typed, and the password.
@@ -216,6 +217,10 @@ pub fn load(app: &mut App) {
     app.read("adapters", || (adapters(), proxy()), |app, (adapters, proxy)| {
         app.state.network.adapters = Some(adapters);
         app.state.network.proxy = proxy;
+    });
+    app.read("vpn", super::vpn::read, |app, result| {
+        if let Err(e) = &result { app.fail(e); }
+        app.state.network.vpn = result.ok();
     });
     let handle = app.handle.clone();
     app.read("wifi", move || wifi(&handle, WifiLane::read), |app, now| app.state.network.wifi = Some(now));
@@ -433,7 +438,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
     }
     let mut more = Vec::new();
     if let Some(on) = app.state.controls.as_ref().and_then(|now| now.airplane) {
-        more.push(ui::Row::new("Airplane mode").detail("Turns every radio off.").icon(Icon::Airplane).switch(app, on, |app, on| {
+        more.push(ui::Row::new("Airplane mode").icon(Icon::Airplane).switch(app, on, |app, on| {
             if let Some(now) = &mut app.state.controls {
                 now.airplane = Some(on);
             }
@@ -452,7 +457,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
             },
         ));
     }
-    let proxy = ui::Row::new("Proxy").detail("Sends what browsers and apps do through another PC.");
+    let proxy = ui::Row::new("Proxy").detail("Routes web traffic through another server.");
     let proxy = if state.proxy.on {
         let field = TextField::new("")
             .placeholder("Address and port, like proxy.example.com:8080")
@@ -473,7 +478,7 @@ pub fn view(app: &App) -> Vec<ui::V> {
         let now = app.state.network.proxy.clone();
         app.change("proxy", move || set_proxy(&now));
     }));
-    more.push(ui::windows(app, "VPN", "Connections that Windows itself makes", "network-vpn"));
+    parts.extend(super::vpn::group(app, state.vpn.as_deref()));
     more.push(ui::windows(app, "Hotspot name and password", "Change what other devices use to connect", "network-mobilehotspot"));
     more.push(ui::windows(app, "Adapters, sharing and data use", "", "network-advancedsettings"));
     parts.extend(ui::group("More", more));

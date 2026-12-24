@@ -26,6 +26,21 @@ pub struct Ask {
     pub act: Act,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Subpage {
+    WindowsApps,
+    Security,
+}
+
+impl Subpage {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::WindowsApps => pages::windows_apps::TITLE,
+            Self::Security => pages::security::TITLE,
+        }
+    }
+}
+
 pub struct App {
     pub window: Window,
     pub handle: Handle<Message>,
@@ -33,6 +48,7 @@ pub struct App {
     /// Goes up with every change: what was read before the last one is out of date.
     version: u64,
     pub page: Page,
+    pub subpage: Option<Subpage>,
     /// The control whose menu is open.
     pub open: Option<String>,
     /// What is typed to find something in an open list.
@@ -54,6 +70,7 @@ impl App {
             lane: Lane::new(),
             version: 0,
             page: Page::Home,
+            subpage: None,
             open: None,
             typed: String::new(),
             search: String::new(),
@@ -68,23 +85,31 @@ impl App {
     }
 
     pub fn go(&mut self, page: Page) {
-        self.navigate(page, false);
+        self.navigate(page, None);
     }
 
     pub fn windows_apps(&mut self, replaced: bool) {
         self.state.windows.replaced = replaced;
-        self.navigate(Page::Apps, true);
+        self.navigate(Page::Apps, Some(Subpage::WindowsApps));
     }
 
-    fn navigate(&mut self, page: Page, windows: bool) {
+    pub fn security(&mut self) {
+        self.navigate(Page::Privacy, Some(Subpage::Security));
+    }
+
+    pub fn title(&self) -> &'static str {
+        self.subpage.map(Subpage::title).unwrap_or_else(|| pages::name(self.page))
+    }
+
+    fn navigate(&mut self, page: Page, subpage: Option<Subpage>) {
         pages::left(self);
-        self.state.windows.open = windows;
+        self.subpage = subpage;
         self.page = page;
         self.open = None;
         self.search.clear();
         self.found = None;
         self.notice = None;
-        let title = if windows { pages::windows_apps::TITLE } else { pages::name(page) };
+        let title = self.title();
         self.window.set_title(format!("{title} – Settings"));
         self.load();
     }
@@ -94,6 +119,9 @@ impl App {
         if page == Page::Apps && matches!(row, pages::windows_apps::TITLE | pages::windows_apps::REPLACED) {
             return self.windows_apps(row == pages::windows_apps::REPLACED);
         }
+        if page == Page::Privacy && row == pages::security::TITLE {
+            return self.security();
+        }
         self.go(page);
         self.found = Some(row.into());
         self.window.focus(ui::control(row));
@@ -101,6 +129,9 @@ impl App {
 
     /// Reads what this page shows.
     pub fn load(&mut self) {
+        if self.subpage.is_some() {
+            return pages::load(self);
+        }
         let page = self.page;
         self.read(
             "values",
@@ -209,6 +240,9 @@ impl Model for App {
         let asked = args.iter().find(|arg| !arg.starts_with("--"));
         if matches!(asked.map(String::as_str), Some("windows-apps" | pages::windows_apps::TITLE)) {
             return self.windows_apps(args.iter().any(|arg| arg == "--replaced"));
+        }
+        if asked.is_some_and(|name| name.eq_ignore_ascii_case(pages::security::TITLE)) {
+            return self.security();
         }
         let page = asked.and_then(|name| {
             Page::of(name).or_else(|| Page::ALL.into_iter().find(|&page| pages::name(page).eq_ignore_ascii_case(name)))

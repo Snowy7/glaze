@@ -1,6 +1,6 @@
 //! What pages are made of: headings, cards of rows, and the control at the end of a row.
 use crate::{
-    app::App,
+    app::{App, Subpage},
     find, pages,
     setting::{Group, Kind, Setting, Value},
 };
@@ -28,7 +28,9 @@ pub type Dialog = Overlay<App>;
 
 /// Below this the sidebar shows only its icons.
 const NARROW: f32 = 760.0;
-const COLUMN: f32 = 720.0;
+const COLUMN: f32 = 744.0;
+const RAIL: f32 = 188.0;
+const ICON_RAIL: f32 = 46.0;
 pub const SEARCH: &str = "search";
 
 /// The key of a row's control.
@@ -79,47 +81,51 @@ pub fn window(app: &App) -> V {
 }
 
 fn sidebar(app: &App, narrow: bool) -> V {
-    let wide = if narrow { 52.0 } else { 200.0 };
-    let mut side = parts::sidebar(wide).min_w(wide);
+    let wide = if narrow { ICON_RAIL } else { RAIL };
+    let mut side = parts::sidebar(wide).min_w(wide).pad(5.0).gap(0.0);
     for page in Page::ALL {
         let (name, glyph) = (pages::name(page), pages::glyph(page));
-        let here = page == app.page && app.search.is_empty() && !app.state.windows.open;
+        let here = page == app.page && app.search.is_empty() && app.subpage.is_none();
         side = side.child(if narrow {
             parts::chosen(parts::tool(glyph, name, move |app: &mut App| app.go(page)), here).w_full()
         } else {
             parts::place(glyph, name, None, here, move |app: &mut App| app.go(page))
-        });
-        if page == Page::Apps {
-            let here = app.state.windows.open && app.search.is_empty();
-            let name = pages::windows_apps::TITLE;
-            side = side.child(if narrow {
-                parts::chosen(parts::tool(Icon::Grid, name, |app: &mut App| app.windows_apps(false)), here).w_full()
-            } else {
-                parts::place(Icon::Grid, name, None, here, |app: &mut App| app.windows_apps(false))
-            });
-        }
+        }.h(28.0));
+        let (subpage, icon, press): (_, _, fn(&mut App)) = match page {
+            Page::Apps => (Subpage::WindowsApps, Icon::Grid, |app| app.windows_apps(false)),
+            Page::Privacy => (Subpage::Security, pages::security::SHIELD, App::security),
+            _ => continue,
+        };
+        let name = subpage.title();
+        let here = app.subpage == Some(subpage) && app.search.is_empty();
+        side = side.child(if narrow {
+            parts::chosen(parts::tool(icon, name, press), here).w_full()
+        } else {
+            parts::place(icon, name, None, here, press)
+        }.h(28.0));
     }
     side
 }
 
 fn content(app: &App) -> V {
     let (title, parts) = if app.search.is_empty() {
-        (if app.state.windows.open { pages::windows_apps::TITLE } else { pages::name(app.page) }, pages::view(app))
+        (app.title(), pages::view(app))
     } else {
         ("Found", vec![find::results(app)])
     };
-    let mut page = col().w_full().max_w(COLUMN).gap(12.0).child(
+    let mut page = col().w_full().max_w(COLUMN).gap(8.0).child(
         text(title).font(TextRole::Title1).color(token::LABEL).role(Role::Heading).level(1),
     );
     if let Some(notice) = &app.notice {
         page = page.child(problem(notice));
     }
     col()
-        .key(format!("page/{title}/{}", app.state.windows.open && app.state.windows.replaced))
+        .key(format!("page/{title}/{}", app.subpage == Some(Subpage::WindowsApps) && app.state.windows.replaced))
         .h_full()
         .scroll(Axis::Vertical)
         .align(Align::Center)
-        .pad(16.0)
+        .pad_x(12.0)
+        .pad_y(8.0)
         .child(page.children(parts))
 }
 
@@ -157,10 +163,10 @@ pub fn group(title: &str, rows: impl IntoIterator<Item = V>) -> Option<V> {
     let mut card = col().w_full().radius(token::RADIUS_CARD).fill(token::CARD).clip().child(rows.next()?);
     for line in rows {
         card = card
-            .child(row().pad_x(16.0).child(el::el().h(1.0).w_full().fill(token::SEPARATOR)))
+            .child(row().pad_x(10.0).child(el::el().h(1.0).w_full().fill(token::SEPARATOR)))
             .child(line);
     }
-    let part = col().key(format!("group/{title}")).w_full().gap(8.0);
+    let part = col().key(format!("group/{title}")).w_full().gap(4.0);
     let part = if title.is_empty() { part } else { part.child(row().pad_x(4.0).child(heading(title))) };
     Some(part.child(card))
 }
@@ -209,9 +215,10 @@ impl Row {
         self.build(app, None)
     }
     fn build(self, app: &App, control: Option<V>) -> V {
-        let room = (app.window.size().0 - 232.0).min(COLUMN) - 252.0;
+        let rail = if narrow(app) { ICON_RAIL } else { RAIL };
+        let room = (app.window.size().0 - rail - 24.0).min(COLUMN) - 280.0;
         let wide = (self.label.chars().count() + self.detail.chars().count()) as f32 * 7.5;
-        let inline = !narrow(app) && wide <= room && !self.detail.is_empty();
+        let inline = wide <= room && !self.detail.is_empty();
         let mut words = if inline { row().align(Align::Center).gap(10.0) } else { col() };
         words = words.grow(1.0).min_w(90.0).child(text(self.label).wrap(2).color(token::LABEL));
         if !self.detail.is_empty() {
@@ -220,17 +227,17 @@ impl Row {
         }
         let line = row()
             .w_full()
-            .min_h(40.0)
-            .pad_x(12.0)
-            .pad_y(3.0)
-            .gap(10.0)
+            .min_h(34.0)
+            .pad_x(10.0)
+            .pad_y(2.0)
+            .gap(8.0)
             .align(Align::Center)
             .children(self.lead)
             .child(words)
             .children(control);
         let mut whole = col().key(format!("row/{}", self.key)).w_full().child(line);
         if let Some(below) = self.below {
-            whole = whole.child(col().w_full().pad_x(16.0).child(below).child(el::el().h(14.0)));
+            whole = whole.child(col().w_full().pad_x(10.0).child(below).child(el::el().h(7.0)));
         }
         if app.found.as_deref() == Some(self.key.as_str()) {
             whole = whole
