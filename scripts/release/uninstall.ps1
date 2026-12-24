@@ -19,10 +19,26 @@ $data = Join-Path $env:APPDATA 'glaze'
 $deleteData = $false
 if (-not $KeepUserData -and (Test-Path -LiteralPath $data)) {
     try {
-        $deleteData = (Read-Host "Delete your Glaze settings, themes and plugin data at $data ? [y/N]") -cin 'y', 'yes'
+        $deleteData = (Read-Host "Delete your Glaze settings, themes, plugin data and caches too? [y/N]") -cin 'y', 'yes'
     } catch [System.InvalidOperationException] {
         Write-Host "Non-interactive session: keeping user data at $data."
     }
+}
+
+# Caches, drafts, the file index and the log. A journal still there is the only way back for something
+# Windows doesn't have again, so then all of it stays.
+function Remove-LocalData {
+    $local = Join-Path $env:LOCALAPPDATA 'glaze'
+    if (-not (Test-Path -LiteralPath $local)) { return }
+    try {
+        $local = Assert-ChildPath $local $env:LOCALAPPDATA
+        if (@('undo*.json', 'wallpaper.json', 'taskbar.json' | ForEach-Object { Get-ChildItem -LiteralPath $local -Filter $_ }).Count) {
+            Write-Warning "Kept $local, which still knows how to restore something."
+            return
+        }
+        Assert-PlainTree $local
+        Remove-DirectoryWithRetry $local
+    } catch { Write-Warning "Could not delete all of $local. $($_.Exception.Message)" }
 }
 
 function Uninstall-Glaze {
@@ -99,7 +115,6 @@ function Uninstall-Glaze {
             if ($item -and -not $item.SubKeyCount -and -not $item.ValueCount) { Remove-Item -LiteralPath $key }
         }
     }
-    # Keep local journals/caches too: a failed or interrupted restore must remain recoverable.
     $temp = [IO.Path]::GetTempPath()
     $prefix = $directory + '\'
     $osDir = Get-FullPath ([IO.Directory]::GetCurrentDirectory())
@@ -113,6 +128,7 @@ function Uninstall-Glaze {
         }
     }
     Remove-DirectoryWithRetry $directory
+    if ($deleteData) { Remove-LocalData }
     Write-Host 'Glaze uninstalled. User data was kept unless you explicitly chose to delete it.'
 }
 

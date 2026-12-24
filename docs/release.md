@@ -87,9 +87,9 @@ and HKCU Uninstall entry. It refuses to run while another Glaze installation is 
 
 Your `%APPDATA%\glaze` settings, themes and plugin data are **kept by default**. The
 interactive uninstaller asks before deleting them; only an explicit `y` or `yes` deletes.
-`uninstall.ps1 -KeepUserData` skips the question. Local caches and recovery journals under
-`%LOCALAPPDATA%\glaze` remain; keeping them also preserves evidence after an interrupted
-recovery. No unrelated app, Windows account, system feature or Explorer process is changed.
+That also deletes the caches, drafts and log under `%LOCALAPPDATA%\glaze`, unless a recovery
+journal is left there after an interrupted recovery. `uninstall.ps1 -KeepUserData` skips the
+question and keeps everything. No unrelated app, Windows account, system feature or Explorer process is changed.
 
 ## Signing: what v0.1 actually promises
 

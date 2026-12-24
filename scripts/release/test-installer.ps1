@@ -205,10 +205,18 @@ if ($helper.ExitCode -eq 0) { throw 'Expected the sleeping legacy helper to be s
 Write-Host 'PASS helper without glaze name stopped by install path'
 if ((Test-Path -LiteralPath $install) -or -not (Test-Path -LiteralPath $config)) { throw 'Default uninstall did not preserve settings.' }
 Write-Host 'PASS empty deletion answer retained user data'
-& "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
 function Read-Host { param($Prompt) 'y'; }
-& "$install\uninstall.ps1"
-if ((Test-Path -LiteralPath $install) -or (Test-Path -LiteralPath $data)) { throw 'Confirmed uninstall did not remove only the intended data.' }
+$cache = Join-Path $profile 'Local\glaze'
+foreach ($journal in $true, $false) {
+    & "$source\install.ps1" -Isolated -ProfileRoot $profile -InstallDirectory $install
+    foreach ($folder in $data, "$cache\index") { [void][IO.Directory]::CreateDirectory($folder) }
+    'names' | Set-Content -LiteralPath "$cache\index\names.bin"
+    if ($journal) { '{}' | Set-Content -LiteralPath "$cache\undo-system.json" }
+    & "$install\uninstall.ps1"
+    if ((Test-Path -LiteralPath $install) -or (Test-Path -LiteralPath $data)) { throw 'Confirmed uninstall did not remove only the intended data.' }
+    if ((Test-Path -LiteralPath "$cache\index\names.bin") -ne $journal) { throw "Confirmed uninstall and local data, with a journal: $journal" }
+    if ($journal) { Remove-Item -LiteralPath "$cache\undo-system.json" }
+}
 if (-not (Test-Path -LiteralPath $source)) { throw 'Uninstall touched the extracted source.' }
-Write-Host 'PASS explicit deletion removed only Glaze roaming data'
+Write-Host 'PASS explicit deletion removed only Glaze data, and no caches beside a recovery journal'
 Write-Host 'PASS installer safety checks'

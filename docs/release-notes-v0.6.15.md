@@ -93,6 +93,6 @@ The dock's menu has check marks now, so you can see what is on.
 - **Every program of Glaze's says what it is** in Task Manager and in Windows' own lists, such as Glaze Wallpaper or Glaze Search Index, instead of a file name.
 - **The question about error reports** comes first in the first run.
 - **Studio no longer covers the bars** on small screens.
-- **Removing Glaze gives back** the Windows apps and background work you turned off in it.
+- **Removing Glaze gives back** the Windows apps and background work you turned off in it. If you let it delete your settings, the search index and other caches go as well.
 
 Windows may show an unknown publisher warning. Glaze's updater verifies a separate installer signature. **Ctrl+Alt+Shift+Backspace** stops Glaze and restores the desktop. See the [installation guide](https://github.com/Snowy7/glaze/blob/v0.6.15/docs/release.md) and [recovery instructions](https://github.com/Snowy7/glaze/blob/v0.6.15/docs/restore.md).
