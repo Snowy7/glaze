@@ -1756,6 +1756,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-gallery"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "glaze-app",
+ "glaze-theme",
+ "glaze-workshop",
+ "naga",
+ "serde_json",
+ "sha2",
+ "windows",
+]
+
+[[package]]
 name = "glaze-glass-ipc"
 version = "0.6.1"
 dependencies = [

@@ -20,6 +20,7 @@ glaze-glass-ipc = { path = "crates/glass-ipc" }
 glaze-theme = { path = "crates/theme" }
 glaze-config = { path = "crates/config" }
 glaze-fswatch = { path = "crates/fswatch" }
+glaze-gallery = { path = "crates/gallery" }
 glaze-index = { path = "crates/index" }
 glaze-desktop = { path = "crates/desktop" }
 glaze-sound = { path = "crates/sound" }

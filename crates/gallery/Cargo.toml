@@ -1,0 +1,23 @@
+[package]
+name = "glaze-gallery"
+description = "Search and install wallpapers on demand."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Catalog preparation only. Studio consumes the reviewed WGSL from the release.
+convert = ["dep:naga", "glaze-theme/check"]
+
+[dependencies]
+anyhow.workspace = true
+glaze-app.workspace = true
+glaze-theme.workspace = true
+glaze-workshop.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+windows = { workspace = true, features = ["Win32_Networking_WinHttp"] }
+naga = { version = "30", optional = true, default-features = false, features = ["wgsl-out"] }
+
+[lints]
+workspace = true

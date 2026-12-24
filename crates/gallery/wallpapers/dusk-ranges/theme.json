@@ -1,0 +1,9 @@
+{
+  "name": "Dusk Ranges",
+  "wallpaper": {
+    "kind": "shader",
+    "source": "dusk-ranges.wgsl",
+    "fps": 24,
+    "scale": 0.65
+  }
+}
