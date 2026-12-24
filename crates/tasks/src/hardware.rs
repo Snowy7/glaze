@@ -375,8 +375,8 @@ pub fn disk_info(pdh_name: &str) -> DiskInfo {
     let mut model = String::new();
     let mut bus: Option<&'static str> = None;
     if has_dev {
-        // SAFETY: `returned >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()` checked above.
-        let desc = unsafe { &*dev_buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>() };
+        // SAFETY: `returned >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()` checked above; bytes have no alignment.
+        let desc = unsafe { dev_buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>().read_unaligned() };
         #[allow(non_upper_case_globals)]
         {
             bus = match desc.BusType {
