@@ -21,7 +21,7 @@ Download **GlazeSetup-0.6.15-x64.exe** for Windows x64 and run it over your exis
 
 ## Windows' own apps and background work
 
-**Settings → Apps → Windows' own apps** shows what came with your PC, how much of the disk and memory each one takes, and which of them start by themselves. Turn off starting in the background, or remove an app. Everything can be put back from the same page, and parts that Windows needs aren't offered.
+**Settings → Windows' own apps** shows what came with your PC, how much of the disk and memory each one takes, and which of them start by themselves. Turn off starting in the background, or remove an app. Everything can be put back from the same page, and parts that Windows needs aren't offered.
 
 The dock's menu has check marks now, so you can see what is on.
 
@@ -31,6 +31,8 @@ The dock's menu has check marks now, so you can see what is on.
 - **The graphs begin when you sign in**, not when you open Tasks. Glaze keeps the last hour and, by the minute, the last day in memory. Choose **All** to see it. It's only numbers, never written to disk.
 - **Performance** shows the processor, memory, disks, network and graphics cards with what is inside them: speeds, slots, temperatures where the PC tells them.
 - **What's slowing this PC down** names what is in the way right now, and why.
+- **Programs go by their own names**, such as Microsoft Edge WebView2 instead of msedgewebview2.exe, and are sorted and found by them.
+- **Every app of Glaze's can be ended** like any other. Notes, Clock, Calculator, Settings and System Tools were protected as if they were the desktop.
 
 ## Notes
 
@@ -66,12 +68,13 @@ The dock's menu has check marks now, so you can see what is on.
 - **VPN:** connect and disconnect the ones Windows knows.
 - **Sound for each app:** choose where an app plays and which microphone it uses.
 - **Security** shows at a glance whether antivirus, firewall, drive encryption and Secure Boot are on.
-- **Microsoft Edge** can stop loading itself in the background.
+- **Microsoft Edge** can stop loading itself when you sign in.
 
 ## Lighter
 
-- **On a PC without a graphics card** (a virtual machine, or a missing driver) moving wallpapers hold still. They used to take the whole processor. Videos work there too now, as a still picture.
+- **On a PC without a graphics card** (a virtual machine, or a missing driver) moving wallpapers hold still. They used to take the whole processor. Videos work there too now, as a still picture, and light themes are light: windows, dock and top bar were grey.
 - **When a wallpaper can't be opened**, for example because its video was deleted, you see another one and Studio says why. Before, the desktop turned dark red.
+- **The dock's old glass no longer stays behind it** when you change the theme while the PC is busy.
 - **Settings always arrive.** On a PC that was busy while signing in, Glaze could miss every later change to the wallpaper, rotation and search until it was restarted.
 - **A minimized app of Glaze's could keep a processor core busy** until you opened it again. In our test Clock used 69 % of one core while minimized. It uses 0.3 % now.
 - **Everything is more compact:** rows, title bars and sidebars in every app, with the same size of text. Buttons share a row with what they belong to instead of taking one of their own, and what is folded away opens again with a click.

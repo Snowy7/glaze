@@ -1,7 +1,8 @@
 // For a build.rs: `include!("resource.rs");`, then `embed("glaze-photos", "Glaze Photos", "glaze-photos.ico")`
 // for each program of the package.
 // Embeds the icon (resource 101, which the window and the taskbar use), what Explorer and Task
-// Manager show as the program's name, and the manifest every Glaze app has.
+// Manager show as the program's name, and the manifest every Glaze app has. A background program
+// takes only the first two: `describe("glaze-index", "Glaze Search Index")`.
 use std::path::PathBuf;
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -20,22 +21,38 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
+#[allow(dead_code)]
 fn embed(exe: &str, title: &str, icon: &str) {
     embed_with(exe, title, icon, &MANIFEST.replace("NAME", &exe.replace('-', ".")));
 }
 
+#[allow(dead_code)]
 fn embed_with(exe: &str, title: &str, icon: &str, identity: &str) {
-    let logo = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/logo").join(icon);
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join(exe);
-    std::fs::create_dir_all(&out).unwrap();
-    println!("cargo:rerun-if-changed=../apps/resource.rs");
-    println!("cargo:rerun-if-changed={}", logo.display());
-    println!("cargo:rerun-if-env-changed=RC");
-
-    let manifest = out.join("app.manifest");
+    let manifest = folder(exe).join("app.manifest");
     std::fs::write(&manifest, identity).unwrap();
     println!("cargo:rustc-link-arg-bin={exe}=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg-bin={exe}=/MANIFESTINPUT:{}", manifest.display());
+    resources(exe, title, icon);
+}
+
+#[allow(dead_code)]
+fn describe(exe: &str, title: &str) {
+    resources(exe, title, "glaze.ico");
+}
+
+/// Where the files of one program are made.
+fn folder(exe: &str) -> PathBuf {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join(exe);
+    std::fs::create_dir_all(&out).unwrap();
+    out
+}
+
+fn resources(exe: &str, title: &str, icon: &str) {
+    let logo = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/logo").join(icon);
+    let out = folder(exe);
+    println!("cargo:rerun-if-changed=../apps/resource.rs");
+    println!("cargo:rerun-if-changed={}", logo.display());
+    println!("cargo:rerun-if-env-changed=RC");
 
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let numbers = version.split(['.', '-']).filter_map(|n| n.parse::<u16>().ok()).chain([0; 4]).take(4);
@@ -52,7 +69,9 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
+      VALUE "CompanyName", "Glaze"
       VALUE "FileDescription", "{title}"
+      VALUE "FileVersion", "{version}"
       VALUE "ProductName", "Glaze"
       VALUE "ProductVersion", "{version}"
       VALUE "OriginalFilename", "{exe}.exe"

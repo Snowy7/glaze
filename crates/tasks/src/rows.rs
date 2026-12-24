@@ -6,6 +6,7 @@ use crate::{
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
+    sync::Arc,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -448,6 +449,8 @@ pub struct Table {
     pub tree: bool,
     pub matches: Option<HashSet<Id>>,
     pub owner: Option<String>,
+    /// What programs call themselves, by their path, as far as it has been read.
+    pub names: HashMap<String, Arc<str>>,
 }
 impl Table {
     pub fn selected(&self) -> Option<&Row> {
@@ -514,6 +517,7 @@ impl Table {
         let q = self.query.trim().to_lowercase();
         let matches = |text: &str| q.is_empty() || text.to_lowercase().contains(&q);
         let matches_lc = |lower: &str| q.is_empty() || lower.contains(&q);
+        let own_name = |path: &str| self.names.get(path).map(|name| name.to_string());
         let mut rows = Vec::new();
         let mut group_map = HashMap::new();
         let mut paths = HashSet::new();
@@ -534,12 +538,9 @@ impl Table {
             Page::Performance | Page::Slow => {}
             Page::AppHistory => {
                 for entry in history.entries() {
-                    if matches(&entry.name) || matches(&entry.path) {
-                        let mut r = Row::new(
-                            format!("history-{}", entry.key),
-                            entry.name.clone(),
-                            0,
-                        );
+                    let title = own_name(&entry.path).unwrap_or_else(|| entry.name.clone());
+                    if matches(&title) || matches(&entry.name) || matches(&entry.path) {
+                        let mut r = Row::new(format!("history-{}", entry.key), title, 0);
                         r.members.clear();
                         r.cpu_ticks = entry.total_ticks();
                         r.io_bytes = entry.total_io();
@@ -627,11 +628,15 @@ impl Table {
                     } {
                         continue;
                     }
+                    // Windows' own parts share names like "Host Process", so they keep their files'.
+                    let own = own_name(&a.path).filter(|_| page == Page::Processes && !windows);
+                    let named = own.as_deref().is_some_and(&matches);
                     if let Some(ids) = &self.matches {
                         if !ids.contains(&t.id) {
                             continue;
                         }
                     } else if !q.is_empty()
+                        && !named
                         && q != t.id.0.to_string()
                         && !matches_lc(&name_lc)
                         && !matches_lc(&key.0)
@@ -648,15 +653,25 @@ impl Table {
                     } else {
                         GroupKind::Background
                     };
+                    let row = || {
+                        let mut row = Row::process(i, t);
+                        if let Some(own) = own {
+                            row.title = own;
+                        } else if app && page == Page::Processes {
+                            row.title = a.name.trim_end_matches(".exe").into();
+                        }
+                        row
+                    };
                     if grouped
                         && self.matches.is_none()
                         && (q.is_empty()
+                            || named
                             || matches_lc(&key.0)
                             || matches_lc(&name_lc)
                             || matches(&a.user))
                     {
                         let index = *group_map.entry(key).or_insert_with(|| {
-                            let mut r = Row::process(i, t);
+                            let mut r = row();
                             r.members.clear();
                             r.usage = Usage::default();
                             r.group = Some(GroupKind::Apps);
@@ -677,7 +692,7 @@ impl Table {
                         }
                         row.usage.add(t.usage);
                     } else {
-                        let mut r = Row::process(i, t);
+                        let mut r = row();
                         r.group = Some(group_kind);
                         rows.push(r);
                     }
@@ -898,6 +913,11 @@ mod tests {
         t.query = "2".into();
         t.arrange(Page::Processes, &s, &[], &[], &h, false);
         assert_eq!(t.rows.iter().filter(|r| r.selectable()).count(), 1);
+        // A program is shown and found by its own name.
+        t.names.insert("4".into(), "Drawing Board".into());
+        t.query = "drawing".into();
+        t.arrange(Page::Processes, &s, &[], &[], &h, false);
+        assert_eq!(t.rows.iter().filter(|r| r.selectable()).map(|r| &*r.title).collect::<Vec<_>>(), ["Drawing Board"]);
     }
 
     #[test]

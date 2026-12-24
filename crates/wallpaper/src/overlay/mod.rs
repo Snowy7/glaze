@@ -283,17 +283,20 @@ impl Inbox {
     }
 
     fn take_motion(&self, now: Instant) {
-        for motion in self.motion.borrow_mut().iter_mut() {
+        self.motion.borrow_mut().retain_mut(|motion| {
             if !motion.pending || now < motion.next {
-                continue;
+                return true;
             }
             motion.pending = false;
-            let Some(latest @ Request::Open { client, rect, .. }) = motion.channel.take() else {
-                continue;
-            };
-            if client != motion.client {
-                continue;
+            let latest = motion.channel.take().filter(|r| r.client() == motion.client);
+            // Left here because this thread was too busy to take the message in time.
+            if let Some(close @ Request::Close { .. }) = latest {
+                self.requests.borrow_mut().push_back(close);
+                return false;
             }
+            let Some(latest @ Request::Open { rect, .. }) = latest else {
+                return true;
+            };
             let (x, y) = rect.center();
             if !motion.bounds.contains_point(x, y) {
                 let bounds = monitor_of(rect).1;
@@ -309,7 +312,8 @@ impl Inbox {
             }
             motion.last = latest;
             motion.next = now + motion.interval;
-        }
+            true
+        });
     }
 
     fn motion_deadline(&self) -> Option<Instant> {
@@ -1995,5 +1999,11 @@ mod motion_tests {
             inbox.requests.borrow_mut().drain(..).collect::<Vec<_>>(),
             vec![initial, update(70)]
         );
+        // A close this thread was too busy to take as a message waits in the mailbox.
+        writer.write(&Request::Close { client });
+        inbox.motion.borrow_mut()[0].pending = true;
+        inbox.take_motion(Instant::now() + Duration::from_secs(1));
+        assert_eq!(inbox.requests.borrow_mut().pop_front(), Some(Request::Close { client }));
+        assert!(inbox.motion.borrow().is_empty());
     }
 }

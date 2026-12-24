@@ -1,7 +1,7 @@
 //! The real [`Store`]: values under `HKEY_CURRENT_USER`.
 
 use anyhow::{Result, bail};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW,
@@ -70,6 +70,9 @@ impl Key {
 }
 
 fn check(status: WIN32_ERROR) -> Result<()> {
+    if status == ERROR_ACCESS_DENIED {
+        bail!("Windows doesn’t let this account change that setting.");
+    }
     if status.is_err() {
         bail!("registry error {}", status.0);
     }

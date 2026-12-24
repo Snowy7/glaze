@@ -4,6 +4,7 @@ use crate::{
     hardware::{CpuInfo, MemoryInfo},
 };
 use anyhow::{Result, ensure};
+use glaze_config::programs::Program;
 use glaze_desktop::usage_record::{EVERY, Record};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use windows::{
@@ -319,9 +320,9 @@ fn info(id: Id, name: String, session: u32) -> Info {
                 }));
     // Core brings back what runs the desktop. Glaze's own apps are apps like any other.
     let desktop = glaze
-        && !["files", "photos", "media", "capture", "studio"]
+        && !Program::ALL
             .iter()
-            .any(|app| name.eq_ignore_ascii_case(&format!("glaze-{app}.exe")));
+            .any(|app| name.eq_ignore_ascii_case(app.exe()));
     let protected = desktop
         || session == 0
         || path.is_empty()
@@ -351,8 +352,12 @@ pub fn windows() -> Windows {
         unsafe {
             let map = &mut *(data.0 as *mut Windows);
             let mut pid = 0;
+            // Bars, widgets and floating tools have no button on the taskbar and make no app.
+            let style = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+            let tool = style.contains(WS_EX_TOOLWINDOW) && !style.contains(WS_EX_APPWINDOW);
             // Asking the desktop itself to close opens the Shut Down dialog.
-            if IsWindowVisible(hwnd).as_bool()
+            if !tool
+                && IsWindowVisible(hwnd).as_bool()
                 && hwnd != GetShellWindow()
                 && GetWindow(hwnd, GW_OWNER).is_err()
                 && GetWindowThreadProcessId(hwnd, Some(&mut pid)) != 0

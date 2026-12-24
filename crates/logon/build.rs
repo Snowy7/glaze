@@ -1,5 +1,8 @@
+include!("../apps/resource.rs");
+
 fn main() {
-    let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+    describe("glaze-logon", "Glaze Sign-in");
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("glaze-logon.manifest");
     println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rustc-link-arg-bin=glaze-logon=/MANIFEST:EMBED");

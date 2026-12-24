@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 glaze-config.workspace = true
+glaze-desktop.workspace = true
 glaze-fswatch.workspace = true
 glaze-inject.workspace = true
 glaze-theme.workspace = true

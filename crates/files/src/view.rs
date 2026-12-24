@@ -185,7 +185,9 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         return Ok(());
     }
     let radius = glaze_ui::app_window::corner_radius(app.surface.hwnd());
-    let list = compose(app, ui, width, height, radius, ready);
+    // Windows rounds an opaque window itself, and what's cut off one would show black.
+    let round = if app.glass_active { radius } else { 0.0 };
+    let list = compose(app, ui, width, height, round, ready);
     if let Some(p) = &app.picker {
         let mut fields = vec![
             (ADDRESS, Semantics::Text(app.tabs[0].path.clone().into())),

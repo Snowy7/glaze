@@ -312,8 +312,18 @@ impl Backdrop for Client {
 
     fn close(&self, client: HWND) {
         stack::close(client);
-        self.send(&Request::Close { client });
-        self.plates.borrow_mut().retain(|p| p.client != client);
+        let plate = {
+            let mut plates = self.plates.borrow_mut();
+            plates.iter().position(|p| p.client == client).map(|at| plates.swap_remove(at))
+        };
+        let request = Request::Close { client };
+        // An engine that is loading a wallpaper takes no message in time, and the glass would
+        // stand there for good. It reads what the channel says last when it gets to it.
+        if !self.send(&request)
+            && let (Some(mut plate), Some(engine)) = (plate, self.engine())
+        {
+            plate.channel.publish(engine, &request);
+        }
     }
 }
 

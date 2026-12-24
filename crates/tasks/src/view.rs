@@ -818,7 +818,7 @@ fn header(m: &App, fields: &[(Column, f32)]) -> View {
 fn name(m: &App, r: &Row) -> View {
     let i = r.index();
     let mut leading = line().gap(6.).w_full().min_w(0.);
-    let mut title = r.title.clone();
+    let title = r.title.clone();
     if m.page.process() {
         let p = &m.sample.tasks[i];
         if m.page == Page::Processes {
@@ -850,9 +850,6 @@ fn name(m: &App, r: &Row) -> View {
             } else {
                 el::el().w(if r.child { 42. } else { 28. })
             });
-            if r.app && !r.child {
-                title = m.app_name(&p.info.path, &title);
-            }
         }
         let glyph = if p.info.glaze {
             Icon::Layers
@@ -868,7 +865,6 @@ fn name(m: &App, r: &Row) -> View {
     } else if m.page == Page::Users {
         leading = leading.child(icon(Icon::User).size(16.).color(token::SECONDARY));
     } else if m.page == Page::AppHistory {
-        title = m.app_name(&r.detail, &title);
         leading = leading.child(m.icon(&r.detail).map_or_else(
             || icon(Icon::Apps).size(15.).color(token::SECONDARY),
             |img| el::image(img).size(16.),

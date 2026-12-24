@@ -61,24 +61,22 @@ for these apps. Snipping Tool appears in both samples. Do not add them together.
 
 ## What the switches control
 
-All direct settings use HKCU DWORDs. On permits the existing Windows or app preference. Off stops
-the named action. Turning it back on replays the original, including absence. An existing Edge
-policy, a task controlled by policy or an already-disabled item stays alone.
+All direct settings are values under HKCU that this account may write. On permits the existing
+Windows or app preference. Off stops the named action. Turning it back on replays the original,
+including absence. A task controlled by policy or an already-disabled item stays alone.
 
 | Control | Location under HKCU | Evidence and scope |
 |---|---|---|
 | Phone Link at sign-in | `Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\Microsoft.YourPhone_8wekyb3d8bbwe\YourPhone.Start\State` | Registered [startup task](https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows). Only [Enabled (2) to DisabledByUser (1)](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptaskstate). |
 | Mobile devices at sign-in | Same root, `MicrosoftWindows.CrossDevice_cw5n1h2txyewy\CrossDevice.Start\State` | Same state transition. Affects the cross-device startup task only. |
-| Edge startup boost | `Software\Policies\Microsoft\Edge\StartupBoostEnabled` = 0 | [Startup boost](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/startupboostenabled) controls preloading. |
-| Edge background mode | `Software\Policies\Microsoft\Edge\BackgroundModeEnabled` = 0 | [Background mode](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/backgroundmodeenabled) controls running after closing Edge and at sign-in. Both use [user policy](https://learn.microsoft.com/en-us/deployedge/configure-microsoft-edge). |
-| Edge new tab preload | `Software\Policies\Microsoft\Edge\NewTabPagePrerenderEnabled` = 0 | [New tab preload](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/newtabpageprerenderenabled). Stops preparing the page before a tab opens. |
-| Edge page prediction | `Software\Policies\Microsoft\Edge\NetworkPredictionOptions` = 2 | [Network prediction](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/networkpredictionoptions). Stops speculative connections and page loading. |
+| Edge at sign-in | `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`, Edge's own `MicrosoftEdgeAutoLaunch_…` | The same state [Windows' list of startup apps](https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows) shows and changes: an odd first byte is off. Edge registers `msedge.exe --no-startup-window --win-session-start` in `Run` for startup boost and background apps. |
 | Start suggestions | `Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_IrisRecommendations` = 0 | [Start recommendations](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11#personalization---start---recommendations). Stops suggested apps and tips. |
 | Game Bar controller button | `Software\Microsoft\GameBar\UseNexusForGameBarEnabled` = 0 | [Controller activation](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-windows-11#gaming-game-bar-game-mode-gaming-shortcuts). Win+G still works. |
 
-Both new Edge policies are optional and can slow browsing. Microsoft excludes profiles signed
-in with a personal Microsoft account. The switch shows Glaze’s policy, not whether an Edge
-profile honors it. Neither policy is a measured memory saving.
+Edge's policies (`Software\Policies\Microsoft\Edge`) would switch more, but only an administrator may
+write them, uninstalling could not take them back without asking again, and Edge then calls itself
+managed by an organization. Startup boost, background apps and preloading therefore stay in Edge's
+own settings. The page says where, because Edge opens none of its pages for another program.
 
 The startup task names and package families above were read from both installed Appx manifests.
 Both declare enabled startup tasks. Both persisted user choices in SystemAppData read State 1 and
@@ -86,7 +84,7 @@ had LastDisabledTime. This registry backing is observed on this build, not a pub
 created when the value is missing. Both apps had processes despite disabled startup tasks.
 Windows and other apps can start them for additional reasons.
 
-**Use the safe choices** previews only Edge startup boost and Start recommendations, skipping
+**Use the safe choices** previews only Edge at sign-in and Start recommendations, skipping
 unavailable choices. It never removes packages, changes the shell or stops processes.
 
 Windows owns [per-app background permissions](https://support.microsoft.com/en-us/windows/experience/performance-optimization/manage-background-activity-for-apps-in-windows).

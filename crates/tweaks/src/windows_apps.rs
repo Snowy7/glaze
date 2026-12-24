@@ -7,17 +7,20 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use glaze_config::programs::Program;
+use glaze_desktop::startup_programs;
 use serde::Serialize;
 use std::{
     fs::{File, OpenOptions},
     os::windows::fs::OpenOptionsExt,
     path::PathBuf,
     process::Command,
+    sync::OnceLock,
     time::Duration,
 };
-use windows::{Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_ANY, RegGetValueW}, core::HSTRING};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_WOW64_64KEY};
 
-const EDGE: &str = r"Software\Policies\Microsoft\Edge";
+/// What the person switched off in Windows' list of programs that start at sign-in.
+const STARTUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const PHONE: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\Microsoft.YourPhone_8wekyb3d8bbwe\YourPhone.Start";
 const DEVICES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\MicrosoftWindows.CrossDevice_cw5n1h2txyewy\CrossDevice.Start";
@@ -43,21 +46,10 @@ pub const CHOICES: &[Choice] = &[
         id: "devices", label: "Mobile devices at sign-in", key: DEVICES, name: "State", safe: false,
         effect: "Resuming work from your phone may take longer.",
     },
+    // Its name is Edge's own: see `edge_entry`.
     Choice {
-        id: "edge-boost", label: "Edge startup boost", key: EDGE, name: "StartupBoostEnabled", safe: true,
-        effect: "Edge won’t preload. Opening it may take longer.",
-    },
-    Choice {
-        id: "edge-background", label: "Edge in the background", key: EDGE, name: "BackgroundModeEnabled", safe: false,
-        effect: "Apps and alerts may stop when you close Edge.",
-    },
-    Choice {
-        id: "edge-tab", label: "Edge new tab preload", key: EDGE, name: "NewTabPagePrerenderEnabled", safe: false,
-        effect: "Edge won’t prepare the new tab page in advance. New tabs may open more slowly.",
-    },
-    Choice {
-        id: "edge-prediction", label: "Edge page prediction", key: EDGE, name: "NetworkPredictionOptions", safe: false,
-        effect: "Edge won’t make predicted connections or load pages ahead of time. Sites may open more slowly.",
+        id: "edge", label: "Edge at sign-in", key: STARTUP, name: "", safe: true,
+        effect: "Edge won’t load itself before you open it. The first time may take longer.",
     },
     Choice {
         id: "start-tips", label: "Start menu suggestions", key: START, name: "Start_IrisRecommendations", safe: true,
@@ -102,50 +94,65 @@ pub fn lock() -> Result<File> {
         .open(dir.join("changing.lock")).context("Windows apps are busy. Try again in a moment.")
 }
 
+/// Edge starts itself under a name that is different on every PC. None when it doesn't start.
+fn edge_entry() -> Result<Option<&'static str>> {
+    static FOUND: OnceLock<&str> = OnceLock::new();
+    if let Some(name) = FOUND.get() {
+        return Ok(Some(name));
+    }
+    let name = startup_programs::commands(HKEY_CURRENT_USER, "Run", KEY_WOW64_64KEY)?
+        .into_iter().map(|(name, _)| name).find(|name| name.starts_with("MicrosoftEdgeAutoLaunch_"));
+    Ok(name.map(|name| *FOUND.get_or_init(|| name.leak())))
+}
+
 impl Choice {
     fn off(self) -> Value {
-        // StartupTaskState.DisabledByUser, as opposed to Disabled or DisabledByPolicy.
-        Value::Dword(match self.name {
-            "State" => 1,
-            "NetworkPredictionOptions" => 2,
-            _ => 0,
-        })
+        match self.key {
+            // An odd first byte is off, as Task Manager writes it. The rest is when, left empty.
+            STARTUP => Value::Binary([3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into()),
+            // StartupTaskState.DisabledByUser, as opposed to Disabled or DisabledByPolicy.
+            PHONE | DEVICES => Value::Dword(1),
+            _ => Value::Dword(0),
+        }
     }
 
     fn undo(self) -> Result<Undo<Registry>> {
         Ok(Undo::new(Registry, folder()?.join(format!("undo-{}.json", self.id)), Duration::ZERO))
     }
 
-    fn state(self, value: &Option<Value>, pending: bool, machine: bool) -> State {
+    fn state(self, value: &Option<Value>, pending: bool) -> State {
         if pending {
             return if value.as_ref() == Some(&self.off()) { State::Stopped } else { State::Changed };
         }
-        if machine {
-            return State::Managed;
-        }
         match (self.key, value) {
+            (STARTUP, None) => State::Available,
+            (STARTUP, Some(Value::Binary(bytes))) => match bytes.first() {
+                Some(2 | 6) => State::Available,
+                Some(3 | 7) => State::AlreadyOff,
+                _ => State::Managed,
+            },
             (PHONE | DEVICES, Some(Value::Dword(2))) => State::Available,
             (PHONE | DEVICES, Some(Value::Dword(0 | 1))) => State::AlreadyOff,
             (PHONE | DEVICES, Some(Value::Dword(3 | 4))) => State::Managed,
             (PHONE | DEVICES, _) => State::Unavailable,
             (_, Some(current)) if *current == self.off() => State::AlreadyOff,
-            (EDGE, Some(_)) => State::Managed,
             (_, None | Some(Value::Dword(1))) => State::Available,
             _ => State::Unavailable,
         }
     }
 
-    pub fn status(self) -> Result<Status> {
+    pub fn status(mut self) -> Result<Status> {
+        let pending = self.undo()?.pending();
+        if self.key == STARTUP {
+            match edge_entry()? {
+                Some(name) => self.name = name,
+                // Not installed, or its own settings keep it from starting.
+                None if !pending => return Ok(Status { choice: self, state: State::AlreadyOff, before: None }),
+                None => {}
+            }
+        }
         let before = Registry.read(self.key, self.name)?;
-        let machine = self.key == EDGE && {
-            // SAFETY: size query only. Only a missing key/value proves there is no policy.
-            let result = unsafe {
-                RegGetValueW(HKEY_LOCAL_MACHINE, &HSTRING::from(EDGE), &HSTRING::from(self.name),
-                    RRF_RT_ANY, None, None, Some(&mut 0))
-            };
-            !matches!(result.0, 2 | 3)
-        };
-        Ok(Status { choice: self, state: self.state(&before, self.undo()?.pending(), machine), before })
+        Ok(Status { choice: self, state: self.state(&before, pending), before })
     }
 }
 
@@ -230,7 +237,7 @@ mod tests {
         let scratch = Scratch::new("windows-startup");
         let mut store = Memory::default();
         let mut undo = Undo::new(store.clone(), scratch.journal(), Duration::ZERO);
-        let status = |before| Status { choice, state: choice.state(&before, false, false), before };
+        let status = |before| Status { choice, state: choice.state(&before, false), before };
         for old in [None, Some(0), Some(1), Some(3), Some(4), Some(7)] {
             assert!(stop(&mut undo, &status(old.map(Value::Dword))).is_err());
         }
@@ -247,27 +254,30 @@ mod tests {
     }
 
     #[test]
-    fn network_prediction_respects_existing_policies_and_restores_absence() -> Result<()> {
-        let choice = *CHOICES.iter().find(|c| c.id == "edge-prediction").unwrap();
-        assert_eq!(choice.state(&Some(Value::Dword(0)), false, false), State::Managed);
-        assert_eq!(choice.state(&Some(Value::Dword(2)), false, false), State::AlreadyOff);
-        assert_eq!(choice.state(&None, false, true), State::Managed);
-        let scratch = Scratch::new("edge-prediction");
+    fn edge_is_switched_off_as_task_manager_does_and_back_to_nothing_noted() -> Result<()> {
+        let choice = Choice { name: "MicrosoftEdgeAutoLaunch_0", ..*CHOICES.iter().find(|c| c.id == "edge").unwrap() };
+        let noted = |first: u8| Some(Value::Binary(vec![first, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(choice.state(&noted(2), false), State::Available);
+        assert_eq!(choice.state(&noted(3), false), State::AlreadyOff);
+        assert_eq!(choice.state(&noted(9), false), State::Managed);
+        let scratch = Scratch::new("edge-startup");
         let store = Memory::default();
         let mut undo = Undo::new(store.clone(), scratch.journal(), Duration::ZERO);
-        stop(&mut undo, &Status { choice, state: choice.state(&None, false, false), before: None })?;
-        assert_eq!(store.read(EDGE, choice.name)?, Some(Value::Dword(2)));
+        stop(&mut undo, &Status { choice, state: choice.state(&None, false), before: None })?;
+        let off = store.read(STARTUP, choice.name)?;
+        assert!(matches!(&off, Some(Value::Binary(bytes)) if bytes.len() == 12 && bytes[0] == 3));
+        assert_eq!(choice.state(&off, true), State::Stopped);
         assert!(undo.restore_if_unchanged()?);
-        assert_eq!(store.read(EDGE, choice.name)?, None);
+        assert_eq!(store.read(STARTUP, choice.name)?, None);
         Ok(())
     }
 
     #[test]
     fn test_key_restores_existing_and_absent_values() -> Result<()> {
-        use windows::Win32::System::Registry::*;
+        use windows::{Win32::System::Registry::*, core::HSTRING};
         let scratch = Scratch::new("windows-test-key");
         let key: &'static str = Box::leak(format!(r"Software\Glaze Tests\WindowsApps-{}", std::process::id()).into_boxed_str());
-        let choice = Choice { key, ..CHOICES[2] };
+        let choice = Choice { key, ..*CHOICES.iter().find(|c| c.id == "start-tips").unwrap() };
         ensure!(Registry.first_missing(key)?.is_some(), "test key in use");
         let mut handle = HKEY::default();
         // SAFETY: the tests' parent is volatile. Pre-create the child with the same lifetime.

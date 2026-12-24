@@ -140,7 +140,7 @@ pub struct App {
     pending: bool,
     typeahead: (String, Instant),
     sampler: Pool<Option<(u64, bool, Option<usize>)>>,
-    icons: RefCell<HashMap<String, (Option<Arc<Image>>, Option<Arc<str>>)>>,
+    icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
     images: Pool<String>,
     pub requested: HashSet<Id>,
     host: Option<Service>,
@@ -254,18 +254,12 @@ impl App {
             return None;
         }
         let mut icons = self.icons.borrow_mut();
-        if let Some((image, _)) = icons.get(path) {
+        if let Some(image) = icons.get(path) {
             return image.clone();
         }
-        icons.insert(path.into(), (None, None));
+        icons.insert(path.into(), None);
         self.images.push(path.to_string());
         None
-    }
-
-    /// What an app is called in the lists: its own name once [`icon`](Self::icon) has read it.
-    pub fn app_name(&self, path: &str, exe: &str) -> String {
-        let own = self.icons.borrow().get(path).and_then(|(_, name)| name.as_deref().map(str::to_owned));
-        own.unwrap_or_else(|| exe.trim_end_matches(".exe").to_owned())
     }
 
     pub fn storage(&mut self, path: String) {
@@ -415,6 +409,12 @@ impl App {
     }
 
     pub fn arrange(&mut self, freeze: bool) {
+        // With its icon comes a program's name, which rows out of sight are sorted by too.
+        if self.page == Page::Processes {
+            for task in self.sample.tasks.iter().filter(|t| t.info.session != 0 && !t.info.windows) {
+                self.icon(&task.info.path);
+            }
+        }
         self.table.arrange(
             self.page,
             &self.sample,
@@ -936,8 +936,10 @@ impl App {
                 self.boot_report = Some(report);
             }
             Message::Icon(path, image, name) => {
-                if let Some(slot) = self.icons.borrow_mut().get_mut(&path) {
-                    *slot = (image, name);
+                self.icons.borrow_mut().insert(path.clone(), image);
+                if let Some(name) = name {
+                    self.table.names.insert(path, name);
+                    self.arrange(true);
                 }
             }
             Message::Journal(exists) => self.restore = exists?,

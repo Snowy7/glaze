@@ -1,7 +1,7 @@
 mod cost;
 pub mod packages;
 
-use crate::{app::App, ui};
+use crate::{app::App, reg, ui};
 use anyhow::{Result, ensure};
 use cost::{Cost, Snapshot};
 use glaze_app::{files::size, glaze_ui::icons::Icon, kit::Segmented};
@@ -31,6 +31,8 @@ pub struct Inventory {
     pub apps: Vec<packages::Item>,
     activity: Vec<Activity>,
     permissions: Vec<Permission>,
+    #[serde(skip)]
+    edge: bool,
 }
 
 #[derive(Serialize)]
@@ -98,7 +100,8 @@ pub fn read() -> Result<Inventory> {
         Activity { name: "OneDrive", about: "Keeps files in sync",
             cost: now.cost("", &["onedrive.exe"]), settings: None },
     ];
-    Ok(Inventory { choices, apps, activity, permissions })
+    let edge = reg::text(reg::Hive::Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe", "").is_some();
+    Ok(Inventory { choices, apps, activity, permissions, edge })
 }
 
 pub fn load(app: &mut App) {
@@ -141,7 +144,7 @@ fn switch(app: &App, status: &Status) -> ui::V {
         Mode::Changed => row.detail("Changed elsewhere. Keep the newer choice.").button(app, "Forget undo", back),
         Mode::AlreadyOff => row.fact(app, "Already off"),
         Mode::Managed => row.fact(app, "Set by policy"),
-        Mode::Unavailable => row.fact(app, "Unavailable"),
+        Mode::Unavailable => row.fact(app, "Not set up"),
     }
 }
 
@@ -172,17 +175,22 @@ fn background(app: &App, data: &Inventory) -> Vec<ui::V> {
             row.fact(app, text)
         }
     })));
-    parts.push(ui::note("Switch back to restore your settings. Edge uses policies for this account and may ignore them in personal profiles."));
+    parts.push(ui::note("Takes full effect the next time you sign in. Switch back to restore your settings."));
     parts.extend(ui::group("Automatic actions", data.choices.iter().map(|s| switch(app, s))));
     let expanded = app.state.windows.details;
-    parts.extend(ui::group("More choices", [
+    let edge = data.edge.then(|| {
+        // Edge opens no page of its settings for another program.
+        ui::Row::new("Edge when it’s closed").detail("In Edge, open Settings, then System and performance: Startup boost and background apps.")
+            .button(app, "Open Edge", |app| app.window.modal(|owner| ui::shell_open(owner, "msedge.exe", "")))
+    });
+    parts.extend(ui::group("More choices", edge.into_iter().chain([
         ui::Row::new("Store app permissions").detail("Choose Never in Windows to stop background work. Alerts may wait.")
             .button(app, if expanded { "Hide" } else { "Choose an app" }, |app| app.state.windows.details = !app.state.windows.details),
         ui::windows(app, "Search highlights", "Turn off daily highlights in Search. Web results depend on your region and policies.", "search-permissions"),
         ui::Row::new("Start, Search and Widgets").detail("Signing in without Explorer also gives up Win + Z and Store startup tasks.")
             .button(app, "Review in Studio", studio),
         ui::windows(app, "Tips and suggestions", "In Additional settings, turn off tips to stop advice from Windows.", "notifications"),
-    ]));
+    ])));
     if expanded {
         parts.push(ui::note("Windows shows background permissions only for supported apps. Desktop apps may have their own controls."));
         if data.permissions.is_empty() {

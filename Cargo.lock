@@ -2077,6 +2077,7 @@ dependencies = [
  "glaze-agent",
  "glaze-app",
  "glaze-assist",
+ "glaze-config",
  "glaze-desktop",
  "serde",
  "serde_json",
@@ -2129,6 +2130,7 @@ version = "0.6.1"
 dependencies = [
  "anyhow",
  "glaze-config",
+ "glaze-desktop",
  "glaze-fswatch",
  "glaze-inject",
  "glaze-theme",
