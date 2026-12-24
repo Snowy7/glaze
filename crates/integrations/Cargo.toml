@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+glaze-desktop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true

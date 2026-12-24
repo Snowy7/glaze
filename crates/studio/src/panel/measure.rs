@@ -2,6 +2,7 @@
 #[derive(Debug, Clone, Copy)]
 pub struct Memory {
     pub working_mb: f64,
+    #[cfg(test)]
     pub private_mb: f64,
 }
 
@@ -134,6 +135,7 @@ pub fn memory(fixture: bool) -> Option<Memory> {
     if fixture {
         return Some(Memory {
             working_mb: 32.0,
+            #[cfg(test)]
             private_mb: 24.0,
         });
     }
@@ -150,6 +152,7 @@ pub fn memory(fixture: bool) -> Option<Memory> {
         .ok()?;
     Some(Memory {
         working_mb: counters.WorkingSetSize as f64 / 1048576.0,
+        #[cfg(test)]
         private_mb: counters.PrivateUsage as f64 / 1048576.0,
     })
 }

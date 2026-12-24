@@ -139,15 +139,30 @@ const ORDER_WAIT: Duration = Duration::from_millis(50);
 const ORDER_WAIT_MAX: Duration = Duration::from_secs(5);
 const ORDER_FIGHT: Duration = Duration::from_secs(10);
 
-/// Whether `current` replaces the `known` monitors now. `gone` is when the wait for a display
+/// What a broadcast about the displays means for the widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplayChange {
+    /// Nothing, or a display that left and has [`DISPLAY_GRACE`] to come back.
+    None,
+    /// Only the room that bars leave to windows, as with every showing of the dock.
+    Room,
+    /// Displays joined, left, moved or scale differently.
+    Displays,
+}
+
+/// Compares the `known` monitors with the `current` ones. `gone` is when the wait for a display
 /// that left ends.
-fn wait_for_display(known: &[Monitor], current: &[Monitor], gone: &mut Option<Instant>, now: Instant) -> bool {
+fn display_change(known: &[Monitor], current: &[Monitor], gone: &mut Option<Instant>, now: Instant) -> DisplayChange {
     let left = known.iter().any(|old| !current.iter().any(|m| m.device == old.device));
-    let waiting = left && known != current && now < *gone.get_or_insert(now + DISPLAY_GRACE);
-    if !waiting {
-        *gone = None;
+    if left && now < *gone.get_or_insert(now + DISPLAY_GRACE) {
+        return DisplayChange::None;
     }
-    !waiting && known != current
+    *gone = None;
+    match crate::bars::monitors_changed(known, current) {
+        true => DisplayChange::Displays,
+        false if known != current => DisplayChange::Room,
+        false => DisplayChange::None,
+    }
 }
 
 /// Whether a widget is on screen. A suspended one is only out of sight for now (its display is
@@ -1370,16 +1385,22 @@ impl Widgets {
     }
 
     /// Windows repeats its broadcasts for one change (display, work area, settings). Only a
-    /// different monitor set ends a drag, a text field and the plates, and a display that left
-    /// gets [`DISPLAY_GRACE`] to come back first.
+    /// different monitor set ends a drag, a text field and the plates.
     fn follow_monitors(&mut self, monitors: Vec<Monitor>, now: Instant) {
-        if !wait_for_display(&self.monitors, &monitors, &mut self.display_gone, now) {
-            return;
+        match display_change(&self.monitors, &monitors, &mut self.display_gone, now) {
+            DisplayChange::None => {}
+            DisplayChange::Room => {
+                self.monitors = monitors;
+                self.edit_geometry_dirty = true;
+                self.reconcile_needed = true;
+            }
+            DisplayChange::Displays => {
+                self.cancel_drag();
+                self.settling.clear();
+                self.finish_fields();
+                self.adopt_monitors(monitors);
+            }
         }
-        self.cancel_drag();
-        self.settling.clear();
-        self.finish_fields();
-        self.adopt_monitors(monitors);
     }
 
     /// Takes a different monitor set: coverage, plates and edit geometry follow it.

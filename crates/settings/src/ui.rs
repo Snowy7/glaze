@@ -166,8 +166,9 @@ pub fn group(title: &str, rows: impl IntoIterator<Item = V>) -> Option<V> {
             .child(row().pad_x(10.0).child(el::el().h(1.0).w_full().fill(token::SEPARATOR)))
             .child(line);
     }
-    let part = col().key(format!("group/{title}")).w_full().gap(4.0);
-    let part = if title.is_empty() { part } else { part.child(row().pad_x(4.0).child(heading(title))) };
+    let part = col().w_full().gap(4.0);
+    // A page can have several groups without a title, so those go by their place.
+    let part = if title.is_empty() { part } else { part.key(format!("group/{title}")).child(row().pad_x(4.0).child(heading(title))) };
     Some(part.child(card))
 }
 

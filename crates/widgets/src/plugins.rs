@@ -1385,10 +1385,10 @@ fn open_and_raise(plugin: String, target: String, clicked: Option<Instant>) {
         };
         let how = match handed {
             Ok(how) => how,
-            Err(why) => match shell_open(&target) {
+            Err(why) => match glaze_desktop::opening::open("open", &target, None, None) {
                 Ok(()) => format!("started with ShellExecute ({why})"),
-                Err(code) => {
-                    log::warn!("plugin {plugin}: opening {target} failed (ShellExecute {code})");
+                Err(e) => {
+                    log::warn!("plugin {plugin}: opening {target} failed: {e}");
                     return;
                 }
             },
@@ -1423,20 +1423,6 @@ fn handler_of(scheme: &str) -> Option<Handler> {
         (found.is_ok() && end > 0).then(|| String::from_utf16_lossy(&buffer[..end]))
     };
     Some(Handler { exe: query(ASSOCSTR_EXECUTABLE)?, command: query(ASSOCSTR_COMMAND)? })
-}
-
-/// `ShellExecute("open", target)`, or its error code.
-fn shell_open(target: &str) -> Result<(), usize> {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, w};
-    // SAFETY: COM for this thread (ShellExecute may use it); the strings outlive the call.
-    let code = unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
-    };
-    if code.0 as usize > 32 { Ok(()) } else { Err(code.0 as usize) }
 }
 
 /// Brings the app running `exe` to the front, from the shell (the process that got the click, so

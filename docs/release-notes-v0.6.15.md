@@ -51,6 +51,7 @@ The dock's menu has check marks now, so you can see what is on.
 - **Activity** says what you finished on the day under the pointer.
 - **Now playing** shows the cover of songs from more players, Glaze's Media among them, also when it comes late, and the pill keeps room for the title.
 - **The list for adding widgets no longer opens behind them**, which happened with some console programs open, and a widget you drag stays clear above the place it will land.
+- **What you do in a widget goes on when the dock comes or goes.** It used to end a drag and close the field you were typing in.
 - The launcher starts with Glaze's own apps, prices in Markets are no longer cut off, the pill over your windows goes away while nothing plays, and "More settings…" opens the settings of that widget.
 - The "Hello" example plugin no longer comes with Glaze, so its entry is gone from the desktop menu.
 
@@ -59,6 +60,7 @@ The dock's menu has check marks now, so you can see what is on.
 - **You can see that Glaze is still reading your drives.** The launcher and Files say so, with how far they are, and show what they have found so far instead of nothing.
 - **Names are found while the index is still loading** after a restart.
 - **The index catches up faster after a restart**: the first search answered after 0.4 seconds instead of 1.4 in our test, with 6.3 million files.
+- **Photos stacks only real bursts**: pictures taken within a second whose names differ by a number. Pictures copied together stay apart.
 - **More archives open like folders:** 7z, RAR and tar next to ZIP. Copies between SSDs run side by side.
 - **Search inside documents** with `text:` and a word, in Word, Excel, PowerPoint and OpenDocument files too.
 - **Cloud folders and Linux (WSL)** are in the sidebar. **F11** fills the screen, and Ctrl+Y deletes again what you brought back with Ctrl+Z.
@@ -77,13 +79,15 @@ The dock's menu has check marks now, so you can see what is on.
 - **The dock's old glass no longer stays behind it** when you change the theme while the PC is busy.
 - **Settings always arrive.** On a PC that was busy while signing in, Glaze could miss every later change to the wallpaper, rotation and search until it was restarted.
 - **A minimized app of Glaze's could keep a processor core busy** until you opened it again. In our test Clock used 69 % of one core while minimized. It uses 0.3 % now.
+- **Starting programs leaves nothing behind.** Each one started from the dock or the launcher kept a little memory and some registry keys in Glaze's shell until you signed out.
 - **Everything is more compact:** rows, title bars and sidebars in every app, with the same size of text. Buttons share a row with what they belong to instead of taking one of their own, and what is folded away opens again with a click.
 
 ## Also new
 
 - **Agents** can read performance since sign-in, find what slows the PC down, search online wallpapers, open archives, set the sound for an app and switch Glaze's window for opening and saving files.
 - **Page Down, End and clicking beside the scroll bar** scroll every page of Studio.
-- **What's new** shows the changes with pictures after an update, and lets you choose the new bar options right there.
+- **What's new** shows the changes with pictures after an update, and lets you choose the new bar options right there. **Enter** goes to the next page, there and in the first run.
+- **Every program of Glaze's says what it is** in Task Manager and in Windows' own lists, such as Glaze Wallpaper or Glaze Search Index, instead of a file name.
 - **The question about error reports** comes first in the first run.
 - **Studio no longer covers the bars** on small screens.
 - **Removing Glaze gives back** the Windows apps and background work you turned off in it.

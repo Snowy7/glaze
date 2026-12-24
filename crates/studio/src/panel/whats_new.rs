@@ -164,9 +164,7 @@ pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
             });
         }
         LAST => {
-            let picture = Rect::new(c.x, c.y, c.w, b.px(150.0));
-            super::controls::card_picture(b, picture, false, memory_picture);
-            c.y = picture.bottom + b.px(16.0);
+            group(b, c, "Memory in use after signing in, on our test PC", memory);
             group(b, c, "", |b, c| {
                 super::editors::windows_apps_row(b, c);
                 super::editors::replace_switch(app, b, c, "Files, Settings, Task Manager, Notes and more, instead of Windows' own");
@@ -289,18 +287,24 @@ fn apps_picture(app: &App, b: &mut B, r: Rect) {
     }
 }
 
-/// What our test PC used right after signing in (docs/no-explorer.md).
-fn memory_picture(b: &mut B, r: Rect) {
-    let x = r.left + b.px(20.0);
-    let width = r.width() - b.px(40.0);
-    text(b, Rect::new(x, r.top + b.px(14.0), width, b.px(20.0)), "Memory in use after signing in, on our test PC", 12.0, 500, b.p.ink3, Align::Start);
-    for (i, (name, megabytes, ink)) in [("Windows alone", 2014.0_f32, b.p.ink3), ("Glaze, without Explorer", 1718.0, b.p.ink1)].into_iter().enumerate() {
-        let y = r.top + b.px(44.0 + i as f32 * 48.0);
-        text(b, Rect::new(x, y, width, b.px(18.0)), name, 13.0, 500, b.p.ink1, Align::Start);
-        text(b, Rect::new(x, y, width, b.px(18.0)), &format!("{:.1} GB", megabytes / 1000.0), 13.0, 500, b.p.ink1, Align::End);
-        let track = Rect::new(x, y + b.px(24.0), width, b.px(8.0));
-        b.fill(track, b.px(4.0), b.p.fill);
-        b.fill(Rect::new(x, track.top, width * megabytes / 2014.0, track.height()), b.px(4.0), ink);
+/// What our test PC had in use after signing in, in MB (docs/no-explorer.md).
+const MEMORY: [(&str, f32); 3] = [
+    ("Windows alone", 2400.0),
+    ("Glaze, without Explorer", 1970.0),
+    ("And with the safe choices for Windows\u{2019} own apps", 1824.0),
+];
+
+fn memory(b: &mut B, c: &mut Col) {
+    c.y += b.px(4.0);
+    for (i, (name, megabytes)) in MEMORY.into_iter().enumerate() {
+        let line = Rect::new(c.x, c.y, c.w, height(b, 20.0));
+        text(b, line, name, 13.0, 500, b.p.ink1, Align::Start);
+        text(b, line, &format!("{:.1} GB", megabytes / 1000.0), 13.0, 500, b.p.ink1, Align::End);
+        let track = Rect::new(c.x, line.bottom + b.px(4.0), c.w, b.px(6.0));
+        b.fill(track, b.px(3.0), b.p.fill);
+        let part = Rect::new(c.x, track.top, c.w * megabytes / MEMORY[0].1, track.height());
+        b.fill(part, b.px(3.0), if i == 0 { b.p.ink3 } else { b.p.ink1 });
+        c.y = track.bottom + b.px(12.0);
     }
 }
 
@@ -316,6 +320,7 @@ mod tests {
         let mut app = crate::goldens::window_app(true, &ui, (1280, 800));
         assert!(due(&app.docs));
         app.overlay = Some(Overlay::FirstRun { step: OPENING, starter: None, taskbar: 0 });
+        app.panel.as_mut().unwrap().page = super::super::Page::FirstRun;
         let before = [DocId::Config, DocId::Bars, DocId::Widgets].map(|doc| app.docs.doc(doc).raw.clone());
         for step in STEPS {
             // Enter is the main button.

@@ -33,12 +33,11 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, HWINEVENTHOOK, IUIAutomation, SetWinEventHook, UIA_ListItemControlTypeId,
     UnhookWinEvent,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, KillTimer, SW_SHOWNORMAL, SetTimer,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, KillTimer, SetTimer,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_TIMER,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::w;
 
 use self::hook::{HookThread, ICONS, ICONS_DIRTY_QUEUED, MENU_OPEN, replay_right_click, unpack};
 use self::items::{Command, Sources, ViewState};
@@ -625,28 +624,9 @@ fn create_uia() -> Result<IUIAutomation> {
     Ok(unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?)
 }
 
-/// `ShellExecuteW("open", file, params)`: documents, URIs like `ms-settings:`, programs.
+/// Documents, addresses like `ms-settings:`, programs.
 fn shell_open(file: &str, params: Option<&str>) -> Result<()> {
-    let file = HSTRING::from(file);
-    let params = params.map(HSTRING::from);
-    // SAFETY: the strings outlive the call.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &file,
-            params
-                .as_ref()
-                .map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // ShellExecute reports success as a value above 32.
-    if result.0 as isize <= 32 {
-        anyhow::bail!("could not open {file}");
-    }
-    Ok(())
+    glaze_desktop::opening::open("open", file, params, None).with_context(|| format!("could not open {file}"))
 }
 
 /// Windows Terminal in the Desktop folder, or a console where it is not installed.

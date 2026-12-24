@@ -1047,7 +1047,7 @@ pub fn run(app: &mut App, action: Action) {
     }
 }
 
-/// Copy content before committing its layout; rollback only the new instance on a failed write.
+#[cfg(test)]
 fn duplicate(
     docs: &mut crate::docs::Docs,
     layout: Layout,
@@ -1058,6 +1058,7 @@ fn duplicate(
     duplicate_on(docs, layout, id, cell, None, None, root)
 }
 
+/// Copy content before committing its layout; rollback only the new instance on a failed write.
 fn duplicate_on(
     docs: &mut crate::docs::Docs,
     mut layout: Layout,

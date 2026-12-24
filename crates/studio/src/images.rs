@@ -29,6 +29,7 @@ enum Slot {
 /// A decode for the worker: the cache key, the file, the size wanted.
 enum Job {
     Decode(u64, String, PathBuf, (u32, u32)),
+    #[cfg_attr(not(test), allow(dead_code))]
     Release,
 }
 

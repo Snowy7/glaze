@@ -726,7 +726,7 @@ pub fn warn_dropped(value: &serde_json::Value) {
     if dropped(value) {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            log::warn!(
+            log::info!(
                 "native bars ignore CSS, conic gradients, image fills, noise, glow and bevel/scoop/notch corners"
             )
         });

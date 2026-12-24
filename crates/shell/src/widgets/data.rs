@@ -289,32 +289,12 @@ fn fetch_rss(http: &Http, settings: &Map<String, Value>) -> Result<Value, String
     Ok(json!({"key":urls.join("|"),"items":items,"errors":errors,"at":super::time::epoch_ms()}))
 }
 fn launch(target: &str) -> Result<(), String> {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, w};
     if let Some((app, page)) = glaze_config::programs::Program::in_place_of(target)
         && glaze_bars::system::open_app(app, page.as_slice())
     {
         return Ok(());
     }
-    // SAFETY: shell extension activation is deliberately isolated from the UI thread.
-    unsafe {
-        let result = ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(target),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        );
-        if result.0 as isize <= 32 {
-            return Err(format!(
-                "Could not open {target} (Windows error {})",
-                result.0 as isize
-            ));
-        }
-    }
-    Ok(())
+    glaze_desktop::opening::open("open", target, None, None).map_err(|e| format!("Could not open {target}: {}", e.message()))
 }
 
 fn deduplicate(items: &mut Vec<Value>) {

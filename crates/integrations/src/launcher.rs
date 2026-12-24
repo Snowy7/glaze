@@ -1,15 +1,15 @@
 //! On-demand public Shell Recent/Frequent categories and URL encoding.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result};
 use windows::{
     Win32::{
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
         UI::Shell::{
-            self, ADLT_FREQUENT, ADLT_RECENT, ApplicationDocumentLists, Common::IObjectArray,
+            ADLT_FREQUENT, ADLT_RECENT, ApplicationDocumentLists, Common::IObjectArray,
             IApplicationDocumentLists, IShellItem, IShellLinkW, SIGDN_DESKTOPABSOLUTEPARSING,
             SIGDN_NORMALDISPLAY,
         },
     },
-    core::{Interface, PCWSTR, w},
+    core::{Interface, PCWSTR},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,22 +73,10 @@ pub fn recent(app_id: &str, frequent: bool) -> Result<Vec<Recent>> {
     }
 }
 
-/// ShellExecute preserves Shell link arguments; no command shell is involved.
+/// Windows' own way keeps a link's arguments as they are; no command shell is involved.
 pub fn open(item: &Recent) -> Result<()> {
-    let (target, args) = (wide(&item.target), wide(&item.arguments));
-    // SAFETY: both null-terminated strings live through ShellExecuteW.
-    let result = unsafe {
-        Shell::ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR(target.as_ptr()),
-            PCWSTR(args.as_ptr()),
-            None,
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        )
-    };
-    ensure!(result.0 as isize > 32, "Windows could not open the item");
-    Ok(())
+    let args = (!item.arguments.is_empty()).then_some(item.arguments.as_str());
+    glaze_desktop::opening::open("open", &item.target, args, None).context("Windows could not open the item")
 }
 
 pub fn encode(value: &str) -> String {

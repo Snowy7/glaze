@@ -1,7 +1,7 @@
 //! Shared glTF renderer for scene bases and model layers.
 //!
 //! `SceneRenderer::load(gpu, path, &SceneOptions)` uploads a model once.
-//! `render_into(gpu, encoder, color, depth, size, clock, mouse, transparent)`
+//! `render_into_for_screen(gpu, encoder, color, depth, size, clock, mouse, transparent, screen)`
 //! records into a single-sample `gpu.format` color target. `mouse` is in output
 //! pixels. Optional depth is an `R32Float` render attachment at output size:
 //! linear camera depth, 0 at near, 1 at far (including the background).
@@ -9,8 +9,7 @@
 //! `scale` reduces internal render resolution; the caller supplies rect size,
 //! never a full-screen texture for a small model. Targets persist until resize.
 //! `animated()` is false for no clip, orbit=0 and parallax=0: bake that output.
-//! `render_into` uses view slot 0. For several screens before one submit, use
-//! `render_into_for_screen(..., screen)`; mesh and material resources are shared.
+//! Several screens may be recorded before one submit; mesh and material resources are shared.
 
 use super::{Frame, Redraw, Source, Visibility, begin};
 use crate::gpu::Gpu;
@@ -156,6 +155,7 @@ impl SceneRenderer {
             || self.options.parallax != 0.0
             || self.clip.is_some_and(|i| self.data.clips[i].duration > 0.0)
     }
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn render_into(
         &mut self,
@@ -181,7 +181,7 @@ impl SceneRenderer {
             Vec2::ZERO,
         );
     }
-    /// Same API with a persistent view slot for stacks shared by several screens.
+    /// `screen` is a persistent view slot, for stacks shared by several screens.
     /// Distinct slots may be encoded before one submit, sharing mesh/material resources.
     #[allow(clippy::too_many_arguments)]
     pub fn render_into_for_screen(

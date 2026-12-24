@@ -18,9 +18,6 @@ use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
-use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
-};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS, SetSuspendState};
 use windows::Win32::System::Shutdown::{
     EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EXIT_WINDOWS_FLAGS, ExitWindowsEx, LockWorkStation,
@@ -32,13 +29,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LEFT, VK_LWIN, VK_RIGHT,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetLastActivePopup, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
-    SC_MINIMIZE, SC_RESTORE, SC_TASKLIST, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
+    SC_MINIMIZE, SC_RESTORE, SC_TASKLIST, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
     WM_SYSCOMMAND,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR};
 
 use crate::actions::{Direction, Native, Panel, PowerAction};
 
@@ -159,28 +155,14 @@ pub fn open(target: String) {
             if open_file(&target) {
                 return;
             }
-            // SAFETY: COM for ShellExecute on this short-lived thread; valid strings.
-            let opened = unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-                let run = |file: &str, args: Option<&str>| {
-                    let text = |t: &Option<HSTRING>| t.as_ref().map_or(PCWSTR::null(), |t| PCWSTR(t.as_ptr()));
-                    let (args, folder) = (args.map(HSTRING::from), folder_of(file));
-                    let result = ShellExecuteW(
-                        None,
-                        w!("open"),
-                        &HSTRING::from(file),
-                        text(&args),
-                        text(&folder),
-                        SW_SHOWNORMAL,
-                    );
-                    result.0 as isize > 32
-                };
+            let run = |file: &str, args| glaze_desktop::opening::open("open", file, args, folder_of(file).as_ref());
+            let opened = run(&target, None).or_else(|e| match target.starts_with("shell:") {
                 // `shell:AppsFolder\…` items open through Explorer when the direct way fails.
-                run(&target, None)
-                    || (target.starts_with("shell:") && run("explorer.exe", Some(&target)))
-            };
-            if !opened {
-                log::warn!("couldn't open {target:?}");
+                true => run("explorer.exe", Some(&target)),
+                false => Err(e),
+            });
+            if let Err(e) = opened {
+                log::warn!("couldn't open {target:?}: {e}");
             }
         });
     if let Err(e) = spawned {

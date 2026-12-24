@@ -1676,19 +1676,24 @@ fn widgets_wait_a_moment_for_a_display_that_left() {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
     let mut gone = None;
-    assert!(!wait_for_display(&both, &one, &mut gone, at(0)));
+    use DisplayChange::{Displays, None as Nothing, Room};
+    assert_eq!(display_change(&both, &one, &mut gone, at(0)), Nothing);
     assert_eq!(gone, Some(at(1_000)));
-    assert!(!wait_for_display(&both, &both, &mut gone, at(400)), "it came back: nothing moved");
+    assert_eq!(display_change(&both, &both, &mut gone, at(400)), Nothing, "it came back: nothing moved");
     assert_eq!(gone, None);
 
-    assert!(!wait_for_display(&both, &one, &mut gone, at(2_000)));
-    assert!(!wait_for_display(&both, &one, &mut gone, at(2_900)));
-    assert!(wait_for_display(&both, &one, &mut gone, at(3_000)), "it stayed away");
+    assert_eq!(display_change(&both, &one, &mut gone, at(2_000)), Nothing);
+    assert_eq!(display_change(&both, &one, &mut gone, at(2_900)), Nothing);
+    assert_eq!(display_change(&both, &one, &mut gone, at(3_000)), Displays, "it stayed away");
     assert_eq!(gone, None);
     // A display that joins, or one that only changes its size, is taken at once.
-    assert!(wait_for_display(&one, &both, &mut gone, at(4_000)));
+    assert_eq!(display_change(&one, &both, &mut gone, at(4_000)), Displays);
     let moved = [screen("D1", 0), screen("D2", 2560)];
-    assert!(wait_for_display(&both, &moved, &mut gone, at(4_000)));
+    assert_eq!(display_change(&both, &moved, &mut gone, at(4_000)), Displays);
+    // The dock comes or goes: nobody's drag or text field ends for that.
+    let mut docked = both.clone();
+    docked[0].work.height -= 72;
+    assert_eq!(display_change(&both, &docked, &mut gone, at(4_000)), Room);
 }
 
 /// A carried widget brings its own plate, opaque while it moves; once it has landed the plate

@@ -159,15 +159,10 @@ pub fn terminal(line: &str) {
 }
 
 pub fn run_as_admin(path: &str) {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, PCWSTR, w};
-    let (target, folder) = (HSTRING::from(path), system::folder_of(path));
+    let path = path.to_owned();
+    // It waits until the person has answered Windows' question. A no is no mistake.
     std::thread::spawn(move || {
-        let _sta = glaze_desktop::desktop_wallpaper::Apartment::enter().ok();
-        let folder = folder.as_ref().map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr()));
-        // SAFETY: the worker owns both strings until the elevation prompt has closed.
-        unsafe { ShellExecuteW(None, w!("runas"), &target, PCWSTR::null(), folder, SW_SHOWNORMAL) };
+        let _ = glaze_desktop::opening::open("runas", &path, None, system::folder_of(&path).as_ref());
     });
 }
 

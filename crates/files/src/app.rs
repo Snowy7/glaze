@@ -165,7 +165,6 @@ pub enum Drag {
 
 #[derive(Default)]
 pub struct Geometry {
-    pub tabs: Rect,
     pub preview: Rect,
     pub preview_pane: Rect,
     pub viewport: Rect,

@@ -745,7 +745,6 @@ pub(crate) fn compose_scaled(
             edit = pal.input_rect;
         }
         app.geometry = Geometry {
-            tabs,
             viewport: storage_area,
             address: address_inner,
             edit,
@@ -1271,7 +1270,6 @@ pub(crate) fn compose_scaled(
         );
     }
     app.geometry = Geometry {
-        tabs,
         preview: preview_body,
         preview_pane: preview,
         viewport: content,

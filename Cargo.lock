@@ -1811,6 +1811,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "glaze-desktop",
  "hyper",
  "log",
  "serde",
@@ -2177,6 +2178,7 @@ version = "0.6.15"
 dependencies = [
  "anyhow",
  "glaze-config",
+ "glaze-desktop",
  "glaze-integrations",
  "glaze-plugin-api",
  "glaze-plugin-sdk",

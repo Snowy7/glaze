@@ -89,7 +89,7 @@ fn switcher_screen(front: Option<isize>) -> Screen {
 }
 
 /// Whether the display topology (count, device names, bounds, DPI, or primary role) changed.
-fn monitors_changed(old: &[Monitor], current: &[Monitor]) -> bool {
+pub(crate) fn monitors_changed(old: &[Monitor], current: &[Monitor]) -> bool {
     old.len() != current.len()
         || current.iter().any(|m| {
             !old.iter().any(|prev| {

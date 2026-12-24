@@ -15,6 +15,7 @@ pub mod health;
 pub mod hold;
 mod host;
 mod monitors;
+pub mod opening;
 pub mod others;
 mod power;
 pub mod raw_input;
