@@ -214,6 +214,9 @@ pub struct App {
     pub scheme_override: Option<Scheme>,
     pub interaction: Interaction,
     pub location: Option<Location>,
+    pub headless: bool,
+    pub index_progress: Option<glaze_index::Progress>,
+    pub search_notice: Option<crate::search::Notice>,
     pub loading: bool,
     pub elapsed_ms: u128,
     pub status: String,
@@ -290,7 +293,11 @@ pub fn shift() -> bool {
 
 pub fn clipboard_has_files() -> bool {
     // SAFETY: this read-only format query neither opens the clipboard nor borrows its data.
-    unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(15) }.is_ok()
+    unsafe {
+        use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+        IsClipboardFormatAvailable(15).is_ok()
+            || IsClipboardFormatAvailable(RegisterClipboardFormatW(windows::Win32::UI::Shell::CFSTR_SHELLIDLIST)).is_ok()
+    }
 }
 
 impl App {
@@ -380,6 +387,9 @@ impl App {
             scheme_override,
             interaction: Interaction::default(),
             location: None,
+            headless: false,
+            index_progress: None,
+            search_notice: None,
             loading: true,
             elapsed_ms: 0,
             status: String::new(),
@@ -710,6 +720,7 @@ impl App {
         self.menu.close();
         self.search.set_text("")?;
         self.query_text.clear();
+        self.search_notice = None;
         self.indexed = false;
         self.query = 0;
         self.typeahead.clear();
@@ -830,14 +841,14 @@ impl App {
 
     // Picker navigation must not overwrite the browser's saved tabs or preferences.
     fn save_preferences(&self) -> Result<()> {
-        if self.picker.is_none() {
+        if !self.headless && self.picker.is_none() {
             self.preferences.save()?;
         }
         Ok(())
     }
 
     pub fn save_session(&mut self) -> Result<()> {
-        if self.picker.is_some() || self.carried_from.is_some() {
+        if self.headless || self.picker.is_some() || self.carried_from.is_some() {
             return Ok(());
         }
         let tabs: Vec<String> = self.tabs.iter().map(|t| t.path.clone()).collect();
@@ -896,6 +907,7 @@ impl App {
             self.scroll = tab.scroll;
             // The previous geometry belongs to a different tab's scroll position.
             self.geometry.list = Default::default();
+            self.search_notice = None;
             self.query_text = tab.query_text;
             self.search.set_text(&self.query_text)?;
             self.indexed = tab.indexed;
@@ -1391,8 +1403,10 @@ impl App {
                 if entry.directory {
                     self.status = "Restore this folder to open it".into();
                 }
-            } else if entry.directory {
+            } else if entry.directory || shell::zip(&entry.path) {
                 self.navigate(entry.path, true)?;
+            } else if !self.indexed && self.location.as_ref().is_some_and(|l| !l.filesystem) {
+                self.ask_shell(move |_| shell::open_virtual(&entry.path));
             } else {
                 self.ask_shell(move |_| shell::open(&entry.path));
             }
@@ -1556,7 +1570,7 @@ impl App {
                     self.status = "An operation is already running".into();
                     return Ok(());
                 }
-                if let Some(location) = self.location.as_ref().filter(|l| l.filesystem)
+                if let Some(location) = self.location.as_ref().filter(|l| l.accepts_files())
                     && clipboard_has_files()
                 {
                     let folder = location.path.clone();
@@ -2012,12 +2026,13 @@ impl App {
         } else {
             self.query_text.clone()
         };
-        self.backend
-            .search(text, self.entries.clone(), self.sort, self.sizes.clone())
+        let folder = self.location.as_ref().filter(|l| l.filesystem).map(|l| l.path.clone());
+        self.backend.search(text, folder, self.entries.clone(), self.sort, self.sizes.clone())
     }
 
     fn run_search(&mut self) {
         let text = self.search.text().unwrap_or_default();
+        self.search_notice = (!text.is_empty()).then_some(crate::search::Notice::Searching);
         self.query_text = text.clone();
         self.query = if text.is_empty() {
             self.backend
@@ -2137,7 +2152,7 @@ impl App {
                     "Paste",
                     Command::Paste,
                     '\u{E77F}',
-                    writable && clipboard_has_files(),
+                    !self.busy && self.location.as_ref().is_some_and(Location::accepts_files) && clipboard_has_files(),
                 ),
             ]);
         }
@@ -3473,6 +3488,10 @@ impl App {
                         changed = true;
                     }
                 }
+                Reply::Index(progress) => {
+                    changed |= self.index_progress != progress;
+                    self.index_progress = progress;
+                }
                 Reply::DriveSpace { path, space } => {
                     self.drive_spaces.insert(path, space);
                     changed = true;
@@ -3579,6 +3598,7 @@ impl App {
                         if let Some(location) = &self.location
                             && location.filesystem
                             && self.picker.is_none()
+                            && !self.headless
                             && self.preferences.record_recent(&location.path)
                         {
                             let _ = self.preferences.save();
@@ -3634,9 +3654,13 @@ impl App {
                     query,
                     entries,
                     indexed,
+                    notice,
                 } if epoch == self.epoch && query == self.query => {
+                    self.search_notice = notice;
                     changed = true;
-                    self.replace_shown(entries.clone())?;
+                    if self.shown != entries {
+                        self.replace_shown(entries.clone())?;
+                    }
                     self.indexed = indexed;
                     if self.query_text.is_empty() {
                         self.entries = entries;
@@ -4628,6 +4652,8 @@ pub(super) mod tests {
         app.loading = false;
         app.preferences.preview = true;
         app.preferences.widths.clear();
+        app.preferences.density = crate::model::Density::Compact;
+        app.headless = true;
         app.shown = Arc::new(
             [
                 "Archive",
@@ -4696,6 +4722,29 @@ pub(super) mod tests {
                     .rect
                     .contains(control(TAB_CLOSE + 1).rect.center())
             );
+            let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        app.preferences.preview = false;
+        app.preferences.view = View::Details;
+        app.preferences.density = crate::model::Density::Compact;
+        app.selection.clear();
+        let rows = app.shown.clone();
+        for (file, scheme, w, h, empty) in [
+            ("reading-small-dark", Scheme::Dark, 760, 540, true),
+            ("reading-small-light", Scheme::Light, 760, 540, false),
+            ("reading-large-dark", Scheme::Dark, 1280, 720, false),
+            ("reading-large-light", Scheme::Light, 1280, 720, true),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.query_text = "Winter".into();
+            app.search.set_text(&app.query_text)?;
+            app.indexed = true;
+            app.search_notice = Some(crate::search::Notice::Index(glaze_index::Progress::Reading {
+                drive: "D:".into(), files: 1_240_000, total: None,
+            }));
+            app.shown = if empty { Arc::default() } else { Arc::new(vec![rows[5].clone()]) };
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (w,h), 12., false, 1.);
             let image = glaze_ui::render(&mut ui, &list, w, h)?;
             glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
         }

@@ -4,6 +4,7 @@ mod archive;
 mod backend;
 mod batch_rename;
 mod columns;
+mod copy;
 mod model;
 mod native;
 mod order;
@@ -13,6 +14,7 @@ mod preview;
 mod progress;
 mod recycle;
 mod rows;
+mod search;
 mod shell;
 mod storage;
 mod tab_drag;
@@ -27,7 +29,7 @@ pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }
-    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--pick")) {
+    if !std::env::args_os().skip(1).take_while(|arg| arg != "--").any(|arg| arg == "--pick" || arg == "--snap") {
         glaze_desktop::init_logging();
         glaze_telemetry::init(glaze_telemetry::Process::Files);
         glaze_desktop::health::watch();
@@ -63,6 +65,9 @@ fn run() -> anyhow::Result<()> {
     let mut path = String::new();
     let mut scheme = None;
     let mut no_activate = false;
+    let mut snap = None;
+    let mut size = (1100, 720);
+    let mut scale = 1.0_f32;
     let mut carried = None;
     let mut picking = None;
     while let Some(arg) = args.next() {
@@ -76,6 +81,13 @@ fn run() -> anyhow::Result<()> {
                 picking = Some((HWND(window as _), dialog::connect(window)?));
                 break;
             }
+            "--snap" => snap = Some(args.next().ok_or_else(|| anyhow::anyhow!("Missing PNG path"))?),
+            "--size" => {
+                let value = args.next().unwrap_or_default();
+                let (w, h) = value.split_once('x').ok_or_else(|| anyhow::anyhow!("Use WIDTHxHEIGHT"))?;
+                size = (w.parse::<u32>()?, h.parse::<u32>()?);
+            }
+            "--scale" => scale = args.next().unwrap_or_default().parse()?,
             "--light" => scheme = Some(Scheme::Light),
             "--dark" => scheme = Some(Scheme::Dark),
             "--no-activate" | "--inactive" => no_activate = true,
@@ -127,6 +139,26 @@ fn run() -> anyhow::Result<()> {
     } else {
         app::App::new(path, scheme)?
     };
+    if let Some(output) = snap {
+        anyhow::ensure!((0.5..=4.0).contains(&scale) && (320..=8192).contains(&size.0)
+            && (240..=8192).contains(&size.1) && size.0 * size.1 <= 24_000_000, "Invalid picture size");
+        app.headless = true;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.loading && std::time::Instant::now() < until {
+            app.replies()?;
+            if app.loading {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let list = view::compose_scaled(&mut app, &mut ui, size, 12.0 * scale, false, scale);
+        let image = glaze_ui::render(&mut ui, &list, size.0, size.1)?;
+        std::fs::write(output, glaze_ui::el::png(&image))?;
+        drop(app);
+        drop(ui);
+        // SAFETY: the hidden surface and its OLE registrations have been released.
+        unsafe { OleUninitialize() };
+        return Ok(());
+    }
     glaze_app::native::set_icon(app.surface.hwnd(), app.surface.scale());
     let hwnd = app.surface.hwnd().0 as usize;
     let reload = WM_APP + 172;

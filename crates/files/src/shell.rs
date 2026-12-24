@@ -64,9 +64,15 @@ impl Location {
         is_this_pc(&self.path)
     }
 
+    // Portable devices are virtual descendants of This PC. The shell provider
+    // decides whether a particular device folder can receive a copy.
+    pub fn accepts_files(&self) -> bool {
+        self.filesystem || self.path.starts_with(r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\")
+    }
+
     /// Where a drop on the open folder goes. On the Recycle Bin it deletes.
     pub fn drop_path(&self) -> Option<String> {
-        (self.filesystem || trash::is(&self.path)).then(|| self.path.clone())
+        (self.accepts_files() || trash::is(&self.path)).then(|| self.path.clone())
     }
 }
 
@@ -106,6 +112,10 @@ pub fn drive_space(path: &str) -> Option<crate::model::DriveSpace> {
         .map(|()| crate::model::DriveSpace { free, total })
 }
 
+pub fn zip(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
 pub fn resolve(path: &str, base: Option<&str>) -> Result<Location> {
     let path = path.trim().trim_matches('"');
     let path = if !path.starts_with("shell:")
@@ -125,7 +135,9 @@ pub fn resolve(path: &str, base: Option<&str>) -> Result<Location> {
         attrs.contains(SFGAO_FOLDER),
         "This location is not a folder"
     );
-    let filesystem = attrs.contains(SFGAO_FILESYSTEM);
+    // Windows advertises compressed folders as both files and folders.
+    // Bind their shell enumerator instead of asking FindFirstFile for zip\*.
+    let filesystem = attrs.contains(SFGAO_FILESYSTEM) && !(zip(&path) && Path::new(&path).is_file());
     Ok(Location {
         path: display(
             &shell,
@@ -232,6 +244,17 @@ pub fn enumerate(
     }
     let (hidden, protected) = hidden_settings();
     let mut entries = Vec::new();
+    // Publish small slow listings promptly, then grow the page geometrically so
+    // sorting and copying a large directory remains bounded.
+    let mut next = 128;
+    let mut last = std::time::Instant::now();
+    let mut publish = |entries: &[Entry]| {
+        if entries.len() >= next || (entries.len() < 4096 && last.elapsed().as_millis() >= 120) {
+            first(entries);
+            next = (entries.len() * 2).max(128);
+            last = std::time::Instant::now();
+        }
+    };
     if location.filesystem {
         let pattern = Path::new(&location.path).join("*");
         let mut data = WIN32_FIND_DATAW::default();
@@ -262,9 +285,7 @@ pub fn enumerate(
                 let entry = from_find(&location.path, &data);
                 if entry.name != "." && entry.name != ".." {
                     entries.push(entry);
-                    if entries.len() == 128 {
-                        first(&entries);
-                    }
+                    publish(&entries);
                 }
             }
             // SAFETY: the find guard is live and data is a correctly sized writable WIN32_FIND_DATAW.
@@ -299,9 +320,14 @@ pub fn enumerate(
             {
                 continue;
             }
+            let (Ok(path), Ok(name)) = (display(&shell, SIGDN_DESKTOPABSOLUTEPARSING),
+                display(&shell, SIGDN_NORMALDISPLAY)) else {
+                // A device can disconnect during enumeration.
+                continue;
+            };
             entries.push(Entry {
-                path: display(&shell, SIGDN_DESKTOPABSOLUTEPARSING)?,
-                name: display(&shell, SIGDN_NORMALDISPLAY)?,
+                path,
+                name,
                 directory: attrs.contains(SFGAO_FOLDER),
                 size: None,
                 modified: 0,
@@ -314,9 +340,7 @@ pub fn enumerate(
                 hidden: attrs.contains(SFGAO_HIDDEN),
                 from: None,
             });
-            if entries.len() == 128 {
-                first(&entries);
-            }
+            publish(&entries);
         }
     }
     Ok(entries)
@@ -500,6 +524,26 @@ pub fn drives() -> Vec<String> {
 /// Opens a file as a double click does, in Glaze's own app where that is in Windows' place. This
 /// and the next three may wait for a drive, for the program or for an extension: only on a thread
 /// that can (`Backend::ask_shell`).
+pub fn open_virtual(path: &str) -> Result<()> {
+    let shell = item(path)?;
+    // SAFETY: the absolute PIDL is owned until ShellExecuteExW returns and
+    // task-freed once, also on a failed association.
+    unsafe {
+        let id = SHGetIDListFromObject(&shell)?;
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_IDLIST | SEE_MASK_NOASYNC,
+            lpIDList: id.cast(),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let result = ShellExecuteExW(&mut info);
+        CoTaskMemFree(Some(id.cast()));
+        result?;
+    }
+    Ok(())
+}
+
 pub fn open(path: &str) -> Result<()> {
     if glaze_bars::system::open_file(path) {
         return Ok(());
@@ -948,6 +992,25 @@ mod tests {
             entries.iter().any(|entry| entry.path.starts_with("C:")),
             "{entries:?}"
         );
+    }
+
+    #[test]
+    fn zip_folders_are_browsable_without_extracting() -> Result<()> {
+        let _apartment = Apartment::new()?;
+        let root = std::env::temp_dir().join(format!("glaze-browse-{}", std::process::id()));
+        let nested = root.join("Photos");
+        std::fs::create_dir_all(&nested)?;
+        std::fs::write(nested.join("notes.txt"), "inside")?;
+        let zip = crate::archive::run(&[nested.display().to_string()], false)?;
+        let location = resolve(&zip.to_string_lossy(), None)?;
+        assert!(!location.filesystem);
+        let entries = enumerate(&location, || false, |_| {})?;
+        let folder = resolve(&entries[0].path, None)?;
+        let files = enumerate(&folder, || false, |_| {})?;
+        assert_eq!(files.len(), 1);
+        assert!(files[0].path.ends_with("notes.txt"));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

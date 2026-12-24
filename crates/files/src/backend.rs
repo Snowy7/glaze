@@ -27,6 +27,7 @@ pub struct ImageReply {
 }
 
 pub enum Reply {
+    Index(Option<glaze_index::Progress>),
     Picker(crate::app::picker::Update),
     Storage(Arc<std::sync::atomic::AtomicBool>, crate::storage::Update),
     Bin(
@@ -72,6 +73,7 @@ pub enum Reply {
         query: u64,
         entries: Arc<Vec<Entry>>,
         indexed: bool,
+        notice: Option<crate::search::Notice>,
     },
     Sizes {
         epoch: u64,
@@ -102,14 +104,6 @@ enum Job {
         path: String,
         sort: Sort,
     },
-    Search {
-        epoch: u64,
-        query: u64,
-        text: String,
-        entries: Arc<Vec<Entry>>,
-        sort: Sort,
-        sizes: HashMap<String, crate::model::Size>,
-    },
     Sort {
         epoch: u64,
         query: u64,
@@ -121,6 +115,7 @@ enum Job {
 
 pub struct Backend {
     jobs: Sender<Job>,
+    searches: Sender<crate::search::Task>,
     images: SyncSender<(u64, String, i32, bool)>,
     pub replies: Receiver<Reply>,
     pub image_replies: Receiver<ImageReply>,
@@ -145,6 +140,12 @@ fn send(sender: &Sender<Reply>, hwnd: usize, reply: Reply) {
 fn send_image(sender: &SyncSender<ImageReply>, hwnd: usize, reply: ImageReply) {
     if sender.send(reply).is_ok() {
         wake(hwnd);
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.cancel_query();
     }
 }
 
@@ -205,6 +206,41 @@ impl Backend {
                     }
                 })?;
         }
+        let (searches, requests) = mpsc::channel::<crate::search::Task>();
+        {
+            let (out, current) = (sender.clone(), query.clone());
+            std::thread::Builder::new().name("files-search".into()).spawn(move || {
+                let mut was_busy = false;
+                loop {
+                    // While no search is active, keep only the placeholder up to
+                    // date. A settled index leaves this worker blocked on input.
+                    let progress = glaze_index::pipe::request(&glaze_index::Request::Status, 100)
+                        .ok().and_then(|response| response.progress)
+                        .filter(glaze_index::Progress::busy);
+                    let busy = progress.is_some();
+                    if busy || was_busy {
+                        send(&out, hwnd, Reply::Index(progress));
+                    }
+                    was_busy = busy;
+                    let mut task = if busy {
+                        match requests.recv_timeout(std::time::Duration::from_secs(1)) {
+                            Ok(task) => task,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    } else if let Ok(task) = requests.recv() {
+                        task
+                    } else {
+                        return;
+                    };
+                    while let Ok(newer) = requests.try_recv() {
+                        task = newer;
+                    }
+                    let ticket = task.query;
+                    task.run(|| current.load(Ordering::Relaxed) != ticket, |reply| send(&out, hwnd, reply));
+                }
+            })?;
+        }
         let (out, current, current_other, active_query) = (
             sender.clone(),
             epoch.clone(),
@@ -262,7 +298,6 @@ impl Backend {
                     }
                     let epoch = match &job {
                         Job::Folder { epoch, .. }
-                        | Job::Search { epoch, .. }
                         | Job::Sort { epoch, .. } => *epoch,
                         Job::OtherFolder { .. } | Job::ColumnFolder { .. } => unreachable!(),
                     };
@@ -385,104 +420,6 @@ impl Backend {
                                     let _ = sizes_tx.send((epoch, location.path));
                                 }
                             }
-                            Job::Search {
-                                query,
-                                text,
-                                entries,
-                                sort,
-                                sizes,
-                                ..
-                            } => {
-                                if active_query.load(Ordering::Relaxed) != query {
-                                    return Ok(());
-                                }
-                                let local = text.strip_prefix("here:");
-                                let indexed = (local.is_none() && !text.trim().is_empty())
-                                    .then(|| {
-                                        glaze_index::pipe::request(
-                                            &glaze_index::Request::Search {
-                                                query: text.clone(),
-                                                limit: 2000,
-                                            },
-                                            250,
-                                        )
-                                    })
-                                    .transpose()
-                                    .ok()
-                                    .flatten()
-                                    .filter(|r| r.error.is_none());
-                                if current.load(Ordering::Relaxed) != epoch
-                                    || active_query.load(Ordering::Relaxed) != query
-                                {
-                                    return Ok(());
-                                }
-                                let from_index = indexed.is_some();
-                                let mut filtered = if let Some(response) = indexed {
-                                    response
-                                        .hits
-                                        .into_iter()
-                                        .map(|hit| Entry {
-                                            name: hit.name,
-                                            path: hit.path,
-                                            directory: hit.directory,
-                                            size: Some(crate::model::Size::indexed(
-                                                hit.size,
-                                                hit.size_unknown,
-                                                hit.excluded,
-                                            )),
-                                            modified: (u64::from(hit.modified) + 11_644_473_600)
-                                                * 10_000_000,
-                                            kind: if hit.directory { "Folder" } else { "File" }
-                                                .into(),
-                                            hidden: false,
-                                            from: None,
-                                        })
-                                        .collect::<Vec<_>>()
-                                } else if text.is_empty() {
-                                    entries.as_ref().clone()
-                                } else {
-                                    let text = local.unwrap_or(&text).trim().to_lowercase();
-                                    entries
-                                        .iter()
-                                        .filter(|entry| {
-                                            if local.is_some() {
-                                                matches_here(&entry.name, entry.directory, &text)
-                                            } else {
-                                                entry.name.to_lowercase().contains(&text)
-                                            }
-                                        })
-                                        .cloned()
-                                        .collect()
-                                };
-                                if current.load(Ordering::Relaxed) != epoch
-                                    || active_query.load(Ordering::Relaxed) != query
-                                {
-                                    return Ok(());
-                                }
-                                if !from_index {
-                                    for entry in &mut filtered {
-                                        if entry.directory {
-                                            entry.size =
-                                                sizes.get(&entry.path).copied().or(entry.size);
-                                        }
-                                    }
-                                }
-                                sort.apply(&mut filtered);
-                                if current.load(Ordering::Relaxed) == epoch
-                                    && active_query.load(Ordering::Relaxed) == query
-                                {
-                                    send(
-                                        &out,
-                                        hwnd,
-                                        Reply::Search {
-                                            epoch,
-                                            query,
-                                            entries: Arc::new(filtered),
-                                            indexed: from_index,
-                                        },
-                                    );
-                                }
-                            }
                             Job::Sort {
                                 query,
                                 entries,
@@ -511,6 +448,7 @@ impl Backend {
                                             query,
                                             entries: Arc::new(entries),
                                             indexed: false,
+                                            notice: None,
                                         },
                                     );
                                 }
@@ -559,6 +497,7 @@ impl Backend {
             })?;
         Ok(Self {
             jobs,
+            searches,
             images,
             replies,
             image_replies,
@@ -592,12 +531,14 @@ impl Backend {
     pub fn search(
         &self,
         text: String,
+        folder: Option<String>,
         entries: Arc<Vec<Entry>>,
         sort: Sort,
         sizes: HashMap<String, crate::model::Size>,
     ) -> u64 {
         let query = self.query.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.jobs.send(Job::Search {
+        let _ = self.searches.send(crate::search::Task {
+            folder,
             epoch: self.epoch.load(Ordering::Relaxed),
             query,
             text,
@@ -800,16 +741,10 @@ impl Backend {
         std::thread::Builder::new()
             .name("files-transfer".into())
             .spawn(move || {
-                let result = shell::Apartment::new()
-                    .and_then(|_apartment| {
-                        let emit_out = out.clone();
-                        let dialog =
-                            crate::progress::Dialog::new(id, verb, from, to, state, move |snap| {
-                                send(&emit_out, hwnd, Reply::TransferProgress(snap))
-                            });
-                        shell::operate_with_dialog(operation, HWND(hwnd as _), Some(dialog))
-                    })
-                    .map_err(|e| format!("{e:#}"));
+                let emit_out = out.clone();
+                let result = crate::copy::run(operation, hwnd, id, (verb, from, to), state, move |snap| {
+                    send(&emit_out, hwnd, Reply::TransferProgress(snap))
+                }).map_err(|e| format!("{e:#}"));
                 send(&out, hwnd, Reply::TransferDone(id, result));
             })?;
         Ok(())
@@ -904,7 +839,7 @@ impl Drop for FolderWatch {
 }
 
 // Local searches are independent of index availability or coverage.
-fn matches_here(name: &str, dir: bool, text: &str) -> bool {
+pub(crate) fn matches_here(name: &str, dir: bool, text: &str) -> bool {
     let name = name.to_lowercase();
     text.split_whitespace().all(|word| match word {
         "kind:folder" => dir,

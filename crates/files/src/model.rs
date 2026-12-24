@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, collections::BTreeSet};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub path: String,
     pub name: String,
@@ -321,8 +321,8 @@ pub fn size_label(size: u64) -> String {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Density {
-    Compact,
     #[default]
+    Compact,
     Comfortable,
 }
 
@@ -635,7 +635,7 @@ mod tests {
         let old: Preferences = serde_json::from_str(r#"{"pins":[],"view":"Details"}"#).unwrap();
         assert_eq!(old.session(), (vec!["shell:profile".into()], 0));
         assert_eq!(old.icon_size, 72);
-        assert_eq!(old.density, Density::Comfortable);
+        assert_eq!(old.density, Density::Compact);
         assert_eq!(step_icon_size(72, 1), 96);
         assert_eq!(step_icon_size(72, -1), 64);
         assert_eq!(step_icon_size(256, 1), 256);

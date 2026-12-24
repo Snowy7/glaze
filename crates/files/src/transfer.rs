@@ -90,7 +90,19 @@ pub fn copy(items: &[Picked], cutting: bool) -> Result<()> {
 
 pub fn files(data: &IDataObject) -> Result<Vec<String>> {
     // SAFETY: IDataObject returns an owned medium, released by the immediately constructed guard.
-    let medium = Medium(unsafe { data.GetData(&format(15)) }?);
+    let Ok(medium) = (unsafe { data.GetData(&format(15)) }) else {
+        // ZIP folders and portable devices can supply shell items without CF_HDROP.
+        // SAFETY: owned interfaces on the calling OLE apartment, each index below count.
+        unsafe {
+            let items: IShellItemArray = SHCreateShellItemArrayFromDataObject(data)?;
+            let count = items.GetCount()?;
+            ensure!(count <= 100_000, "Too many clipboard files");
+            return (0..count).map(|i| {
+                crate::shell::display(&items.GetItemAt(i)?, SIGDN_DESKTOPABSOLUTEPARSING)
+            }).collect();
+        }
+    };
+    let medium = Medium(medium);
     ensure!(
         medium.0.tymed == TYMED_HGLOBAL.0 as u32,
         "Clipboard does not contain files"

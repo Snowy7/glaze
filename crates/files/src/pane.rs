@@ -156,6 +156,10 @@ impl App {
         self.split = Some(split);
 
         self.search.set_text(&self.query_text)?;
+        self.search_notice = None;
+        self.epoch = self.backend.folder(self.tabs[self.active_tab].path.clone(), None, self.sort);
+        self.refreshing = true;
+        self.loading = true;
         self.tabs[self.active_tab].location = self.location.clone();
         if let Some(loc) = &self.location {
             self.set_window_title(&loc.name);

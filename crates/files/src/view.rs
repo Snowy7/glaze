@@ -140,7 +140,7 @@ fn field(
         inner = text;
         f.quiet_icon_button(
             CLEAR_SEARCH,
-            clear.inset(Insets::xy(0.0, f.px(6.0))),
+            Rect::new(clear.left, well.top, clear.width(), well.height()),
             Icon::Close,
             "Clear search (Esc)",
             true,
@@ -234,14 +234,14 @@ pub(crate) fn compose_scaled(
             glaze_app::glass::wash(theme.dark(), surface.material.tint),
         );
     }
-    let (title, rest) = bounds.take_top(px(50.0), 0.0);
-    let (navigation, rest) = rest.take_top(px(56.0), 0.0);
+    let (title, rest) = bounds.take_top(px(glaze_app::parts::TITLE), 0.0);
+    let (navigation, rest) = rest.take_top(px(40.0), 0.0);
     let picking = app.picker.is_some();
     let (status, body) = rest.take_bottom(
         px(match &app.picker {
             Some(p) if p.save() => 104.,
             Some(_) => 60.,
-            None => 32.,
+            None => 28.,
         }),
         0.,
     );
@@ -250,12 +250,12 @@ pub(crate) fn compose_scaled(
         px(if bounds.width() < px(950.) {
             164.
         } else {
-            200.
+            188.
         }),
         0.0,
     );
     let storage_area = main;
-    let (commands, main) = main.take_top(px(54.0), 0.0);
+    let (commands, main) = main.take_top(px(40.0), 0.0);
     let (preview, main) = if show_preview {
         main.take_right(
             px(360.0).min((main.width() * 0.34).max(px(258.0))).round(),
@@ -322,7 +322,7 @@ pub(crate) fn compose_scaled(
     app.surface.set_chrome(&chrome);
 
     if !picking {
-        let tab_area = tabs.inset(Insets::xy(0.0, px(7.0)));
+        let tab_area = tabs.inset(Insets::xy(0.0, px(5.0)));
         // A tab on its way leaves the row, and the others keep a place free where it would go.
         let carried = app.tab_drag.carried().map(|c| c.index);
         let gap = app
@@ -465,7 +465,7 @@ pub(crate) fn compose_scaled(
             );
             f.quiet_icon_button(
                 TAB_CLOSE + index as u32,
-                close.inset(Insets::xy(0.0, px(5.0))),
+                close,
                 Icon::Close,
                 "Close tab (Ctrl+W)",
                 true,
@@ -497,7 +497,7 @@ pub(crate) fn compose_scaled(
             );
         }
     }
-    let nav = navigation.inset(Insets::xy(px(16.0), px(9.0)));
+    let nav = navigation.inset(Insets::xy(px(16.0), px(5.0)));
     let (moves, nav) = nav.take_left(px(156.0), px(12.0));
     for (index, id, icon, label, enabled) in [
         (
@@ -532,6 +532,15 @@ pub(crate) fn compose_scaled(
         f.quiet_icon_button(id, rect, icon, label, enabled, false);
     }
     let (search, address) = nav.take_right(px(260.0).min(nav.width() * 0.36), px(12.0));
+    let notice = app.search_notice.as_ref();
+    let busy = notice.is_some_and(crate::search::Notice::busy);
+    let message = notice.map(crate::search::Notice::message);
+    let placeholder = match &app.index_progress {
+        Some(glaze_index::Progress::Reading { drive, .. }) => format!("Search while reading {drive}"),
+        Some(glaze_index::Progress::Updating) => "Search while updating".into(),
+        Some(_) => "Loading file search\u{2026}".into(),
+        None => "Search files or text:\u{2026}".into(),
+    };
     let search_inner = if app.storage.active() {
         Rect::default()
     } else {
@@ -539,7 +548,7 @@ pub(crate) fn compose_scaled(
             SEARCH,
             search,
             Role::TextInput,
-            "Search all (Ctrl+E) or this folder (Ctrl+Shift+F)",
+            message.as_deref().unwrap_or("Search all (Ctrl+E), this folder (Ctrl+Shift+F), or use text: to look inside files"),
             true,
             None,
         );
@@ -550,12 +559,18 @@ pub(crate) fn compose_scaled(
             if app.in_bin() {
                 "Search the Recycle Bin"
             } else {
-                "Search files"
+                &placeholder
             },
             app.field == Field::Search,
             Some(Icon::Search),
         )
     };
+    if app.headless && !app.query_text.is_empty() && !app.storage.active() {
+        f.text_in(search_inner, &app.query_text, TextRole::Body, color.label, Align::Start);
+    }
+    if busy && !app.storage.active() {
+        f.fill(search.take_bottom(px(2.), 0.).0.inset(Insets::xy(px(6.), 0.)), px(1.), color.accent);
+    }
     let address_inner;
     let mut crumbs = Vec::new();
     f.hit(
@@ -645,10 +660,7 @@ pub(crate) fn compose_scaled(
         color.secondary,
         Align::Start,
     );
-    let side_h = if picking {
-        let rows = (side_list.height() / px(34.)).round().max(1.);
-        (side_list.height() / rows).floor()
-    } else { px(36.) };
+    let side_h = px(glaze_app::parts::ROW);
     let side_offset = app.sidebar_scroll.offset(now);
     f.scroll(side_list, &app.sidebar_scroll, now, |f, origin| {
         for index in
@@ -733,7 +745,7 @@ pub(crate) fn compose_scaled(
         return list;
     }
     let this_pc = app.drive_tiles();
-    let command_inner = commands.inset(Insets::xy(inset, px(10.0)));
+    let command_inner = commands.inset(Insets::xy(inset, px(5.0)));
     let (more, rest) = command_inner.take_right(px(34.0), px(6.0));
     let compact_preview = bounds.width() < px(860.0);
     let (preview_button, rest) =
@@ -844,7 +856,7 @@ pub(crate) fn compose_scaled(
                 PASTE,
                 Icon::Clipboard,
                 "Paste (Ctrl+V)",
-                writable && clipboard_has_files(),
+                !app.busy && app.location.as_ref().is_some_and(shell::Location::accepts_files) && clipboard_has_files(),
             ),
             (
                 RENAME,
@@ -932,6 +944,25 @@ pub(crate) fn compose_scaled(
     f.quiet_icon_button(MORE, more, Icon::More, "More actions", true, false);
     f.separator(commands.left, commands.right, commands.bottom);
 
+    let main = if let Some(text) = &message {
+        let (banner, rest) = main.take_top(px(30.), 0.);
+        f.text_in(banner.inset(Insets::xy(inset, 0.)), text, TextRole::Footnote, color.label, Align::Start);
+        rest
+    } else {
+        main
+    };
+    if busy || app.loading {
+        let line = main.take_top(px(2.), 0.).0;
+        f.fill(line, 0., color.accent_wash);
+        let width = match notice {
+            Some(crate::search::Notice::Index(glaze_index::Progress::Loading { checked, total })) if *total > 0 =>
+                line.width() * (*checked as f32 / *total as f32).min(1.),
+            Some(crate::search::Notice::Index(glaze_index::Progress::Reading { files, total: Some(total), .. })) =>
+                line.width() * (*files as f32 / (*total).max(1) as f32).min(1.),
+            _ => line.width() * 0.25,
+        };
+        f.fill(line.take_left(width, 0.).0, 0., color.accent);
+    }
     let indexed = app.indexed && !app.query_text.is_empty();
     let bin = app.in_bin();
     let rubber = if let Some(Drag::Rubber { start, now, .. }) = &app.drag {
@@ -1045,6 +1076,7 @@ pub(crate) fn compose_scaled(
                     indexed,
                     bin,
                     picking,
+                    searching: busy,
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
@@ -1084,6 +1116,7 @@ pub(crate) fn compose_scaled(
                         indexed: other_indexed,
                         bin: trash::is(&other.path),
                         picking,
+                        searching: false,
                         query_text: &other.query_text,
                         loading: other.loading,
                         error: other.error.as_deref(),
@@ -1128,6 +1161,7 @@ pub(crate) fn compose_scaled(
                     indexed,
                     bin,
                     picking,
+                    searching: busy,
                     query_text: &app.query_text,
                     loading: app.loading,
                     error: app.error.as_deref(),
@@ -1164,7 +1198,7 @@ pub(crate) fn compose_scaled(
         let count = if !app.query_text.is_empty() {
             format!(
                 "{shown} result{suffix} · {}",
-                if app.indexed {
+                if app.query_text.starts_with("text:") { "File contents" } else if app.indexed {
                     "Indexed files"
                 } else if app.in_bin() {
                     "Recycle Bin"
@@ -1613,6 +1647,7 @@ struct PaneInput<'a> {
     /// The Recycle Bin, where every item has an old folder and was deleted at some time.
     bin: bool,
     picking: bool,
+    searching: bool,
     query_text: &'a str,
     loading: bool,
     error: Option<&'a str>,
@@ -1645,7 +1680,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
     let color = f.theme.color;
     let inset = px(12.0);
     let details = !p.this_pc && p.view != View::Icons;
-    let (heading, content) = p.rect.take_top(px(if details { 38.0 } else { 8.0 }), 0.0);
+    let (heading, content) = p.rect.take_top(px(if details { 30.0 } else { 8.0 }), 0.0);
     let content = content.inset(Insets::xy(inset, px(3.0)));
     let widths = column_widths_for(p.pref_widths, s, content.width());
     let mut boundaries = Vec::new();
@@ -1728,17 +1763,8 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         } else {
             0.0
         };
-        let min_h = if p.density == model::Density::Compact {
-            px(26.0)
-        } else {
-            px(36.0)
-        };
-        let pad = if p.density == model::Density::Compact {
-            px(6.0)
-        } else {
-            px(12.0)
-        };
-        (min_h.max(f.line(TextRole::Body) + subtitle + pad), 1)
+        let height = if p.density == model::Density::Compact { 28.0 } else { 34.0 };
+        (px(height).max(f.line(TextRole::Body) + subtitle + px(4.0)), 1)
     } else {
         let tile_w = px((p.icon_dip + 48.0).max(88.0));
         (
@@ -1755,7 +1781,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
         p.shown.len(),
         columns,
         row_height,
-        px(38.0),
+        px(30.0),
         labels.unwrap_or_default(),
     );
     let old_offset = p.scroll.offset(p.now);
@@ -1800,6 +1826,8 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 "Couldn’t open this location",
                 Some(error),
             );
+        } else if p.searching {
+            f.empty(center, Some(Icon::Search), "Searching…", Some("Matches will appear here."));
         } else if p.loading {
             f.empty(
                 center,

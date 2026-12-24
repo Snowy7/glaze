@@ -22,6 +22,32 @@ use std::{
 pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
     match call.tool.as_str() {
         "files_find" => find(&call.read()?),
+        "files_index_status" => {
+            match pipe::request(&Request::Status, 500) {
+                Ok(status) => Ok(serde_json::to_value(status)?.into()),
+                Err(_) => {
+                    let phase = if glaze_config::Config::load()?.experimental.file_index {
+                        glaze_index::Progress::Failed
+                    } else {
+                        glaze_index::Progress::Off
+                    };
+                    Ok(json!({"entries":0, "scanning":false, "progress":phase}).into())
+                }
+            }
+        }
+        "files_list_zip" => {
+            #[derive(Deserialize)]
+            struct Zip { path: String }
+            let zip: Zip = call.read()?;
+            let file = std::fs::File::open(zip.path)?;
+            let mut archive = zip::ZipArchive::new(file)?;
+            let mut entries = Vec::new();
+            for i in 0..archive.len().min(500) {
+                let entry = archive.by_index_raw(i)?;
+                entries.push(json!({"name":entry.name(),"folder":entry.is_dir(),"bytes":entry.size()}));
+            }
+            Ok(json!({"entries": entries, "more": archive.len() > 500}).into())
+        }
         "storage_map" => map(&call.read()?, so_far),
         "storage_suggestions" => suggestions(&call.read()?, so_far),
         "files_recycle" | "_recycle" => recycle(call, so_far),
@@ -36,6 +62,7 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
 #[serde(deny_unknown_fields)]
 struct Find {
     words: String,
+    folder: Option<String>,
     #[serde(default = "forty")]
     limit: usize,
 }
@@ -43,15 +70,30 @@ fn forty() -> usize {
     40
 }
 
-fn find(Find { words, limit }: &Find) -> Result<Answer> {
-    let request = Request::Search { query: words.clone(), limit: (*limit).clamp(1, 200) };
+fn find(Find { words, limit, folder }: &Find) -> Result<Answer> {
+    if let Some(phrase) = words.strip_prefix("text:") {
+        let folder = Path::new(folder.as_deref().context("Choose a folder to search inside files.")?);
+        ensure!(folder.is_absolute() && folder.is_dir(), "Choose an existing folder.");
+        let phrase = phrase.trim().trim_matches('"');
+        ensure!(!phrase.is_empty(), "Enter text to look for.");
+        let mut rows = Vec::new();
+        let limit = (*limit).clamp(1, 200);
+        let skipped = crate::search::contents(folder, phrase, &|| false, |entry, _| {
+            if let Some(e) = entry { rows.push(json!({"path":e.path})); }
+            rows.len() <= limit
+        });
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        return Ok(json!({"found":rows, "more":more, "skipped":skipped}).into());
+    }
+    let request = Request::Search { query: words.clone(), limit: (*limit).clamp(1, 100) };
     let found = pipe::request(&request, 3000)
         .context("Glaze's file index is not running. It starts with Glaze, and waits while a drive is nearly full.")?;
     if let Some(error) = found.error {
         bail!("{error}");
     }
     let rows: Vec<_> = found.hits.iter().map(|h| row(h, Path::new(""))).collect();
-    let mut value = json!({"found": rows, "more": found.hits.len() == *limit});
+    let mut value = json!({"found": rows, "more": found.hits.len() == (*limit).clamp(1, 100), "progress": found.progress});
     if found.scanning {
         value["note"] = json!("The index is still being built; there may be more.");
     }
@@ -468,6 +510,21 @@ mod tests {
         std::fs::write(root.join("big").join("film.mkv"), vec![1; 300_000]).unwrap();
         std::fs::write(root.join("note.txt"), "x").unwrap();
         root
+    }
+
+    #[test]
+    fn content_search_reads_nested_text_and_skips_binary_files() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("glaze-content-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("inside"))?;
+        std::fs::write(root.join("inside/note.txt"), "A Winter day")?;
+        std::fs::write(root.join("not-text"), b"winter day\0")?;
+        let args = json!({"words":"text:winter DAY", "folder":root});
+        let value = call("files_find", args)?.value;
+        assert_eq!(value["found"].as_array().unwrap().len(), 1);
+        assert_eq!(value["found"][0]["path"], json!(root.join("inside").join("note.txt")));
+        assert!(call("files_find", json!({"words":"text:hello"})).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
