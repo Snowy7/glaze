@@ -194,6 +194,7 @@ pub enum Reply {
     IndexedFiles {
         query: String,
         hits: Option<Vec<glaze_index::Hit>>,
+        progress: Option<glaze_index::Progress>,
     },
     Clipboard(glaze_bars::flyouts::clipboard::History),
     /// What the launcher shows beside the result with this id.

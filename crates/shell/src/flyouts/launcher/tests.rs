@@ -159,6 +159,13 @@ fn everything_is_found_from_one_field() {
     assert!(waiting.listed().items.is_empty());
     waiting.searched = true;
     assert_eq!(waiting.listed().items[0].group(), Group::Elsewhere);
+    // While the drives are read for the first time, the footer says how far that is.
+    waiting.config.files = true;
+    let reading = glaze_index::Progress::Reading { drive: "D:".into(), files: 412_000, total: None };
+    for (index, note) in [(Some(reading), Some("Reading drive D: · 412,000 files so far")), (Some(glaze_index::Progress::Ready), None), (None, None)] {
+        waiting.index = index;
+        assert_eq!(waiting.index_note().as_deref(), note);
+    }
 }
 
 #[test]

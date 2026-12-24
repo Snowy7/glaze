@@ -346,8 +346,29 @@ impl Launcher {
         }
     }
 
+    /// What keeps a search for files from being complete, in a line for the footer.
+    pub(super) fn index_note(&self) -> Option<String> {
+        use glaze_index::Progress;
+        let (scope, query) = self.asked_for();
+        if !self.config.files || query.is_empty() || !matches!(scope, Scope::All | Scope::Files) {
+            return None;
+        }
+        Some(match self.index.as_ref()? {
+            Progress::Ready => return None,
+            Progress::Starting | Progress::Loading { .. } => "Getting the list of files ready…".into(),
+            Progress::Reading { drive, files, .. } => {
+                format!("Reading drive {drive} · {} files so far", glaze_calc::grouped(&files.to_string()))
+            }
+            Progress::Updating => "Catching up with new files…".into(),
+            Progress::Off => "Searching all drives is off".into(),
+            Progress::NoRoom => "The disk is too full to list its files".into(),
+            Progress::Failed => "The list of files could not be read".into(),
+        })
+    }
+
     fn draw_empty(&self, f: &mut Frame, body: Rect) {
         let nothing = "Nothing fits";
+        let reading = self.index.as_ref().is_some_and(|p| p.busy()).then(|| self.index_note()).flatten();
         let (icon, title, detail) = match self.scope {
             Scope::Clipboard => match &self.clips {
                 None => (Icon::Clipboard, "Reading the clipboard history…", ""),
@@ -357,6 +378,7 @@ impl Launcher {
             },
             Scope::Files if !self.searched => (Icon::Search, "Searching files…", ""),
             Scope::Files if self.query.is_empty() => (Icon::File, "No recent files", "Type a name to search every drive."),
+            Scope::Files | Scope::All if reading.is_some() => (Icon::Search, "Nothing yet", "Results come in while the drives are read."),
             Scope::Files => (Icon::Search, nothing, "Try fewer letters, or a part of the folder's name."),
             Scope::Windows if self.query.is_empty() => (Icon::Window, "No open windows", ""),
             _ if self.loading => (Icon::Apps, "Finding apps…", ""),
@@ -637,7 +659,8 @@ impl Launcher {
         }
         // An emoji's name has no room in its cell.
         let named = item.filter(|item| matches!(item.run, Run::Emoji(_))).map(|item| item.name.as_str());
-        if let Some(text) = self.notice.as_deref().or(named) {
+        let index = self.index_note();
+        if let Some(text) = self.notice.as_deref().or(named).or(index.as_deref()) {
             f.text_in(rest, text, TextRole::Callout, if self.notice.is_some() { c.label } else { c.secondary }, Align::Start);
         }
     }

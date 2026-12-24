@@ -52,6 +52,9 @@ use self::view::{Cells, List, Step};
 use super::ask::{self, Asked};
 use super::{Cx, Effect, LIST, Panel, Reply};
 
+/// How long after an answer from an index that is still filling it is asked again.
+const INDEX_AGAIN: Duration = Duration::from_millis(900);
+
 const CLEAR: HitId = 10;
 const SETTINGS: HitId = 11;
 const POWER: HitId = 12;
@@ -183,6 +186,10 @@ pub struct Launcher {
     /// Whether files were searched for what is typed. Only then is a web search the first row
     /// when nothing matches, so a quick Enter after a file's name does not search the web.
     searched: bool,
+    /// What the file index was doing when it answered last.
+    index: Option<glaze_index::Progress>,
+    /// When to ask it again: its answers grow while it still reads the drives.
+    index_again: Option<Instant>,
     clips: Option<clipboard::History>,
     pins: Vec<Pinned>,
     pin_info: Vec<Option<glaze_bars::icons::Described>>,
@@ -242,6 +249,8 @@ impl Launcher {
             recent_files: Vec::new(),
             files: None,
             searched: true,
+            index: None,
+            index_again: None,
             clips: None,
             pins: Vec::new(),
             pin_info: Vec::new(),
@@ -582,6 +591,7 @@ impl Launcher {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.files = None;
         self.searched = true;
+        self.index_again = None;
         self.typed_path = None;
         self.probing = false;
         let (scope, query) = self.asked_for();
@@ -594,20 +604,27 @@ impl Launcher {
                 Reply::TypedPath { query, generation, path, directory }
             });
         }
+        self.searched = !self.ask_index(generation, cx);
+    }
+
+    /// Asks the index for files with what is typed; whether there was anything to ask.
+    fn ask_index(&mut self, generation: u64, cx: &mut Cx) -> bool {
         let (scope, query) = self.asked_for();
         if !self.config.files || query.is_empty() || !matches!(scope, Scope::All | Scope::Files) {
-            return;
+            return false;
         }
         let (query, latest) = (query.to_owned(), self.generation.clone());
-        self.searched = false;
         super::Lanes::run(&mut self.file_lane, "launcher-files", || (), &cx.lanes.replies, &cx.lanes.waker, move |_| {
             if latest.load(Ordering::Relaxed) != generation {
                 return Reply::Done;
             }
             let request = glaze_index::Request::Search { query: query.clone(), limit: 50 };
-            let hits = glaze_index::pipe::request(&request, 250).ok().filter(|r| r.error.is_none()).map(|r| r.hits);
-            Reply::IndexedFiles { query, hits }
+            let answer = glaze_index::pipe::request(&request, 250).ok();
+            let progress = answer.as_ref().and_then(|r| r.progress.clone());
+            let hits = answer.filter(|r| r.error.is_none()).map(|r| r.hits);
+            Reply::IndexedFiles { query, hits, progress }
         });
+        true
     }
 
     /// Decodes the icons of the rows on screen and a few around them, and keeps no others.
@@ -1052,7 +1069,11 @@ impl Panel for Launcher {
         if scrolled {
             self.load_icons(cx);
         }
-        (scrolled, next)
+        if self.index_again.is_some_and(|at| at <= now) {
+            self.index_again = None;
+            self.ask_index(self.generation.load(Ordering::Relaxed), cx);
+        }
+        (scrolled, next.into_iter().chain(self.index_again).min())
     }
 
     fn chord(&mut self, key: u16, ctrl: bool, shift: bool, cx: &mut Cx) -> Option<Effect> {
@@ -1157,11 +1178,13 @@ impl Panel for Launcher {
                 self.probing = false;
                 self.typed_path = directory.map(|dir| item::path_item(path.clone(), dir));
             }
-            Reply::IndexedFiles { query, hits } => {
+            Reply::IndexedFiles { query, hits, progress } => {
                 if query != self.asked_for().1 {
                     return false;
                 }
                 self.searched = true;
+                self.index_again = progress.as_ref().filter(|p| p.busy()).map(|_| Instant::now() + INDEX_AGAIN);
+                self.index.clone_from(progress);
                 self.files = hits.as_ref().map(|hits| hits.iter().map(|hit| Rc::new(item::hit(hit))).collect());
             }
             Reply::Files(files) => {
