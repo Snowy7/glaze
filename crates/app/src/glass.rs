@@ -45,10 +45,16 @@ impl Glass {
             self.set(surface, keep_layered && shown);
             return false;
         };
+        // A minimized or hidden window keeps the canvas it has. Switching it moves the window,
+        // which asks for a frame, which would switch it again, for as long as it is away.
+        if !shown {
+            self.client.close(hwnd);
+            return false;
+        }
         // The layered style changes the client area, so measure after it.
         self.set(surface, true);
         let (width, height) = surface.client_size();
-        if !shown || width == 0 || height == 0 {
+        if width == 0 || height == 0 {
             self.client.close(hwnd);
             return false;
         }
@@ -121,6 +127,24 @@ impl Rest {
     pub fn due(&mut self) -> bool {
         self.0.take_if(|drawn| drawn.elapsed() >= Self::AFTER).is_some()
     }
+}
+
+/// Two owners each switched the canvas of a minimized window, one on and one off, which kept
+/// a core half busy until it came back.
+#[test]
+fn a_window_that_is_away_keeps_its_canvas() -> Result<()> {
+    let mut surface = Surface::new(glaze_ui::Kind::App { min: (100, 100) }, "Glass", glaze_ui::Role::Window)?;
+    let mut glass = Glass::new(&surface)?;
+    if !glass.client.available() {
+        return Ok(()); // this Windows draws no blur, so nothing ever switches
+    }
+    let material = GlassMaterial { clarity: 0.5, blur: 20.0, refraction: 0.0, highlight: 0.0, tint: Rgba::TRANSPARENT };
+    for on in [false, true] {
+        glass.set(&mut surface, on);
+        assert!(!glass.prepare(&mut surface, Some(material), None, false));
+        assert_eq!(glass.on(), on);
+    }
+    Ok(())
 }
 
 /// The surface colour over the frost. A uniformly bright window stays bright even when fully

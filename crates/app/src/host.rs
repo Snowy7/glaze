@@ -722,7 +722,8 @@ impl<M: Model> Host<M> {
         let shown = self.surface.is_visible() && !unsafe { IsIconic(hwnd) }.as_bool();
         let hole = self.rt.natives().into_iter().next().map(|(_, rect)| rect);
         let want_layered = self.frosted.get() || (hole.is_some() && shown);
-        if want_layered != self.glass.on() {
+        // As in `Glass::prepare`: a window that is away keeps its canvas.
+        if shown && want_layered != self.glass.on() {
             self.glass.set(&mut self.surface, want_layered);
             let theme = self.rt.theme().clone();
             self.rt
