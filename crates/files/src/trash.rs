@@ -185,6 +185,45 @@ pub enum Which {
 /// Puts items back where they were, as Explorer's Restore does: folders that are gone are made
 /// again, and Windows asks before anything is replaced.
 pub fn restore(which: &Which, owner: HWND) -> Result<()> {
+    undo(which, owner).map(|_| ())
+}
+
+/// A name alone cannot identify a restored item. A replacement must never be recycled by redo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Original {
+    pub path: String,
+    volume: u32,
+    file: u64,
+    written: u64,
+    pub size: u64,
+}
+
+impl Original {
+    fn read(path: &str) -> Option<Self> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
+        let handle = std::fs::File::options().access_mode(FILE_READ_ATTRIBUTES.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path).ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the file owns the handle throughout the read into a local structure.
+        unsafe { GetFileInformationByHandle(HANDLE(handle.as_raw_handle()), &mut info) }.ok()?;
+        let file = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        (file != 0 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0).then(|| Self {
+            path: path.into(),
+            volume: info.dwVolumeSerialNumber,
+            file,
+            written: ticks(info.ftLastWriteTime),
+            size: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
+        })
+    }
+
+    pub fn unchanged(&self) -> bool {
+        Self::read(&self.path).as_ref() == Some(self)
+    }
+}
+
+pub fn undo(which: &Which, owner: HWND) -> Result<Vec<Original>> {
     let mut found: Vec<Deleted> = Vec::new();
     match which {
         Which::All => each(|deleted| {
@@ -225,6 +264,16 @@ pub fn restore(which: &Which, owner: HWND) -> Result<()> {
             _ => "This is no longer in the Recycle Bin",
         }
     );
+    let originals = if matches!(which, Which::Undo { .. }) {
+        found.iter().map(|deleted| {
+            let mut original = Original::read(&deleted.path)?;
+            let path = Path::new(&deleted.text(&FROM)?).join(deleted.name());
+            original.path = path.to_str()?.to_owned();
+            Some(original)
+        }).collect::<Option<Vec<_>>>().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let items: Vec<IShellItem> = found.iter().map(|d| d.item.clone().into()).collect();
     native::run_verb(owner, &items, s!("undelete"), true)?;
     // The shell does not say what became of them.
@@ -233,7 +282,8 @@ pub fn restore(which: &Which, owner: HWND) -> Result<()> {
         .filter(|deleted| Path::new(&deleted.path).symlink_metadata().is_ok())
         .count();
     match (left, found.len()) {
-        (0, _) => Ok(()),
+        (0, _) if originals.iter().all(Original::unchanged) => Ok(originals),
+        (0, _) => Ok(Vec::new()),
         (left, all) if left == all => bail!("Nothing was put back"),
         (left, all) => bail!("{left} of {all} items are still in the Recycle Bin"),
     }
@@ -259,6 +309,21 @@ mod tests {
     use super::*;
     use crate::shell::Operation;
     use std::fs;
+
+    #[test]
+    fn redo_rejects_a_replacement_even_with_the_same_name_and_size() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("glaze-redo-{}-{}", std::process::id(), now()));
+        fs::create_dir(&root)?;
+        let path = root.join("one.txt");
+        fs::write(&path, "one")?;
+        let original = Original::read(&path.to_string_lossy()).context("Missing file ID")?;
+        assert!(original.unchanged());
+        fs::rename(&path, root.join("other.txt"))?;
+        fs::write(&path, "two")?;
+        assert!(!original.unchanged());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn the_bin_and_its_items_are_told_from_other_places() {

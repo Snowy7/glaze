@@ -22,6 +22,10 @@ use std::{
 pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
     match call.tool.as_str() {
         "files_find" => find(&call.read()?),
+        "files_places" => {
+            let _apartment = Apartment::new()?;
+            Ok(json!({"places": crate::places::registered()}).into())
+        }
         "files_index_status" => {
             match pipe::request(&Request::Status, 500) {
                 Ok(status) => Ok(serde_json::to_value(status)?.into()),
@@ -35,18 +39,20 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
                 }
             }
         }
-        "files_list_zip" => {
+        "files_list_zip" | "files_extract" => {
             #[derive(Deserialize)]
-            struct Zip { path: String }
-            let zip: Zip = call.read()?;
-            let file = std::fs::File::open(zip.path)?;
-            let mut archive = zip::ZipArchive::new(file)?;
-            let mut entries = Vec::new();
-            for i in 0..archive.len().min(500) {
-                let entry = archive.by_index_raw(i)?;
-                entries.push(json!({"name":entry.name(),"folder":entry.is_dir(),"bytes":entry.size()}));
+            #[serde(deny_unknown_fields)]
+            struct Archive { path: String }
+            let Archive { path } = call.read()?;
+            if call.tool == "files_extract" {
+                data::plain(Path::new(&path))?;
+                let folder = crate::archive::run(&[path], true)?;
+                return Ok(json!({"folder": folder}).into());
             }
-            Ok(json!({"entries": entries, "more": archive.len() > 500}).into())
+            let mut entries = crate::archive::list(Path::new(&path))?;
+            let more = entries.len() > 500;
+            entries.truncate(500);
+            Ok(json!({"entries": entries, "more": more}).into())
         }
         "storage_map" => map(&call.read()?, so_far),
         "storage_suggestions" => suggestions(&call.read()?, so_far),
@@ -523,6 +529,24 @@ mod tests {
         assert_eq!(value["found"].as_array().unwrap().len(), 1);
         assert_eq!(value["found"][0]["path"], json!(root.join("inside").join("note.txt")));
         assert!(call("files_find", json!({"words":"text:hello"})).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn agent_lists_and_extracts_without_replacing_the_source() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("glaze-agent-archive-{}", trash::now()));
+        std::fs::create_dir(&root)?;
+        let file = root.join("one.txt");
+        std::fs::write(&file, "original")?;
+        let zip = crate::archive::run(&[file.display().to_string()], false)?;
+        let listing = call("files_list_zip", json!({"path": zip}))?.value;
+        assert_eq!(listing["entries"][0]["name"], "one.txt");
+        std::fs::write(&file, "changed")?;
+        let extracted = call("files_extract", json!({"path": zip}))?.value;
+        let path = Path::new(extracted["folder"].as_str().context("Missing folder")?);
+        assert_eq!(std::fs::read(path.join("one.txt"))?, b"original");
+        assert_eq!(std::fs::read(file)?, b"changed");
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

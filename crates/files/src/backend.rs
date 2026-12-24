@@ -46,6 +46,7 @@ pub enum Reply {
     },
     /// The clipboard's files, to be put where they were asked for.
     Paste(Operation),
+    Places(Vec<crate::places::Place>),
     /// Windows' own menu is closed, and what it did is done.
     ShellMenu(Result<(), String>),
     /// Something asked of Windows' shell went wrong.
@@ -79,7 +80,7 @@ pub enum Reply {
         epoch: u64,
         sizes: HashMap<String, crate::model::Size>,
     },
-    Operation(Result<(), String>),
+    Operation(Result<Vec<crate::trash::Original>, String>),
     TransferProgress(crate::progress::Snapshot),
     TransferDone(u64, Result<(), String>),
     Error {
@@ -721,7 +722,12 @@ impl Backend {
             .name("files-operation".into())
             .spawn(move || {
                 let result = shell::Apartment::new()
-                    .and_then(|_apartment| shell::operate(operation, HWND(hwnd as _)))
+                    .and_then(|_apartment| match operation {
+                        Operation::Restore(which @ crate::trash::Which::Undo { .. }) => {
+                            crate::trash::undo(&which, HWND(hwnd as _))
+                        }
+                        other => shell::operate(other, HWND(hwnd as _)).map(|()| Vec::new()),
+                    })
                     .map_err(|e| format!("{e:#}"));
                 send(&out, hwnd, Reply::Operation(result));
             })?;

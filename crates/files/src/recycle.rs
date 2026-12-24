@@ -70,12 +70,15 @@ pub fn own_wallpaper(path: &Path) -> Result<()> {
 struct Sink {
     path: String,
     size: u64,
+    restored: Option<crate::trash::Original>,
     receipts: Arc<Mutex<Vec<Receipt>>>,
 }
 #[allow(non_snake_case)]
 impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> windows_core::Result<()> {
-        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0
+            || self.restored.as_ref().is_some_and(|item| !item.unchanged())
+        {
             return Err(E_ABORT.into());
         }
         Ok(())
@@ -197,6 +200,7 @@ pub enum Work {
     /// The same for Studio's wallpapers ([`own_wallpaper`]), and nothing else.
     Wallpapers(Vec<glaze_index::Hit>),
     Undo(Vec<Receipt>),
+    Redo(Vec<crate::trash::Original>),
     Empty,
 }
 
@@ -242,10 +246,25 @@ pub fn run(owner: HWND, work: Work, receipts: Arc<Mutex<Vec<Receipt>>>) -> Resul
                     let sink: IFileOperationProgressSink = Sink {
                         path: h.path,
                         size: h.size,
+                        restored: None,
                         receipts: receipts.clone(),
                     }
                     .into();
                     op.DeleteItem(&item, &sink)?;
+                }
+            }
+            Work::Redo(items) => {
+                // Check the whole selection now and each item again when the shell reaches it.
+                for item in items {
+                    ensure!(item.unchanged(), "A restored item changed. Select it again to delete it.");
+                    let source = shell::item(&item.path)?;
+                    let sink: IFileOperationProgressSink = Sink {
+                        path: item.path.clone(),
+                        size: item.size,
+                        restored: Some(item),
+                        receipts: receipts.clone(),
+                    }.into();
+                    op.DeleteItem(&source, &sink)?;
                 }
             }
             Work::Undo(items) => {

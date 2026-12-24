@@ -1,4 +1,5 @@
-//! ZIP operations run on the Files operation worker. Never merge into an existing folder.
+//! Archive operations run on the Files worker. Never merge into an existing folder.
+mod windows_tar;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -20,14 +21,14 @@ fn relative(name: &str) -> Result<PathBuf> {
     {
         ensure!(
             n < 96 && !part.is_empty() && !part.contains(['\\', ':']),
-            "Invalid ZIP path"
+            "Invalid archive path"
         );
         crate::shell::validate_name(part)?;
         path.push(part);
     }
     ensure!(
         !path.as_os_str().is_empty() && path.is_relative(),
-        "Invalid ZIP path"
+        "Invalid archive path"
     );
     Ok(path)
 }
@@ -152,10 +153,83 @@ fn compress(paths: &[String], file: File) -> Result<()> {
     Ok(())
 }
 
+pub fn supported(path: &str) -> bool {
+    crate::shell::zip(path) || windows_tar::supported(Path::new(path))
+}
+
+#[derive(serde::Serialize)]
+pub struct Member {
+    name: String,
+    folder: bool,
+    bytes: u64,
+}
+
+pub fn list(path: &Path) -> Result<Vec<Member>> {
+    ensure!(path.is_absolute() && plain(path)?.is_file(), "Choose an archive");
+    if windows_tar::supported(path) {
+        return windows_tar::list(path);
+    }
+    let mut zip = ZipArchive::new(File::open(path)?)?;
+    ensure!(zip.len() <= MAX_ITEMS, "Too many ZIP entries");
+    let mut left = 8usize << 20;
+    (0..zip.len()).map(|i| {
+        let entry = zip.by_index_raw(i)?;
+        left = left.checked_sub(entry.name().len()).context("Too many archive names")?;
+        Ok(Member { name: entry.name().into(), folder: entry.is_dir(), bytes: entry.size() })
+    }).collect()
+}
+
+/// A virtual folder inside a non-ZIP archive. Probe paths only on the folder worker.
+pub fn source(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|p| windows_tar::supported(p) && p.is_file())
+}
+
+pub fn virtual_path(path: &str) -> bool {
+    Path::new(path).ancestors().any(windows_tar::supported)
+}
+
+pub fn browse(source: &Path, path: &Path) -> Result<Vec<crate::model::Entry>> {
+    use crate::model::{Entry, Size};
+    let inside = path.strip_prefix(source)?;
+    let mut rows = Vec::new();
+    let mut seen = HashSet::new();
+    let mut found = inside.as_os_str().is_empty();
+    for member in list(source)? {
+        let relative = relative(&member.name)?;
+        let Ok(rest) = relative.strip_prefix(inside) else { continue };
+        let mut parts = rest.iter();
+        let Some(name) = parts.next() else {
+            found |= member.folder;
+            continue;
+        };
+        found = true;
+        let name = name.to_string_lossy();
+        if !seen.insert(name.to_lowercase()) { continue; }
+        let directory = member.folder || parts.next().is_some();
+        rows.push(Entry {
+            path: path.join(name.as_ref()).to_string_lossy().into_owned(),
+            name: name.into_owned(), directory,
+            size: (!directory).then_some(Size::Exact(member.bytes)),
+            modified: 0, kind: if directory { "Folder" } else { "File" }.into(),
+            hidden: false, from: None,
+        });
+    }
+    ensure!(found, "Folder not found in archive");
+    Ok(rows)
+}
+
+fn output(root: &Path, name: &str, zone: Option<&[u8]>) -> Result<File> {
+    let target = root.join(relative(name)?);
+    fs::create_dir_all(target.parent().context("Missing parent")?)?;
+    let output = File::create_new(&target)?;
+    if let Some(mark) = zone {
+        fs::write(format!("{}:Zone.Identifier", target.display()), mark)?;
+    }
+    Ok(output)
+}
+
 fn unpack(source: &Path, root: &Path) -> Result<()> {
     plain(source)?;
-    let mut zip = ZipArchive::new(File::open(source)?)?;
-    ensure!(zip.len() <= MAX_ITEMS, "Too many ZIP entries");
     let zone = match File::open(format!("{}:Zone.Identifier", source.display())) {
         Ok(input) => {
             let mut data = Vec::new();
@@ -166,22 +240,22 @@ fn unpack(source: &Path, root: &Path) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    if windows_tar::supported(source) {
+        return windows_tar::unpack(source, root, zone.as_deref());
+    }
+    let mut zip = ZipArchive::new(File::open(source)?)?;
+    ensure!(zip.len() <= MAX_ITEMS, "Too many ZIP entries");
     let mut bytes = 0;
     for i in 0..zip.len() {
         let entry = zip.by_index(i)?;
         ensure!(!entry.is_symlink(), "Links are not supported");
-        let target = root.join(relative(entry.name())?);
         if entry.is_dir() {
-            fs::create_dir_all(target)?;
+            fs::create_dir_all(root.join(relative(entry.name())?))?;
             continue;
         }
         let len = entry.size();
         ensure!(len <= MAX_BYTES - bytes, "Expanded ZIP exceeds 8 GiB");
-        fs::create_dir_all(target.parent().context("Missing parent")?)?;
-        let mut output = File::create_new(&target)?;
-        if let Some(mark) = &zone {
-            fs::write(format!("{}:Zone.Identifier", target.display()), mark)?;
-        }
+        let mut output = output(root, entry.name(), zone.as_deref())?;
         let actual = io::copy(&mut entry.take(len + 1), &mut output)?;
         ensure!(actual == len, "Invalid ZIP entry size");
         bytes += actual;
@@ -242,13 +316,16 @@ pub fn run(paths: &[String], extract: bool) -> Result<PathBuf> {
             .and_then(|s| s.to_str())
             .context("Missing filename")?
     };
+    let base = if extract && base.to_ascii_lowercase().ends_with(".tar") && windows_tar::supported(first) {
+        &base[..base.len()-4]
+    } else { base };
     crate::shell::validate_name(base)?;
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let stage = parent.join(format!(".glaze-{}-{id}.part", std::process::id()));
     let result = if extract {
-        ensure!(paths.len() == 1, "Choose one ZIP");
+        ensure!(paths.len() == 1 && supported(&paths[0]), "Choose one supported archive");
         fs::create_dir(&stage)?;
         unpack(first, &stage)
     } else {
@@ -359,6 +436,9 @@ mod tests {
             "a/../b",
             "a/./b",
             "NUL.txt",
+            "AUX .log",
+            "LPT\u{b9}.txt",
+            "CONOUT$",
             "x:y",
             "C:/file",
             "\\root",

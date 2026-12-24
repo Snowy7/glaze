@@ -64,6 +64,10 @@ impl Location {
         is_this_pc(&self.path)
     }
 
+    pub fn in_archive(&self) -> bool {
+        !self.filesystem && crate::archive::virtual_path(&self.path)
+    }
+
     // Portable devices are virtual descendants of This PC. The shell provider
     // decides whether a particular device folder can receive a copy.
     pub fn accepts_files(&self) -> bool {
@@ -128,6 +132,14 @@ pub fn resolve(path: &str, base: Option<&str>) -> Result<Location> {
     } else {
         path.to_owned()
     };
+    let file = Path::new(&path);
+    if file.is_absolute() && crate::archive::source(file).is_some() {
+        return Ok(Location {
+            name: file.file_name().context("Missing archive name")?.to_string_lossy().into_owned(),
+            parent: file.parent().map(|p| p.to_string_lossy().into_owned()),
+            path, filesystem: false,
+        });
+    }
     let shell = item(&path)?;
     // SAFETY: the live shell item is queried for attributes on its initialized COM apartment.
     let attrs = unsafe { shell.GetAttributes(SFGAO_FOLDER | SFGAO_FILESYSTEM) }?;
@@ -241,6 +253,9 @@ pub fn enumerate(
 ) -> Result<Vec<Entry>> {
     if trash::is(&location.path) {
         return trash::entries(cancelled, first);
+    }
+    if !location.filesystem && let Some(source) = crate::archive::source(Path::new(&location.path)) {
+        return crate::archive::browse(source, Path::new(&location.path));
     }
     let (hidden, protected) = hidden_settings();
     let mut entries = Vec::new();
@@ -671,6 +686,7 @@ pub enum Operation {
     },
     /// Out of the Recycle Bin, back to where things were.
     Restore(trash::Which),
+    Redo(Vec<trash::Original>),
     EmptyBin,
 }
 impl Operation {
@@ -682,6 +698,7 @@ impl Operation {
             }
             Self::Delete { .. } => "Deleted permanently",
             Self::Restore(_) => "Put back where it was",
+            Self::Redo(_) => "Moved to the Recycle Bin. Ctrl+Z puts it back",
             Self::EmptyBin => "The Recycle Bin is empty",
             _ => "Operation complete",
         }
@@ -755,6 +772,9 @@ pub fn operate_with_dialog(
             return crate::archive::run(&paths, extract).map(|_| ());
         }
         Operation::Restore(which) => return trash::restore(&which, owner),
+        Operation::Redo(items) => {
+            return crate::recycle::run(owner, crate::recycle::Work::Redo(items), Arc::default());
+        }
         Operation::EmptyBin => return trash::empty(owner),
         Operation::Copy {
             paths,
@@ -906,7 +926,7 @@ pub fn operate_with_dialog(
                     }
                 }
             }
-            Operation::Archive { .. } | Operation::Restore(_) | Operation::EmptyBin => unreachable!(),
+            Operation::Archive { .. } | Operation::Restore(_) | Operation::Redo(_) | Operation::EmptyBin => unreachable!(),
             Operation::New {
                 destination,
                 name,
@@ -940,7 +960,7 @@ pub fn operate_with_dialog(
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
-    let stem = name.split('.').next().unwrap_or("");
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
     let reserved = matches!(
         stem.to_ascii_uppercase().as_str(),
         "CON"
@@ -965,6 +985,8 @@ pub fn validate_name(name: &str) -> Result<()> {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "COM\u{b9}" | "COM\u{b2}" | "COM\u{b3}" | "LPT\u{b9}" | "LPT\u{b2}" | "LPT\u{b3}"
+            | "CONIN$" | "CONOUT$"
     );
     ensure!(
         !name.is_empty()

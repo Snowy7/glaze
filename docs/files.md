@@ -50,6 +50,11 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 
 ## Browsing
 
+- Press `F11` to enter or leave full screen. Compact rows also tighten the spacing in Places.
+- Places includes the current user's registered cloud folders, including OneDrive and
+  Google Drive when registered with Windows. WSL names come from the current user's
+  `Lxss` registry entries. Opening a distribution visits `\\wsl.localhost\<name>\`.
+  Listing the names never connects to the shares or starts a distribution.
 - Tabs share the title bar with the window controls. This PC, drives, known folders, pins and
   ordinary folders use the same location symbols as the address bar and Places. These symbols
   are drawn immediately, including for inactive restored tabs. Hover a tab for its path.
@@ -138,7 +143,10 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 `Ctrl+C/X/V`, `F2`, `Delete`, `Shift+Delete` and `Ctrl+Shift+N` use Windows' `IFileOperation`.
 Rename selects the filename stem and preserves its extension unless the user edits it.
 Windows owns conflicts, elevation, recycle behavior and undo records. `Ctrl+Z` puts back the last
-thing deleted in this window, until another operation starts.
+thing deleted in this window, until another operation starts. After that undo, `Ctrl+Y`
+or `Ctrl+Shift+Z` sends those items to the Recycle Bin again. Redo checks the restored
+items' volume, file ID, last write time and size. A changed or unidentifiable item stops
+redo. These shortcuts cover deletions in the file list. Storage has its own review and undo.
 
 Copies and moves run side by side, each with a card in the corner that shows the current item,
 speed and time left, with Pause and Cancel. A copy that takes less than 0.4 seconds shows none.
@@ -169,6 +177,15 @@ by adding a numeric suffix. Both operations run on the Files worker with a 50,00
 8 GiB expanded-data limit. Links, junctions and encrypted entries are unsupported. Extraction
 propagates the Windows zone marker when present. These operations create new output and
 do not add Windows undo entries.
+
+Open ZIP, 7z, RAR, tar, tar.gz, tar.xz and tar.zst archives to browse their folders.
+For the non-ZIP formats, extract the archive to open its files. Files calls the copy
+of `tar.exe` in the Windows system directory without a shell. Each listing is limited to
+12 MiB and 20 seconds. Extraction streams file contents for up to 120 seconds.
+Files checks the paths, types and lengths, writes only new files under a staging folder
+and publishes the folder only after success. Windows versions differ in the formats
+they can read. An unsupported or damaged archive shows an error.
+
 **Show more options** or `Shift+F10` opens the actual shell
 `IContextMenu`, with dynamic submenus and owner-drawn extensions. For search results from
 different parent folders, the desktop shell folder receives the full selection.
@@ -215,6 +232,17 @@ exact deletion time in the bin's `$I` note, because the shell rounds that time t
 folder, even when the global index is available. Combine filename terms with `kind:file`,
 `kind:folder`, `ext:pdf` or `*.pdf`. For example, `here: design ext:pdf` finds PDFs
 whose names contain design. Ctrl+E selects the query so you can replace it for global search.
+
+Use `text:winter day` to search inside UTF-8 text, DOCX, XLSX, PPTX and ODT files in this
+folder and its subfolders. The search skips links, offline placeholders and files over
+8 MiB. For documents it reads selected XML parts directly from the ZIP, with limits of
+4,096 entries, 8 MiB per part and 24 MiB of XML per document. The XML reader rejects DTDs.
+This search runs on demand. The index stores no document content. PDF text is not searched.
+
+The Files tools use the same readers. `files_find` takes `words` and a `folder` for
+`text:` searches. `files_places` lists registered cloud folders and WSL names.
+`files_list_zip` accepts a full archive `path` and returns up to 500 entries across
+the supported formats. `files_extract` takes the same path and returns the new local folder.
 
 Files calls only the bounded [index pipe client](index.md), from a background worker:
 `glaze_index::pipe::request(&Request::Search { query, limit: 2000 }, 250)` and

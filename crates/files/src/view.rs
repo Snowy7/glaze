@@ -660,7 +660,12 @@ pub(crate) fn compose_scaled(
         color.secondary,
         Align::Start,
     );
-    let side_h = px(glaze_app::parts::ROW);
+    let side_h = if app.preferences.density == model::Density::Compact {
+        px(28.0)
+    } else {
+        px(glaze_app::parts::ROW)
+    };
+    let side_h = side_h.max(f.line(TextRole::Headline) + px(4.0));
     let side_offset = app.sidebar_scroll.offset(now);
     f.scroll(side_list, &app.sidebar_scroll, now, |f, origin| {
         for index in

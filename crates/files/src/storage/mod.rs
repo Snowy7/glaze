@@ -955,7 +955,8 @@ impl App {
             0x20 => Add(usize::MAX),
             0x43 if m.control && m.shift => CopyPath,
             0x43 if m.control => Copy,
-            0x5a if m.control => Undo,
+            0x5a if m.control && !m.shift => Undo,
+            0x59 | 0x5a if m.control => return Ok(true),
             0x25..=0x28 if !m.alt => {
                 self.interaction.focus_visible = false;
                 if let Some(i) = st.adjacent(key) {

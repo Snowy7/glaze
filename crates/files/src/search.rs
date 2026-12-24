@@ -263,8 +263,13 @@ pub fn contents(root: &Path, phrase: &str, cancelled: &impl Fn() -> bool,
         bytes.clear();
         count += 1;
         let found = match std::fs::File::open(&entry.path).and_then(|file| file.take(MAX + 1).read_to_end(&mut bytes)) {
-            Ok(n) => n <= MAX as usize && !bytes.contains(&0)
-                && std::str::from_utf8(&bytes).is_ok_and(|s| s.to_lowercase().contains(&phrase)),
+            Ok(n) if n > MAX as usize => false,
+            Ok(_) => match crate::document::contains(Path::new(&entry.path), &bytes, &phrase, cancelled) {
+                Some(Ok(found)) => found,
+                Some(Err(_)) => { walk.skipped += 1; false }
+                None => !bytes.contains(&0)
+                    && std::str::from_utf8(&bytes).is_ok_and(|s| s.to_lowercase().contains(&phrase)),
+            },
             Err(_) => { walk.skipped += 1; false }
         };
         if !report(found.then_some(entry), count) { break; }

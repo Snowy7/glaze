@@ -140,6 +140,9 @@ unsafe extern "system" fn subclass(
     // controller runs afterwards; GetKeyState there can already report a released Ctrl/Shift.
     if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
         let modifiers = Modifiers::read();
+        if w.0 == 0x7a && l.0 & (1 << 30) != 0 {
+            return LRESULT(0);
+        }
         let system = msg == WM_SYSKEYDOWN && matches!(w.0, 0x73 | 0x20);
         let app_shortcut = modifiers.control
             && matches!(
@@ -161,7 +164,7 @@ unsafe extern "system" fn subclass(
                     | 0x6d
                     | 0x60
             )
-            || matches!(w.0, 0x72..=0x74)
+            || matches!(w.0, 0x72..=0x74 | 0x7a)
             || w.0 == 0x1b
             || matches!(w.0, 0x09 | 0x21 | 0x22 | 0x26 | 0x28);
         if !system && (!FIELD.get() || app_shortcut || modifiers.alt) {

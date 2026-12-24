@@ -747,6 +747,7 @@ impl App {
             Command::NewFolder,
         );
         cmd("New text file…", None, Icon::File, Command::NewFile);
+        cmd("Full screen", Some("F11"), Icon::Window, Command::Fullscreen);
         cmd("New tab", Some("Ctrl+T"), Icon::Add, Command::OpenTab);
         cmd(
             "Duplicate tab",
@@ -919,6 +920,7 @@ impl App {
             Icon::Undo,
             Command::Undo,
         );
+        cmd("Redo deletion", Some("Ctrl+Y"), Icon::Redo, Command::Redo);
         if self.in_bin() {
             cmd("Restore", None, Icon::Undo, Command::Restore);
             cmd("Restore all items", None, Icon::Undo, Command::RestoreAll);
@@ -926,7 +928,7 @@ impl App {
         }
         cmd("Compress to ZIP", None, Icon::Package, Command::Compress);
         cmd(
-            "Extract ZIP to new folder",
+            "Extract to new folder",
             None,
             Icon::Folder,
             Command::Extract,
