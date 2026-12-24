@@ -2058,3 +2058,12 @@ fn owner_layout_renders() {
     let image = render(&mut ui, &list, frame.size.0, frame.size.1).unwrap();
     glaze_ui::golden::write(&image, &dir.join("owner-pinned-100.png")).unwrap();
 }
+
+/// Going back to an older Glaze, or a slip while editing by hand, must still give a desktop.
+#[test]
+fn an_unreadable_bars_file_starts_with_the_defaults() {
+    let later = BarsConfig::parse(r#"{"top": {"maximized": "someday"}}"#);
+    assert!(later.is_err());
+    let config = super::or_defaults(later, &[]).unwrap();
+    assert_eq!(config.top.maximized, BarsConfig::parse("{}").unwrap().top.maximized);
+}

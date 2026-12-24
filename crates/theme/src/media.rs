@@ -102,10 +102,15 @@ impl Catalog {
             .collect()
     }
 
-    /// The files of the theme in `dir` that Glaze fetched, and can fetch again.
+    /// The files of the theme in `dir` that Glaze fetched, and can fetch again. One of another size
+    /// is the person's own version of it.
     pub fn fetched(&self, dir: &Path) -> Vec<File> {
+        let is_ours = |file: &&File| {
+            self.root.join(&file.path).metadata().is_ok_and(|found| found.len() == file.bytes)
+        };
         self.files(dir)
-            .filter(|file| file.bytes > IN_SETUP && self.root.join(&file.path).exists())
+            .filter(|file| file.bytes > IN_SETUP)
+            .filter(is_ours)
             .cloned()
             .collect()
     }
@@ -380,6 +385,26 @@ mod tests {
         assert!(missing(&sea).is_empty() && !root.join(WAITING).exists());
         // Nothing left to get: nothing is asked for.
         get_from(&sea, |_, _| true, |_, _| bail!("asked again")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// "Free up space" must never take a film someone put in place of ours.
+    #[test]
+    fn only_the_file_glaze_fetched_can_be_taken_away() {
+        let root = themes("fetched");
+        let big = IN_SETUP as usize + 1;
+        let json = format!(
+            r#"{{"themes": [{{"assets": [{{"path": "sea/media/loop.mp4", "bytes": {big}, "sha256": "-"}}]}}]}}"#
+        );
+        fs::write(root.join("catalog.json"), json).unwrap();
+        let (sea, film) = (root.join("sea"), root.join("sea/media/loop.mp4"));
+        fs::create_dir_all(film.parent().unwrap()).unwrap();
+        fs::write(&film, vec![0; big + 7]).unwrap();
+        remove(&sea).unwrap();
+        assert!(film.exists());
+        fs::write(&film, vec![0; big]).unwrap();
+        remove(&sea).unwrap();
+        assert!(!film.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

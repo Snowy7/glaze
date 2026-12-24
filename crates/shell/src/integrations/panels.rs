@@ -395,14 +395,14 @@ impl Panel for AppActions {
             .checked_sub(LIST)
             .and_then(|i| self.recent.get(i as usize))
         {
-            self.error = glaze_integrations::launcher::open(item)
-                .err()
-                .map(|e| e.to_string());
-            return if self.error.is_none() {
-                Effect::Close
-            } else {
-                Effect::Redraw
-            };
+            // On a thread of its own: Windows can take seconds over a program it hasn't seen yet.
+            let item = item.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = glaze_integrations::launcher::open(&item) {
+                    log::warn!("couldn't open {:?}: {e:#}", item.target);
+                }
+            });
+            return Effect::Close;
         }
         Effect::None
     }

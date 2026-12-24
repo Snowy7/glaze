@@ -2866,9 +2866,15 @@ impl Widgets {
         let entry = self.entries.get_mut(id).unwrap();
         let clicked = entry.model.press_at.take()
             .and_then(|at| model::place(&entry.model.places.borrow(), hit, at, &mut ui.text));
+        // Ending the edit before this one can take its task away or put a new one on top.
+        let before = (entry.model.task_edit, entry.model.tasks.len());
         self.finish_fields();
         let entry = self.entries.get_mut(id).unwrap();
         let editing = entry.model.kind == Widget::Todo && index.is_some();
+        let index = index.and_then(|at| task_after(at, before, &entry.model));
+        if editing && index.is_none() {
+            return;
+        }
         let Some(field) = new_field(entry, editing || entry.model.kind == Widget::Notes) else { return };
         if editing {
             field.wrap_line();
@@ -4925,6 +4931,17 @@ fn write_task(m: &mut Model, text: &str) {
             m.scroll = f32::MAX; // clamped by the next viewport layout to the newly added row.
         }
     }
+}
+/// Where the task at `at` is once the edit that was open is written: that one was the task `edited`,
+/// or a new one, and there were `len`. None for a task that went with it.
+fn task_after(at: usize, (edited, len): (Option<usize>, usize), m: &Model) -> Option<usize> {
+    let at = match edited {
+        Some(gone) if m.tasks.len() < len && at == gone => return None,
+        Some(gone) if m.tasks.len() < len && at > gone => at - 1,
+        None if m.tasks.len() > len && m.str("addPosition", "bottom") == "top" => at + 1,
+        _ => at,
+    };
+    (at < m.tasks.len()).then_some(at)
 }
 /// The focus went elsewhere: what was typed is kept. An event stays open to go on with.
 fn finish_field(entry: &mut Entry, storage: &mut Storage) {

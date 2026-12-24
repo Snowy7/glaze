@@ -298,6 +298,8 @@ impl Engine {
         let (source, loaded) = load_or_stand_in(&self.gpu, &self.theme, &self.own, screens);
         self.source = source;
         self.not_loaded = !loaded;
+        // The graphics card may have gone or come back since the last time.
+        self.holds.set_no_graphics_card(too_much(&self.gpu, self.source.as_ref()));
     }
 
     /// Windows broadcast `WM_DISPLAYCHANGE`: re-verify monitor topology, coverage and z-order.

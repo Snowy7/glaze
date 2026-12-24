@@ -682,7 +682,7 @@ impl Bar {
         !self.hidden && self.slide.moving()
     }
     /// It came in and stands still, but windows are not kept clear of it yet.
-    fn space_due(&self) -> bool {
+    pub fn space_due(&self) -> bool {
         !self.studio_only && self.studio_base.is_none()
             && self.reservation.is_none() && self.holds_space() && !self.slide.moving()
     }
@@ -1195,11 +1195,6 @@ impl Bar {
         }
         if rebuilt && self.kind == BarKind::Dock {
             dock_timing(built, timing.elapsed() - built);
-        }
-        if !self.auto_hides()
-            && let Some(lifted) = self.lifted.take()
-        {
-            lifted.keep();
         }
         if self.slide.value >= 0.999 && self.auto_hides() {
             self.lifted = None;

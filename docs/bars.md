@@ -197,7 +197,7 @@ Each bar gets out of the way always (`autohide`), while a window fills its displ
 (`hide_when_maximized`) or never. `top.maximized` and `dock.maximized` give a bar that stays
 another look meanwhile: `solid`, `glass`, `transparent` or `blend`, which takes the color that
 window shows most along the edge the bar touches (read from the screen on a thread of its own,
-after the window has settled).
+after the window has settled). Glaze 0.6.1 and older can't read `blend`.
 
 - A display is **filled** while any window on it is maximized or in full screen, also with a
   smaller window in front of that one. It stops being filled when that window is restored,

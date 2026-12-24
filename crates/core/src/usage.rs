@@ -208,7 +208,8 @@ fn busy([idle, total]: [i64; 2]) -> Option<f64> {
     (total > 0).then(|| (100. - 100. * idle as f64 / total as f64).clamp(0., 100.))
 }
 
-/// A disk's idle time and when that was. Opened anew every time: a handle kept open would stop a
+/// A disk's idle time and when that was. Windows counts them from its start for its own Task
+/// Manager too, so nothing is switched on or off for this. Opened anew every time: a handle kept open would stop a
 /// USB disk from being removed.
 fn disk(number: u32) -> Option<[i64; 2]> {
     let mut now = DISK_PERFORMANCE::default();

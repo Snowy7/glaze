@@ -1402,6 +1402,33 @@ fn a_task_is_written_added_and_taken_out_by_its_words() {
     assert_eq!(m.tasks.len(), 1);
 }
 
+/// A click on another task ends the open edit first, which can move the one that was clicked.
+#[test]
+fn a_clicked_task_is_found_again_after_the_edit_before_it() {
+    let mut m = fixture("todo", temp("todo-next"));
+    let task = |text: &str| Task { text: text.into(), done: false };
+    let mut next = |edited, words: &str, clicked| {
+        m.tasks = vec![task("Milk"), task("Bread")];
+        m.task_edit = edited;
+        let before = (edited, m.tasks.len());
+        super::write_task(&mut m, words);
+        super::task_after(clicked, before, &m).map(|at| m.tasks[at].text.clone())
+    };
+    assert_eq!(next(Some(0), "", 1).as_deref(), Some("Bread"), "the emptied one before it went");
+    assert_eq!(next(Some(0), "", 0), None, "it was that one");
+    assert_eq!(next(Some(1), "", 0).as_deref(), Some("Milk"));
+    assert_eq!(next(Some(0), "Oat milk", 1).as_deref(), Some("Bread"));
+    assert_eq!(next(None, "Eggs", 1).as_deref(), Some("Bread"), "a new one below");
+    m.placed.settings.insert("addPosition".into(), json!("top"));
+    let mut top = |words: &str| {
+        m.tasks = vec![task("Milk"), task("Bread")];
+        super::write_task(&mut m, words);
+        super::task_after(1, (None, 2), &m).map(|at| m.tasks[at].text.clone())
+    };
+    assert_eq!(top("Eggs").as_deref(), Some("Bread"), "a new one on top");
+    assert_eq!(top(""), Some("Bread".into()));
+}
+
 /// A click puts the caret between the letters it was nearest to, in what the text was drawn from.
 #[test]
 fn a_click_on_a_task_or_a_note_finds_its_letter() {

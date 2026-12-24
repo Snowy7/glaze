@@ -324,7 +324,7 @@ impl Drop for Startup {
     }
 }
 pub fn prepare() -> Result<Startup> {
-    let config = load_config(&[])?;
+    let config = or_defaults(load_config(&[]), &[])?;
     startup::ready("shell", "config_ms");
     let startup = Startup {
         config: Some(config),
@@ -470,7 +470,7 @@ impl Bars {
         // Normally a few milliseconds: the dock then starts whole.
         let system_pins = pin_read.finish(Duration::from_millis(150));
         if let Some(pins) = &system_pins {
-            config = load_config(pins)?;
+            config = or_defaults(load_config(pins), pins)?;
         }
         let mut bars = Self {
             images: view::Images::live(services.waker.clone()),
@@ -1443,6 +1443,8 @@ impl Bars {
                 now,
                 menu || self.press.is_some() || self.studio_config.is_some(),
             )?;
+            // After its last frame in, the space it takes is the next tick's work.
+            moving |= b.space_due();
         }
         if let Some(at) = self.tooltip_fade
             && let Some(tip) = &mut self.tooltip
@@ -3230,6 +3232,18 @@ fn load_config(pins: &[Pinned]) -> Result<BarsConfig> {
     }
     config.resolve(|| pins.to_vec());
     Ok(config)
+}
+
+/// What the bars start with. A mistake in the file, or an option only a newer Glaze knows, must not
+/// leave anyone without a desktop: they start as they come then, and the file stays as it is.
+fn or_defaults(read: Result<BarsConfig>, pins: &[Pinned]) -> Result<BarsConfig> {
+    read.or_else(|e| {
+        log::error!("bars.json: {e:#}; starting with the defaults");
+        crate::reports::config_rejected(glaze_telemetry::ConfigFile::Bars);
+        let mut config = BarsConfig::parse("{}")?;
+        config.resolve(|| pins.to_vec());
+        Ok(config)
+    })
 }
 
 /// A double click as the bars take it. Windows reports a quick second press as a double click,

@@ -126,6 +126,9 @@ fn run() -> Result<()> {
     }
     let exe = std::env::current_exe()?;
     let wallpaper_exe = exe.with_file_name("glaze-wallpaper.exe");
+    // Watched before it is read: what changes while everything starts, which can take a minute
+    // on a busy sign-in, waits as a message for the loop below.
+    let _config_watch = styling::follow_config();
     let config = Config::load()
         .inspect_err(|e| log::warn!("config.json: {e:#}"))
         .unwrap_or_default();
@@ -183,7 +186,6 @@ fn run() -> Result<()> {
     // Dropping it (any exit path) restores everything.
     let theme = theme_override.as_deref().unwrap_or(&config.theme);
     log::info!("theme: {theme}");
-    let _config_watch = styling::follow_config();
     let mut styling = Styling::new(&config.theme)
         .inspect_err(|e| log::warn!("no window styling: {e:#}"))
         .ok();

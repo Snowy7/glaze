@@ -78,6 +78,7 @@ The dock's menu has check marks now, so you can see what is on.
 - **When a wallpaper can't be opened**, for example because its video was deleted, you see another one and Studio says why. Before, the desktop turned dark red.
 - **The dock's old glass no longer stays behind it** when you change the theme while the PC is busy.
 - **Settings always arrive.** On a PC that was busy while signing in, Glaze could miss every later change to the wallpaper, rotation and search until it was restarted.
+- **A mistake in the bars' settings file** no longer keeps the desktop from starting. The bars come up as new, and your file stays as it is.
 - **A minimized app of Glaze's could keep a processor core busy** until you opened it again. In our test Clock used 69 % of one core while minimized. It uses 0.3 % now.
 - **Starting programs leaves nothing behind.** Each one started from the dock or the launcher kept a little memory and some registry keys in Glaze's shell until you signed out.
 - **Everything is more compact:** rows, title bars and sidebars in every app, with the same size of text. Buttons share a row with what they belong to instead of taking one of their own, and what is folded away opens again with a click.

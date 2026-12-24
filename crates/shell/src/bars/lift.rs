@@ -1,6 +1,6 @@
 //! Small floating bars of other programs (a dictation bar, a recorder's controls) keep clear of
 //! the space the dock holds. A dock that hides holds none, so they sit where it comes back: they
-//! move beside it while it shows, and return once it hides.
+//! move beside it while it shows, and return once it hides or Glaze ends.
 
 use glaze_bars::appbar::Edge;
 use glaze_desktop::Rect;
@@ -35,18 +35,14 @@ impl Lifted {
                 .collect(),
         )
     }
-
-    /// Leaves them where they are now: the dock holds its space again, and they keep out of it.
-    pub fn keep(mut self) {
-        self.0.clear();
-    }
 }
 
 impl Drop for Lifted {
     fn drop(&mut self) {
         for moved in &self.0 {
-            // Moved again by its program or the person: that is its place now.
-            if rect(moved.window) == Some(moved.to) {
+            // Moved again by its program or the person: that is its place now. One still at `from`
+            // may be a busy program that hasn't got to the move yet; this one comes after it.
+            if rect(moved.window).is_some_and(|now| now == moved.to || now == moved.from) {
                 place(moved.window, moved.from);
             }
         }

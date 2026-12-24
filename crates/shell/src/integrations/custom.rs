@@ -125,15 +125,7 @@ pub fn action(widget: &mut WidgetModel, hit: HitId) -> bool {
             state.next = None;
         }
         EDIT => match glaze_widgets::custom::path(&widget.placed.widget) {
-            Ok(path) => {
-                let result =
-                    glaze_integrations::launcher::open(&glaze_integrations::launcher::Recent {
-                        title: String::new(),
-                        target: path.to_string_lossy().into_owned(),
-                        arguments: String::new(),
-                    });
-                state.error = result.err().map(|e| e.to_string());
-            }
+            Ok(path) => glaze_bars::system::open(path.to_string_lossy().into_owned()),
             Err(e) => state.error = Some(e.to_string()),
         },
         _ => {}
