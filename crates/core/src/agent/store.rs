@@ -196,7 +196,7 @@ impl StateSnapshot {
     pub fn capture(paths: &AgentPaths) -> Result<(Self, DocumentBytes)> {
         let mut raw_bytes = BTreeMap::new();
         let mut documents = BTreeMap::new();
-        for doc in DocId::ALL {
+        for doc in DocId::ALL.into_iter().chain([DocId::Studio]) {
             let path = paths.doc_path(doc);
             let bytes = match std::fs::read(&path) {
                 Ok(b) => Some(b),
@@ -209,7 +209,11 @@ impl StateSnapshot {
                 Some(b) => DocFingerprint::from_bytes(b),
                 None => DocFingerprint::absent(),
             };
-            documents.insert(doc.as_str().to_owned(), fp);
+            // Studio writes its own file while it runs. That is no conflict for an agent, so its
+            // state isn't part of the token; a patch still compares the bytes before it writes.
+            if doc != DocId::Studio {
+                documents.insert(doc.as_str().to_owned(), fp);
+            }
             raw_bytes.insert(doc, bytes);
         }
         let state_token = compute_state_token(&documents);

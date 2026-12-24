@@ -108,7 +108,14 @@ pub fn check_pointer_mutation(
         DocId::Bars => check_bars_mutation(tokens, value),
         DocId::Widgets => check_widgets_mutation(tokens, value),
         DocId::Integrations => check_integrations_mutation(tokens),
+        DocId::Studio if is_open_studio_path(tokens) => Ok(()),
+        DocId::Studio => Err(PolicyError::denied(format!("studio.json path {path} is Studio's own"))),
     }
+}
+
+/// The one switch in Studio's file that belongs to the desktop: "Open and save windows".
+fn is_open_studio_path(path: &[String]) -> bool {
+    path == ["replace", "file_dialogs"]
 }
 
 fn check_config_mutation(tokens: &[String], value: Option<&Value>) -> Result<(), PolicyError> {
@@ -459,6 +466,7 @@ fn is_private_path(doc: DocId, path: &[String]) -> bool {
                     && s3 == Some("path"))
         }
         DocId::Widgets => seg(0) == Some("instances") && seg(2) == Some("settings"),
+        DocId::Studio => !is_open_studio_path(path),
         DocId::Integrations => match (seg(0), seg(1)) {
             (Some("notifications"), Some("appIds")) => true,
             (Some("calendar"), Some("googleClientId" | "microsoftClientId")) => true,

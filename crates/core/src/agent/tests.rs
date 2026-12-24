@@ -20,6 +20,30 @@ use crate::agent::store::{AgentPaths, MAX_HISTORY_ENTRIES, ProfileLock};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// "Open and save windows" lives in Studio's file, with much an agent has no business in.
+#[test]
+fn agents_switch_the_file_dialogs_and_nothing_else_of_studios() {
+    let dir = TestDir::new("studio-doc");
+    dir.write_doc(DocId::Studio, r#"{"recent":["C:/private"],"replace":{"file_dialogs":false}}"#);
+    let patch = |path: &str| {
+        let ops = json!({"ops": [{"op": "set", "doc": "studio", "path": path, "value": true}]}).to_string();
+        let (_, now) = dir.run(&["inspect"]);
+        let token = now["state"]["state_token"].as_str().unwrap();
+        dir.run_with_stdin(&["patch", "--apply", "--stdin", "--expected-state", token], Some(ops.as_bytes()))
+    };
+    let (code, answer) = patch("/replace/file_dialogs");
+    assert_eq!(code, EXIT_OK, "{answer}");
+    let now: Value = serde_json::from_str(&dir.read_doc(DocId::Studio).unwrap()).unwrap();
+    assert_eq!(now, json!({"recent": ["C:/private"], "replace": {"file_dialogs": true}}));
+    assert!(!answer.to_string().contains("private"));
+    assert_eq!(patch("/first_run_done").0, EXIT_POLICY);
+    let after = answer["state_after"]["state_token"].as_str().unwrap();
+    let (code, answer) = dir.run(&["undo", "--apply", "--expected-state", after]);
+    assert_eq!(code, EXIT_OK, "{answer}");
+    let now: Value = serde_json::from_str(&dir.read_doc(DocId::Studio).unwrap()).unwrap();
+    assert_eq!(now, json!({"recent": ["C:/private"], "replace": {"file_dialogs": false}}));
+}
+
 struct TestDir {
     root: PathBuf,
     paths: AgentPaths,

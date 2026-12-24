@@ -1650,7 +1650,7 @@ fn collect_advisory_warnings(
                 );
             }
         }
-        DocId::Widgets | DocId::Integrations => {}
+        DocId::Widgets | DocId::Integrations | DocId::Studio => {}
     }
 }
 
@@ -1691,7 +1691,7 @@ fn write_doc_file(paths: &AgentPaths, doc: DocId, raw: &Value, text: &str) -> Re
     let path = paths.doc_path(doc);
     match doc {
         DocId::Widgets => Layout::save_value(raw, &path),
-        DocId::Config | DocId::Bars | DocId::Integrations => {
+        DocId::Config | DocId::Bars | DocId::Integrations | DocId::Studio => {
             glaze_bars::files::write_atomic(&path, text.as_bytes())
         }
     }
@@ -1701,7 +1701,7 @@ fn restore_bytes(paths: &AgentPaths, doc: DocId, bytes: &[u8]) -> Result<()> {
     let path = paths.doc_path(doc);
     match doc {
         DocId::Widgets => glaze_widgets::files::write_atomic(&path, bytes),
-        DocId::Config | DocId::Bars | DocId::Integrations => {
+        DocId::Config | DocId::Bars | DocId::Integrations | DocId::Studio => {
             glaze_bars::files::write_atomic(&path, bytes)
         }
     }

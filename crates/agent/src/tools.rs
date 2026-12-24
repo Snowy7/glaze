@@ -178,7 +178,16 @@ pub static TOOLS: &[Tool] = &[
         program: Program::Notes,
         effect: Changes,
         first: "path",
-        input: || object(&["path"], json!({"path": text("A note's name, or a file's full path")})),
+        input: || object(&["path"], json!({"path": text("A note's name, or a file's full path; empty for a new plain text document")})),
+    },
+    Tool {
+        name: "notes_compare",
+        title: "Compare two texts",
+        about: "The lines that differ between two notes or text files.",
+        program: Program::Notes,
+        effect: Reads,
+        first: "left",
+        input: || object(&["left", "right"], json!({"left": text("A note's name, or a file's full path"), "right": text("The other one")})),
     },
     // --- The desktop ------------------------------------------------------------------------
     Tool {
@@ -193,7 +202,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "desktop_picture",
         title: "See the desktop",
-        about: "A picture of a display's desktop as it is set now, to check how a change looks: the wallpaper's still, the bars and the widgets. Glaze draws it, so open windows are neither in the way nor shown. The time and what widgets tell are samples.",
+        about: "A picture of a display's desktop as it is set now, to check how a change looks: the wallpaper's still, the bars and the widgets. Open windows aren't shown. The time and what widgets tell are samples.",
         program: Studio,
         effect: Reads,
         first: "display",
@@ -215,7 +224,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "settings_find",
         title: "Find settings",
-        about: "Finds Glaze's settings by words, such as \"dock size\", \"clock 12 hour\" or \"accent\": id, name, value now and the values it takes. Without words, lists where settings are and how many. Covers the look, top bar, dock, panels, widgets, wallpaper, time, files, capture and performance.",
+        about: "Finds Glaze's settings by words, such as \"dock size\", \"clock 12 hour\" or \"accent\": id, name, value now and the values it takes. Without words, lists where settings are and how many.",
         program: Studio,
         effect: Reads,
         first: "words",
@@ -247,7 +256,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "undo_change",
         title: "Undo a change",
-        about: "Takes back one change made through these tools: settings go back to what they were, and files come back from the Recycle Bin. The newest one when no id is given. Later changes to other things stay. Refuses when the same thing was changed again since, and says what.",
+        about: "Takes back one change made through these tools: settings go back to what they were, and files come back from the Recycle Bin. The newest one when no id is given. Refuses when the same thing was changed again since.",
         program: Ctl,
         effect: Changes,
         first: "id",
@@ -350,6 +359,34 @@ pub static TOOLS: &[Tool] = &[
         })),
     },
     Tool {
+        name: "wallpapers_online",
+        title: "Look for wallpapers online",
+        about: "Finds free pictures on Wikimedia Commons (featured ones, with their license) or Wallhaven, for wallpaper_get. Nothing moving; those are in `wallpapers`.",
+        program: Studio,
+        effect: Reads,
+        first: "words",
+        input: || object(&[], json!({
+            "words": text("What it shows, such as `mountain lake`"),
+            "site": {"type": "string", "enum": ["commons", "wallhaven"]},
+            "page": {"type": "integer", "minimum": 1, "maximum": 50},
+        })),
+    },
+    Tool {
+        name: "wallpaper_get",
+        title: "Get an online wallpaper",
+        about: "Downloads one that wallpapers_online found into the library, with its credit, and puts it on the desktop.",
+        program: Studio,
+        effect: Changes,
+        first: "id",
+        input: || object(&["id"], json!({
+            "id": text("Its id from wallpapers_online"),
+            "words": text("The same words as there"),
+            "site": {"type": "string", "enum": ["commons", "wallhaven"]},
+            "page": {"type": "integer", "minimum": 1, "maximum": 50},
+            "use": yes("Put it on the desktop (yes unless false)"),
+        })),
+    },
+    Tool {
         name: "wallpaper_guide",
         title: "How to make a wallpaper",
         about: "What wallpaper_make can do: the backgrounds, every effect with its settings and ranges, and the rules for shader code. Read it before the first wallpaper_make.",
@@ -432,11 +469,29 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "files_find",
         title: "Find files",
-        about: "Finds files and folders by name across every drive in milliseconds, from Glaze's index. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. Names only, not contents.",
+        about: "Finds files and folders by name across every drive in milliseconds, from Glaze's index. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. With `folder`, `text:phrase` looks inside the text files there.",
         program: Files,
         effect: Reads,
         first: "words",
-        input: || object(&["words"], json!({"words": text("Parts of the name, and filters"), "limit": limit(200, 40)})),
+        input: || object(&["words"], json!({"words": text("Parts of the name, and filters"), "folder": text("For `text:`, the folder to look in"), "limit": limit(200, 40)})),
+    },
+    Tool {
+        name: "files_index_status",
+        title: "How far the index is",
+        about: "Whether Glaze's file index is ready, off or still reading a drive, and how many names it knows.",
+        program: Files,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "files_list_zip",
+        title: "Look into a ZIP file",
+        about: "The files in a ZIP file with their sizes, without unpacking it.",
+        program: Files,
+        effect: Reads,
+        first: "path",
+        input: || object(&["path"], json!({"path": text("The ZIP file's full path")})),
     },
     Tool {
         name: "storage_map",
@@ -465,7 +520,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "files_recycle",
         title: "Move files to the Recycle Bin",
-        about: "Moves files and folders to the Recycle Bin, never past it. Glaze shows the person the list and waits for their answer. Refuses system folders, running programs and other people's files. undo_change puts them back.",
+        about: "Moves files and folders to the Recycle Bin, never past it. Glaze shows the person the list and waits for their answer. undo_change puts them back.",
         program: Files,
         effect: Asks,
         first: "paths",
@@ -515,7 +570,38 @@ pub static TOOLS: &[Tool] = &[
         input: || object(&["name"], json!({
             "name": text("As `programs` names it, such as chrome.exe"),
             "pid": {"type": "integer", "description": "Only this one of its processes"},
+            "tree": {"type": "boolean", "description": "With what it started too"},
             "why": text("One short sentence the person reads before deciding"),
+        })),
+    },
+    Tool {
+        name: "performance",
+        title: "Hardware and load",
+        about: "Processor, memory, disks, network and graphics: models, clocks, temperatures and load.",
+        program: Tasks,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "whats_slow",
+        title: "Find what is slow",
+        about: "Why the PC feels slow: windows that don't answer, full memory, busy disks, slow start-ups.",
+        program: Tasks,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "app_history",
+        title: "What apps used",
+        about: "Processor time, disk traffic and most memory of the running apps since each started.",
+        program: Tasks,
+        effect: Reads,
+        first: "sort",
+        input: || object(&[], json!({
+            "sort": {"type": "string", "enum": ["cpu_time", "disk", "memory"]},
+            "limit": limit(100, 20),
         })),
     },
     Tool {
@@ -557,6 +643,36 @@ pub static TOOLS: &[Tool] = &[
             "id": text("The setting's id"),
             "value": {"description": "true or false, one of its choices, or a number from 0 to 100"},
         })),
+    },
+    Tool {
+        name: "windows_apps",
+        title: "Windows' own apps",
+        about: "The apps Windows brings along and what they cost now (memory, CPU time, size), which can go, and its background work that can be turned off.",
+        program: Program::Settings,
+        effect: Reads,
+        first: "",
+        input: nothing,
+    },
+    Tool {
+        name: "windows_app_change",
+        title: "Turn off or remove one of Windows' apps",
+        about: "Turns off background work, removes an app for this account, or takes either back. `safe` turns off what nobody misses. The person confirms every removal.",
+        program: Program::Settings,
+        effect: Asks,
+        first: "action",
+        input: || object(&["action"], json!({
+            "action": {"type": "string", "enum": ["stop", "undo", "safe", "remove", "get_back"]},
+            "id": text("From windows_apps: a choice's id for stop and undo, an app's family for remove and get_back"),
+        })),
+    },
+    Tool {
+        name: "windows_network_usage",
+        title: "Network traffic",
+        about: "What each network adapter sent and received since Windows started.",
+        program: Program::Settings,
+        effect: Reads,
+        first: "",
+        input: nothing,
     },
     // --- System Tools -----------------------------------------------------------------------
     Tool {
@@ -721,7 +837,7 @@ mod tests {
         }
         // An agent reads all of it in every session it is connected to.
         let size: usize = TOOLS.iter().map(|t| t.about.len() + (t.input)().to_string().len()).sum();
-        assert!(size < 24_000, "{size} characters");
+        assert!(size < 27_000, "{size} characters");
     }
 
     #[test]

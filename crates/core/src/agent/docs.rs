@@ -25,9 +25,13 @@ pub enum DocId {
     Bars,
     Widgets,
     Integrations,
+    /// Studio's own file. Agents don't read it, and change one switch in it
+    /// ([`check_pointer_mutation`](crate::agent::privacy::check_pointer_mutation)).
+    Studio,
 }
 
 impl DocId {
+    /// The documents an agent can read.
     pub const ALL: [DocId; 4] = [
         DocId::Config,
         DocId::Bars,
@@ -51,6 +55,7 @@ impl DocId {
             Self::Bars => "bars",
             Self::Widgets => "widgets",
             Self::Integrations => "integrations",
+            Self::Studio => "studio",
         }
     }
 
@@ -60,6 +65,7 @@ impl DocId {
             Self::Bars => glaze_bars::config::FILE,
             Self::Widgets => "widgets.json",
             Self::Integrations => "integrations.json",
+            Self::Studio => "studio.json",
         }
     }
 
@@ -75,7 +81,7 @@ impl DocId {
         match self {
             Self::Bars => serde_json::json!({ "version": 1 }),
             Self::Widgets => serde_json::json!({ "version": WIDGETS_VERSION }),
-            Self::Config | Self::Integrations => Value::Object(Map::new()),
+            Self::Config | Self::Integrations | Self::Studio => Value::Object(Map::new()),
         }
     }
 
@@ -183,6 +189,7 @@ pub fn parse_owned(doc: DocId, text: &str) -> Result<ParsedDocument> {
             let config = glaze_integrations::config::Config::parse(text)?;
             serde_json::to_value(&config)?
         }
+        DocId::Studio => raw.clone(),
     };
 
     Ok(ParsedDocument {

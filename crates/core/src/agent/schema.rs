@@ -246,7 +246,8 @@ pub fn schema_payload(doc: Option<DocId>) -> Value {
                 "config": doc_schema(DocId::Config),
                 "bars": doc_schema(DocId::Bars),
                 "widgets": doc_schema(DocId::Widgets),
-                "integrations": doc_schema(DocId::Integrations)
+                "integrations": doc_schema(DocId::Integrations),
+                "studio": doc_schema(DocId::Studio)
             }
         }),
     }
@@ -373,7 +374,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/top/hide_when_maximized": { "type": "boolean" },
                 "/top/autohide": { "type": "boolean", "description": "Slide away until the pointer reaches the edge." },
                 "/top/reserve": { "type": "boolean", "description": "Keep windows clear of the bar; also /dock/reserve." },
-                "/top/maximized": { "type": "enum", "values": ["solid", "glass", "transparent", null], "description": "Its look while a window fills the display; also /dock/maximized." },
+                "/top/maximized": { "type": "enum", "values": ["solid", "glass", "transparent", "blend", null], "description": "Its look while a window fills the display; also /dock/maximized. blend takes the window's color beside the bar." },
                 "/top/align": { "type": "enum", "values": ["start", "center", "end"], "description": "Where a bar narrower than its display sits." },
                 "/top/click/<trigger>": { "type": "action", "triggers": ["left", "double", "middle", "right", "wheelUp", "wheelDown"], "description": "On the empty parts of the bar; also /dock/click." },
                 "/top/height": { "type": "number", "range": [20.0, 80.0] },
@@ -498,6 +499,13 @@ fn doc_schema(doc: DocId) -> Value {
                 "/discord/enabled": { "type": "boolean", "default": false },
                 "/discord/rpc": { "type": "boolean", "default": false },
                 "/discord/voiceControls": { "type": "boolean", "default": false }
+            }
+        }),
+        DocId::Studio => json!({
+            "file": "studio.json",
+            "mutation_policy": "Studio's own file. Only the path below is writable; nothing in it can be read.",
+            "writable_paths": {
+                "/replace/file_dialogs": { "type": "boolean", "default": false, "description": "Glaze's open and save windows in place of Windows' in other programs." }
             }
         }),
     }
