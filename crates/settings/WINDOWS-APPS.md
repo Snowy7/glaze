@@ -35,6 +35,28 @@ Search features, tips, background permissions and Edge modes have no independent
 Some apps appear in more than one list. These are costs observed once. Savings need a separate
 controlled measurement after sign-in. No setting was changed to obtain these numbers.
 
+### App files and running costs
+
+The Settings inventory read at 13:24 on the same PC found 11 of the 13 listed apps. Quick Assist
+did not pass the Store signature check. The VM log has no file sizes or separate process counts
+for these apps. Snipping Tool appears in both samples. Do not add them together.
+
+| App | Files, MiB | Private MiB | CPU s |
+|---|---:|---:|---:|
+| Calculator | 18.4 | 0 | 0 |
+| Notepad | 17.7 | 3.1 | 1.6 |
+| Photos | 527.0 | 0 | 0 |
+| Media Player | 36.4 | 0 | 0 |
+| Clock | 24.5 | 0 | 0 |
+| Snipping Tool | 584.6 | 168.6 | 70.9 |
+| Clipchamp | Absent | 0 | 0 |
+| News | Absent | 0 | 0 |
+| Weather | 29.4 | 0 | 0 |
+| Solitaire | 75.8 | 0 | 0 |
+| Feedback Hub | 80.9 | 31.2 | 20.7 |
+| Get Help | 272.2 | 0 | 0 |
+| Quick Assist | 4.1 | 0 | 0 |
+
 ## What the switches control
 
 All direct settings use HKCU DWORDs. On permits the existing Windows or app preference. Off stops
