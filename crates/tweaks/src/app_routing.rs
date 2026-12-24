@@ -149,6 +149,21 @@ fn comes_with_windows(program: &str) -> bool {
         || [r"\windows media player\", r"\windows nt\", r"\windows photo viewer\"].iter().any(|own| program.contains(own))
 }
 
+/// Before taking away Windows Notepad, require an actual text editor executable.
+/// A shell placeholder or the inbox Notepad launcher does not count.
+pub fn text_editor() -> Option<PathBuf> {
+    let path = PathBuf::from(association(ASSOCSTR_EXECUTABLE, ".txt")?);
+    let class = association(ASSOCSTR_PROGID, ".txt")?;
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if !path.is_absolute() || !path.is_file() || class == "Unknown" || class.starts_with("AppX")
+        || matches!(name.as_str(), "notepad.exe" | "openwith.exe" | "applicationframehost.exe"
+            | "rundll32.exe" | "explorer.exe" | "launchwinapp.exe")
+    {
+        return None;
+    }
+    Some(path)
+}
+
 fn association(what: ASSOCSTR, extension: &str) -> Option<String> {
     let mut text = [0u16; 1024];
     let mut size = text.len() as u32;

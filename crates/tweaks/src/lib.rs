@@ -35,6 +35,7 @@ pub mod registry;
 pub mod sign_in;
 pub mod system;
 pub mod undo;
+pub mod windows_apps;
 #[doc(hidden)]
 pub mod worker;
 

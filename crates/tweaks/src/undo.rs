@@ -176,6 +176,37 @@ impl<S: Store> Undo<S> {
         Ok(changed)
     }
 
+    /// One independent choice, based on the value shown before confirmation. Never adopt
+    /// another writer's intervening change as the original, or replay a stale request.
+    pub fn apply_if_unchanged(&mut self, write: Write, expected: Option<Value>) -> Result<()> {
+        let Write { key, name, value } = write;
+        if self.load()?.is_some() || self.store.read(key, name)? != expected {
+            bail!("This changed. Refresh and try again.");
+        }
+        let mut journal = Journal {
+            entries: vec![Entry {
+                key: key.into(),
+                name: name.into(),
+                original: expected.clone(),
+                created: self.store.first_missing(key)?,
+                written: None,
+                pending: vec![value.clone()],
+            }],
+        };
+        self.save(&journal)?;
+        if self.store.read(key, name)? != expected {
+            std::fs::remove_file(&self.path)?;
+            bail!("This changed. Refresh and try again.");
+        }
+        self.store.write(key, name, &value)?;
+        if self.store.read(key, name)?.as_ref() != Some(&value) {
+            bail!("Windows did not keep this change.");
+        }
+        let entry = &mut journal.entries[0];
+        entry.written = entry.pending.pop();
+        self.save(&journal)
+    }
+
     /// Makes a forthcoming registry/window transition recoverable before either is touched.
     pub fn prepare(&mut self, writes: &[Write]) -> Result<()> {
         self.prepared(writes).map(|_| ())
@@ -295,7 +326,7 @@ impl<S: Store> Undo<S> {
             let already_restored =
                 (entry.written.is_some() || !entry.pending.is_empty()) && current == entry.original;
             if ours || already_restored {
-                changed |= self.put_back(entry)?;
+                changed |= self.put_back_from(entry, current)?;
             }
         }
         std::fs::remove_file(&self.path).context("deleting the undo journal")?;
@@ -320,8 +351,12 @@ impl<S: Store> Undo<S> {
     }
 
     fn put_back(&mut self, entry: &Entry) -> Result<bool> {
+        self.put_back_from(entry, self.store.read(&entry.key, &entry.name)?)
+    }
+
+    fn put_back_from(&mut self, entry: &Entry, current: Option<Value>) -> Result<bool> {
         let (key, name) = (entry.key.as_str(), entry.name.as_str());
-        let changed = self.store.read(key, name)? != entry.original;
+        let changed = current != entry.original;
         if changed {
             match &entry.original {
                 Some(value) => self.store.write(key, name, value)?,
