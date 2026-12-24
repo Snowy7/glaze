@@ -41,6 +41,54 @@ fn plain(path: &Path) -> Result<fs::Metadata> {
     Ok(meta)
 }
 
+struct Input {
+    path: PathBuf,
+    name: String,
+    len: u64,
+}
+
+impl Input {
+    fn write(&self, zip: &mut ZipWriter<impl io::Write + io::Seek>) -> Result<()> {
+        let reader = File::open(&self.path)?;
+        zip.start_file(&self.name, SimpleFileOptions::default())?;
+        let written = io::copy(&mut reader.take(self.len + 1), zip)?;
+        ensure!(written == self.len, "A file changed during compression");
+        Ok(())
+    }
+}
+
+// Compress independent batches in memory, then append the completed streams in
+// order. Large files go straight to disk so memory never scales with ZIP size.
+fn flush_batch(zip: &mut ZipWriter<File>, batch: &mut Vec<Input>) -> Result<()> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from).min(32);
+    if cores == 1 || batch.len() < 2 {
+        for entry in batch.drain(..) {
+            entry.write(zip)?;
+        }
+        return Ok(());
+    }
+    std::thread::scope(|scope| -> Result<()> {
+        let mut workers = Vec::new();
+        for group in batch.chunks(batch.len().div_ceil(cores)) {
+            workers.push(std::thread::Builder::new().name("files-zip".into())
+                .spawn_scoped(scope, move || -> Result<_> {
+                    let mut part = ZipWriter::new(io::Cursor::new(Vec::new()));
+                    for entry in group {
+                        entry.write(&mut part)?;
+                    }
+                    Ok(ZipArchive::new(part.finish()?)?)
+                })?);
+        }
+        for worker in workers {
+            let part = worker.join().map_err(|_| anyhow::anyhow!("ZIP worker stopped"))??;
+            zip.merge_archive(part)?;
+        }
+        Ok(())
+    })?;
+    batch.clear();
+    Ok(())
+}
+
 fn compress(paths: &[String], file: File) -> Result<()> {
     let mut zip = ZipWriter::new(file);
     let mut pending = Vec::new();
@@ -54,6 +102,8 @@ fn compress(paths: &[String], file: File) -> Result<()> {
         pending.push((path.to_owned(), name.to_owned()));
     }
     let mut bytes = 0;
+    let mut batch = Vec::new();
+    let mut buffered = 0;
     let options = SimpleFileOptions::default();
     while let Some((path, name)) = pending.pop() {
         relative(&name)?;
@@ -65,7 +115,8 @@ fn compress(paths: &[String], file: File) -> Result<()> {
             seen.len() + pending.len() <= MAX_ITEMS,
             "Too many items for a ZIP"
         );
-        if plain(&path)?.is_dir() {
+        let meta = plain(&path)?;
+        if meta.is_dir() {
             zip.add_directory(format!("{name}/"), options)?;
             for entry in fs::read_dir(&path)? {
                 let entry = entry?;
@@ -80,15 +131,23 @@ fn compress(paths: &[String], file: File) -> Result<()> {
                 );
             }
         } else {
-            let reader = File::open(path)?;
-            let len = reader.metadata()?.len();
+            let len = meta.len();
             ensure!(len <= MAX_BYTES - bytes, "ZIP input exceeds 8 GiB");
-            zip.start_file(name, options)?;
-            let written = io::copy(&mut reader.take(len + 1), &mut zip)?;
-            ensure!(written == len, "A file changed during compression");
-            bytes += written;
+            bytes += len;
+            if buffered + len > 16 << 20 || batch.len() >= 2048 {
+                flush_batch(&mut zip, &mut batch)?;
+                buffered = 0;
+            }
+            let entry = Input { path, name, len };
+            if len > 8 << 20 {
+                entry.write(&mut zip)?;
+            } else {
+                batch.push(entry);
+                buffered += len;
+            }
         }
     }
+    flush_batch(&mut zip, &mut batch)?;
     zip.finish()?.sync_all()?;
     Ok(())
 }
@@ -245,10 +304,16 @@ mod tests {
         let folder = root.join("Example.v1");
         fs::create_dir_all(folder.join("empty"))?;
         fs::write(folder.join("notes.txt"), "one")?;
+        for i in 0..50 {
+            fs::write(folder.join(format!("{i}.txt")), format!("note {i}"))?;
+        }
         let zip = run(&[folder.display().to_string()], false)?;
         fs::write(folder.join("notes.txt"), "two")?;
         let restored = run(&[zip.display().to_string()], true)?;
         assert!(restored.join("empty").is_dir());
+        for i in 0..50 {
+            assert_eq!(fs::read_to_string(restored.join(format!("{i}.txt")))?, format!("note {i}"));
+        }
         assert_eq!(fs::read_to_string(restored.join("notes.txt"))?, "one");
         assert_eq!(fs::read_to_string(folder.join("notes.txt"))?, "two");
         fs::remove_dir_all(root)?;
