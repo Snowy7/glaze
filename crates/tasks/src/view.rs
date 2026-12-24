@@ -614,13 +614,13 @@ fn columns(m: &App) -> Vec<(Column, f32)> {
         Page::Details => {
             fields.extend([
                 (Pid, 64.),
-                (Status, 90.),
-                (User, if wide { 146. } else { 104. }),
-                (Threads, 68.),
-                (Handles, 74.),
+                (Status, 110.),
+                (User, if wide { 142. } else { 100. }),
+                (Threads, 66.),
+                (Handles, 72.),
             ]);
             if wide {
-                fields.extend([(Cpu, 68.), (Memory, 88.)]);
+                fields.extend([(Cpu, 66.), (Memory, 86.)]);
             }
         }
         Page::Services => {
@@ -878,10 +878,13 @@ fn name(m: &App, r: &Row) -> View {
     leading = leading.child(name_el);
 
     if m.page == Page::Processes && r.members.len() > 1 {
+        let count_str = format!("({})", r.members.len());
+        let w = (count_str.len() as f32 * 6.5 + 4.).max(22.);
         leading = leading.child(
-            text(format!("({})", r.members.len()))
+            text(count_str)
                 .font(TextRole::Caption)
-                .color(token::SECONDARY),
+                .color(token::SECONDARY)
+                .w(w),
         );
     }
     if m.page == Page::Processes {
@@ -890,13 +893,15 @@ fn name(m: &App, r: &Row) -> View {
             leading = leading.child(
                 text("Not responding")
                     .font(TextRole::Caption)
-                    .color(Paint::Theme(|t| t.color.warning)),
+                    .color(Paint::Theme(|t| t.color.warning))
+                    .w(92.),
             );
         } else if p.suspended {
             leading = leading.child(
                 text("Frozen")
                     .font(TextRole::Caption)
-                    .color(token::SECONDARY),
+                    .color(token::SECONDARY)
+                    .w(44.),
             );
         }
     }
@@ -1081,6 +1086,10 @@ fn entry(m: &App, index: usize, fields: &[(Column, f32)]) -> View {
                     } else {
                         styled.color(token::LABEL)
                     }
+                } else if c == Status && value == "Not responding" {
+                    label
+                        .tooltip(value)
+                        .color(Paint::Theme(|t| t.color.warning))
                 } else {
                     label.tooltip(value).color(token::SECONDARY)
                 }

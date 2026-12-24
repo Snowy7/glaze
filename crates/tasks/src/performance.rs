@@ -30,7 +30,17 @@ pub fn percent_int(v: Option<f64>) -> String {
     v.map_or_else(|| "—".into(), |n| format!("{n:.0}%"))
 }
 pub fn rate(v: Option<f64>) -> String {
-    v.map_or_else(|| "—".into(), |n| format!("{}/s", size(n.max(0.) as u64)))
+    v.map_or_else(
+        || "—".into(),
+        |n| {
+            let b = n.max(0.) as u64;
+            if b < 1024 {
+                format!("{b} B/s")
+            } else {
+                format!("{}/s", size(b))
+            }
+        },
+    )
 }
 pub fn uptime_hms(seconds: u64) -> String {
     let d = seconds / 86_400;
@@ -163,19 +173,6 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-fn nice_ceiling(raw: f64) -> f64 {
-    if raw <= 1024.0 || !raw.is_finite() {
-        return 1024.0;
-    }
-    let exp = raw.log10().floor();
-    let base = 10f64.powf(exp);
-    for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
-        if m * base >= raw {
-            return m * base;
-        }
-    }
-    10.0 * base
 }
 
 impl History {
@@ -314,6 +311,9 @@ impl History {
         }
     }
     pub fn ceiling(&self, key: &str, secondary: Option<&str>) -> f64 {
+        self.ceiling_min(key, secondary, 1024.0)
+    }
+    pub fn ceiling_min(&self, key: &str, secondary: Option<&str>, floor: f64) -> f64 {
         let span = self.span() as usize;
         let peak = |k: &str| {
             self.lines.get(k).map_or(0., |l| {
@@ -325,7 +325,17 @@ impl History {
             })
         };
         let raw = peak(key).max(secondary.map_or(0., peak)) * 1.15;
-        nice_ceiling(raw)
+        if raw <= floor || !raw.is_finite() {
+            return floor;
+        }
+        let exp = raw.log10().floor();
+        let base = 10f64.powf(exp);
+        for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
+            if m * base >= raw {
+                return m * base;
+            }
+        }
+        10.0 * base
     }
     fn collect_series(&self, key: &str, span: u64) -> Vec<(u64, f32, f32)> {
         let end = self.last();
@@ -368,18 +378,21 @@ impl History {
         el::paint(move |f, r, _| {
             let color = device_color(f.theme, kind);
             let dark = f.theme.dark();
-            let bg_alpha = match style {
-                GraphStyle::Large => if dark { 0.30 } else { 0.22 },
-                GraphStyle::Mini | GraphStyle::SmallWindow => if dark { 0.36 } else { 0.24 },
+            // Quiet recessed graph canvas (never overrides theme.color.well's own subtle alpha).
+            let canvas = if dark {
+                Rgba::new(0.0, 0.0, 0.0, 0.22)
+            } else {
+                Rgba::new(0.0, 0.0, 0.0, 0.025)
             };
             f.push(Op::Fill {
                 rect: r,
                 radius: 0.0,
-                color: f.theme.color.well.with_alpha(bg_alpha),
+                color: canvas,
             });
 
-            // Light gridlines
-            let grid_color = f.theme.color.separator.with_alpha(if dark { 0.50 } else { 0.60 });
+            // Light gridlines proportional to the theme's own separator opacity.
+            let sep = f.theme.color.separator;
+            let grid_color = sep.with_alpha((sep.a * if dark { 0.85 } else { 0.75 }).min(0.16));
             match style {
                 GraphStyle::Large => {
                     for i in 1..4 {
@@ -407,7 +420,7 @@ impl History {
                         from: Point::new(r.left, mid_y),
                         to: Point::new(r.right, mid_y),
                         width: 1.,
-                        color: grid_color.with_alpha(grid_color.a * 0.7),
+                        color: grid_color.with_alpha(grid_color.a * 0.8),
                     });
                     for i in 1..6 {
                         let x = (r.left + i as f32 * r.width() / 6.).round() + 0.5;
@@ -415,7 +428,7 @@ impl History {
                             from: Point::new(x, r.top),
                             to: Point::new(x, r.bottom),
                             width: 1.,
-                            color: grid_color.with_alpha(grid_color.a * 0.7),
+                            color: grid_color.with_alpha(grid_color.a * 0.8),
                         });
                     }
                 }
@@ -436,15 +449,17 @@ impl History {
                 )
             };
 
-            // Area fill under the primary series using seamless vertical bands.
+            // Area fill under the primary series snapped to whole device pixels (zero seam overlap).
             let wash = color.with_alpha(if dark { 0.24 } else { 0.16 });
             let step = f.px(match style {
-                GraphStyle::Large => 2.5,
+                GraphStyle::Large => 2.0,
                 _ => 2.0,
             })
-            .max(1.5);
-            for pair in values.windows(2) {
-                // `values` are newest-first: pair[0] is right (newer), pair[1] is left (older).
+            .round()
+            .max(1.0);
+            let mut filled_to = r.left.floor();
+            for pair in values.windows(2).rev() {
+                // Reversed so segments sweep left-to-right monotonically with zero column overlap.
                 let (a, b) = (pair[0], pair[1]);
                 if a.0.saturating_sub(b.0) > 2 || a.2 < 0. || b.2 < 0. {
                     continue;
@@ -455,21 +470,25 @@ impl History {
                 if dx < 0.25 {
                     continue;
                 }
-                let mut x = p_left.x;
-                while x < p_right.x {
-                    let w = (p_right.x - x).min(step);
+                let x_start = p_left.x.floor().max(filled_to).max(r.left);
+                let x_end = p_right.x.ceil().min(r.right);
+                let mut x = x_start;
+                while x < x_end {
+                    let next = (x + step).min(x_end);
+                    let w = next - x;
                     let t = ((x + w * 0.5 - p_left.x) / dx).clamp(0.0, 1.0);
                     let y = p_left.y + (p_right.y - p_left.y) * t;
                     let h = (r.bottom - y).max(0.0);
-                    if h > 0.5 {
+                    if w > 0.0 && h > 0.5 {
                         f.push(Op::Fill {
-                            rect: Rect::new(x, y, w + 0.35, h),
+                            rect: Rect::new(x, y, w, h),
                             radius: 0.0,
                             color: wash,
                         });
                     }
-                    x += step;
+                    x = next;
                 }
+                filled_to = x_end;
             }
 
             // Optional secondary series (e.g. Network Send) drawn lighter.
@@ -973,7 +992,15 @@ pub fn performance(m: &App) -> El<App> {
                 .min_w(0.),
         );
 
-    let graph_h = (m.window.size().1 - 335.).clamp(128., 340.);
+    let extra_band = current.key == "Memory"
+        || current
+            .device
+            .is_some_and(|d| d.kind == Kind::Gpu && !d.engines.is_empty());
+    let graph_h = if extra_band {
+        (m.window.size().1 - 430.).clamp(110., 290.)
+    } else {
+        (m.window.size().1 - 375.).clamp(112., 310.)
+    };
     let plot = if cpu && m.cores && !m.sample.cores.is_empty() {
         let count = m.sample.cores.len();
         let cols = (count as f32).sqrt().ceil() as usize;
@@ -1059,7 +1086,7 @@ pub fn performance(m: &App) -> El<App> {
         .grow(1.)
         .h_full()
         .scroll(Axis::Vertical)
-        .gap(12.)
+        .gap(10.)
         .child(header)
         .child(graph_block);
 
@@ -1068,10 +1095,10 @@ pub fn performance(m: &App) -> El<App> {
         let s = &m.sample;
         let modified = s.modified.unwrap_or(0);
         let standby = s.standby.unwrap_or(0);
-        let in_use = s.physical.saturating_sub(s.free.saturating_add(modified));
+        let active = s.physical.saturating_sub(s.free.saturating_add(modified));
         let free = s.free.saturating_sub(standby);
         let segs = [
-            ("In use", in_use, 0.88_f32),
+            ("Active", active, 0.88_f32),
             ("Modified", modified, 0.56),
             ("Standby", standby, 0.28),
             ("Free", free, 0.08),
@@ -1080,7 +1107,7 @@ pub fn performance(m: &App) -> El<App> {
             .h(18.)
             .gap(1.)
             .radius(4.)
-            .fill(Paint::Theme(|t| t.color.well.with_alpha(0.45)))
+            .fill(Paint::Theme(|t| t.color.well))
             .children(segs.iter().filter(|(_, n, _)| *n > 0).map(|(label, n, alpha)| {
                 el::el()
                     .w(0.)
@@ -1129,10 +1156,10 @@ pub fn performance(m: &App) -> El<App> {
         let grid = el::grid(cols).gap(8.).children(d.engines.iter().take(8).map(|(name, pct)| {
             let frac = (*pct as f32 / 100.0).clamp(0.0, 1.0);
             col()
-                .gap(3.)
+                .gap(4.)
                 .pad(6.)
-                .radius(5.)
-                .fill(Paint::Theme(|t| t.color.well.with_alpha(0.4)))
+                .radius(6.)
+                .fill(parts::SIDE)
                 .child(
                     row()
                         .align(Align::Center)
@@ -1179,7 +1206,7 @@ pub fn performance(m: &App) -> El<App> {
 
     // Two-column WinRust stats: Large numbers on the left, quiet facts table on the right
     let big_grid = el::grid(2)
-        .gap(10.)
+        .gap(8.)
         .children(current.big_stats.iter().map(|(k, v)| big_metric(k, v.clone())));
     let facts_col = col()
         .gap(2.)
@@ -1335,8 +1362,7 @@ pub fn small_graphs(m: &App) -> El<App> {
     let h = &m.history;
     let mut stack = col()
         .w_full()
-        .h(0.)
-        .grow(1.)
+        .h_full()
         .pad_x(12.)
         .pad_y(8.)
         .gap(8.)
@@ -1393,7 +1419,7 @@ pub fn small_graphs(m: &App) -> El<App> {
 
 pub fn glaze(m: &App) -> El<App> {
     let v = Reading::from(&m.sample, &[]);
-    let chart = |key: &str, value: String, kind: DeviceColor| {
+    let chart = |key: &str, value: String, kind: DeviceColor, floor: f64| {
         row()
             .w(0.)
             .grow(1.)
@@ -1402,7 +1428,13 @@ pub fn glaze(m: &App) -> El<App> {
             .child(big_metric(key, value))
             .child(
                 m.history
-                    .graph(key, None, m.history.ceiling(key, None), kind, GraphStyle::Mini)
+                    .graph(
+                        key,
+                        None,
+                        m.history.ceiling_min(key, None, floor),
+                        kind,
+                        GraphStyle::Mini,
+                    )
                     .h(36.)
                     .w(0.)
                     .grow(1.),
@@ -1411,8 +1443,8 @@ pub fn glaze(m: &App) -> El<App> {
     let mut panel = col().gap(10.).child(
         row()
             .gap(20.)
-            .child(chart("Glaze CPU", format!("{:.2}%", v.cpu), DeviceColor::Cpu))
-            .child(chart("Resident", size(v.resident), DeviceColor::Memory))
+            .child(chart("Glaze CPU", format!("{:.2}%", v.cpu), DeviceColor::Cpu, 2.0))
+            .child(chart("Resident", size(v.resident), DeviceColor::Memory, 1024.0))
             .child(big_metric("Private", size(v.private))),
     );
     let label = if let Some(r) = &m.measurement {
