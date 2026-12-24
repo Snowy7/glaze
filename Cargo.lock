@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "git+https://github.com/Snowy7/stillkit?rev=477386170fe386ff3b4ef763d402929aace10aa5#477386170fe386ff3b4ef763d402929aace10aa5"
+source = "git+https://github.com/Snowy7/stillkit?rev=6dab63a43653ffe30998183f67736f5533e1bc05#6dab63a43653ffe30998183f67736f5533e1bc05"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
