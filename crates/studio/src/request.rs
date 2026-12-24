@@ -100,7 +100,7 @@ pub fn knobs(app: &App) -> Vec<Knob> {
     let split = app.docs.split_bars();
     let settings = SETTINGS.iter().filter_map(|s| {
         let private = matches!(s.place, Place::Settings(Section::Assistant | Section::Privacy));
-        if private || s.doc == DocId::Studio || matches!(s.id, "capture_folder" | "experimental_app_styler" | "without_explorer") {
+        if private || matches!(s.id, "capture_folder" | "experimental_app_styler" | "without_explorer") {
             return None;
         }
         if split && matches!(s.place, Place::Bars(Some(_))) {
@@ -113,6 +113,7 @@ pub fn knobs(app: &App) -> Vec<Knob> {
                 options.iter().map(|(value, label)| (serde_json::from_str(value).expect("setting value"), (*label).to_owned())).collect(),
             ),
             Kind::Slider { min, max, step, unit, factor, .. } => Takes::Number { min, max, step, unit, factor },
+            Kind::Color => Takes::Text("#rrggbb, accent or text"),
             Kind::Text { placeholder } => Takes::Text(match s.id {
                 "font" => "a font's name",
                 _ => placeholder,
@@ -144,9 +145,7 @@ pub fn knobs(app: &App) -> Vec<Knob> {
         ("widgets_blur", "Widgets › Blur behind all widgets", DocId::Widgets, "/appearance/blur",
             Takes::Number { min: 0.0, max: 32.0, step: 1.0, unit: "px", factor: 1.0 }),
         ("preset", "Bars › Preset for the top bar and dock", DocId::Bars, "/preset", labels(Preset::CHOICES)),
-        ("top_autohide", "Bars › Top bar › Hide until pointed at", DocId::Bars, "/top/autohide", Takes::switch()),
         ("top_hide_maximized", "Bars › Top bar › Hide when a window is maximized", DocId::Bars, "/top/hide_when_maximized", Takes::switch()),
-        ("dock_autohide", "Bars › Dock › Hide until pointed at", DocId::Bars, "/dock/autohide", Takes::switch()),
         ("dock_hide_maximized", "Bars › Dock › Hide when a window is maximized", DocId::Bars, "/dock/hide_when_maximized", Takes::switch()),
     ];
     let drawn = drawn.into_iter().filter(|(id, ..)| !(split && (*id == "preset" || id.starts_with("dock_")))).map(

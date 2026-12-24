@@ -18,7 +18,7 @@ use crate::builder::{self, make};
 use glaze_theme::media::size_label;
 use crate::describe;
 use crate::docs::{DocId, Op};
-use crate::editing::{wallpapers, workshop};
+use crate::editing::{online, wallpapers, workshop};
 use crate::library::{self, NewWallpaper, Origin, Wallpaper};
 use crate::panel::{controls, themes};
 use crate::request::{self, Knob, Takes};
@@ -53,6 +53,15 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
             put(app, &call.read()?)
         }
         "wallpaper_add" => add(app, &call.read()?),
+        "wallpapers_online" => {
+            let page = online::look(app, &call.read()?)?;
+            let found: Vec<_> = page.items.iter().map(|item| json!({
+                "id": item.id, "title": item.title, "by": item.author, "license": item.licence,
+                "pixels": item.pixels, "page": item.page_url, "here": online::here(app, item).is_some(),
+            })).collect();
+            Ok(json!({"found": found, "more": page.more, "note": page.note}).into())
+        }
+        "wallpaper_get" => fetch(app, &call.read()?, so_far),
         "wallpaper_guide" => Ok(describe::guide(&builder::effects(Path::new(""))).into()),
         "wallpaper_make" => make(app, call.read()?, so_far),
         "wallpaper_remove" => remove(app, call.read()?),
@@ -513,6 +522,37 @@ fn add(app: &mut App, Add { source, name, r#use }: &Add) -> Result<Answer> {
     if !matches!(kind, library::Kind::Image | library::Kind::Shader | library::Kind::Web) {
         answer.value["stays_at"] = json!(source);
     }
+    if r#use.unwrap_or(true) {
+        use_it(app, i, &mut answer)?;
+    }
+    Ok(answer)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fetch {
+    id: String,
+    #[serde(default)]
+    words: String,
+    site: Option<String>,
+    page: Option<u32>,
+    r#use: Option<bool>,
+}
+
+/// Asks the site again rather than taking an address from the agent: only what a site offers
+/// itself is ever downloaded.
+fn fetch(app: &mut App, Fetch { id, words, site, page, r#use }: &Fetch, so_far: SoFar) -> Result<Answer> {
+    let found = online::look(app, &online::Look { words: words.clone(), site: site.clone(), page: *page })?;
+    let item = found.items.iter().find(|item| item.id == *id)
+        .context("The site no longer shows it for these words. Look with wallpapers_online again.")?;
+    let i = match online::here(app, item) {
+        Some(i) => i,
+        None => {
+            let dir = item.install(&glaze_config::user_themes_dir()?, &Default::default(), |got, of| so_far(json!({"bytes": got, "of": of})))?;
+            rescan(app, &dir)?
+        }
+    };
+    let mut answer = Answer::from(json!({"added": about(app, i)}));
     if r#use.unwrap_or(true) {
         use_it(app, i, &mut answer)?;
     }

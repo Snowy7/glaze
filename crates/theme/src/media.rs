@@ -83,26 +83,46 @@ impl Catalog {
         root.map(Self::read).unwrap_or_default()
     }
 
-    /// What the theme in `dir` still needs.
-    pub fn missing(&self, dir: &Path) -> Vec<File> {
-        let Some(folder) = dir
+    /// Every file of the theme in `dir`.
+    fn files(&self, dir: &Path) -> impl Iterator<Item = &File> {
+        let folder = dir
             .strip_prefix(&self.root)
             .ok()
-            .filter(|folder| !folder.as_os_str().is_empty())
-        else {
-            return Vec::new();
-        };
-        let mut files = self.files.clone();
-        files.retain(|file| {
-            Path::new(&file.path).starts_with(folder) && !self.root.join(&file.path).exists()
-        });
-        files
+            .filter(|folder| !folder.as_os_str().is_empty());
+        self.files.iter().filter(move |file| {
+            folder.is_some_and(|folder| Path::new(&file.path).starts_with(folder))
+        })
+    }
+
+    /// What the theme in `dir` still needs.
+    pub fn missing(&self, dir: &Path) -> Vec<File> {
+        self.files(dir)
+            .filter(|file| !self.root.join(&file.path).exists())
+            .cloned()
+            .collect()
+    }
+
+    /// The files of the theme in `dir` that Glaze fetched, and can fetch again.
+    pub fn fetched(&self, dir: &Path) -> Vec<File> {
+        self.files(dir)
+            .filter(|file| file.bytes > IN_SETUP && self.root.join(&file.path).exists())
+            .cloned()
+            .collect()
     }
 }
 
 /// What the theme in `dir` still needs. Nothing for a theme that didn't come with Glaze.
 pub fn missing(dir: &Path) -> Vec<File> {
     Catalog::of(dir).missing(dir)
+}
+
+/// Removes the files Glaze fetched for the theme in `dir`. Using it again fetches them again.
+pub fn remove(dir: &Path) -> std::io::Result<()> {
+    let catalog = Catalog::of(dir);
+    catalog
+        .fetched(dir)
+        .iter()
+        .try_for_each(|file| fs::remove_file(catalog.root.join(&file.path)))
 }
 
 pub fn size(files: &[File]) -> u64 {

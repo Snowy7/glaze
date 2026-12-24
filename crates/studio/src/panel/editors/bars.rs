@@ -1,5 +1,4 @@
 use crate::panel::tokens::radius;
-use glaze_bars::config::DockHide;
 use glaze_bars::style::NativeStyle;
 use glaze_ui::Rect;
 use glaze_ui::controls::Align;
@@ -214,29 +213,6 @@ fn same_pair(app: &App) -> bool {
 
 fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, caption: &str) {
     let s = crate::settings::Setting::get(id).expect("bar setting");
-    if let Some(bar) = [Bar::Top, Bar::Dock].into_iter().find(|bar| id.strip_suffix("_hide") == Some(bar.key())) {
-        crate::ui::anchor(app, id, c.view, c.y);
-        let flag = |field: &str| {
-            bar_value(app, &format!("/{}/{field}", bar.key())).and_then(|v| v.as_bool())
-        };
-        let mode = DockHide::from_flags(
-            flag("autohide").unwrap_or(false),
-            flag("hide_when_maximized").unwrap_or(bar == Bar::Dock),
-        );
-        select(
-            b, c, label, json!(mode),
-            Edit::new(DocId::Studio, format!("/panel/{}-hide", bar.key()), format!("{} visibility", if bar == Bar::Top { "Top bar" } else { "Dock" })),
-            [
-                (DockHide::Never, "Always shown"),
-                (DockHide::WhenFilled, "Hide when maximized"),
-                (DockHide::Always, "Auto-hide"),
-            ]
-            .into_iter()
-            .map(|(mode, label)| (json!(mode), label.into()))
-            .collect(),
-        );
-        return;
-    }
     if s.doc != DocId::Bars
         || shared(s.path)
         || matches!(s.place, crate::settings::Place::BarsPanel(_))
@@ -272,6 +248,63 @@ fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str, cap
     });
 }
 
+/// The value of `full_window`'s row that hides the bar.
+const HIDES: &str = "hide";
+
+/// What a bar does while a window fills its display: it hides, or takes another look.
+pub fn full_window(app: &App, b: &mut B, c: &mut Col, bar: Bar) {
+    let id = if bar == Bar::Top { "top_maximized" } else { "dock_maximized" };
+    let s = crate::settings::Setting::get(id).unwrap();
+    crate::ui::anchor(app, id, c.view, c.y);
+    let hides = bar_value(app, &format!("/{}/hide_when_maximized", bar.key())).and_then(|v| v.as_bool());
+    let now = if hides.unwrap_or(bar == Bar::Dock) {
+        json!(HIDES)
+    } else {
+        bar_value(app, s.path).unwrap_or_default()
+    };
+    // A floating dock's plate has no edge in common with the window.
+    let blends = bar == Bar::Top || bar_value(app, "/dock/style") == Some(json!("taskbar"));
+    let looks = crate::settings::FILLED.iter()
+        .map(|(value, label)| (serde_json::from_str(value).expect("setting value"), (*label).to_owned()))
+        .filter(|(value, _)| blends || value != "blend");
+    let mut options = vec![(json!(HIDES), "Hides until pointed at".to_owned())];
+    options.extend(looks);
+    select(
+        b, c, s.label, now,
+        Edit::new(DocId::Studio, format!("/panel/{}-full", bar.key()), format!("{} and full windows", if bar == Bar::Top { "Top bar" } else { "Dock" })),
+        options,
+    );
+}
+
+/// One of a bar's colors: the design's, one that follows the theme, or any other.
+fn color(app: &App, b: &mut B, c: &mut Col, label: &str, value: &Value, edit: Edit) {
+    let raw = &app.docs.doc(DocId::Bars).raw;
+    let own = raw.pointer(&edit.path).and_then(Value::as_str);
+    // The card and the dot know plain colors; a design's may carry its opacity too.
+    let hex = value.as_str().filter(|v| v.starts_with('#')).map(|v| v.get(..7).unwrap_or(v));
+    let dot = match value.as_str() {
+        Some("accent") => Some(b.p.solid),
+        Some("text") => Some(b.p.ink1),
+        _ => hex.and_then(glaze_config::Color::parse).map(|c| glaze_ui::Rgba::rgb8(c.0, 1.0)),
+    };
+    let shown = match own {
+        None => "From the design".to_owned(),
+        Some("accent") => "Accent".to_owned(),
+        Some("text") => "Text".to_owned(),
+        Some(other) => other.to_uppercase(),
+    };
+    use crate::actions::MenuItem;
+    let top = c.y;
+    crate::panel::controls::color_row(b, c, label, &shown, dot, vec![
+        MenuItem::choice("From the design", own.is_none(), Action::Unset(edit.clone())),
+        MenuItem::choice("Accent", own == Some("accent"), Action::Set(edit.clone(), json!("accent"))),
+        MenuItem::choice("Text", own == Some("text"), Action::Set(edit.clone(), json!("text"))),
+        MenuItem::Separator,
+        MenuItem::choice("Pick a color…", own.is_some_and(|v| v.starts_with('#')), Action::Panel(Command::PickColor(edit.clone()))),
+    ]);
+    crate::panel::color_card::anchor(app, &edit, Rect::new(c.x, top, c.w, c.y - top), hex.unwrap_or(""));
+}
+
 fn assigned_here(app: &App, bar: Bar) -> bool {
     let Some(monitor) = app.display() else { return true };
     bar_value(app, &format!("/{}/monitors", bar.key()))
@@ -291,6 +324,10 @@ fn setting_value(app: &App, s: &crate::settings::Setting) -> Option<Value> {
     };
     match s.id {
         "top_style" | "dock_style_own" => return Some(json!(bar_style(app, bar))),
+        // The file's own line: a design's would only read as "Custom".
+        "top_edge_line" | "dock_edge_line" => {
+            return Some(own_look(app, bar, "/border/rest").unwrap_or_default());
+        }
         "top_scheme" if own_look(app, bar, "/scheme").is_none() => {
             if let Some(scheme) = app.get(DocId::Config, "/look/appearance") {
                 return Some(scheme.clone());
@@ -389,33 +426,10 @@ fn bar_control(
             unit,
             default,
         } => {
-            let style = crate::panel::controls::font(b, 13.0, 400);
-            let label_width = crate::panel::controls::label_width(b, c);
-            let stacked = c.w <= b.px(360.0) || b.t.text_scale > 1.0
-                || b.measure(label, &style).0 + b.px(32.0) > label_width;
-            if stacked {
-                c.y += b.paragraph(c.x, c.y, c.w - b.px(32.0), label, &style, height(b, 25.0), b.p.ink1);
-            } else {
-                b.text_in(Rect::new(c.x, c.y, label_width, height(b, 40.0)), label, &style, b.p.ink1, Align::Start);
-            }
             let value = value.as_f64().unwrap_or(default);
-            let left = if stacked {
-                c.x
-            } else {
-                c.x + label_width + b.px(8.0)
-            };
-            let r = Rect::new(left, c.y, c.right() - left, height(b, 36.0));
-            b.slider(
-                key(("panel-bar-setting", id)),
-                r,
-                value,
-                (min, max, step),
-                &crate::panel::controls::unit(value * factor, unit),
-                height(b, 60.0),
-                label,
-                Action::Slider(edit),
-            );
-            c.y = r.bottom + b.px(4.0);
+            let shown = crate::panel::controls::unit(value * factor, unit);
+            let id = key(("panel-bar-setting", id));
+            crate::panel::controls::slider_row(b, c, id, label, value, (min, max, step), &shown, Action::Slider(edit));
         }
         Kind::Text { placeholder } => field(
             app,
@@ -426,6 +440,7 @@ fn bar_control(
             placeholder,
             value.as_str().unwrap_or(""),
         ),
+        Kind::Color => color(app, b, c, label, &value, edit),
         Kind::Custom => {}
     }
 }
@@ -757,23 +772,18 @@ pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
         }
         return true;
     }
-    if let Some(bar) = ["top", "dock"].into_iter().find(|bar| edit.path.as_ref() == format!("/panel/{bar}-hide")) {
-        if let Ok(mode) = serde_json::from_value::<DockHide>(value.clone()) {
-            let (autohide, hide_when_maximized) = mode.flags();
-            // One undoable edit of the existing fields, scoped to the selected display.
-            let ops = [
-                ("autohide", autohide),
-                ("hide_when_maximized", hide_when_maximized),
-            ]
-            .into_iter()
-            .map(|(field, value)| crate::docs::Op {
-                doc: DocId::Bars,
-                path: bar_path(app, &format!("/{bar}/{field}")),
-                value: Some(json!(value)),
-            })
-            .collect();
-            app.apply(&edit.label, ops);
+    if let Some(bar) = ["top", "dock"].into_iter().find(|bar| edit.path.as_ref() == format!("/panel/{bar}-full")) {
+        let hides = value == HIDES;
+        let op = |field: &str, value| crate::docs::Op {
+            doc: DocId::Bars,
+            path: bar_path(app, &format!("/{bar}/{field}")),
+            value,
+        };
+        let mut ops = vec![op("hide_when_maximized", Some(json!(hides)))];
+        if !hides {
+            ops.push(op("maximized", Some(value.clone()).filter(|v| !v.is_null())));
         }
+        app.apply(&edit.label, ops);
         return true;
     }
     if let Some(which) = edit.path.strip_prefix("/panel/pins/") {
@@ -1065,18 +1075,21 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
         );
         if bar == Bar::Dock {
             setting(app, b, c, "dock_style", "Layout", "");
-            setting(app, b, c, "dock_hide", "Visibility", "");
+            setting(app, b, c, "dock_hide", "Hide until pointed at", "");
         } else {
             setting(app, b, c, "top_shape", "Shape", "");
-            setting(app, b, c, "top_hide", "Visibility", "");
+            setting(app, b, c, "top_hide", "Hide until pointed at", "");
+        }
+        if bar_value(app, &format!("/{}/autohide", bar.key())) != Some(json!(true)) {
+            full_window(app, b, c, bar);
         }
     });
     group(b, c, "Appearance", |b, c| {
         background(app, b, c, bar, "Background");
         let ids: &[&str] = if bar == Bar::Top {
-            &["top_style", "top_radius", "top_button_radius"]
+            &["top_edge_line", "top_style", "top_radius", "top_button_radius"]
         } else {
-            &["dock_style_own", "dock_radius", "dock_button_radius"]
+            &["dock_edge_line", "dock_style_own", "dock_radius", "dock_button_radius"]
         };
         for &id in ids {
             let s = crate::settings::Setting::get(id).unwrap();
@@ -1118,6 +1131,7 @@ pub fn bar(app: &App, b: &mut B, c: &mut Col, page: Page) {
     display_differences(app, b, c);
     if bar == Bar::Dock {
         pinned_apps(app, b, c, Pins::Dock);
+        group(b, c, "After the apps", |b, c| setting(app, b, c, "dock_extras", "Show", ""));
     }
     super::group_action(
         b,
@@ -2218,23 +2232,22 @@ mod tests {
     }
 
     #[test]
-    fn dock_visibility_updates_only_legacy_flags_on_selected_display_and_undoes_together() {
+    fn what_a_dock_does_for_full_windows_is_one_step_on_the_picked_display() {
         let ui = glaze_ui::Ui::new().unwrap();
-        let mut app = fixture(&ui, json!({"dock":{"autohide":true,"hide_when_maximized":true},
-            "top":{"height":40}}));
+        let mut app = fixture(&ui, json!({"dock":{"hide_when_maximized":true},"top":{"height":40}}));
         app.nav.display = 1;
         let before = app.docs.doc(DocId::Bars).raw.clone();
-        app.set(&Edit::new(DocId::Studio, "/panel/dock-hide", "Dock visibility"), json!(DockHide::Never));
+        let full = Edit::new(DocId::Studio, "/panel/dock-full", "Dock and full windows");
+        app.set(&full, json!("solid"));
         let after = &app.docs.doc(DocId::Bars).raw;
-        assert_eq!(after["dock"], before["dock"]);
-        assert_eq!(after["top"], before["top"]);
-        assert_eq!(after["overrides"]["DISPLAY2"]["dock"], json!({"autohide":false,"hide_when_maximized":false}));
+        assert_eq!((&after["dock"], &after["top"]), (&before["dock"], &before["top"]));
+        assert_eq!(after["overrides"]["DISPLAY2"]["dock"], json!({"hide_when_maximized":false,"maximized":"solid"}));
         app.run(Action::Undo);
         assert_eq!(app.docs.doc(DocId::Bars).raw, before);
     }
 
     #[test]
-    fn render_dock_visibility_window_goldens() {
+    fn render_dock_page_goldens() {
         let baseline = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window");
         let mut ui = glaze_ui::Ui::new().unwrap();
         for dark in [true, false] {
@@ -2247,28 +2260,6 @@ mod tests {
                 glaze_ui::golden::write(&image, &std::path::PathBuf::from(out).join(&file)).unwrap();
             }
             crate::goldens::check(&image, &baseline.join(file)).unwrap();
-            let choices = app.frame.targets.iter().find_map(|target| match &target.action {
-                Action::Choose(choices) if choices.edit.path.as_ref() == "/panel/dock-hide" => Some(choices.clone()),
-                _ => None,
-            }).expect("dock visibility selector");
-            assert_eq!(choices.options.len(), 3);
-            let items: Vec<_> = choices.options.iter().enumerate().map(|(i, (value, label))|
-                glaze_ui::menu::Entry::check(label, i, choices.current.as_ref() == Some(value))).collect();
-            let p = crate::panel::palette_for(&app);
-            let mut tokens = p.theme().tokens();
-            tokens.material.tint = p.panel;
-            tokens.colors.hover = p.selected;
-            let layout = glaze_ui::menu::layout(&items, &tokens, 1.0, &mut ui.text);
-            let list = glaze_ui::menu::view(&items, &layout, None, &tokens);
-            let size = layout.size();
-            let image = glaze_ui::render(&mut ui, &list, size.0 as u32 + 32, size.1 as u32 + 32).unwrap();
-            crate::goldens::check(&image, &baseline.join(format!("dock-visibility-choices-{scheme}.png"))).unwrap();
-            for (i, mode) in [DockHide::Never, DockHide::WhenFilled, DockHide::Always].into_iter().enumerate() {
-                app.chose(&choices, i);
-                let flags = mode.flags();
-                assert_eq!(bar_value(&app, "/dock/autohide"), Some(json!(flags.0)));
-                assert_eq!(bar_value(&app, "/dock/hide_when_maximized"), Some(json!(flags.1)));
-            }
         }
     }
 

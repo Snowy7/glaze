@@ -718,7 +718,7 @@ fn pump(studio: &Rc<RefCell<Studio>>, rx: &Receiver<Msg>) -> Result<()> {
 }
 
 /// Where the window opens: where it was left (kept inside that display's work area, so the top
-/// edge can always be grabbed), else 1280×800 centred on the main display.
+/// edge can always be grabbed), else 1280×800 centred on the main display, or most of a smaller one.
 fn placement(app: &App, scale: f32) -> ((i32, i32, i32, i32), bool) {
     let saved = app.get(docs::DocId::Studio, "/window").cloned();
     if let Some(w) = saved
@@ -741,7 +741,11 @@ fn placement(app: &App, scale: f32) -> ((i32, i32, i32, i32), bool) {
         .iter()
         .find(|m| m.primary)
         .map_or(glaze_desktop::Rect { x: 0, y: 0, width: 1920, height: 1080 }, |m| m.work);
-    let (w, h) = (((1280.0 * scale) as i32).min(work.width), ((800.0 * scale) as i32).min(work.height));
+    // Clear of the display's edges: the bars may only claim their space after Studio opened.
+    let (w, h) = (
+        ((1280.0 * scale) as i32).min(work.width * 9 / 10),
+        ((800.0 * scale) as i32).min(work.height * 8 / 10),
+    );
     ((work.x + (work.width - w) / 2, work.y + (work.height - h) / 2, w, h), false)
 }
 

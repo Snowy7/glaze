@@ -4,7 +4,7 @@ pub(crate) use bars::{BarValues, bar_design_ops, design_gallery, display_preset_
 mod connections;
 use crate::panel::tokens::radius;
 pub use bars::{
-    bar_path, bar_value, design_cards as bar_design_cards, design_name as bar_design_name, insert_module, move_module,
+    bar_path, bar_value, design_cards as bar_design_cards, design_name as bar_design_name, full_window, insert_module, move_module,
     overview as bars_overview, same_bars, selected_module_name,
 };
 pub use connections::{
@@ -270,10 +270,11 @@ pub fn segments(
         return;
     }
     let selected = options.iter().position(|(option, _)| *option == value);
-    if super::controls::choice_beside_label(b, c) {
+    let w = needed + b.px(24.0);
+    let label_w = b.measure(label, &super::controls::font(b, 13.0, 400)).0 + c.mark;
+    if b.t.text_scale <= 1.0 && label_w + b.px(16.0) + w <= c.w {
         // Like every other row: the label, and its choice at the end.
         let h = super::controls::row_height(b, "");
-        let w = needed + b.px(24.0);
         text(b, Rect::new(c.x, c.y, c.w - w - b.px(16.0), h), label, 13.0, 400, b.p.ink1, Align::Start);
         let track_h = height(b, 30.0);
         b.segmented(key(("panel-choice", c.view, edit.doc, edit.path.as_ref())),

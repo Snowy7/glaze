@@ -227,6 +227,8 @@ pub enum Filter {
     All,
     Favourites,
     Yours,
+    /// Those that move.
+    Live,
     Category(String),
 }
 
@@ -390,6 +392,10 @@ pub enum Action {
     /// Puts a wallpaper on one display.
     UseWallpaperOn(usize, usize),
     WallpaperFilter(Filter),
+    /// Wallpapers from the internet.
+    Online(crate::editing::online::Do),
+    /// Removes the big files Glaze fetched for one of its wallpapers.
+    RemoveFiles(usize),
     /// Puts the next wallpaper of the rotation on the desktop.
     NextWallpaper,
     /// Marks or unmarks a favourite.

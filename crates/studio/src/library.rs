@@ -77,8 +77,10 @@ pub enum Origin {
 /// The section of what comes from the Wallpaper Engine library.
 pub const WORKSHOP: &str = "Wallpaper Engine";
 
-/// A bundled wallpaper's record in `themes/catalog.json`.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// A bundled wallpaper's record in `themes/catalog.json`, or the `credits.json` beside one that
+/// came from a website.
+#[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct Credit {
     pub category: Option<String>,
     pub author: Option<String>,
@@ -112,6 +114,8 @@ pub struct Wallpaper {
     pub hidden: bool,
     /// The bytes of its files that Setup left out and Glaze hasn't fetched yet.
     pub missing: u64,
+    /// The bytes of those it did fetch.
+    pub fetched: u64,
     /// It is in the Wallpaper Engine library, or was made from one there.
     pub workshop: bool,
     pub about: Option<Arc<crate::editing::workshop::About>>,
@@ -285,6 +289,7 @@ impl Library {
                 interactive: None,
                 hidden: false,
                 missing: 0,
+                fetched: 0,
                 workshop: true,
                 canonical: item.dir.clone(),
                 source: None,
@@ -412,7 +417,8 @@ fn entry(dir: &Path, origin: Origin, catalog: &Catalog, active: Option<&Path>) -
             license: r.license.clone(),
             source: r.source.clone(),
             noncommercial: r.noncommercial,
-        }),
+        })
+        .or_else(|| serde_json::from_slice(&std::fs::read(dir.join("credits.json")).ok()?).ok()),
         interactive: ok.and_then(|t| match &t.theme.wallpaper {
             Source::Web(w) => Some(w.interactive),
             Source::Scene(s) => Some(s.interactive),
@@ -420,6 +426,7 @@ fn entry(dir: &Path, origin: Origin, catalog: &Catalog, active: Option<&Path>) -
         }),
         hidden: ok.is_some_and(|t| t.theme.hidden) || record.is_some_and(|r| r.hidden),
         missing: glaze_theme::media::size(&catalog.files.missing(dir)),
+        fetched: glaze_theme::media::size(&catalog.files.fetched(dir)),
         workshop,
         canonical: canonical(dir),
         source: source.ok().map(Into::into),

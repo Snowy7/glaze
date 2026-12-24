@@ -14,7 +14,9 @@ pub const MAXIMIZE: &str = "caption/maximize";
 pub const CLOSE: &str = "caption/close";
 
 /// The title band's height.
-pub const TITLE: f32 = 48.0;
+pub const TITLE: f32 = 40.0;
+/// One line of a list, a table or a sidebar.
+pub const ROW: f32 = 30.0;
 /// What a band full of tabs keeps free to drag the window by.
 const GRIP: f32 = 36.0;
 /// A quiet well for sidebars and side panels: one step from the window's surface.
@@ -147,7 +149,7 @@ fn caption_button<M: Model>(
 ) -> El<M> {
     row()
         .key(key)
-        .w(46.0)
+        .w(44.0)
         .h(TITLE)
         .align(Align::Center)
         .justify(Justify::Center)
@@ -157,7 +159,7 @@ fn caption_button<M: Model>(
         .cascade_ink()
         .skip_tab()
         .on_press(press)
-        .child(icon(glyph).size(17.0))
+        .child(icon(glyph).size(16.0))
 }
 
 /// A quiet icon button with its name as a tooltip.
@@ -169,17 +171,17 @@ pub fn tool<M: 'static>(
     let label = label.into();
     row()
         .key(format!("tool/{label}"))
-        .size(34.0)
+        .size(30.0)
         .align(Align::Center)
         .justify(Justify::Center)
-        .radius(8.0)
+        .radius(7.0)
         .role(Role::Button)
         .label(label.clone())
         .tooltip(label)
         .color(token::LABEL)
         .cascade_ink()
         .on_press(press)
-        .child(icon(glyph).size(18.0))
+        .child(icon(glyph).size(17.0))
 }
 
 /// Marks a tool as the one in use.
@@ -202,7 +204,7 @@ pub fn enabled<M>(control: El<M>, on: bool) -> El<M> {
 
 /// A hairline between groups of tools.
 pub fn rule<M>() -> El<M> {
-    el::el().w(1.0).h(18.0).fill(token::SEPARATOR)
+    el::el().w(1.0).h(16.0).fill(token::SEPARATOR)
 }
 
 /// A number with its thousands apart: 12045 as 12,045.
@@ -224,15 +226,15 @@ pub fn sidebar<M>(width: f32) -> El<M> {
         .w(width)
         .h_full()
         .fill(SIDE)
-        .pad(10.0)
-        .gap(2.0)
+        .pad(8.0)
+        .gap(1.0)
         .scroll(el::Axis::Vertical)
 }
 
 /// A heading over sidebar rows or a group of controls.
 pub fn heading<M>(title: impl Into<Arc<str>>) -> El<M> {
     let title = title.into();
-    row().h(30.0).pad_x(12.0).align(Align::Center).child(
+    row().h(26.0).pad_x(10.0).align(Align::Center).child(
         text(title.clone())
             .font(TextRole::Subheadline)
             .color(token::SECONDARY)
@@ -253,16 +255,16 @@ pub fn place<M: 'static>(
     let ink = if here { token::ACCENT } else { token::SECONDARY };
     let mut line = row()
         .key(format!("place/{title}"))
-        .h(36.0)
-        .pad_x(12.0)
-        .gap(10.0)
+        .h(ROW)
+        .pad_x(10.0)
+        .gap(9.0)
         .align(Align::Center)
-        .radius(8.0)
+        .radius(7.0)
         .role(Role::Button)
         .label(title.clone())
         .selected(here)
         .on_press(press)
-        .child(icon(glyph).size(18.0).color(ink))
+        .child(icon(glyph).size(16.0).color(ink))
         .child(text(title).grow(1.0).min_w(0.0).color(token::LABEL));
     if let Some(count) = count {
         line = line.child(

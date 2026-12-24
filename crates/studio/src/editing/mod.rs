@@ -5,6 +5,7 @@ pub mod first_run;
 pub mod home;
 pub mod integrations;
 pub mod look;
+pub mod online;
 pub mod plugins;
 pub mod settings;
 pub mod wallpapers;
@@ -22,6 +23,8 @@ pub fn run(app: &mut App, action: Action) {
         Action::UseWallpaper(_)
         | Action::UseWallpaperOn(..)
         | Action::WallpaperFilter(_)
+        | Action::Online(_)
+        | Action::RemoveFiles(_)
         | Action::NextWallpaper
         | Action::Favourite(_)
         | Action::AddWallpaper

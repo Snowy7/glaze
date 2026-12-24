@@ -31,6 +31,8 @@ pub enum Kind {
         default: f64,
     },
     Text { placeholder: &'static str },
+    /// One of a bar's colors: the design's, the accent, the text's, or any other.
+    Color,
     /// Drawn by its page (tiles, lists, colours).
     Custom,
 }
@@ -219,6 +221,11 @@ const fn txt(id: &'static str, label: &'static str, doc: DocId, path: &'static s
     }
 }
 
+/// `txt`'s shape for one of a bar's colors.
+const fn color(id: &'static str, label: &'static str, path: &'static str, place: Place) -> Setting {
+    Setting { kind: Kind::Color, ..sw(id, label, "", DocId::Bars, path, false, place) }
+}
+
 const fn custom(id: &'static str, label: &'static str, hint: &'static str, place: Place) -> Setting {
     Setting {
         id,
@@ -273,9 +280,15 @@ const WINDOWS_SWITCH: &[(&str, &str)] = &[
 ];
 
 const EDGES: &[(&str, &str)] = &[(r#""top""#, "Top"), (r#""bottom""#, "Bottom")];
-/// A bar's own style over Look's: the same five the shell draws.
 /// A bar's look while a window fills its display.
-const FILLED: &[(&str, &str)] = &[("null", "Stays the same"), (r#""solid""#, "Turns solid"), (r#""glass""#, "Turns to glass"), (r#""transparent""#, "Loses its background")];
+pub const FILLED: &[(&str, &str)] = &[
+    ("null", "Stays the same"),
+    (r#""blend""#, "Blends into the window"),
+    (r#""solid""#, "Turns solid"),
+    (r#""glass""#, "Turns to glass"),
+    (r#""transparent""#, "Loses its background"),
+];
+/// A bar's own style over Look's: the same five the shell draws.
 const ON_OFF_STYLE: &[(&str, &str)] = &[
     (r#""liquid""#, "Liquid"),
     (r#""oneui""#, "One UI"),
@@ -302,6 +315,22 @@ const FAMILY: &[(&str, &str)] = &[
     (r#""fluent""#, "Windows 11"),
     (r#""macos""#, "macOS"),
     (r#""material""#, "ChromeOS"),
+];
+/// The line around a bar: its design's, none, or one of a few that suit most backgrounds.
+const EDGE: &[(&str, &str)] = &[
+    ("null", "From the design"),
+    (r#"{"width":0}"#, "None"),
+    (r##"{"width":1,"color":"#ffffff33"}"##, "Thin light line"),
+    (r##"{"width":1,"color":"#00000033"}"##, "Thin dark line"),
+    (r#"{"width":1.5,"color":"accent"}"#, "Accent line"),
+    (r#"{"width":3,"color":"accent"}"#, "Thick accent line"),
+];
+/// What a dock shows after its apps.
+const AFTER_APPS: &[(&str, &str)] = &[
+    (r#"["desktop","trash"]"#, "Show Desktop and Recycle Bin"),
+    (r#"["trash"]"#, "Recycle Bin"),
+    (r#"["desktop"]"#, "Show Desktop"),
+    ("[]", "Nothing"),
 ];
 /// A bar's shadow at rest: its design's, none, or a soft one.
 const SHADOW: &[(&str, &str)] = &[
@@ -870,11 +899,10 @@ pub static SETTINGS: &[Setting] = &[
         .words("transparent glass solid body plate see-through clear"),
     custom("dock_background", "Background", "Transparent, glass or solid", DOCK)
         .words("transparent glass solid body plate see-through clear"),
-    custom("top_hide", "Visibility", "A hidden bar comes back when you point at its edge", TOP)
-        .words("auto hide autohide maximized"),
+    sw("top_hide", "Hide until pointed at", "", B, "/top/autohide", false, TOP).words("visibility auto hide autohide"),
     sw("top_reserve", "Keep windows clear of it", "Off: windows go under the bar", B, "/top/reserve", true, TOP).more("Layout").words("reserve space overlap"),
     ch("top_align", "Position", "Where a narrower bar sits", B, "/top/align", &[(r#""start""#, "Left"), (r#""center""#, "Middle"), (r#""end""#, "Right")], r#""center""#, TOP).more("Layout"),
-    sel("top_maximized", "While a window fills the screen", "", B, "/top/maximized", FILLED, "null", TOP).more("Look").words("maximized transparent solid"),
+    sel("top_maximized", "When a window fills the screen", "", B, "/top/maximized", FILLED, "null", TOP).words("maximized full screen transparent solid blend hide"),
     ch(
         "top_edge",
         "Edge",
@@ -1067,34 +1095,36 @@ pub static SETTINGS: &[Setting] = &[
     .more("Motion"),
     // A bar's own look beyond the common few, and each movement's timing (spec 2.4, 2.7).
     sel("top_family", "Drawn like", "", B, "/top/look/family", FAMILY, r#""mono""#, TOP).more("Look"),
-    sl("top_edge_width", "Edge line", B, "/top/look/border/rest/width", (0.0, 8.0, 0.5), "px", 1.0, 0.0, TOP).more("Edges and buttons"),
-    txt("top_edge_color", "Edge color", B, "/top/look/border/rest/color", "#rrggbb, accent or text", TOP).more("Edges and buttons"),
-    ch("top_shadow", "Shadow", "", B, "/top/look/shadow/rest", SHADOW, r#"null"#, TOP).more("Edges and buttons"),
-    sl("top_button_radius", "Button corners", B, "/top/look/items/radius", (0.0, 24.0, 1.0), "px", 1.0, 8.0, TOP).more("Edges and buttons"),
-    txt("top_button_rest_fill", "At rest: fill", B, "/top/look/items/rest/background", "#rrggbb, accent or text", TOP).more("Edges and buttons"),
-    txt("top_button_rest_text", "At rest: text", B, "/top/look/items/rest/color", "#rrggbb, accent or text", TOP).more("Edges and buttons"),
-    txt("top_button_hover_fill", "Pointed at: fill", B, "/top/look/items/hover/background", "#rrggbb, accent or text", TOP).more("Edges and buttons"),
-    txt("top_button_hover_text", "Pointed at: text", B, "/top/look/items/hover/color", "#rrggbb, accent or text", TOP).more("Edges and buttons"),
-    txt("top_button_active_fill", "Pressed: fill", B, "/top/look/items/active/background", "#rrggbb, accent or text", TOP).more("Edges and buttons"),
-    txt("top_button_active_text", "Pressed: text", B, "/top/look/items/active/color", "#rrggbb, accent or text", TOP).more("Edges and buttons"),
+    sel("top_edge_line", "Outline", "", B, "/top/look/border/rest", EDGE, "null", TOP).words("outline border line rim"),
+    sl("top_edge_width", "Outline width", B, "/top/look/border/rest/width", (0.0, 8.0, 0.5), "px", 1.0, 0.0, TOP).more("Outline and buttons"),
+    color("top_edge_color", "Outline color", "/top/look/border/rest/color", TOP).more("Outline and buttons"),
+    ch("top_shadow", "Shadow", "", B, "/top/look/shadow/rest", SHADOW, r#"null"#, TOP).more("Outline and buttons"),
+    sl("top_button_radius", "Button corners", B, "/top/look/items/radius", (0.0, 24.0, 1.0), "px", 1.0, 8.0, TOP).more("Outline and buttons"),
+    color("top_button_rest_fill", "At rest: fill", "/top/look/items/rest/background", TOP).more("Outline and buttons"),
+    color("top_button_rest_text", "At rest: text", "/top/look/items/rest/color", TOP).more("Outline and buttons"),
+    color("top_button_hover_fill", "Pointed at: fill", "/top/look/items/hover/background", TOP).more("Outline and buttons"),
+    color("top_button_hover_text", "Pointed at: text", "/top/look/items/hover/color", TOP).more("Outline and buttons"),
+    color("top_button_active_fill", "Pressed: fill", "/top/look/items/active/background", TOP).more("Outline and buttons"),
+    color("top_button_active_text", "Pressed: text", "/top/look/items/active/color", TOP).more("Outline and buttons"),
     sl("top_motion_hover", "Pointing", B, "/top/animation/hover/duration", (0.0, 1000.0, 10.0), "ms", 1.0, 160.0, TOP).more("Motion"),
     sl("top_motion_press", "Pressing", B, "/top/animation/press/duration", (0.0, 1000.0, 10.0), "ms", 1.0, 160.0, TOP).more("Motion"),
     sel("top_menu_style", "Open menus", "", B, "/top/animation/bar/top/open/style", MOTION_STYLE, r#""slide""#, TOP).more("Motion"),
     sl("top_motion_open", "Menus opening", B, "/top/animation/bar/top/open/duration", (0.0, 1000.0, 10.0), "ms", 1.0, 160.0, TOP).more("Motion"),
     sel("dock_family", "Drawn like", "", B, "/dock/look/family", FAMILY, r#""mono""#, DOCK).more("Look"),
-    sl("dock_edge_width", "Edge line", B, "/dock/look/border/rest/width", (0.0, 8.0, 0.5), "px", 1.0, 0.0, DOCK).more("Edges and buttons"),
-    txt("dock_edge_color", "Edge color", B, "/dock/look/border/rest/color", "#rrggbb, accent or text", DOCK).more("Edges and buttons"),
-    ch("dock_shadow", "Shadow", "", B, "/dock/look/shadow/rest", SHADOW, r#"null"#, DOCK).more("Edges and buttons"),
-    sl("dock_button_radius", "Button corners", B, "/dock/look/items/radius", (0.0, 24.0, 1.0), "px", 1.0, 8.0, DOCK).more("Edges and buttons"),
-    txt("dock_button_rest_fill", "At rest: fill", B, "/dock/look/items/rest/background", "#rrggbb, accent or text", DOCK).more("Edges and buttons"),
-    txt("dock_button_rest_text", "At rest: text", B, "/dock/look/items/rest/color", "#rrggbb, accent or text", DOCK).more("Edges and buttons"),
-    txt("dock_button_hover_fill", "Pointed at: fill", B, "/dock/look/items/hover/background", "#rrggbb, accent or text", DOCK).more("Edges and buttons"),
-    txt("dock_button_hover_text", "Pointed at: text", B, "/dock/look/items/hover/color", "#rrggbb, accent or text", DOCK).more("Edges and buttons"),
-    txt("dock_button_active_fill", "Pressed: fill", B, "/dock/look/items/active/background", "#rrggbb, accent or text", DOCK).more("Edges and buttons"),
-    txt("dock_button_active_text", "Pressed: text", B, "/dock/look/items/active/color", "#rrggbb, accent or text", DOCK).more("Edges and buttons"),
-    txt("dock_indicator_running", "Running", B, "/dock/look/indicator/running", "#rrggbb, accent or text", DOCK).more("Running indicators"),
-    txt("dock_indicator_active", "In front", B, "/dock/look/indicator/active", "#rrggbb, accent or text", DOCK).more("Running indicators"),
-    txt("dock_indicator_attention", "Wants attention", B, "/dock/look/indicator/attention", "#rrggbb, accent or text", DOCK).more("Running indicators"),
+    sel("dock_edge_line", "Outline", "", B, "/dock/look/border/rest", EDGE, "null", DOCK).words("outline border line rim"),
+    sl("dock_edge_width", "Outline width", B, "/dock/look/border/rest/width", (0.0, 8.0, 0.5), "px", 1.0, 0.0, DOCK).more("Outline and buttons"),
+    color("dock_edge_color", "Outline color", "/dock/look/border/rest/color", DOCK).more("Outline and buttons"),
+    ch("dock_shadow", "Shadow", "", B, "/dock/look/shadow/rest", SHADOW, r#"null"#, DOCK).more("Outline and buttons"),
+    sl("dock_button_radius", "Button corners", B, "/dock/look/items/radius", (0.0, 24.0, 1.0), "px", 1.0, 8.0, DOCK).more("Outline and buttons"),
+    color("dock_button_rest_fill", "At rest: fill", "/dock/look/items/rest/background", DOCK).more("Outline and buttons"),
+    color("dock_button_rest_text", "At rest: text", "/dock/look/items/rest/color", DOCK).more("Outline and buttons"),
+    color("dock_button_hover_fill", "Pointed at: fill", "/dock/look/items/hover/background", DOCK).more("Outline and buttons"),
+    color("dock_button_hover_text", "Pointed at: text", "/dock/look/items/hover/color", DOCK).more("Outline and buttons"),
+    color("dock_button_active_fill", "Pressed: fill", "/dock/look/items/active/background", DOCK).more("Outline and buttons"),
+    color("dock_button_active_text", "Pressed: text", "/dock/look/items/active/color", DOCK).more("Outline and buttons"),
+    color("dock_indicator_running", "Running", "/dock/look/indicator/running", DOCK).more("Running indicators"),
+    color("dock_indicator_active", "In front", "/dock/look/indicator/active", DOCK).more("Running indicators"),
+    color("dock_indicator_attention", "Wants attention", "/dock/look/indicator/attention", DOCK).more("Running indicators"),
     sel("dock_motion_curve", "Curve", "", B, "/dock/animation/curve", CURVES, r#""smooth""#, DOCK).more("Motion"),
     sl("dock_motion_duration", "Duration", B, "/dock/animation/duration", (0.0, 1000.0, 10.0), "ms", 1.0, 240.0, DOCK).more("Motion"),
     sl("dock_motion_hover", "Pointing", B, "/dock/animation/hover/duration", (0.0, 1000.0, 10.0), "ms", 1.0, 160.0, DOCK).more("Motion"),
@@ -1142,8 +1172,7 @@ pub static SETTINGS: &[Setting] = &[
         48.0,
         DOCK,
     ),
-    custom("dock_hide", "Visibility", "Hidden docks reveal at the edge and hide a second after you leave", DOCK)
-        .words("autohide auto hide maximized screen always Mac"),
+    sw("dock_hide", "Hide until pointed at", "", B, "/dock/autohide", false, DOCK).words("visibility auto hide autohide always Mac"),
     sw(
         "dock_magnify",
         "Magnify",
@@ -1364,8 +1393,8 @@ pub static SETTINGS: &[Setting] = &[
     sel("dock_app_icons", "Icon colors", "", B, "/dock/app_icons", &[(r#""color""#, "Their own"), (r#""gray""#, "Gray"), (r#""mono""#, "The text color")], r#""color""#, DOCK).more("Apps").words("monochrome grayscale"),
     sw("dock_dim", "Fade the apps behind", "Only the app in front stays bright", B, "/dock/dim", false, DOCK).more("Apps"),
     sw("dock_reserve", "Keep windows clear of it", "Off: windows go under the dock", B, "/dock/reserve", true, DOCK).more("Layout").words("reserve space overlap"),
-    sel("dock_maximized", "While a window fills the screen", "", B, "/dock/maximized", FILLED, "null", DOCK).more("Look").words("maximized transparent solid"),
-    custom("dock_extras", "After the apps", "Show desktop, Recycle Bin", DOCK).more("Apps"),
+    sel("dock_maximized", "When a window fills the screen", "", B, "/dock/maximized", FILLED, "null", DOCK).words("maximized full screen transparent solid blend hide"),
+    sel("dock_extras", "After the apps", "", B, "/dock/extras", AFTER_APPS, "[]", DOCK).words("show desktop recycle bin trash"),
     ch(
         "dock_displays",
         "Displays",
@@ -1606,7 +1635,7 @@ mod tests {
                     options.iter().map(|(v, _)| serde_json::from_str(v).unwrap()).collect()
                 }
                 Kind::Slider { min, max, default, .. } => [min, max, default].map(crate::app::number).to_vec(),
-                Kind::Text { placeholder } if placeholder.contains("#rrggbb") => vec![json!("#336699"), json!("accent")],
+                Kind::Color => vec![json!("#336699"), json!("accent"), json!("text")],
                 Kind::Text { .. } | Kind::Custom => continue,
             };
             for value in values {

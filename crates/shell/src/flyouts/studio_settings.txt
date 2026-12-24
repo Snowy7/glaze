@@ -94,10 +94,10 @@ taskbar_alignment	Taskbar icons	Bars	alignment
 top_design	Design	Top bar	
 top_background	Background	Top bar	transparent glass solid body plate see-through clear
 dock_background	Background	Dock	transparent glass solid body plate see-through clear
-top_hide	Visibility	Top bar	auto hide autohide maximized
+top_hide	Hide until pointed at	Top bar	visibility auto hide autohide
 top_reserve	Keep windows clear of it	Top bar	reserve space overlap
 top_align	Position	Top bar	
-top_maximized	While a window fills the screen	Top bar	maximized transparent solid
+top_maximized	When a window fills the screen	Top bar	maximized full screen transparent solid blend hide
 top_edge	Edge	Top bar	
 top_height	Height	Top bar	
 top_shape	Shape	Top bar	
@@ -117,8 +117,9 @@ top_motion_style	Appearing	Top bar
 top_motion_curve	Curve	Top bar	
 top_motion_duration	Duration	Top bar	
 top_family	Drawn like	Top bar	
-top_edge_width	Edge line	Top bar	
-top_edge_color	Edge color	Top bar	
+top_edge_line	Outline	Top bar	outline border line rim
+top_edge_width	Outline width	Top bar	
+top_edge_color	Outline color	Top bar	
 top_shadow	Shadow	Top bar	
 top_button_radius	Button corners	Top bar	
 top_button_rest_fill	At rest: fill	Top bar	
@@ -132,8 +133,9 @@ top_motion_press	Pressing	Top bar
 top_menu_style	Open menus	Top bar	
 top_motion_open	Menus opening	Top bar	
 dock_family	Drawn like	Dock	
-dock_edge_width	Edge line	Dock	
-dock_edge_color	Edge color	Dock	
+dock_edge_line	Outline	Dock	outline border line rim
+dock_edge_width	Outline width	Dock	
+dock_edge_color	Outline color	Dock	
 dock_shadow	Shadow	Dock	
 dock_button_radius	Button corners	Dock	
 dock_button_rest_fill	At rest: fill	Dock	
@@ -159,7 +161,7 @@ dock_design	Design	Dock
 dock_style	Style	Dock	
 dock_edge	Edge	Dock	
 dock_size	Icon size	Dock	
-dock_hide	Visibility	Dock	autohide auto hide maximized screen always Mac
+dock_hide	Hide until pointed at	Dock	visibility auto hide autohide always Mac
 dock_magnify	Magnify	Dock	
 dock_margin	Margin	Dock	
 dock_padding	Padding	Dock	
@@ -183,8 +185,8 @@ dock_app_middle	Middle click on an app	Dock
 dock_app_icons	Icon colors	Dock	monochrome grayscale
 dock_dim	Fade the apps behind	Dock	
 dock_reserve	Keep windows clear of it	Dock	reserve space overlap
-dock_maximized	While a window fills the screen	Dock	maximized transparent solid
-dock_extras	After the apps	Dock	
+dock_maximized	When a window fills the screen	Dock	maximized full screen transparent solid blend hide
+dock_extras	After the apps	Dock	show desktop recycle bin trash
 dock_displays	Displays	Dock	
 dock_style_own	Style	Dock	
 dock_radius	Corners	Dock	

@@ -7,6 +7,7 @@ use super::*;
 use crate::actions::{Filter, MenuItem, Source, menu_icon};
 use crate::app::Overlay;
 use crate::docs::token;
+use crate::editing::online::Do;
 use crate::editing::wallpapers::{is_favourite, is_shown, shown_where};
 use crate::library::{Kind, Origin, WORKSHOP};
 
@@ -38,11 +39,25 @@ pub(in crate::panel) fn thumbnail(app: &App, b: &mut B, r: Rect, i: usize) {
     }
 }
 
+/// Whether a wallpaper belongs to the page that is open: Glaze's own are there to discover, until
+/// they were used, chosen as a favorite or fetched.
+fn on_page(app: &App, w: &crate::library::Wallpaper) -> bool {
+    let glazes = w.origin == Origin::Bundled;
+    if app.nav.discover {
+        return glazes;
+    }
+    let recent = || app.get(DocId::Studio, "/recent_wallpapers").and_then(Value::as_array)
+        .is_some_and(|all| all.iter().any(|name| name.as_str() == Some(&w.apply_as)));
+    !glazes || w.active || w.fetched > 0 || is_favourite(app, w) || recent()
+}
+
 /// Whether the library shows a wallpaper under the chosen chip and the search.
 fn matches_filter(app: &App, w: &crate::library::Wallpaper, query: &str) -> bool {
     !w.hidden
+        && on_page(app, w)
         && match &app.nav.filter {
             Filter::All => true,
+            Filter::Live => w.kind.is_some_and(Kind::live),
             Filter::Favourites => is_favourite(app, w),
             Filter::Yours => w.category() == "Yours",
             Filter::Category(name) => w.category() == name,
@@ -53,6 +68,15 @@ fn matches_filter(app: &App, w: &crate::library::Wallpaper, query: &str) -> bool
 /// The chips over the grid: only those with something behind them.
 fn filters(app: &App) -> Vec<(Filter, String)> {
     let mut all = vec![(Filter::All, "All".to_owned())];
+    if app.nav.discover {
+        all.push((Filter::Live, "Live".into()));
+        for w in app.library.items.iter().filter(|w| !w.hidden && w.origin == Origin::Bundled) {
+            if !all.iter().any(|(_, name)| name == w.category()) {
+                all.push((Filter::Category(w.category().into()), w.category().into()));
+            }
+        }
+        return all;
+    }
     if app.library.items.iter().any(|w| !w.hidden && is_favourite(app, w)) {
         all.push((Filter::Favourites, "Favorites".into()));
     }
@@ -61,12 +85,7 @@ fn filters(app: &App) -> Vec<(Filter, String)> {
             all.push((filter, category.into()));
         }
     }
-    for w in app.library.items.iter().filter(|w| !w.hidden && w.origin == Origin::Bundled) {
-        if !all.iter().any(|(_, name)| name == w.category()) {
-            all.push((Filter::Category(w.category().into()), w.category().into()));
-        }
-    }
-    all
+    if all.len() > 1 { all } else { Vec::new() }
 }
 
 /// Everything that starts a new wallpaper.
@@ -113,6 +132,11 @@ pub fn card_menu(app: &App, i: usize) -> Vec<MenuItem> {
     ]);
     if usable && w.editable() {
         rows.push(MenuItem::new("Look it brings\u{2026}", Action::Panel(Command::WallpaperLook(i))));
+    }
+    if w.fetched > 0 {
+        rows.extend([MenuItem::Separator,
+            MenuItem::new(&format!("Free {}", glaze_theme::media::size_label(w.fetched)), Action::RemoveFiles(i))
+                .enabled(!crate::editing::wallpapers::in_use(app, i))]);
     }
     if w.editable() {
         rows.extend([MenuItem::Separator, MenuItem::new("Delete", Action::RemoveWallpaper(i)).enabled(!w.active && shown_where(app, i).is_none())]);
@@ -176,30 +200,55 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
     button(b, rotate, &label, Some(glyph::ROTATE), false, true, Action::Menu(rotation_menu(app)));
     let top = c.y;
     page_title(app, b, c, "Wallpapers", "");
-    let inline = c.w >= b.px(640.0) && b.t.text_scale <= 1.0;
+    // Where they are: on the title's row when there is room, else under it.
+    let places = ["On this PC", "Discover"];
+    let title_width = b.measure("Wallpapers", &crate::panel::controls::font(b, 20.0, 700)).0 + b.px(16.0);
+    let places_width = b.segmented_width(&places);
+    let beside = b.t.text_scale <= 1.0 && c.x + title_width + places_width + b.px(16.0) <= rotate.left;
+    let place = if beside {
+        Rect::new(c.x + title_width, top, places_width, h)
+    } else {
+        let y = c.y.max(add.bottom + b.px(8.0));
+        c.y = y + h + b.px(8.0);
+        Rect::new(c.x, y, c.w, h)
+    };
+    b.segmented(key("panel-wallpaper-place"), place, &places, Some(usize::from(app.nav.discover)), "Where the wallpapers are", true,
+        |i| Action::Online(Do::Open(i == 1)));
+    let inline = beside && rotate.left - place.right >= b.px(240.0);
     let search = if inline {
-        let w = b.px(220.0);
+        let w = (rotate.left - place.right - b.px(24.0)).min(b.px(280.0));
         Rect::new(rotate.left - b.px(8.0) - w, top, w, h)
     } else {
         let r = Rect::new(c.x, c.y.max(add.bottom + b.px(8.0)), c.w, h);
         c.y = r.bottom + b.px(8.0);
         r
     };
-    crate::ui::text_field(app, b, search, FieldId::WallpaperSearch, Some(glyph::SEARCH), "Search", "", "Search wallpapers");
+    crate::ui::text_field(app, b, search, FieldId::WallpaperSearch, Some(glyph::SEARCH),
+        if app.nav.discover { "Search wallpapers online" } else { "Search" }, "", "Search wallpapers");
     b.stroke(search, b.control_radius(search), b.px(1.0), b.p.edge);
     if let Some(name) = crate::builder::parked(app) {
         unfinished(b, c, &name);
     }
     show_on(app, b, c);
-    let choices = filters(app).into_iter().map(|(filter, label)| (label, app.nav.filter == filter, Action::WallpaperFilter(filter))).collect();
-    crate::panel::controls::chips(b, c, "panel-wallpaper-filter", choices);
+    let choices: Vec<_> = filters(app).into_iter()
+        .map(|(filter, label)| (label, app.nav.filter == filter, Action::WallpaperFilter(filter))).collect();
+    if !choices.is_empty() {
+        crate::panel::controls::chips(b, c, "panel-wallpaper-filter", choices);
+    }
     let query = app.text(&FieldId::WallpaperSearch).to_lowercase();
     let shown: Vec<_> = app.library.items.iter().enumerate()
         .filter(|(_, w)| matches_filter(app, w, &query)).map(|(i, _)| i).collect();
+    if app.nav.discover {
+        discover(app, b, c, &shown);
+        return;
+    }
     // Going back to Windows' own background is a choice like any other, so it is a card too.
     let windows = app.nav.filter == Filter::All && query.is_empty();
     if shown.is_empty() && !windows {
-        notice(b, c, "Nothing matches. Try All, or another search.");
+        notice(b, c, "Nothing on this PC matches.");
+        let w = c.w.min(b.px(180.0));
+        button(b, Rect::new(c.x, c.y, w, h), "Look online", Some(glyph::SEARCH), false, true, Action::Online(Do::Open(true)));
+        c.y += h + b.px(12.0);
         return;
     }
     grid(app, b, c, &shown, windows);
@@ -207,6 +256,115 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
         let h = height(b, 20.0);
         text(b, Rect::new(c.x, c.y + b.px(4.0), c.w, h), "Drop a picture, a video or a folder here to use it.", 12.0, 400, b.p.ink3, Align::Start);
         c.y += h + b.px(12.0);
+    }
+}
+
+/// Wallpapers to get: Glaze's own picks first, then pictures from a website.
+fn discover(app: &App, b: &mut B, c: &mut Col, picks: &[usize]) {
+    use crate::editing::online;
+    use crate::panel::controls::section;
+    if !picks.is_empty() {
+        section(b, c, "Picked by Glaze");
+        grid(app, b, c, picks, false);
+    }
+    if !online::has_pictures(app) {
+        let h = height(b, 32.0);
+        section(b, c, "More that move");
+        notice(b, c, "Wallpaper Engine\u{2019}s Workshop has over a million. Those you subscribe to on Steam show up under On this PC.");
+        let label = "Browse the Workshop";
+        let w = b.measure(label, &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(52.0);
+        button(b, Rect::new(c.x, c.y, w, h), label, Some(glyph::SCENE), false, true, online::workshop(app));
+        c.y += h + b.px(16.0);
+        return;
+    }
+    let state = &app.online;
+    let from = online::source(app);
+    let labels = online::SOURCES.map(|(.., label)| label);
+    let top = c.y;
+    section(b, c, "From the internet");
+    let (w, h) = (b.segmented_width(&labels), height(b, 28.0));
+    b.segmented(key("panel-wallpaper-source"), Rect::new(c.right() - w, top + b.px(6.0), w, h), &labels, Some(from), "Pictures from", true,
+        |i| Action::Online(Do::From(i)));
+    c.y = c.y.max(top + b.px(6.0) + h + b.px(8.0));
+    notice(b, c, if from == 0 {
+        "Wikimedia Commons\u{2019} featured pictures. Anyone may use them, with credit."
+    } else {
+        "Shared by the people of wallhaven.cc. The rights stay with the artists, so keep them on your own desktop."
+    });
+    online_grid(app, b, c);
+    if let Some(problem) = &state.problem {
+        notice(b, c, problem);
+    }
+    let (label, action) = match () {
+        _ if state.searching => return,
+        _ if state.more => ("Show more", Do::More),
+        _ if state.problem.is_some() && state.found.is_empty() => ("Try again", Do::Again),
+        _ => return,
+    };
+    let w = c.w.min(b.px(180.0));
+    let h = height(b, 32.0);
+    button(b, Rect::new(c.x + (c.w - w) / 2.0, c.y, w, h), label, None, false, true, Action::Online(action));
+    c.y += h + b.px(16.0);
+}
+
+/// Cards of the pictures found, and empty ones for those still being looked for.
+fn online_grid(app: &App, b: &mut B, c: &mut Col) {
+    let state = &app.online;
+    let cells = cells(app, b, c, height(b, 18.0));
+    let waiting = if state.searching { cells.columns * 2 } else { 0 };
+    for (n, found) in state.found.iter().enumerate() {
+        online_card(app, b, cells.at(n), n, found);
+    }
+    for n in 0..waiting {
+        let r = cells.at(state.found.len() + n);
+        b.fill(r, b.px(radius::CARD), b.p.fill.with_alpha(b.p.fill.a * 0.6));
+    }
+    c.y = cells.end(state.found.len() + waiting);
+}
+
+fn online_card(app: &App, b: &mut B, r: Rect, n: usize, found: &crate::editing::online::Found) {
+    let item = &found.item;
+    let here = crate::editing::online::here(app, item);
+    let applied = here.is_some_and(|i| is_shown(app, i)) && app.wallpaper_enabled();
+    let (k, more_key) = (key(("panel-online", n)), key(("panel-online-more", n)));
+    let hit = Rect::new(r.left, r.top, r.width(), r.height() + b.px(8.0) + height(b, 40.0));
+    crate::panel::controls::card_picture(b, r, b.hovered(k), |b, r| {
+        b.fill(r, b.px(radius::CONTROL), b.p.fill);
+        let seen = b.clip_rect().is_none_or(|clip| r.bottom >= clip.top && r.top <= clip.bottom);
+        let image = found.preview.as_ref().filter(|_| seen)
+            .and_then(|path| app.images.borrow_mut().get(path, (r.width() as u32, r.height() as u32)));
+        if let Some(image) = image {
+            crate::stage::image_round(b, r, &image, 1.0, b.px(8.0));
+        }
+    });
+    b.hit_checked(k, hit, Role::RadioButton, &format!("{}, by {}", item.title, item.author), Some(applied), Action::Online(Do::Use(n)), Behavior::Click);
+    b.focus_ring(k, hit, b.px(radius::CARD));
+    if applied {
+        crate::panel::controls::card_selection(b, r);
+    }
+    let getting = crate::editing::online::getting_label(app, item);
+    let size = item.pixels.map(|(w, h)| format!("{w} \u{d7} {h}")).unwrap_or_default();
+    card_label(b, r, &item.title, getting.as_deref().or(here.map(|_| "On this PC")).unwrap_or(&size));
+    let credit = Rect::new(r.left, crate::panel::controls::card_label_top(b, r) + height(b, 20.0), r.width(), height(b, 18.0));
+    text(b, credit, &format!("{} \u{b7} {}", item.author, item.licence), 12.0, 400, b.p.ink3, Align::Start);
+    let near = app.input.pointer.is_some_and(|point| hit.contains(point)) || [k, more_key].iter().any(|key| app.input.focus == Some(*key));
+    if near {
+        let size = b.px(28.0);
+        let more = Rect::new(r.right - size - b.px(6.0), r.top + b.px(6.0), size, size);
+        let rows = vec![
+            MenuItem::new("Use", Action::Online(Do::Use(n))).enabled(!applied),
+            if getting.is_some() {
+                MenuItem::new("Stop getting it", Action::Online(Do::Stop))
+            } else {
+                MenuItem::new("Keep for later", Action::Online(Do::Keep(n))).enabled(here.is_none())
+            },
+            MenuItem::Separator,
+            MenuItem::new("Open its page", Action::Open(item.page_url.clone())).icon(menu_icon::GLOBE),
+            MenuItem::new("Read its licence", Action::Open(item.licence_url.clone())),
+        ];
+        corner_button(b, more_key, more, glaze_ui::icons::Icon::More, false, &format!("More for {}", item.title), Action::Menu(rows));
+    } else if applied {
+        crate::panel::controls::applied_badge(b, r);
     }
 }
 
@@ -280,24 +438,46 @@ pub(super) fn cards(app: &App, b: &mut B, c: &mut Col, indices: &[usize]) {
 }
 
 fn grid(app: &App, b: &mut B, c: &mut Col, indices: &[usize], windows: bool) {
-    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
-    let gap = b.px(14.0);
-    let columns = if windowed { ((c.w + gap) / b.px(236.0)).floor().max(2.0) as usize } else { 2 };
-    let width = (c.w - gap * (columns - 1) as f32) / columns as f32;
-    let picture = width * 9.0 / 16.0;
-    let row = picture + b.px(8.0) + height(b, 22.0) + b.px(14.0);
-    let start = c.y;
     let first = usize::from(windows);
-    let place = |n: usize| Rect::new(
-        c.x + (n % columns) as f32 * (width + gap), start + (n / columns) as f32 * row, width, picture,
-    );
+    let cells = cells(app, b, c, 0.0);
     if windows {
-        windows_card(app, b, place(0));
+        windows_card(app, b, cells.at(0));
     }
     for (n, &i) in indices.iter().enumerate() {
-        card(app, b, place(n + first), i);
+        card(app, b, cells.at(n + first), i);
     }
-    c.y = start + (indices.len() + first).div_ceil(columns) as f32 * row;
+    c.y = cells.end(indices.len() + first);
+}
+
+/// Where the pictures of a grid of cards go, each with its name under it.
+struct Cells {
+    first: Rect,
+    gap: f32,
+    row: f32,
+    columns: usize,
+}
+
+impl Cells {
+    fn at(&self, n: usize) -> Rect {
+        let across = (n % self.columns) as f32 * (self.first.width() + self.gap);
+        self.first.offset(across, (n / self.columns) as f32 * self.row)
+    }
+
+    /// The bottom of the grid with this many cards.
+    fn end(&self, count: usize) -> f32 {
+        self.first.top + count.div_ceil(self.columns) as f32 * self.row
+    }
+}
+
+/// `more` is the height of what stands under the names.
+fn cells(app: &App, b: &B, c: &Col, more: f32) -> Cells {
+    let windowed = app.panel.as_ref().is_some_and(|state| state.windowed);
+    let gap = b.px(12.0);
+    let columns = if windowed { ((c.w + gap) / b.px(196.0)).floor().max(2.0) as usize } else { 2 };
+    let width = (c.w - gap * (columns - 1) as f32) / columns as f32;
+    let picture = width * 9.0 / 16.0;
+    let row = picture + b.px(8.0) + height(b, 22.0) + more + b.px(10.0);
+    Cells { first: Rect::new(c.x, c.y, width, picture), gap, row, columns }
 }
 
 /// The line under a card's picture: its name, and what it is in quieter ink.

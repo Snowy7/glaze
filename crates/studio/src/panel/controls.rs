@@ -680,9 +680,25 @@ pub fn dropdown(b: &mut B, k: glaze_ui::controls::Key, x: f32, y: f32, label: &s
     w
 }
 
-/// Whether a two-way choice has room at the end of its label's row instead of under it.
-pub fn choice_beside_label(b: &B, c: &Col) -> bool {
-    c.w >= b.px(560.0 * b.t.text_scale)
+/// A slider on one line, between its label and its value. A label too long for the shared
+/// column stands above it.
+#[allow(clippy::too_many_arguments)]
+pub fn slider_row(
+    b: &mut B, c: &mut Col, id: glaze_ui::controls::Key, label: &str, value: f64, range: (f64, f64, f64), shown: &str, action: Action,
+) {
+    let style = font(b, 13.0, 400);
+    let column = label_width(b, c);
+    let h = height(b, 36.0);
+    let mut left = c.x;
+    if b.t.text_scale > 1.0 || b.measure(label, &style).0 + c.mark > column {
+        c.y += b.paragraph(c.x, c.y + b.px(4.0), c.w - c.mark, label, &style, height(b, 22.0), b.p.ink1) + b.px(4.0);
+    } else {
+        b.text_in(Rect::new(c.x, c.y, column, h), label, &style, b.p.ink1, Align::Start);
+        left += column + b.px(8.0);
+    }
+    b.slider(id, Rect::new(left, c.y, c.right() - left, h), value, range, shown, height(b, 50.0), label, action);
+    c.y += h;
+    b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
 }
 
 /// Measure both lines before placing the switch or trailing value. The returned height
@@ -773,6 +789,11 @@ pub fn row(
     action: Action,
 ) {
     row_content(b, c, icon, None, false, None, label, value, caption, checked, action);
+}
+
+/// A row that opens a menu, with the color its value stands for before it.
+pub fn color_row(b: &mut B, c: &mut Col, label: &str, value: &str, color: Option<Rgba>, menu: Vec<crate::actions::MenuItem>) {
+    row_content(b, c, None, None, false, color, label, value, "", None, Action::Menu(menu));
 }
 
 /// Master-detail connection row: app icon, optional colored status dot, selection highlight.
@@ -934,7 +955,7 @@ pub fn differs(kind: Kind, own: Option<&serde_json::Value>) -> bool {
             serde_json::from_str::<serde_json::Value>(default).ok().as_ref() != Some(own)
         }
         Kind::Slider { default, .. } => own.as_f64().is_none_or(|v| (v - default).abs() > f64::EPSILON),
-        Kind::Text { .. } => own.as_str().is_some_and(|t| !t.is_empty()),
+        Kind::Text { .. } | Kind::Color => own.as_str().is_some_and(|t| !t.is_empty()),
         Kind::Custom => false,
     }
 }
@@ -952,8 +973,8 @@ pub fn with_reset(
     draw(b, c);
     c.mark = 0.0;
     let line = match kind {
-        Kind::Switch { .. } | Kind::Select { .. } => 17.5,
-        Kind::Choice { options, .. } if options.len() > 2 || choice_beside_label(b, c) => 17.5,
+        Kind::Switch { .. } | Kind::Select { .. } | Kind::Color => 17.5,
+        Kind::Choice { options, .. } if options.len() > 2 => 17.5,
         _ => 13.0,
     };
     // A label too long for its line ends where the switch's column starts.
@@ -1061,28 +1082,8 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
             default,
         } => {
             let value = value.as_f64().unwrap_or(default);
-            let style = font(b, 13.0, 400);
-            let label_w = label_width(b, c);
-            let stacked = c.w < b.px(360.0) || b.t.text_scale > 1.0 || b.measure(label, &style).0 + b.px(32.0) > label_w;
-            let h = row_height(b, "");
-            let control = if stacked {
-                c.y += b.paragraph(c.x, c.y, c.w - b.px(32.0), label, &style, height(b, 28.0), b.p.ink1);
-                Rect::new(c.x, c.y, c.w, height(b, 36.0))
-            } else {
-                b.text_in(Rect::new(c.x, c.y, label_w, h), label, &style, b.p.ink1, Align::Start);
-                Rect::new(c.x + label_w + b.px(8.0), c.y, c.w - label_w - b.px(8.0), h)
-            };
-            b.slider(
-                key(("panel-setting", id)),
-                control,
-                value,
-                (min, max, step),
-                &self::unit(value * factor, unit),
-                height(b, 54.0),
-                label,
-                Action::Slider(edit),
-            );
-            c.y = control.bottom + if stacked { b.px(4.0) } else { 0.0 };
+            let shown = self::unit(value * factor, unit);
+            slider_row(b, c, key(("panel-setting", id)), label, value, (min, max, step), &shown, Action::Slider(edit));
         }
         Kind::Text { placeholder } => {
             c.y += b.paragraph(c.x, c.y, c.w - c.mark, label, &font(b, 13.0, 400), height(b, 28.0), b.p.ink1);
@@ -1100,9 +1101,10 @@ pub fn setting(app: &App, b: &mut B, c: &mut Col, id: &'static str, label: &str,
             b.stroke(control, b.control_radius(control), b.px(1.0), b.p.edge);
             c.y = control.bottom + b.px(8.0);
         }
-        Kind::Custom => {}
+        // Only bars have colors of this kind, and their page draws them.
+        Kind::Color | Kind::Custom => {}
     });
-    if matches!(s.kind, Kind::Text { .. } | Kind::Slider { .. }) {
+    if matches!(s.kind, Kind::Text { .. }) {
         b.hline(c.x, c.right(), c.y - 1.0, b.p.line.with_alpha(0.45));
     }
 }

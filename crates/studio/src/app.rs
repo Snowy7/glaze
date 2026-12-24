@@ -26,6 +26,8 @@ pub struct Nav {
     /// The display a wallpaper is chosen for. `None` is all of them.
     pub wallpaper_display: Option<usize>,
     pub filter: crate::actions::Filter,
+    /// The wallpapers page shows those to get, not those on this PC.
+    pub discover: bool,
     pub look_windows: bool,
     /// Look edits the look the wallpaper brings (its theme file), not the user's.
     pub look_theme: bool,
@@ -151,6 +153,7 @@ pub struct App {
     pub panel: Option<crate::panel::State>,
     pub plugins: crate::editing::plugins::State,
     pub workshop: crate::editing::workshop::State,
+    pub online: crate::editing::online::State,
     pub docs: Docs,
     pub theme: Theme,
     /// The window's surface while Windows blurs what is behind it; opaque without it.
@@ -283,6 +286,7 @@ impl App {
             panel: None,
             plugins: Default::default(),
             workshop: Default::default(),
+            online: Default::default(),
             docs,
             theme,
             frost: None,
@@ -355,7 +359,7 @@ impl App {
                 serde_json::from_str(default).unwrap_or(Value::Null)
             }
             Kind::Slider { default, .. } => json!(default),
-            Kind::Text { .. } => json!(""),
+            Kind::Text { .. } | Kind::Color => json!(""),
             Kind::Custom => Value::Null,
         }
     }
@@ -506,6 +510,11 @@ impl App {
     fn press(&mut self, p: Point) {
         let Some(t) = self.target_at(p) else {
             self.blur_field();
+            if let Some(area) = self.track_at(p) {
+                let thumb = glaze_ui::controls::key((area.key, "thumb"));
+                let above = self.target(thumb).is_some_and(|t| p.y < t.rect.top);
+                self.scroll_page(area, if above { -1.0 } else { 1.0 });
+            }
             return;
         };
         let (key, behavior, action) = (t.key, t.behavior.clone(), t.action.clone());
@@ -603,17 +612,49 @@ impl App {
             return;
         };
         let step = f32::from(delta) / 120.0 * self.px(56.0);
-        let now = self.nav.scroll(area.key);
         // A touchpad already sends small steps; a notch glides, and more notches carry it on.
-        if self.fixture || delta % 120 != 0 || glaze_ui::el::reduced_motion() {
+        self.scroll_by(area, -step, delta % 120 == 0);
+    }
+
+    fn scroll_by(&mut self, area: ScrollArea, by: f32, glides: bool) {
+        let now = self.nav.scroll(area.key);
+        if self.fixture || !glides || glaze_ui::el::reduced_motion() {
             self.glide = None;
-            self.scroll_to(area.key, now - step, area);
+            self.scroll_to(area.key, now + by, area);
             return;
         }
         let glide = self.glide.filter(|g| g.view == area.key);
         let max = (area.content - area.viewport.height()).max(0.0);
-        let to = (glide.map_or(now, |g| g.to) - step).clamp(0.0, max);
+        let to = (glide.map_or(now, |g| g.to) + by).clamp(0.0, max);
         self.glide = Some(Glide { view: area.key, to, at: glide.map_or_else(Instant::now, |g| g.at) });
+    }
+
+    /// Most of a page up or down, so that a line or two stays in sight.
+    fn scroll_page(&mut self, area: ScrollArea, pages: f32) {
+        self.scroll_by(area, pages * area.viewport.height() * 0.9, true);
+    }
+
+    /// The scroll view Page Down and End are for: the focused control's, else the one under the
+    /// pointer, else the largest.
+    fn page_area(&self) -> Option<ScrollArea> {
+        let scrolls = || self.frame.scrolls.iter().filter(|a| a.content > a.viewport.height() + 0.5);
+        let focused = self.input.focus.and_then(|k| self.target(k)).and_then(|t| t.scroll);
+        scrolls()
+            .find(|a| Some(a.key) == focused)
+            .or_else(|| scrolls().rev().find(|a| self.input.pointer.is_some_and(|p| a.viewport.contains(p))))
+            .or_else(|| scrolls().max_by(|a, b| {
+                let size = |r: Rect| r.width() * r.height();
+                size(a.viewport).total_cmp(&size(b.viewport))
+            }))
+            .copied()
+    }
+
+    /// The scroll view whose scrollbar track is at `p`.
+    fn track_at(&self, p: Point) -> Option<ScrollArea> {
+        let wide = self.px(11.0);
+        self.frame.scrolls.iter().rev().copied().find(|a| {
+            a.content > a.viewport.height() + 0.5 && a.viewport.contains(p) && p.x >= a.viewport.right - wide
+        })
     }
 
     /// Moves a wheel's glide on to this frame.
@@ -824,7 +865,15 @@ impl App {
                     self.arrows(vk, shift);
                 }
             }
-            0x24 | 0x23 => self.slider_key(if vk == 0x24 { f64::MIN } else { f64::MAX }),
+            0x24 | 0x23 if self.on_slider() => self.slider_key(if vk == 0x24 { f64::MIN } else { f64::MAX }),
+            0x21..=0x24 => {
+                if let Some(area) = self.page_area() {
+                    match vk {
+                        0x21 | 0x22 => self.scroll_page(area, if vk == 0x21 { -1.0 } else { 1.0 }),
+                        _ => self.scroll_by(area, if vk == 0x24 { -area.content } else { area.content }, true),
+                    }
+                }
+            }
             _ => {
                 crate::editing::key(self, vk, shift);
             }
@@ -1009,6 +1058,10 @@ impl App {
             let edit = edit.clone();
             self.set(&edit, number(v));
         }
+    }
+
+    fn on_slider(&self) -> bool {
+        self.input.focus.and_then(|k| self.target(k)).is_some_and(|t| matches!(t.behavior, Behavior::Slider { .. }))
     }
 
     fn slider_key(&mut self, to: f64) {
@@ -1558,7 +1611,7 @@ impl App {
         let status = self.system.next_poll(self.watching_status());
         let minute = self.panel.as_ref().and_then(|s| s.next_minute.get());
         let reclaim = self.panel.as_ref().and_then(|s| s.reclaim_at.get());
-        [flash, toast, saved, status, minute, reclaim, self.slider_preview_due, self.files_due, crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
+        [flash, toast, saved, status, minute, reclaim, self.slider_preview_due, self.files_due, self.online.deadline(), crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
     }
 
     /// Live numbers only while someone can see them: Studio in front, on a page showing them.
@@ -1581,6 +1634,7 @@ impl App {
         crate::view::tick(self);
         let now = Instant::now();
         crate::editing::wallpapers::follow_files(self, now);
+        crate::editing::online::tick(self, now);
         if let Some(state) = &self.panel
             && state.next_minute.get().is_some_and(|due| due <= now)
         {

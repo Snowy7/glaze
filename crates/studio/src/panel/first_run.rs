@@ -1,4 +1,4 @@
-//! Onboarding: welcome, taskbar, starter look, top bar, dock, wallpaper, extras, privacy, done. Every pick
+//! Onboarding: welcome, privacy, taskbar, starter look, top bar, dock, wallpaper, extras, done. Every pick
 //! applies to the real desktop at once (and undoes); everything after the taskbar is optional,
 //! and Skip keeps whatever is already set. `whats_new` shows an update's news on the same screens.
 
@@ -18,13 +18,14 @@ use glaze_ui::controls::{ButtonKind, Glyph, key};
 use glaze_ui::{Rect, controls::Align};
 
 pub const WELCOME: u8 = 0;
-pub const TASKBAR: u8 = 1;
-pub const LOOK: u8 = 2;
-pub const TOP: u8 = 3;
-pub const DOCK: u8 = 4;
-pub const WALLPAPER: u8 = 5;
-pub const EXTRAS: u8 = 6;
-const PRIVACY: u8 = 7;
+/// Before anything can go wrong, so that a report of it can arrive.
+const PRIVACY: u8 = 1;
+pub const TASKBAR: u8 = 2;
+pub const LOOK: u8 = 3;
+pub const TOP: u8 = 4;
+pub const DOCK: u8 = 5;
+pub const WALLPAPER: u8 = 6;
+pub const EXTRAS: u8 = 7;
 pub const DONE: u8 = 8;
 
 /// Whether `step` applies to this taskbar choice: bar steps need Glaze's bars, and the look
@@ -40,7 +41,7 @@ fn shown(step: u8, taskbar: usize, prompt: bool) -> bool {
 
 /// The steps after the welcome, in order, for this taskbar choice.
 fn steps(taskbar: usize, prompt: bool) -> Vec<u8> {
-    (TASKBAR..=DONE).filter(|&step| shown(step, taskbar, prompt)).collect()
+    (PRIVACY..=DONE).filter(|&step| shown(step, taskbar, prompt)).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -470,6 +471,7 @@ fn choices(app: &App, b: &mut B, c: &mut Col) {
             group(b, c, "", |b, c| {
                 let s = crate::settings::Setting::get(id).unwrap();
                 super::controls::setting(app, b, c, id, s.label, "");
+                super::editors::full_window(app, b, c, bar);
             });
             c.y += b.px(8.0);
             super::editors::bar_design_cards(app, b, c, Some(bar));
@@ -808,9 +810,9 @@ mod tests {
                 let run = run.as_mut().unwrap();
                 (run.prompt, run.privacy_step) = (true, true);
             }
-            app.overlay = Some(Overlay::FirstRun { step: EXTRAS, starter: None, taskbar: 0 });
+            app.overlay = Some(Overlay::FirstRun { step: WELCOME, starter: None, taskbar: 0 });
             run(&mut app, Action::FirstRunNext);
-            assert_eq!(current(&app).0, PRIVACY);
+            assert_eq!(current(&app).0, PRIVACY, "before anything can go wrong");
             let steps = counted(&app);
             if choice.is_some() { app.run(Action::Panel(Command::FirstRunConsent(None))); }
             assert!(privacy(&app).unanswered());
@@ -820,7 +822,7 @@ mod tests {
             }
             if choice.is_some() { app.run(Action::Panel(Command::FirstRunConsent(choice))); }
             else { run(&mut app, Action::FirstRunNext); }
-            assert_eq!(current(&app).0, DONE);
+            assert_eq!(current(&app).0, TASKBAR);
             assert_eq!(counted(&app), steps, "answering changed the number of steps");
             assert_eq!(privacy(&app), glaze_config::PrivacyConfig { usage: choice, errors: choice });
         }

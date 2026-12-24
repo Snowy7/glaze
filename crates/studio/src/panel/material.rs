@@ -36,32 +36,8 @@ pub fn row(
     readout: &str,
     edit: Edit,
 ) {
-    let label_width = super::controls::label_width(b, c);
-    let style = super::controls::font(b, 13.0, 400);
-    let stacked = c.w < b.px(340.0) || b.t.text_scale > 1.0 || label_width > c.w * 0.45
-        || b.measure(label, &style).0 + b.px(32.0) > label_width;
-    let h = height(b, 34.0);
-    if stacked {
-        c.y += b.paragraph(c.x, c.y, c.w - b.px(32.0), label, &style, height(b, 24.0), b.p.ink1);
-    } else {
-        b.text_in(Rect::new(c.x, c.y, label_width, h), label, &style, b.p.ink1, Align::Start);
-    }
-    let inset = if stacked {
-        0.0
-    } else {
-        label_width + b.px(8.0)
-    };
-    b.slider(
-        key(("panel-material", edit.doc, edit.path.as_ref())),
-        Rect::new(c.x + inset, c.y, c.w - inset, h),
-        value,
-        range,
-        readout,
-        height(b, 58.0),
-        label,
-        Action::Slider(edit),
-    );
-    c.y += h;
+    let id = key(("panel-material", edit.doc, edit.path.as_ref()));
+    super::controls::slider_row(b, c, id, label, value, range, readout, Action::Slider(edit));
 }
 
 /// Hover previews never alter the applied style's controls or their geometry.

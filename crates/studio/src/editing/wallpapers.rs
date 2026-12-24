@@ -19,6 +19,8 @@ pub fn run(app: &mut App, action: Action) {
             app.nav.filter = f;
             app.nav.scroll.clear();
         }
+        Action::Online(what) => super::online::run(app, what),
+        Action::RemoveFiles(i) => remove_files(app, i),
         Action::Favourite(i) => favourite(app, i),
         Action::NextWallpaper => next(app),
         Action::AddWallpaper => {
@@ -331,9 +333,11 @@ pub(crate) enum Added {
     Copy(PathBuf, String),
     Removed(String),
     Workshop(PathBuf, Option<usize>),
+    /// The person didn't want it after all.
+    Stopped,
 }
 
-fn run_job(app: &mut App, label: &str, job: impl FnOnce() -> anyhow::Result<Added> + Send + 'static) {
+pub(super) fn run_job(app: &mut App, label: &str, job: impl FnOnce() -> anyhow::Result<Added> + Send + 'static) {
     if app.library_busy { return app.toast("Another wallpaper is still being prepared", None); }
     app.library_busy = true;
     app.toast(label, None);
@@ -388,6 +392,7 @@ pub(crate) fn added(app: &mut App, added: Added) {
             }
             if let Some(why) = failed { app.alert(why); }
         }
+        Added::Stopped => app.toast = None,
         Added::Copy(dir, name) => {
             app.nav.wallpaper = app.library.by_dir(&dir);
             app.toast(format!("Made {name} (copy): yours to change"), None);
@@ -481,6 +486,19 @@ fn copy(app: &mut App, i: usize) {
         let dir = crate::library::duplicate_into(&glaze_config::user_themes_dir()?, &w.dir)?;
         Ok(Added::Copy(dir, w.name))
     });
+}
+
+/// Makes room: Glaze fetches the files again when the wallpaper is used again.
+fn remove_files(app: &mut App, i: usize) {
+    let Some(w) = app.library.items.get(i).cloned() else { return };
+    if in_use(app, i) {
+        return app.toast(format!("{} is on your desktop", w.name), None);
+    }
+    match glaze_theme::media::remove(&w.dir) {
+        Ok(()) => app.toast(format!("Freed {}", size_label(w.fetched)), None),
+        Err(why) => app.alert(format!("{} could not be removed: {why}", w.name)),
+    }
+    app.rescan();
 }
 
 fn remove(app: &mut App, i: usize) {

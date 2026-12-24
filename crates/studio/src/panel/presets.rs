@@ -1,7 +1,8 @@
 //! Presets: bundled setup files, the same `{"glaze_setup": 1, …}` a person can export, that
 //! set the wallpaper, look, bars and widgets in one choice (Themes). Pointing at
 //! one, or selecting it, previews it on every display without changing files; Use applies it
-//! as one undo step. This PC's taskbar, pinned apps, power settings and connections stay.
+//! as one undo step. This PC's taskbar, what the person put on the dock, power settings and
+//! connections stay.
 
 use glaze_ui::Rect;
 use glaze_ui::controls::{Align, Behavior, key};

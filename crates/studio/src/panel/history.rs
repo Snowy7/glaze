@@ -180,7 +180,9 @@ impl Desktop {
         let wallpaper = wallpaper(app, Some(id)).filter(|w| w.error.is_none())?;
         let mut bars = file.get("bars")?.clone();
         let current = &app.docs.doc(DocId::Bars).raw;
-        for path in ["/taskbar", "/dock/pinned", "/launcher", "/icons"].into_iter().chain(SETTINGS_IN_BARS) {
+        // The apps and icons the person put on the dock are theirs in every setup.
+        let own = ["/taskbar", "/dock/pinned", "/dock/extras", "/dock/left", "/dock/right", "/launcher", "/icons"];
+        for path in own.into_iter().chain(SETTINGS_IN_BARS) {
             let value = current.pointer(path).cloned();
             apply_op(&mut bars, &Op { doc: DocId::Bars, path: path.into(), value });
         }
