@@ -98,6 +98,8 @@ pub struct Run {
     pub args: String,
     pub admin: bool,
 }
+pub const ROW_HEIGHT: f32 = 28.;
+
 pub struct App {
     pub window: Window,
     handle: Handle<Message>,
@@ -175,7 +177,7 @@ impl App {
             rail_wide,
             columns: Default::default(),
             table: Table::default(),
-            rows: VirtualRows::new(28.),
+            rows: VirtualRows::new(ROW_HEIGHT),
             sample: Arc::default(),
             history: History::default(),
             app_history: AppHistory::default(),
@@ -350,11 +352,7 @@ impl App {
         self.host = None;
         self.prompt = None;
         self.table = Table::default();
-        self.rows = VirtualRows::new(if matches!(page, Page::Processes | Page::Details) {
-            28.
-        } else {
-            30.
-        });
+        self.rows = VirtualRows::new(ROW_HEIGHT);
         match page {
             Page::Processes | Page::Details | Page::Users | Page::Glaze => {
                 self.table.sort(Column::Memory);

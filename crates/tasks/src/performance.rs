@@ -891,7 +891,7 @@ pub fn performance(m: &App) -> El<App> {
     let compact = win_w < 920.;
     let list_w = if compact { 172. } else { 218. };
     let rail_w = if m.rail_wide && win_w >= 640. { 184. } else { 46. };
-    let detail_w = (win_w - rail_w - list_w - 44.).max(260.);
+    let detail_w = (win_w - rail_w - list_w - 37.).max(260.);
 
     // Left device list with miniature live graphs
     let mut device_list = col()
@@ -938,7 +938,7 @@ pub fn performance(m: &App) -> El<App> {
         }
         let tile = row()
             .key(format!("device/{key}"))
-            .h(if entry.line3.is_some() { 58. } else { 52. })
+            .h(if entry.line3.is_some() { 54. } else { 44. })
             .pad_x(8.)
             .gap(9.)
             .radius(7.)
@@ -1350,7 +1350,7 @@ pub fn performance(m: &App) -> El<App> {
         .w_full()
         .h(0.)
         .grow(1.)
-        .gap(12.)
+        .gap(8.)
         .child(device_list)
         .child(el::el().w(1.).h_full().fill(token::SEPARATOR))
         .child(detail)
@@ -1531,13 +1531,12 @@ pub fn slow_page(m: &App) -> El<App> {
         .h(0.)
         .grow(1.)
         .scroll(Axis::Vertical)
-        .gap(12.);
+        .gap(7.);
 
     // Status banner
-    let (banner_title, banner_detail, banner_glyph) = if issues == 0 {
+    let (banner_title, banner_glyph) = if issues == 0 {
         (
             "Everything looks responsive".to_string(),
-            "No unresponsive windows, backed-up disk queues, or high CPU/memory pressure right now.".to_string(),
             Icon::Check,
         )
     } else {
@@ -1547,7 +1546,6 @@ pub fn slow_page(m: &App) -> El<App> {
             } else {
                 format!("{issues} slowdowns found")
             },
-            "Measured directly from live Windows counters without administrator access.".to_string(),
             Icon::Warning,
         )
     };
@@ -1563,30 +1561,18 @@ pub fn slow_page(m: &App) -> El<App> {
     };
     page = page.child(
         row()
-            .pad(12.)
-            .gap(12.)
+            .pad(8.)
+            .gap(7.)
             .radius(8.)
             .fill(tint)
             .align(Align::Center)
             .child(icon(banner_glyph).size(20.).color(glyph_color))
-            .child(
-                col()
-                    .w(0.)
-                    .grow(1.)
-                    .gap(2.)
-                    .child(text(banner_title).font(TextRole::Headline).color(token::LABEL))
-                    .child(
-                        text(banner_detail)
-                            .font(TextRole::Footnote)
-                            .color(token::SECONDARY)
-                            .wrap(2),
-                    ),
-            ),
+            .child(text(banner_title).font(TextRole::Headline).color(token::LABEL)),
     );
 
     // 1. Hung windows
     let mut hung_card = col()
-        .pad(12.)
+        .pad(8.)
         .gap(8.)
         .radius(8.)
         .fill(parts::SIDE)
@@ -1643,7 +1629,7 @@ pub fn slow_page(m: &App) -> El<App> {
     // 2. Live pressure (CPU / Memory) if any
     if !summary.pressure.is_empty() {
         let mut pcard = col()
-            .pad(12.)
+            .pad(8.)
             .gap(8.)
             .radius(8.)
             .fill(parts::SIDE)
@@ -1685,7 +1671,7 @@ pub fn slow_page(m: &App) -> El<App> {
 
     // 3. Disk queues and response times
     let mut disk_card = col()
-        .pad(12.)
+        .pad(8.)
         .gap(6.)
         .radius(8.)
         .fill(parts::SIDE)
@@ -1759,7 +1745,7 @@ pub fn slow_page(m: &App) -> El<App> {
 
     // 4. Boot times
     let mut boot_card = col()
-        .pad(12.)
+        .pad(8.)
         .gap(8.)
         .radius(8.)
         .fill(parts::SIDE)

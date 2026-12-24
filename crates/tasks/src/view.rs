@@ -18,7 +18,7 @@ use glaze_app::{
     },
     icons as app_icons,
     kit::{
-        Button, ButtonKind, Checkbox, Dialog, Menu, MenuItem, SearchField, Segmented, Switch,
+        Button, ButtonKind, Checkbox, Dialog, Menu, MenuItem, SearchField, Segmented,
         TextField,
     },
     parts::{self, TitleBar},
@@ -307,12 +307,12 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
         .w(0.)
         .grow(1.)
         .h_full()
-        .pad_x(16.)
-        .pad_y(8.)
-        .gap(8.);
+        .pad_x(10.)
+        .pad_y(4.)
+        .gap(4.);
 
     // Page heading + page-specific tools at the right
-    let mut head = line().h(34.).gap(8.).child(
+    let mut head = line().h(30.).gap(6.).child(
         text(m.page.title())
             .font(TextRole::Title2)
             .role(Role::Heading),
@@ -375,7 +375,7 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
                         .key("cores")
                         .on_change(|m: &mut App, i| m.cores = i == 1)
                         .build()
-                        .w(130.),
+                        .w(156.),
                 );
             }
             head = head.child(
@@ -386,7 +386,7 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
                         m.history.reset()
                     })
                     .build()
-                    .w(196.),
+                    .w(226.),
             );
         }
         Page::AppHistory => {
@@ -562,13 +562,13 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
 
     if m.page == Page::AppHistory {
         content = content.child(
-            quiet("Totals include each running app's lifetime and apps closed while Task Manager was open.")
+            quiet("Totals include apps closed since Task Manager opened.")
                 .wrap(2),
         );
     }
     if m.page == Page::Startup {
         content = content.child(
-            quiet("Changes for all users may require running Task Manager as administrator.")
+            quiet("Changes for all users may need administrator access.")
                 .wrap(2),
         );
     }
@@ -663,7 +663,7 @@ fn columns(m: &App) -> Vec<(Column, f32)> {
                 )
             }));
         }
-        let mut room = (win_w - rail_w - 32. - 180.).max(140.);
+        let mut room = (win_w - rail_w - 20. - 180.).max(140.);
         fields.retain(|&(c, w)| {
             if c == Name {
                 return true;
@@ -679,7 +679,7 @@ fn columns(m: &App) -> Vec<(Column, f32)> {
 }
 
 fn cell(c: Column, w: f32) -> View {
-    let cell = line().pad_x(7.).w(w).min_w(0.).justify(if c.numeric() {
+    let cell = line().pad_x(5.).w(w).min_w(0.).justify(if c.numeric() {
         Justify::End
     } else {
         Justify::Start
@@ -695,7 +695,7 @@ fn header(m: &App, fields: &[(Column, f32)]) -> View {
     use Column::*;
     let s = &m.sample;
     let summary = m.page == Page::Processes;
-    let height = if summary { 44. } else { 30. };
+    let height = if summary { 38. } else { 28. };
     line().h(height).children(fields.iter().map(|&(c, w)| {
         if c == End {
             return el::el().w(w);
@@ -823,7 +823,8 @@ fn name(m: &App, r: &Row) -> View {
             } else if r.members.len() > 1 {
                 let open = m.table.expanded.contains(&id);
                 line()
-                    .size(20.)
+                    .size(28.)
+                    .justify(Justify::Center)
                     .key(format!("expand/{}", id.0))
                     .role(Role::Button)
                     .label(if open { "Collapse" } else { "Expand" })
@@ -839,7 +840,7 @@ fn name(m: &App, r: &Row) -> View {
                         .color(token::SECONDARY),
                     )
             } else {
-                el::el().w(if r.child { 34. } else { 20. })
+                el::el().w(if r.child { 42. } else { 28. })
             });
             if r.app && !r.child {
                 title = title.trim_end_matches(".exe").into();
@@ -953,11 +954,7 @@ fn entry(m: &App, index: usize, fields: &[(Column, f32)]) -> View {
 
     let i = r.index();
     let selected = m.table.selected.as_ref() == Some(&r.key);
-    let height = if matches!(m.page, Page::Processes | Page::Details) {
-        28.
-    } else {
-        30.
-    };
+    let height = super::app::ROW_HEIGHT;
     let mut item = line()
         .key(r.key.clone())
         .h(height)
@@ -1002,7 +999,7 @@ fn entry(m: &App, index: usize, fields: &[(Column, f32)]) -> View {
     };
 
     for &(c, w) in fields {
-        let mut area = cell(c, w).h(height - 2.);
+        let mut area = cell(c, w).h(height);
         let s = &m.sample;
         let t = || &s.tasks[i];
         let body = match c {
@@ -1010,11 +1007,16 @@ fn entry(m: &App, index: usize, fields: &[(Column, f32)]) -> View {
             End => el::el(),
             Enabled => {
                 let a = &m.startup[i];
-                Switch::new(a.name.clone(), a.enabled.unwrap_or_default())
+                let on = a.enabled.unwrap_or_default();
+                let track = el::el().w(40.).h(24.).radius(12.)
+                    .fill(if on { token::ACCENT } else { token::FILL })
+                    .child(el::el().size(20.).radius(10.).fill(token::KNOB).absolute(if on { 18. } else { 2. }, 2.));
+                let switch = line().w(40.).h(28.)
                     .key(format!("switch/{}", r.key))
-                    .disabled(a.enabled.is_none() || m.busy)
-                    .on_toggle(move |m: &mut App| m.toggle_startup(i))
-                    .build()
+                    .role(Role::Switch).label(a.name.clone()).checked(on)
+                    .on_press(move |m: &mut App| m.toggle_startup(i))
+                    .child(track);
+                parts::enabled(switch, a.enabled.is_some() && !m.busy)
             }
             _ => {
                 let value = match c {
