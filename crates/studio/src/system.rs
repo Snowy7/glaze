@@ -611,6 +611,14 @@ pub fn open(target: &str) {
     }
 }
 
+/// Glaze's own Settings at the page that shows what Windows' apps take, and turns them off.
+pub fn open_windows_apps() {
+    let Some(exe) = find_exe("glaze-settings.exe") else { return };
+    if let Err(e) = Command::new(exe).arg("windows-apps").spawn() {
+        log::warn!("opening Glaze's Settings: {e}");
+    }
+}
+
 /// Shows a file or folder selected in Explorer.
 pub fn reveal(path: &Path) {
     let _ = Command::new("explorer.exe")

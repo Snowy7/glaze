@@ -4,28 +4,27 @@
 use super::{
     controls::{group, height, info_row, setting, text},
     first_run::{centered, ease, photo},
-    tokens::radius,
 };
 use crate::{
-    actions::{Action, Edit},
+    actions::{Action, Bar},
     app::App,
     settings::Setting,
     theme::glyph,
     ui::{B, Col},
 };
-use glaze_ui::controls::{Align, Behavior, key};
-use glaze_ui::{Point, Rect, Rgba};
+use glaze_ui::controls::{Align, key};
+use glaze_ui::{Rect, Rgba};
 
 /// Advance when a release brings things worth showing to people who already have Glaze.
-pub const REVISION: u64 = 1;
+pub const REVISION: u64 = 2;
 
 /// The steps share the first run's overlay, after its own.
 pub const OPENING: u8 = 16;
-const APPS: u8 = 17;
-const WINDOWS: u8 = 18;
+const BARS: u8 = 17;
+const WALLPAPERS: u8 = 18;
 pub const LAST: u8 = 19;
 
-pub const STEPS: [u8; 3] = [APPS, WINDOWS, LAST];
+pub const STEPS: [u8; 3] = [BARS, WALLPAPERS, LAST];
 
 pub fn due(docs: &crate::docs::Docs) -> bool {
     docs.get(crate::docs::DocId::Studio, "/whats_new_revision").and_then(serde_json::Value::as_u64).unwrap_or(0) < REVISION
@@ -35,20 +34,19 @@ pub fn copy(step: u8) -> (&'static str, &'static str) {
     match step {
         OPENING => (
             "What's new in Glaze",
-            "Glaze can now take the place of Windows' own apps, keys and windows.",
+            "A calmer dock and top bar, wallpapers from the internet, and less of Windows running along.",
         ),
-        APPS => (
-            "Apps of its own",
-            "Settings, Notes, Clock, Calculator and System Tools are new. Switch on the ones that should open instead \
-             of Windows' own. All of them are in the launcher either way.",
+        BARS => (
+            "Out of the way",
+            "Both bars move in step with your screen now. Choose what each one does while a window fills it.",
         ),
-        WINDOWS => (
-            "Keys and windows",
-            "What Windows shows in the middle of your work, made to fit the rest of your desktop.",
+        WALLPAPERS => (
+            "Five that move",
+            "New live wallpapers. Pick one to see it on your desktop, and change its colors in Studio.",
         ),
         _ => (
             "Lighter",
-            "Glaze's apps need much less memory than they did. These two go further, and start switched off.",
+            "Glaze needs little, and can switch off what you don't use of Windows. Nothing here is on until you say so.",
         ),
     }
 }
@@ -63,9 +61,9 @@ pub fn next_label(step: u8) -> &'static str {
 
 /// The opening's three pictures.
 const FEATURES: [(&str, &str); 3] = [
-    ("Five new apps", "Settings, Notes, Clock, Calculator, System Tools"),
-    ("Alt+Tab with live pictures", "And a small panel for the volume keys"),
-    ("Open and save in Files", "In your browser and every other app"),
+    ("Wallpapers from everywhere", "Photographs from the internet, and new live ones"),
+    ("A dock that makes room", "Smooth, and gone while a window fills the screen"),
+    ("Less of Windows", "See what its own apps take, and turn them off"),
 ];
 
 /// The opening: the logo, the words, then three pictures and the button, one after another.
@@ -108,9 +106,9 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
     let (name, line) = FEATURES[index];
     let start = b.list.ops.len();
     super::controls::card_picture(b, pic, false, |b, r| match index {
-        0 => apps_picture(app, b, r),
-        1 => switcher_picture(app, b, r),
-        _ => dialog_picture(app, b, r),
+        0 => pages_picture(app, b, r),
+        1 => dock_picture(app, b, r),
+        _ => apps_picture(app, b, r),
     });
     if alpha < 1.0 {
         let ops = b.list.ops.split_off(start);
@@ -125,112 +123,66 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
     text(b, Rect::new(r.left, top + line_h, r.width(), line_h), line, 13.0, 400, b.p.ink2.with_alpha(alpha), Align::Start);
 }
 
-/// Each app: its program, its switch, its name and what it does.
-const REPLACES: [(&str, &str, &str, &str); 9] = [
-    ("files", "experimental_files_default", "Files", "Folders, with Win+E"),
-    ("settings", "replace_settings", "Settings", "Sixteen pages for the whole PC, with Win+I"),
-    ("tasks", "replace_tasks", "Task Manager", "Programs, graphs and storage, with Ctrl+Shift+Esc"),
-    ("notes", "replace_notes", "Notes", "Text, Markdown, PDF, Word, spreadsheets and e-books"),
-    ("photos", "replace_photos", "Photos", "Pictures, with an editor"),
-    ("media", "replace_media", "Media", "Music and films"),
-    ("capture", "capture_shortcuts", "Capture", "Pictures, long pages, and recordings with sound"),
-    ("clock", "replace_clock", "Clock", "Alarms that can wake the PC, timers and focus"),
-    ("calculator", "replace_calculator", "Calculator", "Graphs, units and money, with the calculator key"),
+/// The live wallpapers that came with this version, by their folders.
+const LIVE: [(&str, &str); 5] = [
+    ("mesh-gradient", "Soft colors that drift into each other"),
+    ("god-rays", "Light that turns slowly"),
+    ("warp", "Folds of ink"),
+    ("neuro-noise", "Glowing threads"),
+    ("mesh-beach", "Sand, sun and shallow water"),
 ];
 
 pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
     match step {
-        APPS => {
-            group(b, c, "", |b, c| super::editors::replace_switch(app, b, c, "Everything here and on the next page"));
-            group(b, c, "", |b, c| {
-                for (program, id, name, caption) in REPLACES {
-                    let lead = b.px(44.0);
-                    let row = c.y;
-                    (c.x, c.w) = (c.x + lead, c.w - lead);
-                    setting(app, b, c, id, name, caption);
-                    (c.x, c.w) = (c.x - lead, c.w + lead);
-                    let size = b.px(30.0);
-                    icon(app, b, Rect::new(c.x, row + (c.y - row - size) / 2.0, size, size), program);
-                }
+        BARS => {
+            for (bar, title) in [(Bar::Top, "Top bar"), (Bar::Dock, "Dock")] {
+                group(b, c, title, |b, c| {
+                    super::editors::full_window(app, b, c, bar);
+                    if bar == Bar::Dock {
+                        setting(app, b, c, "dock_extras", "After the apps", "Show Desktop and the Recycle Bin");
+                    }
+                });
+            }
+            group(b, c, "Already yours", |b, c| {
+                info_row(b, c, glyph::BARS, "Every module shows up in the dock", "Add them in Studio, under Bars");
+                info_row(b, c, glyph::DESKTOP, "Two screens, two answers", "Each decides for itself, and waits while you drag a window");
+                info_row(b, c, glyph::CHECK, "Room for other programs", "Their small floating bars move beside the dock instead of behind it");
             });
         }
-        WINDOWS => cards(app, b, c),
+        WALLPAPERS => {
+            let items = &app.library.items;
+            let shown: Vec<_> =
+                LIVE.iter().filter_map(|(id, line)| Some((items.iter().position(|w| w.id == *id)?, (*line).to_owned()))).collect();
+            let picks: Vec<_> = shown
+                .iter()
+                .map(|&(i, _)| (items[i].name.as_str(), items[i].active && app.wallpaper_enabled(), Action::UseWallpaper(i)))
+                .collect();
+            let lines: Vec<_> = shown.iter().map(|(_, line)| line.clone()).collect();
+            super::choosers::tiles(app, b, c, key("news-wallpapers"), &picks, &lines, |b, i, r| photo(app, b, r, shown[i].0));
+            group(b, c, "And many more", |b, c| {
+                info_row(b, c, glyph::SEARCH, "Discover, under Wallpapers", "Wikimedia Commons\u{2019} featured photographs, Wallhaven, and Wallpaper Engine\u{2019}s Workshop");
+            });
+        }
         LAST => {
             let picture = Rect::new(c.x, c.y, c.w, b.px(150.0));
             super::controls::card_picture(b, picture, false, memory_picture);
             c.y = picture.bottom + b.px(16.0);
             group(b, c, "", |b, c| {
+                super::editors::windows_apps_row(b, c);
+                super::editors::replace_switch(app, b, c, "Files, Settings, Task Manager, Notes and more, instead of Windows' own");
                 for id in ["without_explorer", "experimental_file_index"] {
                     let s = Setting::get(id).unwrap();
                     setting(app, b, c, id, s.label, s.hint);
                 }
             });
             group(b, c, "Already yours", |b, c| {
-                info_row(b, c, glyph::GAUGE, "Smaller apps", "Files opens with 23 MB of memory instead of 33, and Photos with 29 instead of 60");
-                info_row(b, c, glyph::CHECK, "Fewer freezes", "The bars and the apps no longer wait for slow drives or other programs");
-                info_row(b, c, glyph::RESET, "Updates in one step", "Glaze closes its apps, updates and comes back by itself");
+                info_row(b, c, glyph::GAUGE, "Minimized apps rest", "One could keep a processor core busy until you opened it again");
+                info_row(b, c, glyph::SEARCH, "Search says how far it is", "And shows what it has found so far, instead of nothing");
+                info_row(b, c, glyph::CHECK, "More fits in every window", "A new Task Manager, and tighter rows in all the apps");
             });
         }
         _ => {}
     }
-}
-
-/// Four pictures, each a switch as a whole.
-fn cards(app: &App, b: &mut B, c: &mut Col) {
-    let cards: [(&str, &str, &str, fn(&App, &mut B, Rect)); 4] = [
-        ("replace_switcher", "Window switcher", "Alt+Tab, with a live picture of every window", switcher_picture),
-        ("replace_volume", "Volume keys", "A small panel over the dock", volume_picture),
-        ("replace_file_dialogs", "Open and save windows", "Pick files in Files, from any app", dialog_picture),
-        ("replace_search", "Search, Run, clipboard and emoji", "Win+S, Win+R, Win+V and Win+.", search_picture),
-    ];
-    let columns = if c.w < b.px(420.0) || b.t.text_scale > 1.0 { 1 } else { 2 };
-    let gap = b.px(16.0);
-    let width = (c.w - (columns - 1) as f32 * gap) / columns as f32;
-    let words = height(b, 46.0);
-    let row = width * 10.0 / 16.0 + b.px(8.0) + words + b.px(14.0);
-    for (i, (id, name, caption, picture)) in cards.into_iter().enumerate() {
-        let s = Setting::get(id).unwrap();
-        let on = app.value(s).as_bool().unwrap_or(false);
-        let k = key(("whats-new", id));
-        let card = Rect::new(c.x + (i % columns) as f32 * (width + gap), c.y + (i / columns) as f32 * row, width, row - b.px(14.0));
-        let pic = Rect::new(card.left, card.top, width, width * 10.0 / 16.0);
-        let hot = b.hovered(k);
-        super::controls::card_picture(b, pic, hot, |b, r| picture(app, b, r));
-        if on {
-            super::controls::card_selection(b, pic);
-        }
-        let top = super::controls::card_label_top(b, pic);
-        let room = width - b.px(56.0);
-        text(b, Rect::new(card.left, top, room, words * 0.5), name, 14.0, 600, b.p.ink1, Align::Start);
-        text(b, Rect::new(card.left, top + words * 0.48, room, words * 0.44), caption, 12.0, 400, b.p.ink3, Align::Start);
-        b.switch(
-            k,
-            Point::new(card.right - b.px(38.0), top + (words - b.px(20.0)) / 2.0),
-            on,
-            &format!("{name}: {caption}"),
-            Action::Toggle(Edit::new(s.doc, s.path, name), on),
-        );
-        // The whole card answers for its switch.
-        let visible = match b.clip_rect() {
-            Some(clip) => card.intersects(&clip).then(|| Rect {
-                left: card.left.max(clip.left),
-                top: card.top.max(clip.top),
-                right: card.right.min(clip.right),
-                bottom: card.bottom.min(clip.bottom),
-            }),
-            None => Some(card),
-        };
-        if let (Some(target), Some(hit)) = (b.targets.last_mut(), b.list.hits.last_mut()) {
-            // The switch keeps the outline switches have (`controls::boundaries`), not the card.
-            let track = target.rect.inflate(-4.0 * b.s);
-            (target.rect, target.visible) = (card, visible);
-            target.behavior = Behavior::Click;
-            hit.rect = visible.unwrap_or(Rect::new(card.left, card.top, 0.0, 0.0));
-            b.stroke(track, b.px(radius::MEDIUM), b.px(1.0), b.p.edge.with_alpha(0.65));
-        }
-        b.focus_ring(k, card, b.px(radius::MEDIUM));
-    }
-    c.y += cards.len().div_ceil(columns) as f32 * row;
 }
 
 // Pictures ----------------------------------------------------------------------------------
@@ -282,121 +234,58 @@ fn page(app: &App, b: &mut B, r: Rect, index: usize) {
     }
 }
 
-fn apps_picture(app: &App, b: &mut B, r: Rect) {
+/// Six wallpapers side by side.
+fn pages_picture(app: &App, b: &mut B, r: Rect) {
     super::specimens::backdrop(app, b, r);
     let u = r.width() / 330.0;
-    let (size, gap) = (56.0 * u, 22.0 * u);
-    let rows: [&[&str]; 2] = [&["settings", "notes", "clock"], &["calculator", "tools"]];
-    let top = r.top + (r.height() - size * 2.0 - gap) / 2.0;
-    for (y, row) in rows.into_iter().enumerate() {
-        let left = r.left + (r.width() - row.len() as f32 * (size + gap) + gap) / 2.0;
-        for (x, program) in row.iter().enumerate() {
-            icon(app, b, Rect::new(left + x as f32 * (size + gap), top + y as f32 * (size + gap), size, size), program);
-        }
-    }
-}
-
-fn switcher_picture(app: &App, b: &mut B, r: Rect) {
-    super::specimens::backdrop(app, b, r);
-    let u = r.width() / 330.0;
-    let panel = middle(r, 302.0 * u, 104.0 * u);
-    plate(b, panel, 14.0, u);
-    let width = 86.0 * u;
-    for (i, (program, name)) in [("files", "Files"), ("notes", "Notes"), ("photos", "Photos")].into_iter().enumerate() {
-        let x = panel.left + 11.0 * u + i as f32 * (width + 11.0 * u);
-        let y = panel.top + 12.0 * u;
+    let (w, h, gap) = (88.0 * u, 56.0 * u, 11.0 * u);
+    let left = r.left + (r.width() - 3.0 * w - 2.0 * gap) / 2.0;
+    let top = r.top + (r.height() - 2.0 * h - gap) / 2.0;
+    for i in 0..6 {
+        let tile = Rect::new(left + (i % 3) as f32 * (w + gap), top + (i / 3) as f32 * (h + gap), w, h);
+        page(app, b, tile, i + 1);
         if i == 1 {
-            b.fill(Rect::new(x - 5.0 * u, y - 5.0 * u, width + 10.0 * u, 90.0 * u), 9.0 * u, LIFT);
-            b.stroke(Rect::new(x - 5.0 * u, y - 5.0 * u, width + 10.0 * u, 90.0 * u), 9.0 * u, 1.5 * u, INK);
-        }
-        icon(app, b, Rect::new(x, y, 13.0 * u, 13.0 * u), program);
-        label(b, Rect::new(x + 18.0 * u, y - u, width - 18.0 * u, 15.0 * u), name, 9.0, INK, Align::Start, u);
-        let window = Rect::new(x, y + 20.0 * u, width, 58.0 * u);
-        if program == "notes" {
-            b.fill(window, 4.0 * u, Rgba::new(0.97, 0.97, 0.96, 1.0));
-            for (line, length) in [0.5, 0.8, 0.72, 0.8, 0.4].into_iter().enumerate() {
-                let thick = if line == 0 { 4.0 } else { 2.0 } * u;
-                b.fill(
-                    Rect::new(window.left + 8.0 * u, window.top + (9.0 + line as f32 * 9.0) * u, width * length, thick),
-                    thick / 2.0,
-                    Rgba::new(0.0, 0.0, 0.0, if line == 0 { 0.75 } else { 0.28 }),
-                );
-            }
-        } else {
-            page(app, b, window, i + 1);
+            b.stroke(tile.inflate(3.0 * u), 4.0 * u, 1.5 * u, INK);
         }
     }
 }
 
-fn volume_picture(app: &App, b: &mut B, r: Rect) {
+/// The dock below a window that leaves it room.
+fn dock_picture(app: &App, b: &mut B, r: Rect) {
     super::specimens::backdrop(app, b, r);
     let u = r.width() / 330.0;
+    let window = Rect::new(r.left + (r.width() - 236.0 * u) / 2.0, r.top + 20.0 * u, 236.0 * u, 112.0 * u);
+    plate(b, window, 10.0, u);
+    page(app, b, Rect::new(window.left + 10.0 * u, window.top + 22.0 * u, 100.0 * u, 80.0 * u), 2);
+    for (line, length) in [0.7, 1.0, 0.9, 1.0, 0.5].into_iter().enumerate() {
+        let thick = if line == 0 { 5.0 } else { 3.0 } * u;
+        let ink = if line == 0 { INK } else { DIM };
+        b.fill(Rect::new(window.left + 122.0 * u, window.top + (28.0 + line as f32 * 14.0) * u, 100.0 * u * length, thick), thick / 2.0, ink);
+    }
     let programs = ["files", "photos", "media", "notes", "settings"];
     let dock = Rect::new(r.left + (r.width() - 196.0 * u) / 2.0, r.bottom - 56.0 * u, 196.0 * u, 44.0 * u);
     plate(b, dock, 13.0, u);
     for (i, program) in programs.into_iter().enumerate() {
         icon(app, b, Rect::new(dock.left + (9.0 + i as f32 * 37.0) * u, dock.top + 7.0 * u, 30.0 * u, 30.0 * u), program);
     }
-    let panel = Rect::new(r.left + (r.width() - 210.0 * u) / 2.0, dock.top - 52.0 * u, 210.0 * u, 38.0 * u);
-    plate(b, panel, 19.0, u);
-    b.icon(Rect::new(panel.left + 12.0 * u, panel.top, 18.0 * u, panel.height()), glyph::SOUND, 15.0 * u / b.s, INK);
-    let track = Rect::new(panel.left + 42.0 * u, panel.top + 16.5 * u, 122.0 * u, 5.0 * u);
-    b.fill(track, 2.5 * u, Rgba::new(1.0, 1.0, 1.0, 0.2));
-    b.fill(Rect::new(track.left, track.top, track.width() * 0.6, track.height()), 2.5 * u, INK);
-    label(b, Rect::new(track.right, panel.top, 34.0 * u, panel.height()), "60", 12.0, INK, Align::End, u);
 }
 
-fn dialog_picture(app: &App, b: &mut B, r: Rect) {
+/// Windows' apps with what each takes, and their switches.
+fn apps_picture(app: &App, b: &mut B, r: Rect) {
     super::specimens::backdrop(app, b, r);
     let u = r.width() / 330.0;
-    let window = middle(r, 280.0 * u, 168.0 * u);
-    b.fill(window, 11.0 * u, Rgba::new(0.09, 0.10, 0.12, 0.97));
-    b.stroke(window, 11.0 * u, u, EDGE);
-    let side = 84.0 * u;
-    for (i, (symbol, name)) in [(glyph::HOME, "Home"), (glyph::DESKTOP, "Desktop"), (glyph::FOLDER, "Downloads"), (glyph::PHOTO, "Pictures")]
-        .into_iter()
-        .enumerate()
-    {
-        let row = Rect::new(window.left + 7.0 * u, window.top + (10.0 + i as f32 * 21.0) * u, side - 10.0 * u, 18.0 * u);
-        if i == 3 {
-            b.fill(row, 5.0 * u, LIFT);
-        }
-        let ink = if i == 3 { INK } else { DIM };
-        b.icon(Rect::new(row.left + 5.0 * u, row.top, 11.0 * u, row.height()), symbol, 10.0 * u / b.s, ink);
-        label(b, Rect::new(row.left + 21.0 * u, row.top, row.width() - 22.0 * u, row.height()), name, 8.5, ink, Align::Start, u);
-    }
-    b.vline(window.left + side, window.top + u, window.bottom - u, EDGE);
-    let left = window.left + side + 12.0 * u;
-    let (w, h, gap) = (52.0 * u, 48.0 * u, 8.0 * u);
-    for i in 0..6 {
-        let tile = Rect::new(left + (i % 3) as f32 * (w + gap), window.top + 12.0 * u + (i / 3) as f32 * (h + gap), w, h);
-        page(app, b, tile, i + 1);
-        if i == 1 {
-            b.stroke(tile.inflate(2.5 * u), 4.0 * u, 1.5 * u, INK);
-        }
-    }
-    let open = Rect::new(window.right - 62.0 * u, window.bottom - 34.0 * u, 50.0 * u, 22.0 * u);
-    b.fill(open, 11.0 * u, INK);
-    label(b, open, "Open", 9.0, Rgba::new(0.05, 0.06, 0.08, 1.0), Align::Center, u);
-    label(b, Rect::new(open.left - 56.0 * u, open.top, 50.0 * u, open.height()), "Cancel", 9.0, DIM, Align::Center, u);
-}
-
-fn search_picture(app: &App, b: &mut B, r: Rect) {
-    super::specimens::backdrop(app, b, r);
-    let u = r.width() / 330.0;
-    let panel = middle(r, 236.0 * u, 152.0 * u);
-    plate(b, panel, 14.0, u);
-    let field = Rect::new(panel.left + 10.0 * u, panel.top + 10.0 * u, panel.width() - 20.0 * u, 28.0 * u);
-    b.fill(field, 9.0 * u, LIFT);
-    b.icon(Rect::new(field.left + 9.0 * u, field.top, 13.0 * u, field.height()), glyph::SEARCH, 12.0 * u / b.s, DIM);
-    label(b, Rect::new(field.left + 30.0 * u, field.top, field.width() - 36.0 * u, field.height()), "no", 11.0, INK, Align::Start, u);
-    for (i, (program, name)) in [("notes", "Notes"), ("clock", "Clock · now in Tokyo"), ("tasks", "Task Manager")].into_iter().enumerate() {
-        let row = Rect::new(field.left, field.bottom + (6.0 + i as f32 * 33.0) * u, field.width(), 30.0 * u);
-        if i == 0 {
-            b.fill(row, 8.0 * u, LIFT);
-        }
-        icon(app, b, Rect::new(row.left + 7.0 * u, row.top + 5.0 * u, 20.0 * u, 20.0 * u), program);
-        label(b, Rect::new(row.left + 36.0 * u, row.top, row.width() - 40.0 * u, row.height()), name, 10.5, if i == 0 { INK } else { DIM }, Align::Start, u);
+    let panel = middle(r, 262.0 * u, 158.0 * u);
+    plate(b, panel, 13.0, u);
+    for (i, (name, takes, on)) in [("Phone Link", 0.95, false), ("Widgets", 0.4, false), ("Edge", 0.75, true), ("Tips", 0.2, false)].into_iter().enumerate() {
+        let row = Rect::new(panel.left + 16.0 * u, panel.top + (11.0 + i as f32 * 34.0) * u, panel.width() - 32.0 * u, 34.0 * u);
+        label(b, Rect::new(row.left, row.top, 86.0 * u, row.height()), name, 10.5, INK, Align::Start, u);
+        let bar = Rect::new(row.left + 90.0 * u, row.top + 15.0 * u, 96.0 * u, 4.0 * u);
+        b.fill(bar, 2.0 * u, LIFT);
+        b.fill(Rect::new(bar.left, bar.top, bar.width() * takes, bar.height()), 2.0 * u, if on { INK } else { DIM });
+        let switch = Rect::new(row.right - 28.0 * u, row.top + 9.0 * u, 28.0 * u, 16.0 * u);
+        b.fill(switch, 8.0 * u, if on { INK } else { Rgba::new(1.0, 1.0, 1.0, 0.2) });
+        let knob = if on { switch.right - 14.0 * u } else { switch.left + 2.0 * u };
+        b.fill(Rect::new(knob, switch.top + 2.0 * u, 12.0 * u, 12.0 * u), 6.0 * u, if on { Rgba::new(0.05, 0.06, 0.08, 1.0) } else { INK });
     }
 }
 
@@ -433,7 +322,7 @@ mod tests {
             assert!(matches!(app.overlay, Some(Overlay::FirstRun { step: s, .. }) if s == step));
         }
         app.run(Action::Panel(super::super::Command::FirstRunBack));
-        assert!(matches!(app.overlay, Some(Overlay::FirstRun { step: WINDOWS, .. })));
+        assert!(matches!(app.overlay, Some(Overlay::FirstRun { step: WALLPAPERS, .. })));
         app.run(Action::FirstRunNext);
         app.run(Action::FirstRunNext);
         assert!(app.overlay.is_none() && !due(&app.docs));

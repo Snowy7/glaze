@@ -34,12 +34,13 @@ Any other MCP client takes this:
 | Desktop | `glaze`, `desktop_picture`, `open` |
 | Settings | `settings_find`, `settings_change`, `config_read`, `config_change`, `changes`, `undo_change` |
 | Themes | `themes`, `theme_use` |
-| Wallpapers | `wallpapers`, `wallpaper_show`, `wallpaper_use`, `wallpaper_add`, `wallpaper_guide`, `wallpaper_make`, `wallpaper_remove` |
+| Wallpapers | `wallpapers`, `wallpaper_show`, `wallpaper_use`, `wallpaper_add`, `wallpaper_guide`, `wallpaper_make`, `wallpaper_remove`, `wallpapers_online`, `wallpaper_get` |
 | Widgets | `widgets`, `widgets_change` |
-| Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle`, `recycle_bin`, `files_restore` |
-| Programs | `programs`, `program_end`, `startup_programs`, `startup_change` |
+| Files and storage | `files_find`, `storage_map`, `storage_suggestions`, `files_recycle`, `recycle_bin`, `files_restore`, `files_list_zip`, `files_extract`, `files_places`, `files_index_status` |
+| Programs | `programs`, `program_end`, `startup_programs`, `startup_change`, `performance`, `app_history`, `whats_slow` |
+| Windows | `windows_settings`, `windows_setting_change`, `windows_apps`, `windows_app_change`, `windows_network_usage`, `system_list`, `system_change`, `registry_read`, `events_find`, `devices`, `disks` |
 | Clock | `clock_read`, `clock_set` (for example `timer tea 4 min`, `alarm 7:30`, `focus`, `stop <id>`, `stopwatch` or `pause`) |
-| Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open` |
+| Notes and documents | `notes_find`, `notes_read` (PDF, Word, Excel, e-books and web pages too), `notes_write`, `notes_pdf`, `notes_open`, `notes_compare` |
 | Capture | `capture_read` (text and QR codes in a picture file) |
 | Music and pictures | `playing`, `play`, `music_find`, `playlist_save`, `photo_edit` |
 

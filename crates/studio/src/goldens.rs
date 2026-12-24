@@ -412,8 +412,8 @@ fn render_onboarding_steps() {
                 (first_run::EXTRAS, "extras"),
                 (first_run::DONE, "done"),
                 (whats_new::OPENING, "news"),
-                (whats_new::STEPS[0], "news-apps"),
-                (whats_new::STEPS[1], "news-windows"),
+                (whats_new::STEPS[0], "news-bars"),
+                (whats_new::STEPS[1], "news-wallpapers"),
                 (whats_new::STEPS[2], "news-lighter"),
             ] {
                 app.overlay = Some(crate::app::Overlay::FirstRun { step, starter: None, taskbar: 0 });

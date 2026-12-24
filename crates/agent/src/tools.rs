@@ -202,7 +202,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "desktop_picture",
         title: "See the desktop",
-        about: "A picture of a display's desktop as it is set now, to check how a change looks: the wallpaper's still, the bars and the widgets. Open windows aren't shown. The time and what widgets tell are samples.",
+        about: "A display's wallpaper, bars and widgets as set now, to check how a change looks. Without open windows; the time and what widgets tell are samples.",
         program: Studio,
         effect: Reads,
         first: "display",
@@ -256,7 +256,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "undo_change",
         title: "Undo a change",
-        about: "Takes back one change made through these tools: settings go back to what they were, and files come back from the Recycle Bin. The newest one when no id is given. Refuses when the same thing was changed again since.",
+        about: "Takes back one change made through these tools, files in the Recycle Bin too. The newest one when no id is given. Refuses when the same thing was changed again since.",
         program: Ctl,
         effect: Changes,
         first: "id",
@@ -265,7 +265,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "config_read",
         title: "Read a settings file",
-        about: "One of Glaze's settings files as JSON, for what settings_find does not cover, such as the order of the top bar's modules or a different bar on one display. Private values are hidden. Ask for the schema before the first config_change.",
+        about: "One of Glaze's settings files as JSON, for what settings_find does not cover, such as the order of the top bar's modules. Private values are hidden. Ask for the schema before the first config_change.",
         program: Ctl,
         effect: Reads,
         first: "document",
@@ -295,7 +295,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "themes",
         title: "List themes",
-        about: "Ready-made themes for the whole PC, such as Nord or Catppuccin: colors, glass and corners for the bars, widgets, menus, windows and apps, and the wallpaper each was made for. Says which one is on.",
+        about: "Ready-made themes for the whole PC, such as Nord: colors, glass and corners for bars, widgets, windows and apps, and the wallpaper each was made for.",
         program: Studio,
         effect: Reads,
         first: "",
@@ -398,7 +398,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "wallpaper_make",
         title: "Make a wallpaper",
-        about: "Makes a live wallpaper from a background (color, gradient or your own WGSL shader) and effect layers, checks that it runs, and returns its picture so you can judge and improve it. With `from`, starts from an existing one: the background stays unless you give one, and layers you list by name in `layer` are kept.",
+        about: "Makes a live wallpaper from a background (color, gradient or your own WGSL shader) and effect layers, checks that it runs, and returns its picture. With `from`, starts from an existing one: the background stays unless you give one, and layers you list by name in `layer` are kept.",
         program: Studio,
         effect: Changes,
         first: "",
@@ -446,7 +446,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "widgets_change",
         title: "Change widgets",
-        about: "Adds, moves, resizes, restyles and removes desktop widgets, as one step that undo_change takes back. `widget_add` takes widget, monitor, `at` or cell, and maybe size and settings; the others take the instance from `widgets`. `at` is a corner, and finds the free place nearest to it. Cells and sizes are [across, down] in grid cells, and widgets may not overlap.",
+        about: "Adds, moves, resizes, restyles and removes desktop widgets, as one step that undo_change takes back. `widget_add` takes widget, monitor, `at` or cell, and maybe size and settings; the others take the instance from `widgets`. `at` is a corner, and finds the free place nearest to it. Cells and sizes are [across, down]; widgets may not overlap.",
         program: Ctl,
         effect: Changes,
         first: "",
@@ -469,7 +469,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "files_find",
         title: "Find files",
-        about: "Finds files and folders by name across every drive in milliseconds, from Glaze's index. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. With `folder`, `text:phrase` looks inside the text files there.",
+        about: "Finds files and folders by name on every drive. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. With `folder`, `text:phrase` looks inside text and Office files there.",
         program: Files,
         effect: Reads,
         first: "words",
@@ -486,12 +486,30 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         name: "files_list_zip",
-        title: "Look into a ZIP file",
-        about: "The files in a ZIP file with their sizes, without unpacking it.",
+        title: "Look into an archive",
+        about: "The files in a ZIP, 7z, RAR or tar archive with their sizes, without unpacking it.",
         program: Files,
         effect: Reads,
         first: "path",
-        input: || object(&["path"], json!({"path": text("The ZIP file's full path")})),
+        input: || object(&["path"], json!({"path": text("The archive's full path")})),
+    },
+    Tool {
+        name: "files_extract",
+        title: "Unpack an archive",
+        about: "Unpacks an archive into a new folder beside it.",
+        program: Files,
+        effect: Changes,
+        first: "path",
+        input: || object(&["path"], json!({"path": text("The archive's full path")})),
+    },
+    Tool {
+        name: "files_places",
+        title: "Cloud and Linux folders",
+        about: "Cloud folders and WSL systems on this PC.",
+        program: Files,
+        effect: Reads,
+        first: "",
+        input: nothing,
     },
     Tool {
         name: "storage_map",
@@ -508,7 +526,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "storage_suggestions",
         title: "What could be cleared",
-        about: "Reads a drive or folder and suggests what could go, in groups with a reason. `safe` groups are caches and temporary files that programs make again; anything else needs the person's judgment. A whole drive takes minutes, and then answers with a `job` for `wait` and what it found so far. Clears nothing; files_recycle does that.",
+        about: "Reads a drive or folder and suggests what could go, in groups with a reason. `safe` groups are caches and temporary files that programs make again; anything else needs the person's judgment. A whole drive takes minutes. Clears nothing; files_recycle does that.",
         program: Files,
         effect: Reads,
         first: "path",
@@ -626,7 +644,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "windows_settings",
         title: "Find Windows settings",
-        about: "Settings of Windows itself (mouse, power, privacy, notifications, night light, time…) with their ids, values now and what each takes. `settings_find` has Glaze's own.",
+        about: "Settings of Windows itself (mouse, power, privacy, VPN, sound output per app, security…) with their ids, values now and what each takes. `settings_find` has Glaze's own.",
         program: Program::Settings,
         effect: Reads,
         first: "query",
@@ -656,7 +674,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "windows_app_change",
         title: "Turn off or remove one of Windows' apps",
-        about: "Turns off background work, removes an app for this account, or takes either back. `safe` turns off what nobody misses. The person confirms every removal.",
+        about: "Turns off background work, removes an app for this account, or undoes either. `safe` turns off what nobody misses. The person confirms every removal.",
         program: Program::Settings,
         effect: Asks,
         first: "action",

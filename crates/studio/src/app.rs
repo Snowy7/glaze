@@ -1886,6 +1886,7 @@ impl App {
             }
             Action::PaletteRun(i) => crate::search::run(self, i),
             Action::Open(target) if target == "glaze-custom:new" => crate::editing::widgets::new_custom(self),
+            Action::Open(target) if target == "glaze-settings:windows-apps" => crate::system::open_windows_apps(),
             Action::Open(target) => crate::system::open(&target),
             Action::Reveal(path) => crate::system::reveal(&path),
             other => crate::editing::run(self, other),

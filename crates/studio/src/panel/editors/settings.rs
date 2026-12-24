@@ -292,8 +292,15 @@ pub fn replace(app: &App, b: &mut B, c: &mut Col) {
             }
         }
     });
+    group(b, c, "Running along", windows_apps_row);
     group(b, c, "Experimental", |b, c| rows(app, b, c, &["without_explorer"]));
     notice(b, c, "Turning one off gives it back to Windows. The Windows key is under Bars, Start menu.");
+}
+
+/// The way to Glaze's own Settings, where Windows' apps show their cost and can be turned off.
+pub fn windows_apps_row(b: &mut B, c: &mut Col) {
+    action_row(b, c, "Windows\u{2019} own apps", "What each one takes, and a switch to turn it off", "Look", true,
+        Action::Open("glaze-settings:windows-apps".into()));
 }
 
 fn today(app: &App) -> String {
