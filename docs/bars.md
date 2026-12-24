@@ -215,7 +215,8 @@ While it shows, `lift.rs` moves them beside it, and back when it leaves. Large o
 windows of an administrator's program stay where they are.
 
 A floating dock has no modules of its own until some are added in Studio. `dock.extras` holds
-Show Desktop (`desktop`) and the Recycle Bin (`trash`).
+Show Desktop (`desktop`) and the Recycle Bin (`trash`); the menu of a right click on the dock has a
+switch for each.
 
 ### Native state and motion controls (2026-11-06)
 

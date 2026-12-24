@@ -148,6 +148,8 @@ enum Command {
     Unpin(String),
     UnpinTray(providers::tray_data::TrayItem),
     EmptyTrash,
+    /// Shows one of the dock's extras, or takes it away.
+    ToggleExtra(Extra),
     Timer(TimerDo),
     ShowDesktop,
     /// Studio at one of its settings.
@@ -2237,14 +2239,24 @@ impl Bars {
     /// The bar's own menu, where nothing else answers a right click.
     fn bar_menu(&mut self, ui: &mut Ui, index: usize, point: (i32, i32)) {
         let top = self.bars[index].kind == BarKind::Top;
-        let entries = vec![
+        let mut entries = vec![
             Entry::action("Task Manager", Command::Launch("taskmgr.exe".into())),
             Entry::action("Show desktop", Command::ShowDesktop).with_icon(glaze_ui::MenuIcon::Glyph('\u{E7F4}')),
             Entry::Separator,
+        ];
+        if !top {
+            let extras = &self.bars[index].config.dock.extras;
+            entries.extend([
+                Entry::check("Show Desktop button", Command::ToggleExtra(Extra::Desktop), extras.contains(&Extra::Desktop)),
+                Entry::check("Recycle Bin", Command::ToggleExtra(Extra::Trash), extras.contains(&Extra::Trash)),
+                Entry::Separator,
+            ]);
+        }
+        entries.extend([
             Entry::action("Choose what it shows", Command::Setting(if top { "top_modules" } else { "dock_modules" })),
             Entry::action("Change its design", Command::Setting(if top { "top_design" } else { "dock_design" }))
                 .with_icon(glaze_ui::MenuIcon::Glyph('\u{E713}')),
-        ];
+        ]);
         let tokens = self.bars[index].tokens.menu(&ui.text);
         self.open_menu(ui, entries, point, &tokens);
     }
@@ -2298,7 +2310,7 @@ impl Bars {
                 self.services.media.control(if step > 0 { MediaAction::Previous } else { MediaAction::Next });
             }
             (Module::Trash, Trigger::Left) => system::open("shell:RecycleBinFolder".into()),
-            (Module::Trash, Trigger::Right) => self.trash_menu(ui, index, point),
+            (Module::Trash, Trigger::Right) => self.trash_menu(ui, index, point, false),
             (Module::Desktop, Trigger::Left) => system::show_desktop(),
             (Module::Fold, Trigger::Left) => self.bars[index].toggle_fold(),
             _ => return false,
@@ -2330,11 +2342,18 @@ impl Bars {
         self.dirty();
     }
 
-    fn trash_menu(&mut self, ui: &mut Ui, index: usize, point: (i32, i32)) {
-        let entries = vec![
+    /// The Recycle Bin's menu; as one of the dock's extras (`extra`) it can be taken away too.
+    fn trash_menu(&mut self, ui: &mut Ui, index: usize, point: (i32, i32), extra: bool) {
+        let mut entries = vec![
             Entry::action("Open Recycle Bin", Command::Launch("shell:RecycleBinFolder".into())),
             Entry::action("Empty Recycle Bin", Command::EmptyTrash),
         ];
+        if extra {
+            entries.extend([
+                Entry::Separator,
+                Entry::action("Remove from the dock", Command::ToggleExtra(Extra::Trash)),
+            ]);
+        }
         let tokens = self.bars[index].tokens.menu(&ui.text);
         self.open_menu(ui, entries, point, &tokens);
     }
@@ -2680,7 +2699,8 @@ impl Bars {
             Target::Extra(Extra::Trash) if input == Trigger::Left => {
                 system::open("shell:RecycleBinFolder".into())
             }
-            Target::Extra(Extra::Trash) if input == Trigger::Right => self.trash_menu(ui, index, point),
+            Target::Extra(Extra::Trash) if input == Trigger::Right => self.trash_menu(ui, index, point, true),
+            Target::Extra(Extra::Desktop) if input == Trigger::Right => self.bar_menu(ui, index, point),
             _ => {}
         }
     }
@@ -2826,6 +2846,13 @@ impl Bars {
             Command::Launch(path) => system::open(path),
             Command::Jump(launch) => launch.open(),
             Command::EmptyTrash => trash::empty(),
+            Command::ToggleExtra(extra) => {
+                let extras = extra.toggled(&self.config.dock.extras);
+                if let Err(e) = config::path().and_then(|path| config::set_field(&path, "dock", "extras", extras)) {
+                    log::warn!("changing the dock's extras: {e:#}");
+                }
+                self.config_changed();
+            }
             Command::Timer(what) => self.time(what),
             Command::ShowDesktop => system::show_desktop(),
             Command::Setting(id) => crate::apps::open_studio_setting(id),

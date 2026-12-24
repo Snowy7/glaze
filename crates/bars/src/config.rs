@@ -617,6 +617,17 @@ pub enum Extra {
     Trash,
 }
 
+impl Extra {
+    /// `extras` with this one added or taken away, in the dock's usual order.
+    pub fn toggled(self, extras: &[Self]) -> Vec<Self> {
+        let mut set: BTreeSet<Self> = extras.iter().copied().collect();
+        if !set.remove(&self) {
+            set.insert(self);
+        }
+        set.into_iter().collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemsAlign {
@@ -1622,6 +1633,14 @@ pub fn set(root: &mut Map<String, Value>, section: &str, key: &str, value: Value
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_extra_goes_on_and_off_in_the_usual_order() {
+        use super::Extra::*;
+        assert_eq!(Desktop.toggled(&[Trash]), [Desktop, Trash]);
+        assert_eq!(Trash.toggled(&[Trash, Desktop]), [Desktop]);
+        assert_eq!(Trash.toggled(&[Trash]), []);
+    }
+
     #[test]
     fn always_hiding_beats_hiding_for_full_windows() {
         use super::DockHide::*;
