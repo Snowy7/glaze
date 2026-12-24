@@ -1,6 +1,12 @@
-use super::*;
 use crate::integrations::custom::{EDIT, REFRESH};
-use glaze_ui::{Op, layout::SizeClass};
+use crate::widgets::model::Model;
+use glaze_ui::{
+    Op, Rect,
+    icons::Icon,
+    kit::Frame,
+    layout::{Align, Insets, SizeClass},
+    theme::TextRole,
+};
 use glaze_widgets::custom::Template;
 
 fn value(value: &serde_json::Value) -> String {

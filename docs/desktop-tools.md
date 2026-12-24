@@ -95,17 +95,19 @@ With an assistant enabled, **Make playlist** sends your description and tag deta
 
 ## Task Manager
 
-Press **Ctrl+M** for just open apps, or launch `glaze-tasks --small`. Apps that aren't responding come first. Pin the small window to keep it on top.
+The pages are in a rail at the left: icons only, or with their names after **Ctrl+B**. **Ctrl+M**, or `glaze-tasks --small`, leaves only small graphs. Pin the window to keep it on top.
 
 - **End task** asks an app to close so it can save. A title that suggests unsaved work gets an extra warning. **Force quit** and ending a background process require confirmation. Critical Windows processes, other accounts and Glaze's desktop are protected.
 - **Processes** groups apps. Expand a group or press **Ctrl+T** for the parent tree. Choose columns with the controls button. **Details** shows individual processes and their command lines. **Users** adds up each account's processes.
 - Type to search or press **Ctrl+F**. In Processes or Details, enter `:8080` to find local TCP listeners or paste a local file path and press Enter to check open files. Choose a folder with at most 512 entries to check the files directly inside it. Repeat with Enter for a fresh snapshot.
 - Right-click for **What is this?**, file location, properties, restart, efficiency, priority, processor affinity and diagnostic dumps. Names are hints. The embedded signature check uses local information. With the assistant enabled, **Ask** shares only the program name, publisher and folder with the account name removed. Dumps can contain private information. Use **Continue** to resume a frozen process.
-- Choose a resource in the sidebar or start with `glaze-tasks --performance`. Point at a graph to inspect a sample, click to pin, step with Left and Right and return to live readings with Escape. Select a top process for details. Disk and network rankings use total process I/O across files, pipes and network traffic. Hardware readings depend on the driver. A fan reading in rpm is the reported speed. On supported NVIDIA cards, a percentage shows the driver’s target speed.
+- **Performance** (`glaze-tasks --performance`) lists the processor, memory, each disk, network adapter and graphics card with a small graph, and shows the chosen one large with facts about the part itself: its name, speeds, cores, memory slots and drive type where Windows tells them without an administrator. Point at a graph to inspect a sample, click to pin, step with Left and Right and return to live readings with Escape. Select a top process for details. Disk and network rankings use total process I/O across files, pipes and network traffic. Hardware readings depend on the driver. A fan reading in rpm is the reported speed. On supported NVIDIA cards, a percentage shows the driver’s target speed.
 - **Startup apps** lists Run entries, Startup folders and scheduled tasks triggered at boot or sign-in. Dates appear where available. Current memory is a guide to the cost of keeping an app open. Changing a scheduled task affects all of its triggers.
+- **App history** adds up the processor time and disk use of each app since you opened Task Manager, with the most memory it held.
+- **What's slow** names what is in the way now: windows that don't answer, a busy processor or disk, memory that is nearly full. It also shows how long the last starts of Windows took.
 - **Services** shows dependencies and the host process. Right-click to change start type after confirmation, start, stop or restart. Windows may ask for permission.
 
-Ctrl+1 through Ctrl+7 open Processes, CPU and other resources, Details, Users, Services, Startup apps and Glaze respectively. Ctrl+P pauses, F5 refreshes, Ctrl+N runs a program, Ctrl+C copies details and Delete ends the selected task. Sampling runs once a second while visible. Closing the window discards the last hour of history. Each second takes 200 bytes for the rankings and time, plus 4 bytes per graph. Names are shared across samples.
+Ctrl+1 through Ctrl+9 open the pages in the rail's order: Processes, Performance, App history, Startup apps, Users, Details, Services, Glaze and What's slow. Ctrl+P pauses, F5 refreshes, Ctrl+N runs a program, Ctrl+C copies details and Delete ends the selected task. Sampling runs once a second while visible. Closing the window discards the last hour of history. Each second takes 200 bytes for the rankings and time, plus 4 bytes per graph. Names are shared across samples.
 
 ### What Glaze uses
 
@@ -119,12 +121,13 @@ In Studio, **After 1 minute idle** adds a lower wallpaper frame rate while nobod
 
 ## Settings
 
-Sixteen pages do the everyday jobs of Windows Settings and of the old control panels. Ctrl+F finds a setting by its name or by the word Windows has for it. Win+I opens it once you turn that on under [In place of Windows](#in-place-of-windows).
+The pages do the everyday jobs of Windows Settings and of the old control panels. Ctrl+F finds a setting by its name or by the word Windows has for it. Win+I opens it once you turn that on under [In place of Windows](#in-place-of-windows).
 
 - A change applies at once, and is written the way Windows' own switch writes it, so both always agree.
 - **Display** changes are tried first. Without **Keep it** within 15 seconds, the old layout comes back.
 - Glaze has no administrator rights of its own. The few changes that need them (the PC's name, the clock, updates, camera and microphone access for the whole PC) ask through Windows' own prompt, one change at a time.
 - A row with an arrow out of its box opens the page of Windows that alone can do it, such as activation or VPN.
+- **Windows' own apps**, under Apps, lists what came with the PC, what each app takes on the disk, in memory and in processor time, and which start by themselves. Turn off or remove one there, and get it back from the same page. Parts Windows needs aren't listed. [How it works](../crates/settings/WINDOWS-APPS.md).
 - `glaze-settings display` opens a page, by our name or by the one after `ms-settings:`.
 
 ## Notes
@@ -138,7 +141,7 @@ Notes is for whatever is written down: your own notes, text and code to edit, an
 - Headings, bold, lists and links take shape as you type them, and the text stays exactly what you wrote. Enter goes on with a list, and Tab moves an item in. Click a box to tick it.
 - `[[Another note]]` links to a note. Ctrl+click follows a link, and a note you read shows which others link to it.
 - Paste from a web page and its formatting comes along as Markdown. **Ctrl+Shift+V** pastes only the words. A picture you paste or drop is kept beside the note.
-- **Ctrl+E** turns between writing and reading. Arabic and Hebrew paragraphs start from the right.
+- **Ctrl+E** turns between writing and reading. Typing in a page you read goes on where you clicked. Arabic and Hebrew paragraphs start from the right.
 - Misspelt words get a dotted line, in every language Windows has a dictionary for on your PC. Right-click one for better words, or to add it to your dictionary. **More → Check spelling** turns this off.
 
 **Reading.** Nothing in a document is run, and nothing is fetched from the internet.
@@ -148,7 +151,7 @@ Notes is for whatever is written down: your own notes, text and code to edit, an
 | PDF | Pages with zoom, dark pages, and passwords. Search and copy work on scans too, because Windows reads the words off the page on your PC |
 | Word, PowerPoint, OpenDocument, rich text, e-books and saved web pages | One clean page with its contents down the side. **Keep as a note** makes it yours to edit |
 | CSV and Excel | A table: click a heading to sort, type to filter, drag to choose cells and copy them. The status bar adds up what you chose |
-| Text and code | An editor with colours for common languages, line numbers, and find and replace with regular expressions. Large logs open a part at a time |
+| Text and code | An editor with File, Edit and View menus, colours for common languages, line numbers, go to line, and find and replace with regular expressions. Large logs open a part at a time |
 
 **Printing.** **Ctrl+P** prints anything you can open, and **More → Save as PDF…** turns it into a PDF whose text can still be selected and searched. Headings stay with what follows them, and a table that goes on to the next page repeats its first row.
 
