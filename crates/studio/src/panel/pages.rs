@@ -427,6 +427,7 @@ fn pause_detail(status: glaze_desktop::hold::WallpaperStatus) -> String {
         Some(Reason::Game) => "Paused while a game is running.".into(),
         Some(Reason::DisplayOff) => "Paused while the display is off.".into(),
         Some(Reason::Locked) => "Paused while Windows is locked.".into(),
+        Some(Reason::NoGraphicsCard) => "Holds still: this PC has no graphics card.".into(),
         Some(Reason::User) => "Paused.".into(),
         None if !status.reasons.is_empty() => format!("Paused: {}.", status.reasons),
         None if status.is_covered() => "Paused while hidden behind windows.".into(),
@@ -461,6 +462,9 @@ fn playback_status(app: &App) -> String {
         }
         if status.is_display_unavailable() {
             return "Wallpaper stopped · no active display".into();
+        }
+        if status.is_not_loaded() {
+            return "Can't be opened".into();
         }
     }
     if app
@@ -553,6 +557,14 @@ pub fn health(app: &App) -> Health {
         ("Wallpaper stopped", "Waiting for the Windows desktop to return.".into(), Action::Restart("engine"), "Restart", true)
     } else if status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_display_unavailable) {
         ("Wallpaper stopped", "Waiting for an active display.".into(), Action::Restart("engine"), "Restart", true)
+    } else if status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_not_loaded) {
+        (
+            "Can't open",
+            "Its file may have been moved or deleted.".into(),
+            Action::Restart("engine"),
+            "Try again",
+            true,
+        )
     } else if paused {
         let extra = status
             .map(|s| s.with_reason(Reason::User, false))
@@ -1543,6 +1555,18 @@ mod tests {
             assert_eq!(playback_status(&app), expected_status, "{reasons:?} {flags:?}");
             assert!(!playback_status(&app).contains("fps"));
         }
+
+        // A video that was moved away: another wallpaper stands in, and Studio says so.
+        app.system.wallpaper = Some(WallpaperStatus {
+            pid: 1,
+            reasons: HoldReasons::default(),
+            flags: StatusFlags::NOT_LOADED,
+            screens_total: 2,
+            screens_visible: 1,
+        });
+        let h = health(&app);
+        assert_eq!((h.state, h.label, h.attention), ("Can't open", "Try again", true));
+        assert_eq!(playback_status(&app), "Can't be opened");
 
         // Disabling a hold setting in Studio clears that cached pause reason immediately.
         app.system.wallpaper = Some(WallpaperStatus {

@@ -191,8 +191,19 @@ Scoped Clippy completes with existing warnings; strict Clippy stops on the pre-e
 `GLAZE_FORCE_WARP=1` forces the DX12 fallback (Microsoft Basic Render Driver / CPU), including
 headless `--preview` children and the frame labs. It bypasses `auto`'s display-adapter shortcut;
 unset or any value other than `1` retains normal selection. The headless adapter is logged.
-This is an install/debug check, not an automatic performance fallback or a media-codec emulator.
+This is an install/debug check, not a media-codec emulator.
 Verified with offscreen Aurora and an image/effect stack on 9 November 2026.
+
+**Without a graphics card** (a virtual machine, a missing driver) Windows' software adapter is what
+the engine gets, and a moving wallpaper on it took every core: 625 % CPU on an 8-core virtual machine
+at 1920×1080, with the thread too late to answer anything (24 December 2026). A wallpaper that moves
+then has the hold reason `no graphics card` (`Engine::too_much`): one still frame, and glass that
+redraws only when a plate changes. Slideshows still change pictures.
+
+**A wallpaper that can't be loaded** (its video was deleted, its shader has a mistake) at startup
+shows its own picture, else Glaze's first wallpaper (`stand_in`), and the theme's folder is still
+watched for a fix. Choosing one while Glaze runs keeps the one before it. Both set
+`StatusFlags::NOT_LOADED`, which Studio's Home shows with **Try again**.
 
 ## EXIF orientation
 

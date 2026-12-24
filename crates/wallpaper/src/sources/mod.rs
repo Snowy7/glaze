@@ -259,9 +259,7 @@ pub fn poster(gpu: &Gpu, theme: &LoadedTheme) -> Option<Box<dyn Source>> {
         .map(|source| Box::new(source) as Box<dyn Source>)
 }
 
-/// Shown when a theme fails to load at startup: a dim red screen, so a
-/// broken theme is obvious rather than silently black. Fix the theme and
-/// it hot-reloads over this.
+/// A dark screen, where not even a stand-in for a wallpaper could be loaded.
 pub struct Broken;
 
 impl Source for Broken {
@@ -269,12 +267,7 @@ impl Source for Broken {
         clear(
             frame.encoder,
             frame.view,
-            wgpu::Color {
-                r: 0.18,
-                g: 0.0,
-                b: 0.02,
-                a: 1.0,
-            },
+            wgpu::Color { r: 0.02, g: 0.022, b: 0.03, a: 1.0 },
         );
     }
     fn redraw(&self, _clock: Duration) -> Redraw {

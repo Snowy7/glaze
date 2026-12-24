@@ -36,35 +36,40 @@ pub struct Styling {
     /// only switch when this changes, so a `THEME` override on the command
     /// line stays in effect through unrelated config edits.
     config_theme: String,
-    // Dropped with `Styling`: stops the watches.
-    _config: Option<ConfigWatcher>,
+    // Dropped with `Styling`: stops the watch.
     _palette: Option<PaletteWatcher>,
+}
+
+/// Posts `message` to the calling thread whenever a watch fires.
+fn post_here(message: u32) -> impl Fn() + Send + 'static {
+    // SAFETY: no preconditions.
+    let thread = unsafe { GetCurrentThreadId() };
+    move || {
+        // SAFETY: posting to a thread id is always safe; failure means it is gone.
+        let _ = unsafe { PostThreadMessageW(thread, message, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Watches `config.json` for the whole supervisor ([`WM_STYLE_CONFIG`]), until dropped. On its own:
+/// styling that couldn't start must not leave core deaf to every other setting.
+pub fn follow_config() -> Option<ConfigWatcher> {
+    watch_config(post_here(WM_STYLE_CONFIG))
+        .inspect_err(|e| log::warn!("settings changed from now on need a restart: {e:#}"))
+        .ok()
 }
 
 impl Styling {
     /// Undoes any styling a crashed run left behind, then starts watching.
-    /// `config_theme` is the config's current theme name. The watchers post
-    /// thread messages to the calling thread, which must handle
-    /// [`WM_STYLE_CONFIG`] and [`WM_STYLE_PALETTE`].
+    /// `config_theme` is the config's current theme name. The calling thread must handle
+    /// [`WM_STYLE_PALETTE`], and call [`Self::follow_config`] on [`WM_STYLE_CONFIG`].
     pub fn new(config_theme: &str) -> Result<Self> {
         let tweaks = Tweaks::new().context("undo journal")?;
-        // SAFETY: no preconditions.
-        let thread = unsafe { GetCurrentThreadId() };
-        let post = move |message: u32| {
-            move || {
-                // SAFETY: posting to a thread id is always safe; failure means it is gone.
-                let _ = unsafe { PostThreadMessageW(thread, message, WPARAM(0), LPARAM(0)) };
-            }
-        };
         Ok(Self {
             tweaks,
             theme: None,
             look: Config::load().map(|c| c.look).unwrap_or_default(),
             config_theme: config_theme.to_owned(),
-            _config: watch_config(post(WM_STYLE_CONFIG))
-                .inspect_err(|e| log::warn!("styling will not follow config changes: {e:#}"))
-                .ok(),
-            _palette: palette::watch(post(WM_STYLE_PALETTE))
+            _palette: palette::watch(post_here(WM_STYLE_PALETTE))
                 .inspect_err(|e| log::warn!("\"auto\" colors will not follow the wallpaper: {e:#}"))
                 .ok(),
         })

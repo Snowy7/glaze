@@ -198,7 +198,8 @@ impl Live {
         match switched {
             Ok(dir) => self.theme_watch = watch_theme(&dir, false),
             Err(e) => {
-                log::error!("cannot switch to theme {name:?}: {e:#}\n(keeping the current one)")
+                log::error!("cannot switch to theme {name:?}: {e:#}\n(keeping the current one)");
+                engine.refused();
             }
         }
     }

@@ -495,6 +495,7 @@ fn reason_names(reasons: HoldReasons) -> Vec<String> {
         (HoldReason::Locked, "locked"),
         (HoldReason::Fullscreen, "fullscreen"),
         (HoldReason::Game, "game"),
+        (HoldReason::NoGraphicsCard, "no_graphics_card"),
     ];
     all.into_iter()
         .filter(|(r, _)| reasons.contains(*r))
@@ -510,6 +511,7 @@ fn flag_names(flags: StatusFlags) -> Vec<String> {
         (StatusFlags::STOPPED, "stopped"),
         (StatusFlags::RELEASED, "released"),
         (StatusFlags::DISPLAY_UNAVAILABLE, "display_unavailable"),
+        (StatusFlags::NOT_LOADED, "not_loaded"),
     ];
     all.into_iter()
         .filter(|(f, _)| flags.contains(*f))

@@ -206,9 +206,11 @@ fn decode(
             (area.width as u32, area.height as u32),
         );
         // Decide on the first frame: zero-copy if it is on the GPU and wgpu takes shared slots.
-        if let (Some(released), Some(_)) = (released.take(), &decoded.texture) {
+        if let (Some(released), Some(_), Some(device)) =
+            (released.take(), &decoded.texture, &decoder.device)
+        {
             match Writer::new(
-                &decoder.device,
+                device,
                 released,
                 decoder.format.color.layout,
                 origin,
@@ -314,7 +316,8 @@ impl Spares {
 /// first video stream.
 struct Decoder {
     reader: IMFSourceReader,
-    device: ID3D11Device,
+    /// `None` where no graphics card decodes video: the processor does.
+    device: Option<ID3D11Device>,
     format: Format,
     timeline: Timeline,
     adapter: String,
@@ -325,17 +328,25 @@ struct Decoder {
 impl Decoder {
     fn open(path: &Path, adapter: Option<LUID>) -> Result<Self> {
         let mf = MediaFoundation::start()?;
-        let (device, adapter) = decode_device(adapter)?;
+        let (device, adapter) = match decode_device(adapter) {
+            Ok((device, name)) => (Some(device), name),
+            Err(e) => {
+                log::warn!("no graphics card to decode video with: {e:#}");
+                (None, "the processor".to_owned())
+            }
+        };
         let (mut token, mut manager, mut attributes) = (0, None, None);
         // SAFETY: COM calls on live interfaces; the out-pointers are valid locals.
         let reader = unsafe {
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager = manager.context("no DXGI device manager")?;
-            manager.ResetDevice(&device, token)?;
             MFCreateAttributes(&mut attributes, 2)?;
             let attributes = attributes.context("no attributes")?;
-            attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
-            attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            if let Some(device) = &device {
+                MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+                let manager = manager.context("no DXGI device manager")?;
+                manager.ResetDevice(device, token)?;
+                attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
+                attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            }
             MFCreateSourceReaderFromURL(&HSTRING::from(path), &attributes)
         }
         .with_context(|| format!("opening {}", path.display()))?;

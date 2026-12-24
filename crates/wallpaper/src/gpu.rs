@@ -154,6 +154,12 @@ fn adapter_options<'a, 'w>(
 }
 
 impl Gpu {
+    /// Whether the processor draws: Windows found no graphics card (a virtual machine, or a PC
+    /// whose driver is missing).
+    pub fn software(&self) -> bool {
+        self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    }
+
     /// Reopen after a real device loss, retaining the swapchain format. Existing screens
     /// recreate their surfaces lazily; covered screens remain free of drawing resources.
     pub fn reopen(preference: GpuPreference, format: wgpu::TextureFormat) -> Result<Self> {

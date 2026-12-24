@@ -20,16 +20,20 @@ pub enum Reason {
     /// Core's game signal is on (`engine.during_games: pause`, docs/system.md "Games"). Unlike the
     /// others it also releases the drawing after a while, covered or not.
     Game,
+    /// The PC has no graphics card, and an animated wallpaper drawn on the processor would take
+    /// all of it.
+    NoGraphicsCard,
 }
 
 impl Reason {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::User,
         Self::Battery,
         Self::DisplayOff,
         Self::Locked,
         Self::Fullscreen,
         Self::Game,
+        Self::NoGraphicsCard,
     ];
 
     fn label(self) -> &'static str {
@@ -40,6 +44,7 @@ impl Reason {
             Self::Locked => "session locked",
             Self::Fullscreen => "fullscreen app in front",
             Self::Game => "game running",
+            Self::NoGraphicsCard => "no graphics card",
         }
     }
 }
@@ -49,7 +54,7 @@ impl Reason {
 pub struct HoldReasons(u8);
 
 impl HoldReasons {
-    const ALL_BITS: u8 = (1 << 6) - 1;
+    const ALL_BITS: u8 = (1 << 7) - 1;
 
     pub const fn is_empty(self) -> bool {
         self.0 == 0
@@ -88,6 +93,7 @@ impl HoldReasons {
             3 => Some(Reason::Locked),
             4 => Some(Reason::Fullscreen),
             5 => Some(Reason::Game),
+            6 => Some(Reason::NoGraphicsCard),
             _ => None,
         }
     }
@@ -118,8 +124,10 @@ impl StatusFlags {
     pub const RELEASED: Self = Self(1 << 4);
     /// No active displays are available during a monitor topology switch.
     pub const DISPLAY_UNAVAILABLE: Self = Self(1 << 5);
+    /// The chosen wallpaper couldn't be loaded; another one shows in its place.
+    pub const NOT_LOADED: Self = Self(1 << 6);
 
-    const ALL_BITS: u8 = (1 << 6) - 1;
+    const ALL_BITS: u8 = (1 << 7) - 1;
 
     pub const fn is_empty(self) -> bool {
         self.0 == 0
@@ -157,7 +165,8 @@ pub struct WallpaperStatus {
     pub pid: u32,
     /// Active hold reasons (user, battery, display off, locked, fullscreen, game).
     pub reasons: HoldReasons,
-    /// Non-hold runtime states (covered, GPU/desktop/display recovery, stopped, released).
+    /// Non-hold runtime states (covered, GPU/desktop/display recovery, stopped, released, not
+    /// loaded).
     pub flags: StatusFlags,
     /// Total screens managed by the engine (saturated to `u8::MAX`).
     pub screens_total: u8,
@@ -211,6 +220,10 @@ impl WallpaperStatus {
         self.flags.contains(StatusFlags::DISPLAY_UNAVAILABLE)
     }
 
+    pub const fn is_not_loaded(self) -> bool {
+        self.flags.contains(StatusFlags::NOT_LOADED)
+    }
+
     pub const fn is_covered(self) -> bool {
         self.flags.contains(StatusFlags::COVERED)
     }
@@ -224,6 +237,7 @@ impl WallpaperStatus {
             && !self.is_recovering_gpu()
             && !self.is_waiting_desktop()
             && !self.is_display_unavailable()
+            && !self.is_not_loaded()
             && !self.is_paused()
     }
 
@@ -288,6 +302,7 @@ pub struct Holds {
     locked: bool,
     fullscreen: bool,
     game: bool,
+    no_graphics_card: bool,
 }
 
 impl Holds {
@@ -316,6 +331,11 @@ impl Holds {
         self.game = value;
     }
 
+    /// The wallpaper moves and only the processor could draw it.
+    pub fn set_no_graphics_card(&mut self, value: bool) {
+        self.no_graphics_card = value;
+    }
+
     /// Whether core's game signal is worth following at all.
     pub fn wants_game(&self) -> bool {
         self.pause_during_games
@@ -337,6 +357,7 @@ impl Holds {
                 self.pause_on_fullscreen && self.fullscreen,
             )
             .with(Reason::Game, self.pause_during_games && self.game)
+            .with(Reason::NoGraphicsCard, self.no_graphics_card)
     }
 }
 
@@ -437,7 +458,7 @@ mod tests {
         assert_eq!(WallpaperStatus::decode(encoded), Some(status));
         assert_eq!(WallpaperStatus::decode(0), None);
         // Unknown high bits in reasons/flags are masked off safely.
-        let noisy = encoded | (0b1100_0000u64 << 32) | (0b1100_0000u64 << 40);
+        let noisy = encoded | (0b1000_0000u64 << 32) | (0b1000_0000u64 << 40);
         assert_eq!(WallpaperStatus::decode(noisy), Some(status));
     }
 
@@ -497,6 +518,7 @@ mod tests {
             StatusFlags::GPU_LOST,
             StatusFlags::DESKTOP_LOST,
             StatusFlags::DISPLAY_UNAVAILABLE,
+            StatusFlags::NOT_LOADED,
         ] {
             let s = WallpaperStatus {
                 pid: 100,

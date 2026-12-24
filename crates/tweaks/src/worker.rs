@@ -78,7 +78,9 @@ impl<T: Send + 'static> Worker<T> {
                         apply
                     }
                     Err(error) => {
-                        let _ = ready.send(Err(error));
+                        if let Err(unheard) = ready.send(Err(error)) && let Err(error) = unheard.0 {
+                            log::warn!("no Windows styling: {error:#}");
+                        }
                         return;
                     }
                 };
@@ -144,9 +146,12 @@ impl<T: Send + 'static> Worker<T> {
             shared,
             thread: Some(thread),
         };
-        receive
-            .recv_timeout(Duration::from_secs(1))
-            .context("Windows styling worker initialization")??;
+        // A busy PC (signing in) may need longer. The worker goes on by itself, and applies the
+        // latest request once it is ready: giving up here would leave a whole session unstyled.
+        match receive.recv_timeout(Duration::from_secs(1)) {
+            Ok(started) => started?,
+            Err(_) => log::info!("Windows styling is still starting"),
+        }
         Ok(owner)
     }
 
@@ -186,6 +191,21 @@ impl<T> Drop for Worker<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_start_still_applies_what_was_asked_meanwhile() {
+        let (seen, receive) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let worker = Worker::start(move || {
+            gate.recv().unwrap();
+            Ok(move |value| seen.send(value).unwrap())
+        })
+        .unwrap();
+        worker.submit(1);
+        worker.submit(2);
+        release.send(()).unwrap();
+        assert_eq!(receive.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+    }
 
     #[test]
     fn latest_request_replaces_changes_arriving_during_a_slow_receiver() {

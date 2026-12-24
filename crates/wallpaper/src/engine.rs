@@ -71,6 +71,8 @@ pub struct Engine {
     monitors: Option<Vec<Rect>>,
     /// True while `monitors()` temporarily returns empty during a display topology switch.
     display_unavailable: bool,
+    /// The chosen wallpaper couldn't be loaded, so another one shows.
+    not_loaded: bool,
     layout_change: LayoutChange,
     /// Animation clock: advances only while some screen is visible.
     clock: Duration,
@@ -156,7 +158,7 @@ impl Engine {
             }
         }
         let hwnds: Vec<HWND> = screens.iter().map(|s| s.window.0).collect();
-        let (source, loaded) = load_or_broken(&gpu, &theme, &own, &hwnds);
+        let (source, loaded) = load_or_stand_in(&gpu, &theme, &own, &hwnds);
         startup::ready("wallpaper", "source_ms");
         let mut snapshot = Snapshot::new();
         snapshot.theme_loaded(loaded);
@@ -169,6 +171,8 @@ impl Engine {
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         let render_settings = renderer_config.resolve(id, theme.theme.engine);
+        let mut holds = Holds::default();
+        holds.set_no_graphics_card(too_much(&gpu, source.as_ref()));
         Ok(Self {
             theme,
             own,
@@ -180,6 +184,7 @@ impl Engine {
             host,
             monitors,
             display_unavailable: false,
+            not_loaded: !loaded,
             layout_change: LayoutChange::default(),
             clock: Duration::ZERO,
             last_tick: None,
@@ -190,7 +195,7 @@ impl Engine {
             reload_change: Change::Manifest,
             recheck_at: None,
             held: false,
-            holds: Holds::default(),
+            holds,
             reasons: HoldReasons::default(),
             palette_due: true,
             backdrop,
@@ -246,7 +251,7 @@ impl Engine {
         self.source_released = true;
         if !self.released {
             let hwnds: Vec<_> = self.screens.iter().map(|s| s.window.0).collect();
-            self.source = load_or_broken(&self.gpu, &self.theme, &self.own, &hwnds).0;
+            self.load_source(&hwnds);
             self.source_released = false;
             self.shown.fill(Visibility::Live);
             self.sync_visibility();
@@ -270,7 +275,7 @@ impl Engine {
     /// Authoritative playback status for Studio's shared-memory status channel.
     pub fn status(&self, gpu_lost: bool, desktop_lost: bool) -> WallpaperStatus {
         let visible = self.screens.iter().filter(|s| !s.paused).count();
-        compute_status(
+        let mut status = compute_status(
             self.reasons,
             self.screens.len(),
             visible,
@@ -278,7 +283,21 @@ impl Engine {
             gpu_lost,
             desktop_lost,
             self.display_unavailable,
-        )
+        );
+        status.flags = status.flags.with(StatusFlags::NOT_LOADED, self.not_loaded);
+        status
+    }
+
+    /// The person chose a wallpaper that can't be loaded, so the one before it stays.
+    pub fn refused(&mut self) {
+        self.not_loaded = true;
+    }
+
+    /// Loads the wallpaper again after the engine let go of it.
+    fn load_source(&mut self, screens: &[HWND]) {
+        let (source, loaded) = load_or_stand_in(&self.gpu, &self.theme, &self.own, screens);
+        self.source = source;
+        self.not_loaded = !loaded;
     }
 
     /// Windows broadcast `WM_DISPLAYCHANGE`: re-verify monitor topology, coverage and z-order.
@@ -817,8 +836,7 @@ impl Engine {
         self.resuming = Some(Instant::now());
         if std::mem::take(&mut self.source_released) {
             let hwnds: Vec<HWND> = self.screens.iter().map(|s| s.window.0).collect();
-            let (source, _) = load_or_broken(&self.gpu, &self.theme, &self.own, &hwnds);
-            self.source = source;
+            self.load_source(&hwnds);
             // A new source starts with every screen visible.
             self.shown.fill(Visibility::Live);
         }
@@ -1086,7 +1104,7 @@ impl Engine {
         let before = crate::trim::private_mib();
         if std::mem::take(&mut self.source_released) {
             let hwnds: Vec<HWND> = self.screens.iter().map(|s| s.window.0).collect();
-            self.source = load_or_broken(&self.gpu, &self.theme, &self.own, &hwnds).0;
+            self.load_source(&hwnds);
             self.shown.fill(Visibility::Live);
             self.sync_visibility();
         }
@@ -1306,10 +1324,12 @@ impl Engine {
             }
         }
         self.theme = theme;
+        self.holds.set_no_graphics_card(too_much(&self.gpu, self.source.as_ref()));
         self.refresh_renderer();
         self.palette_due = true;
         self.backdrop.reset(|i| self.source.native(i));
         self.snapshot.theme_loaded(true);
+        self.not_loaded = false;
         self.next_frame = Instant::now();
         self.sync_visibility();
         self.mark_dirty();
@@ -1323,9 +1343,16 @@ impl Engine {
     }
 }
 
-/// A theme that fails at startup shows the red "broken" screen and keeps
-/// watching for a fix, instead of exiting. Also says whether the theme loaded.
-fn load_or_broken(
+/// Whether a freshly loaded `source` moves on a PC without a graphics card. Every frame would take
+/// all of the processor, and the thread would be too late for everything else it answers; the
+/// wallpaper holds still instead. (A slideshow doesn't move yet here: its cross-fades are short.)
+fn too_much(gpu: &Gpu, source: &dyn Source) -> bool {
+    matches!(source.redraw(Duration::ZERO), Redraw::Every(_)) && gpu.software()
+}
+
+/// A theme that fails at startup (its video was deleted, its file has a mistake) shows a
+/// [`stand_in`] and keeps watching for a fix. Also says whether the theme loaded.
+fn load_or_stand_in(
     gpu: &Gpu,
     theme: &LoadedTheme,
     own: &[Option<LoadedTheme>],
@@ -1338,10 +1365,19 @@ fn load_or_broken(
             (source, true)
         }
         Err(e) => {
-            log::error!("{e:#}");
-            (Box::new(sources::Broken), false)
+            log::error!("{} can't be loaded: {e:#}", theme.theme.name);
+            (stand_in(gpu, theme, screens), false)
         }
     }
+}
+
+/// What shows for a wallpaper that can't be loaded: its own picture, else Glaze's first wallpaper.
+fn stand_in(gpu: &Gpu, theme: &LoadedTheme, screens: &[HWND]) -> Box<dyn Source> {
+    let first = || {
+        let first = LoadedTheme::load(glaze_theme::locate(None).ok()?).ok()?;
+        sources::load(gpu, &first, screens).inspect_err(|e| log::error!("{e:#}")).ok()
+    };
+    sources::poster(gpu, theme).or_else(first).unwrap_or_else(|| Box::new(sources::Broken))
 }
 
 /// How a fresh `monitors()` sample compares to the layout the engine attached to.

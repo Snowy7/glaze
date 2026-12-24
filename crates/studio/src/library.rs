@@ -156,7 +156,8 @@ impl Wallpaper {
         let mut parts = Vec::new();
         if let Some(kind) = self.kind {
             parts.push(self.kind_label());
-            if kind.live() {
+            // A stack's own name is "Live" already.
+            if kind.live() && kind != Kind::Stack {
                 parts.push("Live");
             }
         } else {
