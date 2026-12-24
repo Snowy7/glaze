@@ -90,12 +90,28 @@ pub fn end(tasks: &[Task]) -> Result<()> {
         );
         handles.push(writable(task, PROCESS_TERMINATE)?);
     }
+    terminate_handles(handles)
+}
+
+/// Ends a process and its verified live descendants (which may have different executables).
+pub fn end_tree(tasks: &[Task]) -> Result<()> {
+    ensure!(!tasks.is_empty(), "No process selected");
+    let mut handles = Vec::new();
+    for task in tasks {
+        handles.push(writable(task, PROCESS_TERMINATE)?);
+    }
+    // End children before their parent so parent supervisors don't respawn them.
+    handles.reverse();
+    terminate_handles(handles)
+}
+
+fn terminate_handles(handles: Vec<Owned>) -> Result<()> {
     // Hold every verified handle before ending any member. Never re-open a PID to terminate.
     for h in handles {
         // SAFETY: creation time, owner, session, image and critical status checked.
         unsafe {
             if let Err(why) = TerminateProcess(h.0, 1) {
-                // The app's other processes often go with its first one.
+                // Other processes in the group/tree often exit with the first one.
                 let mut code = 0;
                 GetExitCodeProcess(h.0, &mut code)?;
                 ensure!(code != STILL_ACTIVE.0 as u32, why);
@@ -304,7 +320,7 @@ fn a_background_process_ends_and_another_identity_does_not() -> Result<()> {
         .stdout(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()?;
-    let sample = sample::Sampler::default().read(None)?;
+    let sample = sample::Sampler::default().read(false, None)?;
     let task = sample
         .tasks
         .iter()

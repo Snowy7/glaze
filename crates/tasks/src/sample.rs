@@ -1,5 +1,8 @@
 //! A single aligned system snapshot. Only new process identities need an open handle.
-use crate::counters::Counters;
+use crate::{
+    counters::Counters,
+    hardware::{CpuInfo, MemoryInfo},
+};
 use anyhow::{Result, ensure};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use windows::{
@@ -37,7 +40,9 @@ pub struct Id(pub u32, pub u64);
 #[derive(Default, Debug, Clone)]
 pub struct Info {
     pub name: String,
+    pub name_lower: String,
     pub path: String,
+    pub path_lower: String,
     pub user: String,
     pub command: String,
     pub session: u32,
@@ -46,6 +51,22 @@ pub struct Info {
     /// Never offered for ending or tuning: another user's or session's process, one Windows
     /// keeps to itself, this app, or a part of the running Glaze desktop.
     pub protected: bool,
+}
+impl Info {
+    pub fn name_lc(&self) -> std::borrow::Cow<'_, str> {
+        if !self.name_lower.is_empty() || self.name.is_empty() {
+            std::borrow::Cow::Borrowed(&self.name_lower)
+        } else {
+            std::borrow::Cow::Owned(self.name.to_lowercase())
+        }
+    }
+    pub fn path_lc(&self) -> std::borrow::Cow<'_, str> {
+        if !self.path_lower.is_empty() || self.path.is_empty() {
+            std::borrow::Cow::Borrowed(&self.path_lower)
+        } else {
+            std::borrow::Cow::Owned(self.path.to_lowercase())
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -69,6 +90,7 @@ pub struct Usage {
     pub cpu: Option<f64>,
     pub memory: u64,
     pub io: Option<f64>,
+    pub network: Option<f64>,
     pub gpu: Option<f64>,
 }
 impl Usage {
@@ -82,6 +104,7 @@ impl Usage {
         self.memory += v.memory;
         self.cpu = sum(self.cpu, v.cpu);
         self.io = sum(self.io, v.io);
+        self.network = sum(self.network, v.network);
         self.gpu = sum(self.gpu, v.gpu).map(|v| v.min(100.));
     }
 }
@@ -89,12 +112,16 @@ impl Usage {
 pub struct Sample {
     pub tasks: Vec<Task>,
     pub cpu: Option<f64>,
+    pub cpu_info: Arc<CpuInfo>,
+    pub memory_info: Arc<MemoryInfo>,
     pub physical: u64,
     pub free: u64,
     pub committed: u64,
     pub limit: u64,
     pub modified: Option<u64>,
     pub standby: Option<u64>,
+    pub paged_pool: Option<u64>,
+    pub nonpaged_pool: Option<u64>,
     pub cached: u64,
     pub uptime: u64,
     pub speed: f64,
@@ -103,7 +130,7 @@ pub struct Sample {
     pub total: u64,
     pub idle: u64,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Disk,
     Network,
@@ -114,11 +141,22 @@ pub struct Device {
     pub kind: Kind,
     pub name: String,
     pub model: String,
+    pub full_name: String,
     pub value: f64,
     pub read: f64,
     pub write: f64,
+    pub active: Option<f64>,
+    pub response_ms: Option<f64>,
+    pub queue: Option<f64>,
+    pub capacity: Option<u64>,
+    pub temp_c: Option<f64>,
+    pub dedicated_used: Option<u64>,
+    pub dedicated_total: Option<u64>,
+    pub shared_used: Option<u64>,
+    pub shared_total: Option<u64>,
+    pub engines: Vec<(String, f64)>,
     pub facts: Vec<(String, String)>,
-    pub volumes: Vec<(String, u64)>,
+    pub volumes: Vec<(String, u64, u64)>,
 }
 
 pub struct Owned(pub HANDLE);
@@ -286,11 +324,15 @@ fn info(id: Id, name: String, session: u32) -> Info {
         || me().is_empty()
         || user != me()
         || id.0 == std::process::id();
+    let name_lower = name.to_lowercase();
+    let path_lower = path.to_lowercase();
     Info {
         windows: system_file(&path),
         name,
+        name_lower,
         user,
         path,
+        path_lower,
         command,
         session,
         glaze,
@@ -342,7 +384,7 @@ pub struct Sampler {
     counters: Counters,
 }
 impl Sampler {
-    pub fn read(&mut self, selected_gpu: Option<usize>) -> Result<Arc<Sample>> {
+    pub fn read(&mut self, performance: bool, selected_gpu: Option<usize>) -> Result<Arc<Sample>> {
         let mut used = 0;
         if self.buf.is_empty() {
             self.buf.resize(2 << 17, 0);
@@ -367,7 +409,11 @@ impl Sampler {
             self.buf.resize((used as usize + 262144) / 8, 0);
         }
         let at = Instant::now();
-        let mut s = Sample::default();
+        let mut s = Sample {
+            cpu_info: CpuInfo::cached(),
+            memory_info: MemoryInfo::cached(),
+            ..Default::default()
+        };
         let [mut idle, mut kernel, mut user] = [FILETIME::default(); 3];
         let mut mem = PERFORMANCE_INFORMATION::default();
         // SAFETY: local out parameters of the documented sizes.
@@ -469,7 +515,7 @@ impl Sampler {
             }
             offset += e.NextEntryOffset as usize;
         }
-        self.counters.update(&mut s, selected_gpu);
+        self.counters.update(&mut s, performance, selected_gpu);
         let s = Arc::new(s);
         self.previous = Some((at, s.clone()));
         Ok(s)
@@ -479,9 +525,9 @@ impl Sampler {
 #[test]
 fn live_sample_uses_identity_and_rates() -> Result<()> {
     let mut sampler = Sampler::default();
-    sampler.read(None)?;
+    sampler.read(true, None)?;
     std::thread::sleep(std::time::Duration::from_millis(250));
-    let s = sampler.read(None)?;
+    let s = sampler.read(true, None)?;
     assert!(s.physical > 0 && (0.0..=100.0).contains(&s.cpu.unwrap()));
     let me = s
         .tasks
@@ -503,7 +549,7 @@ fn live_sample_uses_identity_and_rates() -> Result<()> {
             .collect::<Vec<_>>()
     );
     for (i, device) in s.devices.iter().filter(|d| d.kind == Kind::Gpu).enumerate() {
-        let reading = sampler.read(Some(i))?;
+        let reading = sampler.read(true, Some(i))?;
         if let Some(gpu) = reading.devices.iter().find(|d| d.name == device.name) {
             println!(
                 "{} fan available: {}",
@@ -561,14 +607,21 @@ fn sample_cost() -> Result<()> {
     table.sort(crate::rows::Column::Memory);
     for i in 0..=60 {
         std::thread::sleep(std::time::Duration::from_secs(i).saturating_sub(start.elapsed()));
-        let mut sample = sampler.read(None)?.as_ref().clone();
+        let mut sample = sampler.read(false, None)?.as_ref().clone();
         let actual = sample.tasks.len();
         sample.tasks.resize_with(400, Task::default);
         for (index, t) in sample.tasks.iter_mut().enumerate().skip(actual) {
             t.id = Id(1_000_000 + index as u32, 1);
         }
         history.push(&sample);
-        table.arrange(crate::rows::Page::Processes, &sample, &[], &[], true);
+        table.arrange(
+            crate::rows::Page::Processes,
+            &sample,
+            &[],
+            &[],
+            &crate::rows::AppHistory::default(),
+            true,
+        );
         std::hint::black_box((&table, &history));
         let (now, private) = usage()?;
         peak = peak.max(private);

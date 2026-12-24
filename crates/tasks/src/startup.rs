@@ -4,7 +4,6 @@ use glaze_desktop::startup_programs;
 use std::path::Path;
 use windows::{
     Win32::{
-        Foundation::*,
         Storage::FileSystem::*,
         System::{Com::*, Registry::*, SystemInformation::GetSystemTimeAsFileTime},
         UI::Shell::*,

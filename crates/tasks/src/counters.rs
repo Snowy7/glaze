@@ -1,15 +1,16 @@
 //! One PDH query shared by the device graphs and the process GPU column.
-use crate::sample::{Device, Kind, Owned, Sample};
+//! Static hardware descriptions are cached; slow metadata refreshes infrequently to keep CPU low.
+use crate::{
+    hardware::{self, DiskInfo, NetworkInfo},
+    sample::{Device, Kind, Sample},
+};
 use std::collections::{BTreeMap, HashMap};
 use windows::{
-    Win32::{
-        Storage::FileSystem::*,
-        System::{IO::DeviceIoControl, Ioctl::*, Performance::*},
-    },
+    Win32::{Storage::FileSystem::*, System::Performance::*},
     core::HSTRING,
 };
 
-const PATHS: [&str; 15] = [
+const PATHS: [&str; 18] = [
     r"\Processor Information(*)\% Processor Time",
     r"\Processor Information(_Total)\Processor Frequency",
     r"\PhysicalDisk(*)\Disk Read Bytes/sec",
@@ -25,14 +26,29 @@ const PATHS: [&str; 15] = [
     r"\Memory\Standby Cache Core Bytes",
     r"\Memory\Standby Cache Normal Priority Bytes",
     r"\Memory\Standby Cache Reserve Bytes",
+    r"\PhysicalDisk(*)\Current Disk Queue Length",
+    r"\Memory\Pool Paged Bytes",
+    r"\Memory\Pool Nonpaged Bytes",
 ];
+
+#[derive(Clone, Default)]
+struct GpuMeta {
+    name: String,
+    dedicated_total: Option<u64>,
+    shared_total: Option<u64>,
+}
 
 pub struct Counters {
     query: PDH_HQUERY,
     counters: [PDH_HCOUNTER; PATHS.len()],
-    disk_types: HashMap<String, String>,
+    disk_info: HashMap<String, DiskInfo>,
+    disk_volumes: HashMap<String, Vec<(String, u64, u64)>>,
+    net_adapters: HashMap<String, NetworkInfo>,
+    gpu_meta: HashMap<String, GpuMeta>,
+    gpu_known_adapters: BTreeMap<String, Vec<String>>,
     buffer: Vec<u64>,
     nvml: std::cell::OnceCell<Option<nvidia::Library>>,
+    tick: u64,
 }
 
 impl Default for Counters {
@@ -40,9 +56,14 @@ impl Default for Counters {
         let mut q = Self {
             query: Default::default(),
             counters: Default::default(),
-            disk_types: Default::default(),
+            disk_info: Default::default(),
+            disk_volumes: Default::default(),
+            net_adapters: Default::default(),
+            gpu_meta: Default::default(),
+            gpu_known_adapters: Default::default(),
             buffer: vec![],
             nvml: Default::default(),
+            tick: 0,
         };
         // SAFETY: PDH owns the counter handles until the query is closed.
         unsafe {
@@ -68,7 +89,7 @@ impl Drop for Counters {
     }
 }
 impl Counters {
-    fn values(&mut self, i: usize, mut add: impl FnMut(&str, f64)) {
+    fn values_filtered(&mut self, i: usize, skip_zero: bool, mut add: impl FnMut(&str, f64)) {
         let h = self.counters[i];
         if h.0.is_null() {
             return;
@@ -94,15 +115,41 @@ impl Counters {
                     continue;
                 }
                 let n = item.FmtValue.Anonymous.doubleValue;
-                if let Ok(name) = item.szName.to_string()
-                    && n.is_finite()
-                {
-                    add(&name, n.max(0.));
+                if !n.is_finite() {
+                    continue;
+                }
+                let n = n.max(0.);
+                if skip_zero && n <= 0.0001 {
+                    continue;
+                }
+                if let Ok(name) = item.szName.to_string() {
+                    add(&name, n);
                 }
             }
         }
     }
-    pub fn update(&mut self, s: &mut Sample, selected_gpu: Option<usize>) {
+
+    fn values(&mut self, i: usize, add: impl FnMut(&str, f64)) {
+        self.values_filtered(i, false, add);
+    }
+
+    fn single(&self, i: usize) -> Option<u64> {
+        let mut data = PDH_FMT_COUNTERVALUE::default();
+        let h = self.counters[i];
+        // SAFETY: formatted data stays local; requested PDH_FMT_DOUBLE.
+        if !h.0.is_null()
+            && unsafe { PdhGetFormattedCounterValue(h, PDH_FMT_DOUBLE, None, &mut data) } == 0
+            && data.CStatus <= 1
+        {
+            let v = unsafe { data.Anonymous.doubleValue };
+            if v.is_finite() && v >= 0.0 {
+                return Some(v as u64);
+            }
+        }
+        None
+    }
+
+    pub fn update(&mut self, s: &mut Sample, performance: bool, selected_gpu: Option<usize>) {
         if selected_gpu.is_none() {
             self.nvml.take();
         }
@@ -110,6 +157,10 @@ impl Counters {
         if self.query.0.is_null() || unsafe { PdhCollectQueryData(self.query) } != 0 {
             return;
         }
+        let refresh_slow = self.tick.is_multiple_of(10);
+        let refresh_gpu_roster = self.gpu_known_adapters.is_empty() || self.tick.is_multiple_of(15);
+        self.tick += 1;
+
         self.values(0, |name, v| {
             if !name.contains("_Total") {
                 s.cores.push(v.min(100.))
@@ -117,31 +168,25 @@ impl Counters {
         });
         self.values(1, |_, v| s.speed = v);
 
-        let mut pages = [None; 4];
-        for (i, out) in pages.iter_mut().enumerate() {
-            // Single-instance counters have no instance string.
-            let mut data = PDH_FMT_COUNTERVALUE::default();
-            let h = self.counters[i + 11];
-            // SAFETY: formatted data stays local.
-            if !h.0.is_null()
-                && unsafe { PdhGetFormattedCounterValue(h, PDH_FMT_DOUBLE, None, &mut data) } == 0
-                && data.CStatus <= 1
-            {
-                // SAFETY: requested PDH_FMT_DOUBLE.
-                *out = Some(unsafe { data.Anonymous.doubleValue } as u64);
-            }
-        }
-        s.modified = pages[0];
-        s.standby = pages[1..]
-            .iter()
-            .copied()
+        s.modified = self.single(11);
+        let standby = [self.single(12), self.single(13), self.single(14)];
+        s.standby = standby
+            .into_iter()
             .sum::<Option<u64>>()
             .map(|n| n.min(s.free));
-        let mut disk = BTreeMap::new();
-        for i in 7..9 {
-            self.values(i, |name, v| {
-                disk.entry(name.to_string()).or_insert([None; 2])[i - 7] = Some(v);
+        s.paged_pool = self.single(16);
+        s.nonpaged_pool = self.single(17);
+
+        let mut disk_extra = BTreeMap::<String, [Option<f64>; 3]>::new();
+        for (slot, idx) in [(0, 7), (1, 8), (2, 15)] {
+            self.values(idx, |name, v| {
+                if name != "_Total" {
+                    disk_extra.entry(name.to_string()).or_insert([None; 3])[slot] = Some(v);
+                }
             });
+        }
+        if refresh_slow || self.net_adapters.is_empty() {
+            self.net_adapters = hardware::network_adapters();
         }
         for (i, kind) in [(2, Kind::Disk), (4, Kind::Network)] {
             let mut rates = BTreeMap::new();
@@ -152,74 +197,152 @@ impl Counters {
                     }
                 });
             }
-            for (name, [read, write]) in rates {
-                let mut volumes = vec![];
-                let mut facts = vec![];
-                let (name, model) = if kind == Kind::Disk {
-                    if let Some([idle, delay]) = disk.get(&name) {
-                        if let Some(v) = idle {
-                            facts.push((
-                                "Active".into(),
-                                format!("{:.1}%", (100. - v).clamp(0., 100.)),
-                            ))
-                        }
-                        if let Some(v) = delay {
-                            facts.push(("Response".into(), format!("{:.2} ms", v * 1000.)))
-                        }
+            for (raw_name, [read, write]) in rates {
+                if kind == Kind::Disk {
+                    let [idle, delay, queue] = disk_extra.get(&raw_name).copied().unwrap_or([None; 3]);
+                    let active = idle.map(|v| (100. - v).clamp(0., 100.));
+                    let response_ms = delay.map(|v| v * 1000.);
+                    let mut facts = vec![];
+                    if let Some(v) = active {
+                        facts.push(("Active".into(), format!("{v:.0}%")));
                     }
-                    for drive in name
-                        .split_whitespace()
-                        .skip(1)
-                        .filter(|d| d.len() == 2 && d.ends_with(':'))
-                    {
-                        let root = format!(r"{drive}\");
-                        let mut free = 0;
-                        // SAFETY: query only mounted volumes advertised by this physical disk.
-                        if unsafe {
-                            GetDiskFreeSpaceExW(&HSTRING::from(&root), Some(&mut free), None, None)
-                        }
-                        .is_ok()
-                        {
-                            volumes.push((root, free));
-                        }
+                    if let Some(v) = response_ms {
+                        facts.push(("Response".into(), format!("{v:.1} ms")));
                     }
-                    let ty = self
-                        .disk_types
-                        .entry(name.clone())
-                        .or_insert_with(|| disk_type(&name).unwrap_or("Physical disk").into());
-                    (format!("Disk {name}"), ty.clone())
+                    if let Some(q) = queue {
+                        facts.push(("Queue length".into(), format!("{q:.1}")));
+                    }
+                    let volumes = if refresh_slow || !self.disk_volumes.contains_key(&raw_name) {
+                        let vols = query_disk_volumes(&raw_name);
+                        self.disk_volumes.insert(raw_name.clone(), vols.clone());
+                        vols
+                    } else {
+                        self.disk_volumes.get(&raw_name).cloned().unwrap_or_default()
+                    };
+                    let capacity = (!volumes.is_empty())
+                        .then(|| volumes.iter().map(|(_, _, total)| *total).sum());
+                    let info = self
+                        .disk_info
+                        .entry(raw_name.clone())
+                        .or_insert_with(|| hardware::disk_info(&raw_name));
+                    let name = format_disk_name(&raw_name);
+                    let full_name = if info.model.is_empty() {
+                        info.kind.clone()
+                    } else {
+                        info.model.clone()
+                    };
+                    s.devices.push(Device {
+                        kind,
+                        name,
+                        model: info.kind.clone(),
+                        full_name,
+                        value: read + write,
+                        read,
+                        write,
+                        active,
+                        response_ms,
+                        queue,
+                        capacity,
+                        temp_c: None,
+                        dedicated_used: None,
+                        dedicated_total: None,
+                        shared_used: None,
+                        shared_total: None,
+                        engines: vec![],
+                        facts,
+                        volumes,
+                    });
                 } else {
-                    (name, "Network adapter".to_string())
-                };
-                s.devices.push(Device {
-                    kind,
-                    facts,
-                    volumes,
-                    name,
-                    model,
-                    value: read + write,
-                    read,
-                    write,
-                });
+                    let meta = self.net_adapters.get(&hardware::pdh_net_key(&raw_name));
+                    let (name, model, full_name, facts) = if let Some(info) = meta {
+                        let mut f = Vec::new();
+                        if info.link_speed > 0 {
+                            f.push(("Link speed".into(), hardware::link_speed(info.link_speed)));
+                        }
+                        if !info.ipv4.is_empty() {
+                            f.push(("IPv4 address".into(), info.ipv4.clone()));
+                        }
+                        if !info.ipv6.is_empty() {
+                            f.push(("IPv6 address".into(), info.ipv6.clone()));
+                        }
+                        (
+                            info.friendly.clone(),
+                            info.adapter_type.to_string(),
+                            info.description.clone(),
+                            f,
+                        )
+                    } else {
+                        (raw_name.clone(), "Network".into(), raw_name, vec![])
+                    };
+                    s.devices.push(Device {
+                        kind,
+                        name,
+                        model,
+                        full_name,
+                        value: read + write,
+                        read,
+                        write,
+                        active: None,
+                        response_ms: None,
+                        queue: None,
+                        capacity: None,
+                        temp_c: None,
+                        dedicated_used: None,
+                        dedicated_total: None,
+                        shared_used: None,
+                        shared_total: None,
+                        engines: vec![],
+                        facts,
+                        volumes: vec![],
+                    });
+                }
             }
         }
+
         // The busiest engine, rather than adding percentages of independent engines.
-        let mut engines = BTreeMap::<String, f64>::new();
+        // Skip UTF-16 -> String allocations for zero-usage instances once adapters are discovered.
+        let mut engine_totals = BTreeMap::<String, BTreeMap<String, f64>>::new();
         let mut gpu = HashMap::<u32, f64>::new();
-        self.values(6, |name, v| {
-            if let Some((pid, engine)) = name
+        self.values_filtered(6, !refresh_gpu_roster, |name, v| {
+            if let Some((pid, rest)) = name
                 .strip_prefix("pid_")
                 .and_then(|n| n.split_once("_luid_"))
                 && let Ok(pid) = pid.parse::<u32>()
             {
-                let cur = gpu.entry(pid).or_default();
-                *cur = cur.max(v);
-                *engines.entry(engine.into()).or_default() += v;
+                if v > 0. {
+                    let cur = gpu.entry(pid).or_default();
+                    *cur = cur.max(v);
+                }
+                if let Some((adapter_id, eng)) = rest.split_once("_eng_") {
+                    let eng_type = eng
+                        .split_once("_engtype_")
+                        .map_or(eng, |(_, t)| t)
+                        .to_string();
+                    let entry = engine_totals
+                        .entry(adapter_id.to_string())
+                        .or_default()
+                        .entry(eng_type)
+                        .or_default();
+                    *entry = (*entry + v).min(100.);
+                }
             }
         });
-        if !engines.is_empty() && s.cpu.is_some() {
-            let mut adapters = BTreeMap::<String, Vec<(String, f64)>>::new();
-            let mut memory = BTreeMap::new();
+        if refresh_gpu_roster {
+            self.gpu_known_adapters = engine_totals
+                .iter()
+                .map(|(id, engs)| (id.clone(), engs.keys().cloned().collect()))
+                .collect();
+        } else {
+            for (id, eng_names) in &self.gpu_known_adapters {
+                let map = engine_totals.entry(id.clone()).or_default();
+                for name in eng_names {
+                    map.entry(name.clone()).or_insert(0.0);
+                }
+            }
+        }
+
+        if !engine_totals.is_empty() && s.cpu.is_some() {
+            let mut memory = BTreeMap::<String, [Option<u64>; 2]>::new();
             for i in 9..11 {
                 self.values(i, |name, v| {
                     memory
@@ -227,109 +350,183 @@ impl Counters {
                         .or_insert([None; 2])[i - 9] = Some(v as u64);
                 });
             }
-            for (engine, v) in engines {
-                if let Some((id, kind)) = engine.split_once("_eng_") {
-                    let label = kind.replace("_engtype_", " · ");
-                    adapters
-                        .entry(id.into())
-                        .or_default()
-                        .push((label, v.min(100.)));
-                }
-            }
             for p in &mut s.tasks {
                 p.usage.gpu = Some(gpu.get(&p.id.0).copied().unwrap_or(0.).min(100.));
             }
-            for (i, (id, engines)) in adapters.into_iter().enumerate() {
+            for (i, (id, eng_map)) in engine_totals.into_iter().enumerate() {
+                let engines: Vec<(String, f64)> = eng_map.into_iter().collect();
                 let value = engines.iter().map(|(_, v)| *v).fold(0., f64::max);
-                let mut facts = driver_data(&id, (selected_gpu == Some(i)).then_some(&self.nvml));
-                if let Some(mem) = memory.get(&id) {
-                    for (k, n) in ["Dedicated", "Shared"].into_iter().zip(mem) {
-                        if let Some(n) = n {
-                            facts.push((k.into(), glaze_app::files::size(*n)));
-                        }
-                    }
+                let meta = self
+                    .gpu_meta
+                    .entry(id.clone())
+                    .or_insert_with(|| read_gpu_meta(&id))
+                    .clone();
+                let (mut temp_c, mut facts) = if performance {
+                    driver_data(&id, (selected_gpu == Some(i)).then_some(&self.nvml))
+                } else {
+                    (None, vec![])
+                };
+                if temp_c.is_none()
+                    && let Some((_, t)) = facts.iter().find(|(k, _)| k == "Temperature")
+                {
+                    temp_c = t.split_whitespace().next().and_then(|n| n.parse().ok());
                 }
-                facts.extend(
-                    engines
-                        .into_iter()
-                        .map(|(name, v)| (name, format!("{v:.1}%"))),
-                );
+                let [dedicated_used, shared_used] = memory.get(&id).copied().unwrap_or([None; 2]);
+                if let Some(n) = dedicated_used {
+                    facts.push(("Dedicated".into(), glaze_app::files::size(n)));
+                }
+                if let Some(n) = shared_used {
+                    facts.push(("Shared".into(), glaze_app::files::size(n)));
+                }
+                let full_name = if meta.name.is_empty() {
+                    format!("GPU {i}")
+                } else {
+                    meta.name.clone()
+                };
                 s.devices.push(Device {
                     kind: Kind::Gpu,
-                    facts,
-                    volumes: vec![],
                     name: format!("GPU {i}"),
-                    model: "Busiest engine".into(),
+                    model: full_name.clone(),
+                    full_name,
                     value: value.min(100.),
                     read: 0.,
                     write: 0.,
+                    active: None,
+                    response_ms: None,
+                    queue: None,
+                    capacity: None,
+                    temp_c,
+                    dedicated_used,
+                    dedicated_total: meta.dedicated_total,
+                    shared_used,
+                    shared_total: meta.shared_total,
+                    engines,
+                    facts,
+                    volumes: vec![],
                 });
             }
         }
     }
 }
 
-fn disk_type(name: &str) -> Option<&'static str> {
-    let id = name.split_whitespace().next()?.parse::<u32>().ok()?;
-    let q = STORAGE_PROPERTY_QUERY {
-        PropertyId: StorageDeviceSeekPenaltyProperty,
-        QueryType: PropertyStandardQuery,
-        ..Default::default()
+fn format_disk_name(pdh_name: &str) -> String {
+    let mut parts = pdh_name.split_whitespace();
+    let Some(idx) = parts.next() else {
+        return format!("Disk {pdh_name}");
     };
-    let mut reply = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
-    // SAFETY: metadata-only handle and a synchronous property query with local structures.
-    unsafe {
-        let file = Owned(
-            CreateFileW(
-                &HSTRING::from(format!(r"\\.\PhysicalDrive{id}")),
-                0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                Default::default(),
+    let letters: Vec<&str> = parts.collect();
+    if letters.is_empty() {
+        format!("Disk {idx}")
+    } else {
+        format!("Disk {idx} ({})", letters.join(" "))
+    }
+}
+
+fn query_disk_volumes(pdh_name: &str) -> Vec<(String, u64, u64)> {
+    let mut volumes = Vec::new();
+    for drive in pdh_name
+        .split_whitespace()
+        .skip(1)
+        .filter(|d| d.len() == 2 && d.ends_with(':'))
+    {
+        let root = format!(r"{drive}\");
+        let (mut free, mut total) = (0u64, 0u64);
+        // SAFETY: query only mounted volumes advertised by this physical disk.
+        if unsafe {
+            GetDiskFreeSpaceExW(
+                &HSTRING::from(&root),
+                Some(&mut free),
+                Some(&mut total),
                 None,
             )
-            .ok()?,
-        );
-        DeviceIoControl(
-            file.0,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            Some((&raw const q).cast()),
-            size_of_val(&q) as u32,
-            Some((&raw mut reply).cast()),
-            size_of_val(&reply) as u32,
-            Some(&mut 0),
-            None,
-        )
-        .ok()?;
+        }
+        .is_ok()
+        {
+            volumes.push((root, free, total));
+        }
     }
-    Some(if reply.IncursSeekPenalty {
-        "HDD"
-    } else {
-        "SSD"
-    })
+    volumes
+}
+
+fn parse_adapter_id(id: &str) -> Option<(i32, u32, u32)> {
+    let (luid, physical) = id.split_once("_phys_")?;
+    let (hi, lo) = luid.split_once('_')?;
+    let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16);
+    Some((hex(hi).ok()? as i32, hex(lo).ok()?, physical.parse().ok()?))
+}
+
+fn read_gpu_meta(id: &str) -> GpuMeta {
+    use windows::{Wdk::Graphics::Direct3D::*, Win32::Foundation::LUID};
+    let mut meta = GpuMeta::default();
+    let Some((high, low, _)) = parse_adapter_id(id) else {
+        return meta;
+    };
+    let mut open = D3DKMT_OPENADAPTERFROMLUID {
+        AdapterLuid: LUID {
+            HighPart: high,
+            LowPart: low,
+        },
+        hAdapter: 0,
+    };
+    // SAFETY: read-only D3DKMT queries into matching SDK structs; adapter handle closed before return.
+    unsafe {
+        if D3DKMTOpenAdapterFromLuid(&mut open).0 < 0 {
+            return meta;
+        }
+        let h = open.hAdapter;
+        let mut reg = D3DKMT_ADAPTERREGISTRYINFO::default();
+        if D3DKMTQueryAdapterInfo(&mut D3DKMT_QUERYADAPTERINFO {
+            hAdapter: h,
+            Type: KMTQAITYPE_ADAPTERREGISTRYINFO,
+            pPrivateDriverData: (&raw mut reg).cast(),
+            PrivateDriverDataSize: size_of_val(&reg) as u32,
+        })
+        .0 >= 0
+        {
+            let end = reg
+                .AdapterString
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(reg.AdapterString.len());
+            meta.name = String::from_utf16_lossy(&reg.AdapterString[..end])
+                .trim()
+                .to_string();
+        }
+        let mut seg = D3DKMT_SEGMENTSIZEINFO::default();
+        if D3DKMTQueryAdapterInfo(&mut D3DKMT_QUERYADAPTERINFO {
+            hAdapter: h,
+            Type: KMTQAITYPE_GETSEGMENTSIZE,
+            pPrivateDriverData: (&raw mut seg).cast(),
+            PrivateDriverDataSize: size_of_val(&seg) as u32,
+        })
+        .0 >= 0
+        {
+            if seg.DedicatedVideoMemorySize > 0 {
+                meta.dedicated_total = Some(seg.DedicatedVideoMemorySize);
+            }
+            if seg.SharedSystemMemorySize > 0 {
+                meta.shared_total = Some(seg.SharedSystemMemorySize);
+            }
+        }
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: h });
+    }
+    meta
 }
 
 // Match PDH's adapter LUID, even when integrated and discrete GPUs swap order.
 fn driver_data(
     id: &str,
     nvml: Option<&std::cell::OnceCell<Option<nvidia::Library>>>,
-) -> Vec<(String, String)> {
+) -> (Option<f64>, Vec<(String, String)>) {
     use windows::{Wdk::Graphics::Direct3D::*, Win32::Foundation::LUID};
     let mut out = vec![];
-    let Some((luid, physical)) = id.split_once("_phys_") else {
-        return out;
-    };
-    let Some((hi, lo)) = luid.split_once('_') else {
-        return out;
-    };
-    let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16);
-    let (Ok(high), Ok(low), Ok(index)) = (hex(hi), hex(lo), physical.parse::<u32>()) else {
-        return out;
+    let mut temp_c = None;
+    let Some((high, low, index)) = parse_adapter_id(id) else {
+        return (temp_c, out);
     };
     let mut open = D3DKMT_OPENADAPTERFROMLUID {
         AdapterLuid: LUID {
-            HighPart: high as i32,
+            HighPart: high,
             LowPart: low,
         },
         hAdapter: 0,
@@ -337,7 +534,7 @@ fn driver_data(
     // SAFETY: these are synchronous read-only driver queries into the matching SDK records.
     unsafe {
         if D3DKMTOpenAdapterFromLuid(&mut open).0 < 0 {
-            return out;
+            return (temp_c, out);
         }
         let h = open.hAdapter;
         let mut adapter = D3DKMT_ADAPTER_PERFDATA {
@@ -357,10 +554,9 @@ fn driver_data(
         .0 >= 0
         {
             if (1..2000).contains(&adapter.Temperature) {
-                out.push((
-                    "Temperature".into(),
-                    format!("{:.0} °C", adapter.Temperature as f64 / 10.),
-                ))
+                let c = adapter.Temperature as f64 / 10.;
+                temp_c = Some(c);
+                out.push(("Temperature".into(), format!("{c:.0} °C")));
             }
             if (1..30000).contains(&adapter.FanRPM) {
                 out.push(("Fan".into(), format!("{} rpm", adapter.FanRPM)))
@@ -421,7 +617,7 @@ fn driver_data(
         }
         let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: h });
     }
-    out
+    (temp_c, out)
 }
 
 /// Optional driver sensors. Never search the current directory, PATH, or a user-supplied folder.

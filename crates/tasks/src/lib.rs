@@ -1,4 +1,4 @@
-//! Glaze Task Manager. --performance opens the resource graphs.
+//! Glaze Task Manager. --performance opens the resource graphs; --small opens graphs-only mode.
 mod about;
 mod action;
 mod agent;
@@ -6,14 +6,17 @@ mod app;
 mod counters;
 mod fixture;
 mod glaze;
+mod hardware;
 mod indexing;
 mod lookup;
 mod performance;
 mod rows;
 mod sample;
 mod services;
+mod slow;
 mod startup;
 mod view;
+
 pub fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     if let Some(code) = glaze_agent::serve(agent::answer) {
@@ -32,11 +35,11 @@ pub fn main() -> std::process::ExitCode {
         single: Some("glaze.tasks"),
         title: "Task Manager",
         size: if args.iter().any(|a| a == "--small") {
-            (560., 510.)
+            (360., 440.)
         } else {
             (1120., 740.)
         },
-        min: (480, 410),
+        min: (300, 260),
     };
     glaze_app::main(glaze_app::Process::Tasks, options, app::App::new)
 }
