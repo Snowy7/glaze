@@ -59,9 +59,8 @@ try {
     New-Item -ItemType Directory -Path $plugins | Out-Null
     foreach ($manifest in Get-ChildItem -Path (Join-Path $repo 'plugins\*\plugin.json') -File) {
         $plugin = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
-        # The SDK examples register a hotkey and a menu item. Keep them in release
-        # qualification archives, but out of the developer's live desktop.
-        if ($ForLocalInstall -and $plugin.id -in 'hello','hello-ts') { continue }
+        # The SDK examples register a hotkey and a menu item: they stay in the repo.
+        if ($plugin.id -in 'hello','hello-ts') { continue }
         $destination = Assert-ChildPath (Join-Path $plugins $plugin.id) $plugins
         New-Item -ItemType Directory -Path $destination | Out-Null
         Copy-Item -LiteralPath $manifest.FullName -Destination $destination

@@ -4,6 +4,7 @@
 //! DDC/CI.
 use super::toggles;
 use super::quick::{PowerMode, RadioInfo, RadioKind};
+use std::sync::{Mutex, PoisonError};
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind as Kind, RadioState};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Networking::NetworkOperators::{
@@ -38,7 +39,29 @@ fn kind(radio: &Radio) -> Option<RadioKind> {
     }
 }
 
+impl State {
+    /// Whether a radio of this kind is on; `None` without one.
+    pub fn radio(&self, kind: RadioKind) -> Option<bool> {
+        self.radios.iter().filter(|r| r.kind == kind).map(|r| r.on).reduce(|a, b| a || b)
+    }
+}
+
+static SEEN: Mutex<Option<State>> = Mutex::new(None);
+
+/// Reads everything, and keeps it for [`seen`].
 pub fn read() -> State {
+    let state = query();
+    *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(state.clone());
+    state
+}
+
+/// What was read last, by whichever part of the shell: a widget shows at once what was switched
+/// in Control Center.
+pub fn seen() -> Option<State> {
+    SEEN.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn query() -> State {
     let radios: Vec<_> = radios()
         .unwrap_or_default()
         .iter()

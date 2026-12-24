@@ -1,8 +1,10 @@
 //! To do: the title and what is left, a track of what is done, the tasks (a round check, the
 //! text, a delete button on hover) and the add field. Short widgets keep only the open tasks.
-use super::{Ctx, DELETE_TASK, EDIT_TASK, ITEM, field};
+use super::{ADD_TASK, Ctx, DELETE_TASK, EDIT_TASK, FIELD, ITEM, field, field_in_place};
+use crate::widgets::model::Place;
 use glaze_ui::icons::Icon;
 use glaze_ui::{Align, Op, Rect, Rgba, Role, TextRole};
+use std::sync::Arc;
 
 pub fn draw(c: &mut Ctx, r: Rect) {
     let color = c.color();
@@ -39,14 +41,20 @@ pub fn draw(c: &mut Ctx, r: Rect) {
     }
     let control = c.px(c.f.theme.metrics.control);
     let add_top = m.str("addPosition", "bottom") == "top";
-    let show_field = !compact && m.task_edit.is_none();
-    let list = if show_field {
+    let list = if !compact {
         let (bar, rest) = if add_top {
             r.take_top(control, c.px(8.0))
         } else {
             r.take_bottom(control, c.px(8.0))
         };
-        field(c, bar, "Add a task", Some(Icon::Add));
+        if m.task_edit.is_none() {
+            field(c, bar, "Add a task", Some(Icon::Add));
+        } else {
+            // The field is in a task: a click here goes on with a new one.
+            c.f.field_frame(bar, "Add a task", true, false, Some(Icon::Add));
+            c.f.wash(ADD_TASK, bar, c.f.control_radius(bar.height()), true);
+            c.hit(ADD_TASK, bar, Role::TextInput, "Add a task");
+        }
         rest
     } else {
         r
@@ -58,15 +66,40 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         return c.empty(list, Some(Icon::Check), title, detail);
     }
     let row_h = c.px(if compact { 28.0 } else { 34.0 });
-    c.scroll(list, shown.len() as f32 * row_h, |c, top| {
-        for (n, (i, task)) in shown.iter().enumerate() {
-            let row = Rect::new(list.left, top + n as f32 * row_h, list.width(), row_h);
-            task_row(c, row, *i, &task.text, task.done);
+    // A long task takes a second line where there is room for one.
+    let style = c.f.font(TextRole::Body);
+    let line = c.f.line(TextRole::Body);
+    let width = text_width(c, list.width(), row_h);
+    let rows: Vec<_> = shown
+        .iter()
+        .map(|(i, task)| {
+            // A task being written shows as much of itself as a few lines hold.
+            let written = (m.task_edit == Some(*i)).then(|| m.field.as_ref()?.text().ok()).flatten();
+            let max = if compact { 1 } else if written.is_some() { 4 } else { 2 };
+            let lines = c.f.text.lines(written.as_deref().unwrap_or(&task.text), &style, width, max);
+            (*i, *task, row_h + line * (lines.len().max(1) - 1) as f32, lines)
+        })
+        .collect();
+    c.scroll(list, rows.iter().map(|row| row.2).sum(), |c, top| {
+        let mut y = top;
+        for (i, task, height, lines) in &rows {
+            // Rows out of sight cost nothing.
+            if y + height > list.top && y < list.bottom {
+                task_row(c, Rect::new(list.left, y, list.width(), *height), row_h, *i, &task.text, lines, task.done);
+            }
+            y += height;
         }
     });
 }
 
-fn task_row(c: &mut Ctx, row: Rect, i: usize, text: &str, done: bool) {
+/// The width a task's words have in a row `width` px wide.
+fn text_width(c: &Ctx, width: f32, row_h: f32) -> f32 {
+    let rest = width - c.px(18.0) - c.px(4.0) - c.px(6.0);
+    let delete = if rest >= c.px(110.0) { row_h - c.px(8.0) + c.px(4.0) } else { 0.0 };
+    rest - delete - c.px(4.0)
+}
+
+fn task_row(c: &mut Ctx, row: Rect, row_h: f32, i: usize, text: &str, lines: &[Arc<str>], done: bool) {
     let color = c.color();
     let check_id = ITEM + i as u32;
     let edit_id = EDIT_TASK + i as u32;
@@ -85,27 +118,39 @@ fn task_row(c: &mut Ctx, row: Rect, i: usize, text: &str, done: bool) {
     c.f.focus_ring(check_id, check, d / 2.0);
     c.f.hit(check_id, check_box, Role::CheckBox, text, true, Some(done));
     // Narrow widgets give the whole row to the text (delete is a hover control anyway).
-    let del = row.height() - c.px(8.0);
+    let del = row_h - c.px(8.0);
     let deletable = rest.width() >= c.px(110.0);
     let (del_box, text_box) = if deletable { rest.take_right(del, c.px(4.0)) } else { (Rect::default(), rest) };
+    let radius = c.px(6.0);
     if c.m.task_edit == Some(i) {
-        let control = c.px(c.f.theme.metrics.control_small);
-        field(c, text_box.place(text_box.width(), control, Align::Start, Align::Center), "Edit task", None);
+        c.f.fill(text_box.inset(glaze_ui::Insets::xy(-c.px(4.0), c.px(3.0))), radius, color.well);
+        field_in_place(c, Rect { left: text_box.left + c.px(2.0), ..text_box }, lines.len().max(1));
+        c.hit(FIELD, text_box, Role::TextInput, "Edit task");
         return;
     }
-    let radius = c.px(6.0);
     c.control(edit_id, text_box, radius, Role::Button, &format!("Edit {text}"), None);
     let style = c.f.font(TextRole::Body);
-    let fitted = c.f.text.fit(text, &style, text_box.width() - c.px(4.0));
-    let (tw, th) = c.f.text.measure(&fitted, &style);
-    c.f.push(Op::Emphasis {
-        rect: Rect::new(text_box.left + c.px(2.0), (text_box.center().y - th / 2.0).round(), tw, th),
-        text: fitted,
-        style,
-        color: if done { color.secondary } else { color.label },
-        italic: false,
-        strike: done,
-    });
+    let line = c.f.line(TextRole::Body);
+    let mut y = (text_box.center().y - line * lines.len() as f32 / 2.0).round();
+    let mut from = 0;
+    for words in lines {
+        let (tw, th) = c.f.text.measure(words, &style);
+        let rect = Rect::new(text_box.left + c.px(2.0), y + ((line - th) / 2.0).round(), tw, th);
+        // Where the line is in the task, for the caret of a click on it.
+        let own = words.trim_end_matches('…').trim();
+        let at = text[from..].find(own).map_or(from, |at| from + at);
+        from = at + own.len();
+        c.m.places.borrow_mut().push(Place { hit: edit_id, rect, at, text: own.to_owned(), style: style.clone() });
+        c.f.push(Op::Emphasis {
+            rect,
+            text: words.clone(),
+            style: style.clone(),
+            color: if done { color.secondary } else { color.label },
+            italic: false,
+            strike: done,
+        });
+        y += line;
+    }
     let hovered = matches!(c.m.hover, Some(h) if h == edit_id || h == delete_id || h == check_id);
     if !deletable {
         return;

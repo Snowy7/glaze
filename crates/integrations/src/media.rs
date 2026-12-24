@@ -33,6 +33,9 @@ impl Drop for Com {
     }
 }
 
+/// Bigger covers are left out. Browsers pass on a 544 px one as a PNG of over half a megabyte.
+pub const MAX_ARTWORK: u64 = 1 << 20;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub title: String,
@@ -130,11 +133,12 @@ impl Subscription {
             props.Artist()?,
             props.AlbumTitle()?
         );
-        if self.artwork.as_ref().is_none_or(|(old, _)| old != &key) {
+        // A cover can come a moment after its title: none yet is asked for again.
+        if self.artwork.as_ref().is_none_or(|(old, art)| old != &key || art.is_none()) {
             let image = (|| -> Option<String> {
                 let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
                 let size = stream.Size().ok()?;
-                if size == 0 || size > 256 * 1024 {
+                if size == 0 || size > MAX_ARTWORK {
                     return None;
                 }
                 let reader =

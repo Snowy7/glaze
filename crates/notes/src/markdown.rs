@@ -3,6 +3,7 @@ use crate::{
     block::{Block, Kind, Mark, NOTE, Side, Span, Style, TAG, Table},
     html,
 };
+use glaze_writing::style::tag;
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// `breaks` keeps each line of a paragraph on its own line, as people write notes.
@@ -234,14 +235,6 @@ fn enrich(spans: Vec<Span>) -> Vec<Span> {
     }
     out
 }
-/// Where a tag that starts here ends: letters and numbers, not only numbers.
-pub fn tag(text: &str) -> Option<usize> {
-    let body = text.strip_prefix('#')?;
-    let end = body.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))).unwrap_or(body.len());
-    let name = &body[..end];
-    (name.chars().any(char::is_alphabetic) && !name.ends_with('/')).then_some(end + 1)
-}
-
 /// The tags in a source, in the order they come, each once.
 pub fn tags(source: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

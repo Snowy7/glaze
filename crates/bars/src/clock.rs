@@ -302,6 +302,11 @@ fn pattern(kind: u32) -> Option<HSTRING> {
     (len > 1).then(|| HSTRING::from_wide(&buffer[..len as usize - 1]))
 }
 
+/// Whether a short date begins with its month, as in the United States.
+pub fn month_first() -> bool {
+    pattern(LOCALE_SSHORTDATE).is_some_and(|p| p.to_string_lossy().find('M') < p.to_string_lossy().find('d'))
+}
+
 /// Read at each tick so changes in Windows Settings apply without restarting the bars.
 pub fn system() -> Option<SystemClock> {
     // SAFETY: read-only OS clock query.

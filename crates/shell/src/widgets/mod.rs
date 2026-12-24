@@ -13,11 +13,13 @@ mod plugin_faces;
 mod plugin_options;
 pub(crate) mod plugin_events;
 mod plugin_notifications;
+mod switches;
 mod discord_migration;
 #[cfg(test)]
 mod tests;
 pub(crate) mod time;
 pub(crate) mod views;
+mod writing;
 pub(crate) use views as view;
 
 use crate::glass::{self, Material, Plate};
@@ -32,6 +34,7 @@ use coverage::WindowEvents;
 use model::Timer;
 use model::{Model, Task, Widget};
 use glaze_bars::config::{self as bars_config, BarsConfig, WebSearch};
+use glaze_bars::flyouts::controls;
 use glaze_config::Config;
 use glaze_desktop::hold::{Fact, Holds, Reason};
 use glaze_desktop::{DesktopEvents, DesktopHost, Monitor, covered_monitors, monitor_infos};
@@ -101,6 +104,12 @@ struct Entry {
 }
 
 impl Entry {
+    /// The pill over every window, while nothing plays: it has nothing to say there.
+    fn silent(&self) -> bool {
+        self.topmost
+            && self.model.kind == Widget::Media
+            && self.model.data["title"].as_str().is_none_or(str::is_empty)
+    }
     /// Picks the widget up: from here it draws its own plate ([`model::Lift`]). Returns whether
     /// it has to be painted for that.
     fn lift(&mut self) -> bool {
@@ -122,6 +131,8 @@ impl Entry {
 /// or a game that switches resolution, drops it for a moment, and every widget on it would jump
 /// across and back.
 const DISPLAY_GRACE: Duration = Duration::from_secs(1);
+/// How often a visible Quick toggles looks for switches changed outside Glaze.
+const SWITCHES: Duration = Duration::from_secs(60);
 /// A repair of the widgets' place among the windows waits this long, and twice as long each time
 /// another was needed within [`ORDER_FIGHT`].
 const ORDER_WAIT: Duration = Duration::from_millis(50);
@@ -743,9 +754,10 @@ impl Widgets {
         if active && self.editing { self.set_editing(ui, false); }
         self.studio_active = active;
         self.studio_lift = lifted;
-        for entry in self.entries.values() {
+        for entry in self.entries.values_mut() {
             entry.surface.set_no_activate(active);
             entry.surface.set_text_field(if active { None } else { entry.model.field.clone() });
+            entry.model.dirty |= entry.silent();
         }
         self.reconcile_needed = true;
         self.poll(ui);
@@ -1061,7 +1073,7 @@ impl Widgets {
                 grid.surface.show();
             }
             for _ in 0..2 {
-                for entry in self.entries.values().filter(|e| e.model.visible) {
+                for entry in self.entries.values().filter(|e| e.model.visible && (self.studio_active || !e.silent())) {
                     entry.surface.show();
                 }
             }
@@ -1102,11 +1114,19 @@ impl Widgets {
                         (n.kind, n.name.clone(), (n.signal.unwrap_or(0) / 26).min(3))
                     })
                 };
-                let quick_changed = quick && entry.model.stats.as_ref().is_none_or(|old| {
+                let mut quick_changed = quick && entry.model.stats.as_ref().is_none_or(|old| {
                     (entry.model.flag("battery", true) && old.battery != stats.battery)
                         || (entry.model.flag("wifi", true)
                             && shown_network(&old.network) != shown_network(&stats.network))
                 });
+                // Switched in Control Center meanwhile.
+                if quick && entry.model.switching.is_none()
+                    && let Some(shown) = &mut entry.model.switches
+                    && let Some(seen) = controls::seen().filter(|seen| *seen != shown.controls)
+                {
+                    shown.controls = seen;
+                    quick_changed = true;
+                }
                 entry.model.stats = Some(stats);
                 let after = (!quick).then(|| metrics::visible(&entry.model));
                 let spark = entry.model.str("variant", "rings") == "spark";
@@ -1272,9 +1292,22 @@ impl Widgets {
                 && entry.model.dirty
                 && (!self.held || !entry.painted)
             {
+                // Arranging widgets shows it all the same.
+                if entry.silent() && !self.studio_active {
+                    if entry.surface.is_visible() {
+                        self.health.visibility(&id, false, instant, self.monitors.len());
+                        entry.surface.hide();
+                    }
+                    // Its glass goes with it.
+                    plates_changed = true;
+                    entry.model.dirty = false;
+                    entry.painted = true;
+                    continue;
+                }
                 let measured = Instant::now();
                 if !entry.surface.is_visible() {
                     self.health.visibility(&id, true, instant, self.monitors.len());
+                    plates_changed |= entry.topmost;
                 }
                 match paint(entry, ui, now, instant, self.editing, self.host) {
                     Err(e) => {
@@ -1569,9 +1602,14 @@ impl Widgets {
             entry.model.dirty |= restyled;
             entry.painted &= !restyled;
             if changed {
+                // A session that was not begun is as long as the settings say from now on.
+                if entry.model.kind == Widget::Timer && entry.model.timer.untouched() {
+                    entry.model.timer = entry.model.timer.enter(&placed.settings, &entry.model.timer.mode);
+                }
                 entry.stats_listening = false;
                 entry.model.generation += 1;
                 entry.model.fetching = false;
+                entry.model.switching = None;
                 entry.model.scroll = 0.0;
                 entry.model.icons.clear();
                 entry.model.fetch_at = None;
@@ -1606,6 +1644,7 @@ impl Widgets {
                 if was_visible {
                     entry.model.generation += 1;
                     entry.model.fetching = false;
+                    entry.model.switching = None;
                     finish_field(entry, &mut self.storage);
                     if entry.surface.is_visible() {
                         self.health.visibility(&instance.instance, false, instant, self.monitors.len());
@@ -1631,7 +1670,7 @@ impl Widgets {
                 entry.model.schedule(now, instant);
                 if matches!(
                     entry.model.kind,
-                    Widget::Weather | Widget::Crypto | Widget::Rss
+                    Widget::Weather | Widget::Crypto | Widget::Rss | Widget::QuickToggles
                 ) {
                     entry.model.fetch_at = Some(instant);
                 }
@@ -1799,6 +1838,22 @@ impl Widgets {
                     entry.model.dirty = true;
                 }
             }
+            data::Answer::Switches { instance, generation, ask, switches, error } => {
+                let Some(m) = self.entries.get_mut(&instance).map(|e| &mut e.model)
+                    .filter(|m| m.generation == generation && m.switch_ask == ask)
+                else {
+                    return;
+                };
+                m.dirty |= m.switches.as_ref() != Some(&switches) || m.switching.is_some() || error.is_some();
+                m.switches = Some(switches);
+                m.switching = None;
+                m.fetching = false;
+                if error.is_some() {
+                    m.notice = error;
+                }
+                // Changes made elsewhere, seldom looked for: the pointer's coming asks at once.
+                m.fetch_at = (m.visible && !self.held).then(|| Instant::now() + SWITCHES);
+            }
             data::Answer::Data {
                 instance,
                 generation,
@@ -1881,9 +1936,34 @@ impl Widgets {
             }
         }
     }
+    /// Switches a Quick toggles tile, or only reads them all.
+    fn switch(&mut self, id: &str, change: Option<(glaze_ui::HitId, switches::Change)>) {
+        let Some(entry) = self.entries.get_mut(id) else { return };
+        let m = &mut entry.model;
+        m.fetch_at = None;
+        if m.switching.is_some() {
+            return;
+        }
+        m.fetching = true;
+        m.switch_ask = m.switch_ask.wrapping_add(1);
+        let change = change.map(|(hit, change)| {
+            m.switching = Some(hit);
+            m.dirty = true;
+            change
+        });
+        self.worker.switch(id, m.generation, m.switch_ask, change);
+    }
     fn fetch(&mut self, id: &str) {
         if let Some(entry) = self.entries.get_mut(id) {
             let m = &mut entry.model;
+            if m.kind == Widget::QuickToggles {
+                if self.covered.get(entry.monitor) == Some(&true) {
+                    m.fetch_at = Some(Instant::now() + SWITCHES);
+                } else {
+                    self.switch(id, None);
+                }
+                return;
+            }
             m.fetching = true;
             m.fetch_at = None;
             self.worker.send(data::Work::Fetch {
@@ -1952,7 +2032,11 @@ impl Widgets {
             .enumerate()
             .filter_map(|(i, app)| Some((i, app["target"].as_str()?.to_owned())))
             .collect();
-        for (i, path) in targets {
+        for (i, target) in targets {
+            // The app a click opens, where that is one of ours.
+            let path = glaze_config::programs::Program::in_place_of(&target)
+                .and_then(|(app, _)| app.path())
+                .map_or(target, |path| path.to_string_lossy().into_owned());
             let target = Target {
                 instance: id.into(),
                 id: json!(format!("icon-{i}")),
@@ -2039,8 +2123,22 @@ impl Widgets {
         if let Some(menu) = &mut self.widget_menu
             && menu.owns(surface)
         {
-            if let Some(glaze_ui::menu::Outcome::Chosen((id, command))) = menu.handle(ui, surface, event) {
-                self.widget_command(ui, &id, command);
+            match menu.handle(ui, surface, event) {
+                Some(glaze_ui::menu::Outcome::Chosen((id, command))) => {
+                    // The other rows change the widget the text is in.
+                    if !matches!(command, menu::Command::Edit(_)) {
+                        self.finish_fields();
+                    }
+                    self.widget_command(ui, &id, command);
+                }
+                // Escape goes back to the text the menu was opened over; a click elsewhere ends it.
+                Some(glaze_ui::menu::Outcome::Closed) if matches!(event, Event::Deactivated) => self.finish_fields(),
+                Some(glaze_ui::menu::Outcome::Closed) => {
+                    if let Some(field) = self.entries.values().find_map(|e| e.model.field.as_ref()) {
+                        field.focus();
+                    }
+                }
+                None => {}
             }
             return;
         }
@@ -2261,6 +2359,7 @@ impl Widgets {
                 if !self.studio_active { entry.surface.take_focus(); }
                 let over = entry.surface.shown().hit_at(p.at).map(|h| h.id);
                 left_button(&mut entry.model.pressed, event, over, false);
+                entry.model.press_at = Some(p.at);
                 // A text field's own caret and selection would stay still over a moving face.
                 if entry.model.field.is_none() {
                     entry.jiggle = Jiggle::poke(Instant::now());
@@ -2274,7 +2373,11 @@ impl Widgets {
                 let entry = self.entries.get_mut(&id).unwrap();
                 let hit = entry.surface.shown().hit_at(p.at);
                 let hover = hit.map(|h| h.id);
-                if !std::mem::replace(&mut entry.under_pointer, true)
+                let came = !std::mem::replace(&mut entry.under_pointer, true);
+                if came && entry.model.kind == Widget::QuickToggles {
+                    entry.model.fetch_at = Some(Instant::now());
+                }
+                if came
                     && entry.model.field.is_none()
                     && let Some(jiggle) = Jiggle::brush(Instant::now())
                 {
@@ -2295,6 +2398,9 @@ impl Widgets {
             Event::TextChanged => {
                 let m = &mut self.entries.get_mut(&id).unwrap().model;
                 m.dirty = true;
+                if let Some(writing) = &m.writing {
+                    writing.dress();
+                }
                 if m.kind == Widget::Notes
                     && let Some(field) = &m.field
                     && let Ok(text) = field.text()
@@ -2307,6 +2413,10 @@ impl Widgets {
             Event::TextSubmit => self.submit_field(&id),
             Event::Deactivated | Event::Key(27) => {
                 if let Some(entry) = self.entries.get_mut(&id) {
+                    // The menu over a text takes the focus for as long as it is open.
+                    if matches!(event, Event::Deactivated) && self.widget_menu.as_ref().is_some_and(|menu| menu.is_open()) {
+                        return;
+                    }
                     // Activation messages can already be queued when a click opens the field.
                     // Only commit a focusout that still describes the current foreground.
                     if matches!(event, Event::Deactivated)
@@ -2335,7 +2445,10 @@ impl Widgets {
                     None => {}
                 }
             }
-            Event::Invoke(hit) => self.action(ui, &id, *hit),
+            Event::Invoke(hit) => {
+                self.entries.get_mut(&id).unwrap().model.press_at = None;
+                self.action(ui, &id, *hit)
+            }
             _ => {}
         }
     }
@@ -2350,7 +2463,12 @@ impl Widgets {
     }
     fn widget_key(&mut self, ui: &mut Ui, id: &str, key: u16) -> bool {
         let entry = &self.entries[id];
-        if key == 27 && entry.model.field.is_some() {
+        if key == 27 && entry.model.day_open && entry.model.event_draft.is_none() {
+            let m = &mut self.entries.get_mut(id).unwrap().model;
+            (m.day_open, m.dirty) = (false, true);
+            return true;
+        }
+        if key == 27 && (entry.model.field.is_some() || entry.model.event_draft.is_some()) {
             let entry = self.entries.get_mut(id).unwrap();
             if entry.model.kind == Widget::Launcher
                 && let Some(field) = &entry.model.field
@@ -2361,14 +2479,12 @@ impl Widgets {
                 entry.model.dirty = true;
                 return true;
             }
-            if entry.model.kind == Widget::Todo || entry.model.kind == Widget::Calendar {
-                if let Some(field) = entry.model.field.take() {
-                    field.blur();
-                }
-                entry.surface.set_text_field(None);
+            // Escape takes back what was typed, except in a note, where it only stops writing.
+            if matches!(entry.model.kind, Widget::Todo | Widget::Calendar | Widget::Timer) {
+                drop_field(entry);
                 entry.model.task_edit = None;
                 entry.model.event_draft = None;
-                entry.model.dirty = true;
+                entry.model.notice = None;
             } else {
                 finish_field(entry, &mut self.storage);
             }
@@ -2378,6 +2494,12 @@ impl Widgets {
             return false;
         }
         match key {
+            // Through the parts of an event, and round again.
+            9 if entry.model.event_draft.is_some() => {
+                let parts = [view::EVENT_TITLE, view::EVENT_DATE, view::EVENT_TIME];
+                let at = entry.model.event_draft.as_ref().map_or(0, |d| d.part as usize);
+                self.event_action(id, parts[(at + if shift_down() { 2 } else { 1 }) % 3]);
+            }
             9 => {
                 if entry.model.kind == Widget::Todo && entry.model.field_keyboard {
                     self.submit_field(id);
@@ -2386,11 +2508,6 @@ impl Widgets {
                 }
                 let entry = self.entries.get_mut(id).unwrap();
                 if let Some(field) = &entry.model.field {
-                    if let Some(draft) = &mut entry.model.event_draft
-                        && let Ok(text) = field.text()
-                    {
-                        draft.capture(text);
-                    }
                     field.blur();
                     entry.surface.set_text_field(None);
                     entry.model.field_keyboard = false;
@@ -2467,6 +2584,10 @@ impl Widgets {
     fn action(&mut self, ui: &mut Ui, id: &str, hit: HitId) {
         let now = Stamp::now();
         let entry = self.entries.get_mut(id).unwrap();
+        // A length being typed counts for whatever the timer does next.
+        if entry.model.kind == Widget::Timer && hit != view::FIELD {
+            finish_field(entry, &mut self.storage);
+        }
         let m = &mut entry.model;
         m.dirty = true;
         if m.kind == Widget::Plugin {
@@ -2493,23 +2614,25 @@ impl Widgets {
                 );
             }
             Widget::QuickToggles => {
-                if let Some(tile) = hit
-                    .checked_sub(view::ITEM)
-                    .and_then(|i| view::TOGGLES.get(i as usize))
-                {
+                let Some((key, _, page)) = view::toggle_at(hit) else { return };
+                if let Some((switch, on)) = view::toggles::switch(m, key) {
+                    self.switch(id, Some((hit, switches::Change::new(switch, !on))));
+                } else {
                     m.action_hit = Some(hit);
                     m.action_at = Some(Instant::now());
                     self.worker.send(data::Work::Activate {
                         instance: id.into(),
                         generation: m.generation,
                         hit,
-                        target: tile.3.into(),
+                        target: page.into(),
                     });
                 }
             }
             Widget::Launcher => {
-                if hit == view::FIELD {
-                    self.open_field(id, None);
+                if hit == view::PRIMARY {
+                    crate::apps::open_studio_widget(id);
+                } else if hit == view::FIELD {
+                    self.open_field(ui, id, hit, None);
                 } else if let Some(target) = hit
                     .checked_sub(view::ITEM)
                     .and_then(|i| m.list("shortcuts").get(i as usize))
@@ -2532,11 +2655,13 @@ impl Widgets {
                     return;
                 }
                 if hit == view::PRIMARY {
-                    self.open_field(id, None);
+                    self.edit_event(id, None);
+                } else if hit == view::DAY_CLOSE {
+                    m.day_open = false;
                 } else if hit >= view::EDIT_TASK {
                     let index = (hit - view::EDIT_TASK) as usize;
                     if index < m.events.len() {
-                        self.open_field(id, Some(index));
+                        self.edit_event(id, Some(index));
                     }
                 } else if hit >= view::DELETE_TASK {
                     let index = (hit - view::DELETE_TASK) as usize;
@@ -2564,6 +2689,10 @@ impl Widgets {
                 } else if hit > view::ITEM && hit <= view::ITEM + 31 {
                     let first = time::month_start(&glaze_bars::clock::preferences(), m.month, 0);
                     m.selected = first.add_days(i64::from(hit - view::ITEM - 1));
+                    // Where the events of a day have no room under the month, they get the widget.
+                    let key = m.selected.key();
+                    m.day_open = !m.day_listed.get()
+                        && crate::integrations::calendar::events(m).any(|(_, e)| e["date"].as_str() == Some(key.as_str()));
                 }
             }
             Widget::Timer => {
@@ -2573,18 +2702,18 @@ impl Widgets {
                             m.timer.remaining = (end - now.ms).max(0);
                         } else {
                             if m.timer.remaining == 0 {
-                                let mode = if m.timer.mode == "custom" {
-                                    "custom"
+                                m.timer = if m.timer.mode == "custom" {
+                                    m.timer.again(&m.placed.settings)
                                 } else {
-                                    m.timer.next_mode(&m.placed.settings)
+                                    m.timer.enter(&m.placed.settings, m.timer.next_mode(&m.placed.settings))
                                 };
-                                m.timer = m.timer.enter(&m.placed.settings, mode);
                             }
                             m.timer.ends_at = Some(now.ms + m.timer.remaining);
                             m.timer.finished_at = None;
                         }
                     }
-                    view::RESET => m.timer = m.timer.enter(&m.placed.settings, &m.timer.mode),
+                    view::RESET => m.timer = m.timer.again(&m.placed.settings),
+                    view::FIELD => return self.open_field(ui, id, hit, None),
                     view::NEXT => {
                         let mode = m.timer.next_mode(&m.placed.settings);
                         m.timer = m.timer.enter(&m.placed.settings, mode);
@@ -2601,10 +2730,12 @@ impl Widgets {
                 }
                 m.schedule(now, Instant::now());
             }
+            Widget::Photo if hit == view::PRIMARY && m.photo.current.is_none() => crate::apps::open_studio_widget(id),
             Widget::Photo if hit == view::PRIMARY => self.load_photo(id, true),
+            Widget::Countdown if hit == view::PRIMARY => crate::apps::open_studio_widget(id),
             Widget::Notes => {
                 if hit == view::FIELD {
-                    self.open_field(id, None);
+                    self.open_field(ui, id, hit, None);
                 } else if let Some(index) = hit.checked_sub(view::NOTE_TASK).map(|n| n as usize) {
                     let mut lines: Vec<_> = m.note.lines().map(str::to_owned).collect();
                     if let Some(line) = lines.get_mut(index)
@@ -2622,18 +2753,22 @@ impl Widgets {
                 }
             }
             Widget::Todo => {
-                if hit == view::FIELD {
-                    self.open_field(id, None);
+                if hit == view::FIELD || hit == view::ADD_TASK {
+                    // Beside the words of the open field, a click changes nothing.
+                    if hit == view::ADD_TASK || m.field.is_none() {
+                        self.open_field(ui, id, hit, None);
+                    }
                 } else if hit >= view::EDIT_TASK {
                     let index = (hit - view::EDIT_TASK) as usize;
                     if index < m.tasks.len() {
-                        self.open_field(id, Some(index));
+                        self.open_field(ui, id, hit, Some(index));
                     }
                 } else if hit >= view::DELETE_TASK {
                     let i = (hit - view::DELETE_TASK) as usize;
                     if i < m.tasks.len() {
                         m.tasks.remove(i);
                         m.remove_counted(i);
+                        m.task_edit = m.task_edit.map(|at| if at > i { at - 1 } else { at });
                         m.save_at = Some(Instant::now());
                     }
                 } else if let Some(index) = hit
@@ -2702,76 +2837,52 @@ impl Widgets {
         }
         let _ = ui;
     }
-    fn open_field(&mut self, id: &str, index: Option<usize>) {
+    /// Opens the text of `hit` to type in: a note, a task (`index`) or a new one, a timer's length,
+    /// or a search. The caret goes where the click was.
+    fn open_field(&mut self, ui: &mut Ui, id: &str, hit: HitId, index: Option<usize>) {
         // The panel owns text input during desktop picking; ordinary widget buttons still run.
+        if self.studio_active { return; }
+        let entry = self.entries.get_mut(id).unwrap();
+        let clicked = entry.model.press_at.take()
+            .and_then(|at| model::place(&entry.model.places.borrow(), hit, at, &mut ui.text));
+        self.finish_fields();
+        let entry = self.entries.get_mut(id).unwrap();
+        let editing = entry.model.kind == Widget::Todo && index.is_some();
+        let Some(field) = new_field(entry, editing || entry.model.kind == Widget::Notes) else { return };
+        if editing {
+            field.wrap_line();
+        }
+        let scale = entry.dpi_scale * entry.tokens.scale;
+        let m = &mut entry.model;
+        m.task_edit = index;
+        let opened = match m.kind {
+            Widget::Notes => {
+                let caret = clicked.unwrap_or(m.note.len());
+                let down = m.scroll.min(m.scroll_max.get()) * scale;
+                writing::Writing::begin(&field, &m.note, caret, down).map(|writing| m.writing = Some(writing))
+            }
+            Widget::Todo if let Some(index) = index => {
+                let text = m.tasks[index].text.as_str();
+                field.set_text(text).map(|()| writing::put_caret(&field, clicked.unwrap_or(text.len())))
+            }
+            // A new length is typed over the old one.
+            Widget::Timer => field.set_text(&view::timer_text(&m.timer, time::epoch_ms())).map(|()| field.select_all()),
+            _ => field.set_text(""),
+        };
+        match opened {
+            Ok(()) => show_field(entry, field),
+            Err(e) => log::error!("text field: {e:#}"),
+        }
+    }
+    /// Starts writing an event on the chosen day, or an existing one again.
+    fn edit_event(&mut self, id: &str, index: Option<usize>) {
         if self.studio_active { return; }
         self.finish_fields();
         let entry = self.entries.get_mut(id).unwrap();
         let m = &mut entry.model;
         m.task_edit = index;
-        if m.kind == Widget::Calendar {
-            let event = index.and_then(|i| m.events.get(i));
-            m.event_draft = Some(model::EventDraft {
-                title: event.and_then(|e| e["title"].as_str()).unwrap_or("").into(),
-                date: event
-                    .and_then(|e| e["date"].as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| m.selected.key()),
-                time: time::display_event_time(event.and_then(|e| e["time"].as_str()).unwrap_or("")),
-                color: event.and_then(|e| e["color"].as_u64()).unwrap_or(0) as usize,
-                part: model::EventPart::Title,
-            });
-        }
-        let scale = entry.dpi_scale * entry.tokens.scale;
-        // Notes keep their own size; one-line fields type in the kit's Body text, as the
-        // placeholder and the buttons around them are drawn.
-        let size = if m.kind == Widget::Notes {
-            14.0 * m.num("fontScale", 1.0) as f32 * scale
-        } else {
-            view::theme(m, &entry.tokens)
-                .font
-                .style(glaze_ui::TextRole::Body, scale)
-                .size
-        };
-        let result = TextField::new(
-            entry.surface.hwnd(),
-            Rect::new(
-                16.0 * scale,
-                16.0 * scale,
-                entry.rect.width() - 32.0 * scale,
-                entry.rect.height() - 32.0 * scale,
-            ),
-            m.kind == Widget::Notes,
-            size,
-            entry.tokens.colors.text,
-        );
-        match result {
-            Ok(field) => {
-                let text = if m.kind == Widget::Notes {
-                    m.note.as_str()
-                } else if m.kind == Widget::Calendar {
-                    index
-                        .and_then(|i| m.events.get(i))
-                        .and_then(|e| e["title"].as_str())
-                        .unwrap_or("")
-                } else if let Some(index) = index {
-                    m.tasks[index].text.as_str()
-                } else {
-                    ""
-                };
-                if let Err(e) = field.set_text(text) {
-                    log::error!("text field: {e:#}");
-                    return;
-                }
-                entry.surface.set_text_field(Some(field.clone()));
-                field.focus();
-                m.field_keyboard = true;
-                m.focus = Some(view::FIELD);
-                m.field = Some(field);
-                m.dirty = true;
-            }
-            Err(e) => log::error!("RichEdit unavailable: {e:#}"),
-        }
+        m.event_draft = Some(model::EventDraft::new(index.and_then(|i| m.events.get(i)), m.selected));
+        self.event_action(id, view::EVENT_TITLE);
     }
     fn submit_field(&mut self, id: &str) {
         let entry = self.entries.get_mut(id).unwrap();
@@ -2790,38 +2901,35 @@ impl Widgets {
             self.event_action(id, view::PRIMARY);
             return;
         }
-        if m.kind == Widget::Todo {
-            let clean = text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(240)
-                .collect::<String>();
-            if let Some(index) = m.task_edit.take() {
-                if clean.is_empty() {
-                    m.tasks.remove(index);
-                    m.remove_counted(index);
-                } else if let Some(task) = m.tasks.get_mut(index) {
-                    task.text = clean;
-                }
-            } else if !clean.is_empty() && m.tasks.len() < 300 {
-                let task = Task {
-                    text: clean,
-                    done: false,
-                };
-                if m.str("addPosition", "bottom") == "top" {
-                    m.tasks.insert(0, task);
-                    m.insert_counted(0);
-                    m.scroll = 0.0;
-                } else {
-                    m.tasks.push(task);
-                    m.scroll = f32::MAX; // clamped by the next viewport layout to the newly added row.
-                }
+        if m.kind == Widget::Timer {
+            let Some(length) = time::parse_length(&text) else {
+                m.notice = Some("Try 25, 1:30 or 90s".into());
+                m.dirty = true;
+                return;
+            };
+            m.timer = m.timer.set(length);
+            m.notice = None;
+            m.schedule(Stamp::now(), Instant::now());
+            if let Err(e) = m.persist(&mut self.storage) {
+                log::warn!("timer: {e:#}");
             }
-            let _ = field.set_text("");
+            drop_field(entry);
+            // Whole minutes are also what Custom starts at from now on.
+            if length % 60_000 == 0 {
+                self.set_option(id, "customMinutes".into(), json!(length / 60_000));
+            }
+            return;
+        }
+        if m.kind == Widget::Todo {
+            let edited = m.task_edit.is_some();
+            write_task(m, &text);
             m.save_at = Some(Instant::now());
             m.dirty = true;
+            // After a new task comes the next one; an edited one is done.
+            if edited {
+                return drop_field(entry);
+            }
+            let _ = field.set_text("");
         } else if m.kind == Widget::Launcher {
             if let Some(url) = search_url(&text, &m.placed.settings) {
                 self.worker.send(data::Work::Launch(url));
@@ -2834,28 +2942,38 @@ impl Widgets {
         }
     }
     fn event_action(&mut self, id: &str, hit: HitId) {
+        let today = Stamp::now().date;
         let entry = self.entries.get_mut(id).unwrap();
         let m = &mut entry.model;
+        m.dirty = true;
         if hit == view::CANCEL {
             m.event_draft = None;
             m.task_edit = None;
-            if let Some(field) = m.field.take() {
-                field.blur();
-            }
-            entry.surface.set_text_field(None);
             m.notice = None;
-            m.dirty = true;
-            return;
+            return drop_field(entry);
+        }
+        if hit == view::EVENT_DELETE {
+            if let Some(index) = m.task_edit.take().filter(|i| *i < m.events.len()) {
+                m.events.remove(index);
+                m.save_at = Some(Instant::now());
+            }
+            m.event_draft = None;
+            m.notice = None;
+            return drop_field(entry);
         }
         let Some(draft) = &mut m.event_draft else {
             return;
         };
-        let Some(field) = &m.field else { return };
-        if let Ok(text) = field.text() {
-            draft.capture(text);
+        // What was typed counts, whatever was pressed after it.
+        if let Some(Ok(text)) = m.field.as_ref().map(|field| field.text())
+            && let Err(error) = draft.capture(&text, today)
+        {
+            m.notice = Some(error);
+            return;
         }
-        if hit == view::PRIMARY {
-            match draft.event() {
+        m.notice = None;
+        match hit {
+            view::PRIMARY => match draft.event() {
                 Ok(mut event) => {
                     if let Some(index) = m.task_edit.take() {
                         if let Some(existing) = m.events.get_mut(index) {
@@ -2866,39 +2984,40 @@ impl Widgets {
                         m.events.push(event);
                     } else {
                         m.notice = Some("The calendar holds up to 500 events".into());
-                        m.dirty = true;
                         return;
                     }
+                    m.selected = draft.date;
+                    m.month = draft.date;
                     m.event_draft = None;
-                    if let Some(field) = m.field.take() {
-                        field.blur();
-                    }
-                    entry.surface.set_text_field(None);
                     m.save_at = Some(Instant::now());
-                    m.notice = None;
+                    return drop_field(entry);
                 }
-                Err(error) => m.notice = Some(error),
+                Err(error) => {
+                    m.notice = Some(error);
+                    draft.part = model::EventPart::Title;
+                }
+            },
+            view::EVENT_DAY_BACK | view::EVENT_DAY_ON => {
+                draft.date = draft.date.add_days(if hit == view::EVENT_DAY_ON { 1 } else { -1 });
             }
-        } else if (view::EVENT_COLOR..view::EVENT_COLOR + 6).contains(&hit) {
-            draft.color = (hit - view::EVENT_COLOR) as usize;
-        } else {
-            draft.part = match hit {
-                view::EVENT_DATE => model::EventPart::Date,
-                view::EVENT_TIME => model::EventPart::Time,
-                _ => model::EventPart::Title,
-            };
-            let text = match draft.part {
-                model::EventPart::Title => &draft.title,
-                model::EventPart::Date => &draft.date,
-                model::EventPart::Time => &draft.time,
-            };
-            let _ = field.set_text(text);
-            entry.surface.set_text_field(Some(field.clone()));
-            field.focus();
-            m.field_keyboard = true;
-            m.focus = Some(view::FIELD);
+            view::EVENT_EARLIER | view::EVENT_LATER => draft.step_time(hit == view::EVENT_LATER),
+            view::EVENT_TITLE => draft.part = model::EventPart::Title,
+            view::EVENT_DATE => draft.part = model::EventPart::Date,
+            view::EVENT_TIME => draft.part = model::EventPart::Time,
+            hit if (view::EVENT_COLOR..view::EVENT_COLOR + 6).contains(&hit) => {
+                draft.color = (hit - view::EVENT_COLOR) as usize;
+            }
+            _ => return,
         }
-        m.dirty = true;
+        // The part goes on in the same field, or in a new one once the focus was elsewhere.
+        let (part, text) = (draft.part, draft.shown(draft.part));
+        let Some(field) = entry.model.field.clone().or_else(|| new_field(entry, false)) else { return };
+        let _ = field.set_text(&text);
+        match part {
+            model::EventPart::Title => writing::put_caret(&field, text.len()),
+            _ => field.select_all(),
+        }
+        show_field(entry, field);
     }
     fn finish_fields(&mut self) {
         for entry in self.entries.values_mut() {
@@ -4189,6 +4308,11 @@ impl Widgets {
             }
             ghost.surface.show();
             let _ = ghost.surface.raise_in_desktop_band();
+            // The widget in the hand stays clear above its landing place. A size that doesn't
+            // fit is said over it.
+            if (!resize || valid) && let Some(entry) = self.entries.get(&id).filter(|e| !e.topmost) {
+                let _ = entry.surface.raise_in_desktop_band();
+            }
             if let Some(drag) = &mut self.drag {
                 drag.ghost_state = Some(ghost_key);
             }
@@ -4260,6 +4384,9 @@ impl Widgets {
         }
         if let Some(ghost) = &self.ghost {
             ghost.surface.hide();
+        }
+        if let Some(palette) = &self.palette {
+            let _ = palette.surface.raise_in_desktop_band();
         }
         let before = self.layout.clone();
         if let Some((monitor, cell, size)) = drag.target {
@@ -4364,6 +4491,7 @@ impl Widgets {
                 .entries
                 .values()
                 .filter(|e| e.monitor == index && e.presence != Presence::Off)
+                .filter(|e| self.studio_active || !e.silent())
                 .filter(|e| e.model.lift.is_none_or(|lift| lift.landed.is_some()))
                 .filter_map(|e| {
                     let a = &e.model.placed.appearance;
@@ -4725,27 +4853,85 @@ fn paint(
     }
     Ok(drawn)
 }
-fn finish_field(entry: &mut Entry, storage: &mut Storage) {
+/// A field over a widget's text, in its own letters.
+fn new_field(entry: &Entry, multiline: bool) -> Option<TextField> {
+    let scale = entry.dpi_scale * entry.tokens.scale;
+    let style = view::theme(&entry.model, &entry.tokens).font.style(glaze_ui::TextRole::Body, scale);
+    // The view gives it its place each time it draws.
+    let rect = Rect::new(16.0 * scale, 16.0 * scale, entry.rect.width() - 32.0 * scale, entry.rect.height() - 32.0 * scale);
+    TextField::new(entry.surface.hwnd(), rect, multiline, style.size, entry.tokens.colors.text)
+        .inspect_err(|e| log::error!("RichEdit unavailable: {e:#}"))
+        .ok()
+}
+/// Typing goes to `field` from now on.
+fn show_field(entry: &mut Entry, field: TextField) {
+    entry.surface.set_text_field(Some(field.clone()));
+    field.focus();
+    let m = &mut entry.model;
+    m.field_keyboard = true;
+    m.focus = Some(view::FIELD);
+    m.field = Some(field);
+    m.dirty = true;
+}
+/// Takes the open field away, with whatever is in it.
+fn drop_field(entry: &mut Entry) {
     entry.model.field_keyboard = false;
-    if entry.model.kind == Widget::Calendar {
-        entry.model.event_draft = None;
-        entry.model.task_edit = None;
-    }
+    entry.model.writing = None;
     if let Some(field) = entry.model.field.take() {
-        if let Ok(text) = field.text() {
-            if entry.model.kind == Widget::Notes {
-                entry.model.note = text;
-            } else if entry.model.kind == Widget::Todo
-                && let Some(index) = entry.model.task_edit.take()
-                && let Some(task) = entry.model.tasks.get_mut(index)
-            {
-                task.text = text.chars().take(240).collect();
-            }
-        }
         entry.surface.set_text_field(None);
         field.blur();
         entry.model.dirty = true;
     }
+}
+/// Writes the task being edited, or a new one. An edited one without words goes.
+fn write_task(m: &mut Model, text: &str) {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+    if let Some(index) = m.task_edit.take().filter(|i| *i < m.tasks.len()) {
+        if clean.is_empty() {
+            m.tasks.remove(index);
+            m.remove_counted(index);
+        } else {
+            m.tasks[index].text = clean;
+        }
+    } else if !clean.is_empty() && m.tasks.len() < 300 {
+        let task = Task { text: clean, done: false };
+        if m.str("addPosition", "bottom") == "top" {
+            m.tasks.insert(0, task);
+            m.insert_counted(0);
+            m.scroll = 0.0;
+        } else {
+            m.tasks.push(task);
+            m.scroll = f32::MAX; // clamped by the next viewport layout to the newly added row.
+        }
+    }
+}
+/// The focus went elsewhere: what was typed is kept. An event stays open to go on with.
+fn finish_field(entry: &mut Entry, storage: &mut Storage) {
+    let scale = entry.dpi_scale * entry.tokens.scale;
+    let m = &mut entry.model;
+    if let Some(field) = &m.field
+        && let Ok(text) = field.text()
+    {
+        match m.kind {
+            Widget::Notes => {
+                m.note = text;
+                m.scroll = field.scrolled().0 / scale;
+            }
+            Widget::Todo => write_task(m, &text),
+            Widget::Calendar => {
+                if let Some(draft) = &mut m.event_draft {
+                    let _ = draft.capture(&text, Stamp::now().date);
+                }
+            }
+            Widget::Timer => {
+                if let Some(length) = time::parse_length(&text).filter(|_| text != view::timer_text(&m.timer, time::epoch_ms())) {
+                    m.timer = m.timer.set(length);
+                }
+            }
+            _ => {}
+        }
+    }
+    drop_field(entry);
     if (entry.model.save_at.take().is_some()
         || matches!(
             entry.model.kind,
@@ -4935,7 +5121,8 @@ fn mode(value: isize, current: bool) -> bool {
     }
 }
 fn decode_url(ui: &Ui, value: &Value, size: (u32, u32)) -> Option<Arc<glaze_ui::Image>> {
-    let data = value.as_str()?.split_once(",")?.1;
+    // Windows can name a cover by every type of its codec: "image/jpeg,image/jpe,image/jpg".
+    let data = value.as_str()?.split_once(";base64,")?.1;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;

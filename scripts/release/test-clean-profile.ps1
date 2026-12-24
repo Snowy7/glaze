@@ -103,7 +103,10 @@ try {
     $components = @(Get-ChildItem -Path (Join-Path $install 'plugins\*\*.wasm') -File)
     if ($cache.Count -ne $components.Count) { throw "Expected $($components.Count) plugin caches, found $($cache.Count)." }
     Record 'plugins-compiled' @{ components = $components.Count; caches = $cache.Count }
-    $bench = Start-Owned 'glaze-plugins' @('--bench', ('"' + (Join-Path $install 'plugins\hello') + '"'))
+    # The example plugin isn't in the package; the package's own host runs the repo's.
+    $hello = New-Item -ItemType Directory -Path (Join-Path $TestRoot 'hello')
+    Copy-Item -Path "$PSScriptRoot\..\..\plugins\hello\plugin.json","$PSScriptRoot\..\..\plugins\hello\hello.wasm" -Destination $hello.FullName
+    $bench = Start-Owned 'glaze-plugins' @('--bench', ('"' + $hello.FullName + '"'))
     if (-not $bench.WaitForExit(60000) -or $bench.ExitCode -ne 0) { throw 'Hello plugin host instantiation/action check failed.' }
     Record 'plugin-host-hello' @{ exit = $bench.ExitCode; exercised = 'cold/warm init, face, 1000 actions, budget interruption' }
     foreach ($command in 'weather','rss') {

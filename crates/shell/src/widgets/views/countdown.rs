@@ -2,15 +2,16 @@
 //! the title over it and the date at the foot, with a track of the time gone. The **ring**
 //! style puts the number inside a ring of the same progress. After the date it counts up
 //! ("Since …") or stops.
-use super::Ctx;
+use super::{Ctx, PRIMARY};
 use crate::widgets::time::{self, Stamp};
-use glaze_ui::{Align, Point, Rect, TextRole};
+use glaze_ui::{Align, Point, Rect, Role, TextRole};
 
 pub fn draw(c: &mut Ctx, r: Rect) {
     let color = c.color();
     let s = c.s();
     let m = c.m;
     let now = c.now;
+    c.hit(PRIMARY, r, Role::Button, "Change the date");
     let (target, start) = m.countdown(now);
     let left = target - now.ms;
     let after = left <= 0;

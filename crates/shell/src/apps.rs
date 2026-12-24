@@ -17,6 +17,11 @@ pub fn open_studio() {
     start_studio(&[]);
 }
 
+/// Opens Studio at the settings of one widget on the desktop.
+pub fn open_studio_widget(instance: &str) {
+    start_studio(&["--widget", instance]);
+}
+
 /// Opens Studio at one of its settings (an id from `flyouts/studio_settings.txt`).
 pub fn open_studio_setting(id: &str) {
     start_studio(&["--setting", id]);

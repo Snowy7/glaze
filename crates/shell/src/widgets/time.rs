@@ -111,6 +111,37 @@ fn new_calendar() -> Option<windows::Globalization::Calendar> {
     inspectable.cast().ok()
 }
 
+/// A day by its weekday, day and month, as the region writes them; its year only when it isn't this one.
+pub fn day_label(date: Date) -> String {
+    if date.year != Stamp::now().date.year {
+        return date_label(date, true);
+    }
+    let mut pattern = [0u16; 80];
+    // SAFETY: the region's own pattern into a bounded buffer; a null locale means the user's.
+    unsafe {
+        use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SMONTHDAY};
+        GetLocaleInfoEx(windows::core::PCWSTR::null(), LOCALE_SMONTHDAY, Some(&mut pattern));
+    }
+    let part = |format: &[u16]| {
+        let stamp = SYSTEMTIME { wYear: date.year as u16, wMonth: date.month as u16, wDay: date.day as u16, ..Default::default() };
+        let mut buffer = [0u16; 128];
+        // SAFETY: NLS copies into the bounded buffer; null locale means user default.
+        let n = unsafe {
+            windows::Win32::Globalization::GetDateFormatEx(
+                windows::core::PCWSTR::null(),
+                windows::Win32::Globalization::ENUM_DATE_FORMATS_FLAGS(0),
+                Some(&stamp),
+                windows::core::PCWSTR(format.as_ptr()),
+                Some(&mut buffer),
+                windows::core::PCWSTR::null(),
+            )
+        };
+        String::from_utf16_lossy(&buffer[..(n as usize).saturating_sub(1)])
+    };
+    let (weekday, day) = (part(&"dddd\0".encode_utf16().collect::<Vec<_>>()), part(&pattern));
+    if pattern[0] == 0 || weekday.is_empty() || day.is_empty() { date_label(date, true) } else { format!("{weekday}, {day}") }
+}
+
 /// Windows' user locale, including localized weekday/month names and day-period words.
 pub fn date_label(date: Date, long: bool) -> String {
     let mut buffer = [0u16; 256];
@@ -241,7 +272,68 @@ pub fn display_event_time_with(prefs: &TimeConfig, stored: &str) -> String {
     stored.to_owned()
 }
 
+/// A day as somebody types it: `25`, `25/12`, `25 dec`, `friday`, `tomorrow`. A number alone is a
+/// day in the month of `near`.
+pub fn parse_day(typed: &str, today: Date, near: Date) -> Option<Date> {
+    parse_day_with(typed, today, near, clock::month_first())
+}
+fn parse_day_with(typed: &str, today: Date, near: Date, month_first: bool) -> Option<Date> {
+    let text = typed.trim().trim_end_matches('.').to_lowercase();
+    if let Some(date) = Date::parse(&text) {
+        return Some(date);
+    }
+    let numbers: Option<Vec<u32>> = text.split(['/', '.', '-', ' ']).map(|n| n.parse().ok()).collect();
+    match numbers.as_deref() {
+        Some([day]) => Date::new(near.year, near.month, *day),
+        Some([a, b, year @ ..]) if year.len() < 2 => {
+            let (month, day) = if month_first && *a <= 12 || *b > 12 { (*a, *b) } else { (*b, *a) };
+            let date = Date::new(today.year, month, day);
+            match year {
+                [year] => Date::new(if *year < 100 { 2000 + *year as i32 } else { *year as i32 }, month, day),
+                _ => date.filter(|d| *d >= today).or_else(|| Date::new(today.year + 1, month, day)),
+            }
+        }
+        _ => crate::flyouts::launcher::when::date(&text, today, false),
+    }
+}
+
+/// A length of time as somebody types it, in milliseconds: `25` minutes, `1:30` minutes and
+/// seconds, `1:30:00`, `90s`, `1h 20m`.
+pub fn parse_length(typed: &str) -> Option<i64> {
+    let text = typed.trim().to_lowercase();
+    let seconds = if text.contains(':') {
+        let parts: Vec<i64> = text.split(':').map(|n| n.trim().parse().ok().filter(|n| (0..=600).contains(n))).collect::<Option<_>>()?;
+        match *parts {
+            [minutes, seconds] => minutes * 60 + seconds,
+            [hours, minutes, seconds] => hours * 3600 + minutes * 60 + seconds,
+            _ => return None,
+        }
+    } else {
+        let mut rest = text.as_str();
+        let mut total = 0.0;
+        while !rest.is_empty() {
+            let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len());
+            let number: f64 = rest[..end].parse().ok()?;
+            rest = rest[end..].trim_start();
+            let end = rest.find(|c: char| !c.is_alphabetic()).unwrap_or(rest.len());
+            total += number
+                * match &rest[..end] {
+                    "" | "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+                    "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+                    "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+                    _ => return None,
+                };
+            rest = rest[end..].trim_start();
+        }
+        total as i64
+    };
+    (1..=36_000).contains(&seconds).then_some(seconds * 1000)
+}
+
 pub fn parse_event_time(typed: &str) -> Option<String> {
+    if let Some((hour, minute)) = crate::flyouts::launcher::when::clock_time(&typed.to_lowercase()) {
+        return Some(format!("{hour:02}:{minute:02}"));
+    }
     let text = typed.trim().to_lowercase();
     let mut digits = text.as_str();
     let mut pm = None;
@@ -431,6 +523,36 @@ pub fn wait_ms(duration: Duration) -> u32 {
 mod tests {
     use super::*;
     #[test]
+    fn days_and_lengths_are_read_as_people_type_them() {
+        let today = Date::new(2026, 12, 24).unwrap();
+        let near = Date::new(2027, 2, 1).unwrap();
+        let day = |text: &str, month_first| parse_day_with(text, today, near, month_first).map(|d| d.key());
+        for (text, month_first, key) in [
+            ("2027-01-05", false, "2027-01-05"),
+            ("14", false, "2027-02-14"),
+            ("25/12", false, "2026-12-25"),
+            ("5/1", false, "2027-01-05"),
+            ("1/5", true, "2027-01-05"),
+            ("25/12", true, "2026-12-25"),
+            ("3.4.28", false, "2028-04-03"),
+            ("tomorrow", false, "2026-12-25"),
+        ] {
+            assert_eq!(day(text, month_first).as_deref(), Some(key), "{text}");
+        }
+        for text in ["", "31/2", "whenever", "1/2/3/4"] {
+            assert_eq!(day(text, false), None, "{text}");
+        }
+        for (text, seconds) in [("25", 1500), ("1:30", 90), ("1:30:00", 5400), ("90s", 90), ("1h 20m", 4800), ("0.5h", 1800)] {
+            assert_eq!(parse_length(text), Some(seconds * 1000), "{text}");
+        }
+        for text in ["", "0", "abc", "20h", "1:2:3:4", "-5"] {
+            assert_eq!(parse_length(text), None, "{text}");
+        }
+        assert_eq!(parse_event_time("5pm").as_deref(), Some("17:00"));
+        assert_eq!(parse_event_time("9:30").as_deref(), Some("09:30"));
+        assert_eq!(parse_event_time("25:00"), None);
+    }
+    #[test]
     fn deadlines_match_the_displayed_digit() {
         assert_eq!(wait_ms(Duration::from_nanos(1)), 1);
         assert_eq!(wait_ms(Duration::from_micros(1001)), 2);
@@ -461,7 +583,7 @@ mod tests {
                 Some(expected)
             );
         }
-        for bad in ["24:00", "13pm", "9:60", "0am", "9:", "noon"] {
+        for bad in ["24:00", "13pm", "9:60", "0am", "9:", "lunch"] {
             assert!(parse_event_time(bad).is_none());
         }
     }

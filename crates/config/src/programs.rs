@@ -20,6 +20,20 @@ pub enum Program {
 }
 
 impl Program {
+    pub const ALL: [Self; 11] = [
+        Self::Studio,
+        Self::Files,
+        Self::Photos,
+        Self::Media,
+        Self::Capture,
+        Self::Tasks,
+        Self::Settings,
+        Self::Notes,
+        Self::Calculator,
+        Self::Clock,
+        Self::Tools,
+    ];
+
     pub const fn exe(self) -> &'static str {
         match self {
             Self::Studio => "glaze-studio.exe",
@@ -57,6 +71,10 @@ impl Program {
             return Some((Self::Files, Some(target)));
         }
         let name = target.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
+        // Ours by its own name, wherever it is installed.
+        if let Some(own) = Self::ALL.into_iter().find(|app| app.exe() == name) {
+            return Some((own, None));
+        }
         Some(match name.strip_suffix(".exe").or_else(|| name.strip_suffix(".msc")).unwrap_or(&name) {
             "taskmgr" => (Self::Tasks, None),
             "notepad" => (Self::Notes, None),
@@ -155,6 +173,7 @@ mod tests {
     fn windows_tools_have_an_app_of_ours_and_other_things_stay_theirs() {
         assert_eq!(Program::in_place_of("taskmgr.exe"), Some((Program::Tasks, None)));
         assert_eq!(Program::in_place_of(r"C:\Windows\System32\Taskmgr.exe"), Some((Program::Tasks, None)));
+        assert_eq!(Program::in_place_of("glaze-files.exe"), Some((Program::Files, None)));
         assert_eq!(Program::in_place_of("devmgmt.msc"), Some((Program::Tools, Some("devices"))));
         assert_eq!(Program::in_place_of("ms-settings:"), Some((Program::Settings, None)));
         assert_eq!(Program::in_place_of("ms-settings:network-wifi"), Some((Program::Settings, Some("network-wifi"))));

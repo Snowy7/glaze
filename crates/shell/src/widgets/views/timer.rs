@@ -2,11 +2,22 @@
 //! dots, and reset, start/pause and skip. The mode switch (Focus, Short, Long, Custom) shows
 //! when there is room. By the box: a **tile** (the ring with play inside), a **row** (ring,
 //! then the controls beside it), or a **stack** (switch, ring, controls).
-use super::{Ctx, MODE, NEXT, PRIMARY, RESET};
+use super::{Ctx, FIELD, MODE, NEXT, PRIMARY, RESET};
+use crate::widgets::model::Timer;
 use glaze_ui::icons::Icon;
-use glaze_ui::{Align, Point, Rect, Role, TextRole};
+use glaze_ui::{Align, Op, Point, Rect, Role, TextRole};
 
 const MODES: [(&str, &str); 4] = [("focus", "Focus"), ("short", "Short"), ("long", "Long"), ("custom", "Custom")];
+
+/// The time left as the dial says it.
+pub fn text(timer: &Timer, now: i64) -> String {
+    let seconds = (timer.left(now) + 999) / 1000;
+    if seconds >= 3600 {
+        format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
 
 pub fn draw(c: &mut Ctx, r: Rect) {
     let s = c.s();
@@ -65,13 +76,8 @@ fn dial(c: &mut Ctx, center: Point, radius: f32, readout: bool) {
     if !readout {
         return;
     }
-    let seconds = (left + 999) / 1000;
-    let value = if seconds >= 3600 {
-        format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
-    } else {
-        format!("{:02}:{:02}", seconds / 60, seconds % 60)
-    };
-    let size = (radius * 2.0 / s * if seconds >= 3600 { 0.2 } else { 0.27 }).clamp(14.0, 56.0);
+    let value = text(timer, now);
+    let size = (radius * 2.0 / s * if value.len() > 5 { 0.2 } else { 0.27 }).clamp(14.0, 56.0);
     let style = c.display(size, 500);
     let running = timer.ends_at.is_some();
     let finished = left == 0;
@@ -79,7 +85,23 @@ fn dial(c: &mut Ctx, center: Point, radius: f32, readout: bool) {
     let sub_h = c.f.line(TextRole::Caption);
     let y = center.y - (vh + sub_h) / 2.0;
     let ink = if running || finished { color.label } else { color.label.with_alpha(0.7) };
-    c.styled(Rect::new(center.x - vw / 2.0, y, vw + 1.0, vh), &value, &style, ink, Align::Start, Align::Center);
+    let well = Rect::new((center.x - radius * 0.72).round(), y.round(), (radius * 1.44).round(), vh.ceil());
+    if let Some(field) = &c.m.field {
+        // The length is typed in the numerals themselves, kept in the middle of the ring.
+        c.f.fill(well, c.px(8.0), color.fill);
+        let typed = field.text().unwrap_or_default();
+        let width = (c.f.text.measure(&typed, &style).0.ceil() + c.px(3.0)).min(well.width());
+        let rect = Rect::new((center.x - width / 2.0).round(), well.top, width, well.height());
+        field.set_style(&style, color.label);
+        field.set_rect(rect);
+        c.f.push(Op::TextField { rect, field: field.clone(), revision: field.revision() });
+        c.hit(FIELD, well, Role::TextInput, "Timer length");
+    } else {
+        if !running {
+            c.control(FIELD, well, c.px(8.0), Role::Button, "Set the timer's length", None);
+        }
+        c.styled(Rect::new(center.x - vw / 2.0, y, vw + 1.0, vh), &value, &style, ink, Align::Start, Align::Center);
+    }
     let label = if finished {
         "Done".to_owned()
     } else {

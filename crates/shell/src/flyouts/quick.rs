@@ -281,13 +281,7 @@ impl Quick {
     }
 
     fn radio(&self, kind: RadioKind) -> Option<bool> {
-        self.live
-            .as_ref()?
-            .radios
-            .iter()
-            .filter(|r| r.kind == kind)
-            .map(|r| r.on)
-            .reduce(|a, b| a || b)
+        self.live.as_ref()?.radio(kind)
     }
 
     fn set_radio(&mut self, kind: RadioKind, cx: &mut Cx) -> Effect {

@@ -151,6 +151,26 @@ fn fixture(id: &str, root: PathBuf) -> Model {
         uptime: 12345.0,
         network: None,
     });
+    if m.kind == Widget::QuickToggles {
+        use glaze_bars::flyouts::quick::{RadioInfo, RadioKind};
+        m.stats.as_mut().unwrap().network = Some(glaze_widgets::stats::Network {
+            kind: glaze_widgets::stats::LinkKind::Wifi,
+            name: Some("Home".into()),
+            signal: Some(80),
+        });
+        m.stats.as_mut().unwrap().battery = Some(glaze_widgets::stats::Battery { percent: 82, charging: false });
+        let radio = |kind, on| RadioInfo { kind, name: String::new(), on };
+        m.switches = Some(switches::Switches {
+            controls: controls::State {
+                radios: vec![radio(RadioKind::Wifi, true), radio(RadioKind::Bluetooth, true)],
+                dnd: Some(false),
+                night_light: Some(true),
+                airplane: Some(false),
+                ..Default::default()
+            },
+            sound: Some(true),
+        });
+    }
     for i in 0..80 {
         m.counts
             .insert(now().date.add_days(-i).key(), (i % 6) as u32);
@@ -319,7 +339,7 @@ fn media_timeline_updates_reuse_artwork_and_removing_art_clears_its_material() {
     };
     golden::write(&image, &path).unwrap();
     let uri = format!(
-        "data:image/png;base64,{}",
+        "data:image/png,image/x-png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap())
     );
     let mut m = fixture("now-playing", root.clone());
@@ -552,26 +572,36 @@ fn activity_credits_follow_insertions_and_deletions_and_long_break_resets_cycle(
 
 #[test]
 fn event_editor_validates_date_time_and_preserves_legacy_wire_data() {
-    let mut draft = model::EventDraft {
-        title: "Appointment".into(),
-        date: "2026-11-04".into(),
-        time: "09:30".into(),
-        color: 3,
-        part: model::EventPart::Title,
-    };
+    let today = Date::new(2026, 11, 3).unwrap();
+    let old = json!({"id":"event-1","title":"Appointment","date":"2026-11-04","time":"09:30","color":3});
+    let mut draft = model::EventDraft::new(Some(&old), today);
     let event = draft.event().unwrap();
-    assert_eq!(event["color"], 3);
-    assert_eq!(event["time"], "09:30");
-    draft.time = "25:01".into();
+    for part in ["title", "date", "time", "color"] {
+        assert_eq!(event[part], old[part]);
+    }
+    draft.part = model::EventPart::Time;
+    assert!(draft.capture("25:01", today).is_err());
+    draft.capture("14:15", today).unwrap();
+    assert_eq!(draft.event().unwrap()["time"], "14:15");
+    draft.step_time(true);
+    assert_eq!(draft.event().unwrap()["time"], "14:45");
+    draft.capture("", today).unwrap();
+    assert_eq!(draft.event().unwrap()["time"], "", "nothing lasts all day");
+    draft.part = model::EventPart::Date;
+    assert!(draft.capture("someday", today).is_err());
+    draft.capture("2027-02-28", today).unwrap();
+    assert_eq!(draft.event().unwrap()["date"], "2027-02-28");
+    // Leaving a part as it was read never changes it.
+    let shown = draft.shown(model::EventPart::Date);
+    draft.capture(&shown, today).unwrap();
+    assert_eq!(draft.event().unwrap()["date"], "2027-02-28");
+    draft.title = "  ".into();
     assert!(draft.event().is_err());
-    draft.time = String::new();
-    draft.date = "2026-02-30".into();
-    assert!(draft.event().is_err());
-    draft.date = "2026-02-28".into();
-    assert!(draft.event().is_ok());
     assert_eq!(view::price_label(0.00001234, "usd"), "$0.0000123");
     assert_eq!(view::price_label(0.00000000001234, "usd"), "$1.23e-11");
-    assert_eq!(view::price_label(1234.2, "jpy"), "¥1234");
+    assert_eq!(view::price_label(1234.2, "jpy"), "¥1,234");
+    assert_eq!(view::price_label(95123.4, "usd"), "$95,123.40");
+    assert_eq!(view::price_label(-1234567.0, "jpy"), "¥-1,234,567");
 }
 
 #[test]
@@ -1177,7 +1207,7 @@ fn widget_actions_have_click_targets_and_edit_controls_cover_their_shapes() {
     for (id, targets) in [
         ("clock", vec![view::BODY]),
         ("calendar", vec![view::PREVIOUS, view::NEXT, view::PRIMARY]),
-        ("countdown", vec![view::BODY]),
+        ("countdown", vec![view::PRIMARY]),
         ("system-monitor", vec![view::BODY]),
         (
             "media-pill",
@@ -1193,7 +1223,7 @@ fn widget_actions_have_click_targets_and_edit_controls_cover_their_shapes() {
             "now-playing",
             vec![view::PRIMARY, view::PREVIOUS, view::NEXT],
         ),
-        ("timer", vec![view::PRIMARY, view::RESET, view::NEXT]),
+        ("timer", vec![view::PRIMARY, view::RESET, view::NEXT, view::FIELD]),
         (
             "todo",
             vec![view::ITEM, view::EDIT_TASK, view::DELETE_TASK, view::FIELD],
@@ -1355,6 +1385,123 @@ fn existing_user_layout_and_data_load_read_only() {
     assert_eq!(loaded, layout.instances.len());
 }
 
+/// What is half typed when the focus goes elsewhere is kept, and an edited task without words goes.
+#[test]
+fn a_task_is_written_added_and_taken_out_by_its_words() {
+    let mut m = fixture("todo", temp("todo-write"));
+    m.tasks = vec![Task { text: "Milk".into(), done: false }];
+    super::write_task(&mut m, "  Bread \n and butter ");
+    assert_eq!(m.tasks[1].text, "Bread and butter");
+    super::write_task(&mut m, "   ");
+    assert_eq!(m.tasks.len(), 2);
+    m.task_edit = Some(0);
+    super::write_task(&mut m, "Oat milk");
+    assert_eq!((m.tasks[0].text.as_str(), m.task_edit), ("Oat milk", None));
+    m.task_edit = Some(0);
+    super::write_task(&mut m, "");
+    assert_eq!(m.tasks.len(), 1);
+}
+
+/// A click puts the caret between the letters it was nearest to, in what the text was drawn from.
+#[test]
+fn a_click_on_a_task_or_a_note_finds_its_letter() {
+    let mut ui = Ui::new().unwrap();
+    let mut m = fixture("todo", temp("click-places"));
+    m.placed.settings.insert("hideDone".into(), json!(false));
+    m.tasks = vec![Task { text: "A long task that has to go on in a second line of its row".into(), done: false }];
+    let tokens = tokens(&m.placed.appearance);
+    let mut draw = |m: &Model, size| {
+        let frame = view::Frame { size, scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        view::view(m, &tokens, frame, &mut ui.text);
+    };
+    draw(&m, (260, 300));
+    let lines: Vec<_> = m.places.borrow().iter().map(|p| (p.at, p.text.clone())).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (at, words) in &lines {
+        assert_eq!(&m.tasks[0].text[*at..at + words.len()], words);
+    }
+    let mut n = fixture("notes", temp("click-places-note"));
+    n.note = "# Title\nSome **bold** words".into();
+    draw(&n, (300, 300));
+    let places = n.places.borrow();
+    let bold = places.iter().find(|p| p.text.starts_with("bold")).unwrap();
+    assert_eq!(&n.note[bold.at..bold.at + 4], "bold");
+    let mut ui = Ui::new().unwrap();
+    let end = glaze_ui::Point::new(bold.rect.right + 500.0, bold.rect.center().y);
+    assert_eq!(model::place(&places, view::FIELD, end, &mut ui.text), Some(n.note.len()));
+}
+
+#[test]
+fn a_day_says_its_year_only_when_it_is_another_one() {
+    let today = Stamp::now().date;
+    let (this, next) = (time::day_label(today), time::day_label(Date { year: today.year + 1, ..today }));
+    let year = |y: i32| y.to_string();
+    assert!(!this.contains(&year(today.year)), "{this}");
+    assert!(next.contains(&year(today.year + 1)) || next.contains(&year(today.year + 1)[2..]), "{next}");
+    assert!(this.contains(&today.day.to_string()), "{this}");
+}
+
+/// A click into a note or a task doesn't move its words: they stay where they were read.
+#[test]
+fn words_stand_still_when_they_are_opened_to_write() {
+    let mut ui = Ui::new().unwrap();
+    let surface = Surface::new(glaze_ui::Kind::Popup { activate: false }, "Note place", Role::TextInput).unwrap();
+    // The rows and columns of ink: the top and bottom of the first and the last line.
+    let ink = |image: &glaze_ui::Image| {
+        let lit = |x: u32, y: u32| image.pixels[((y * image.width + x) * 4) as usize] > 150;
+        let rows: Vec<u32> = (0..image.height).filter(|&y| (0..image.width).any(|x| lit(x, y))).collect();
+        let left = (0..image.width).find(|&x| (0..image.height).any(|y| lit(x, y))).unwrap();
+        (left, rows[0], rows[rows.len() - 1])
+    };
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let size = ((300.0 * scale) as u32, (300.0 * scale) as u32);
+        let mut m = fixture("notes", temp("note-place"));
+        m.note = "HILL\nHILL\nHILL\nHILL\nHILL".into();
+        let tokens = tokens(&m.placed.appearance);
+        let mut draw = |m: &Model| {
+            let frame = view::Frame { size, scale, now: now(), instant: Instant::now(), editing: false };
+            let mut list = view::view(m, &tokens, frame, &mut ui.text);
+            list.ops.retain(|op| !matches!(op, Op::Fill { .. }));
+            render(&mut ui, &list, size.0, size.1).unwrap()
+        };
+        let read = ink(&draw(&m));
+        let field = TextField::new(surface.hwnd(), Rect::new(0.0, 0.0, 100.0, 100.0), true, 13.0, tokens.colors.text).unwrap();
+        m.writing = Some(writing::Writing::begin(&field, &m.note, 0, 0.0).unwrap());
+        m.field = Some(field);
+        draw(&m);
+        m.field.as_ref().unwrap().prepare().unwrap();
+        let write = ink(&draw(&m));
+        let near = |a: (u32, u32, u32), b: (u32, u32, u32), px: u32| {
+            let off = a.0.abs_diff(b.0).max(a.1.abs_diff(b.1)).max(a.2.abs_diff(b.2));
+            assert!(off <= px, "{scale}: read {a:?}, write {b:?}");
+        };
+        near(read, write, 1);
+
+        // Only the task's own words: the rest of its widget goes on as it is.
+        let mut m = fixture("todo", temp("task-place"));
+        m.tasks = vec![Task { text: "HILL HILL HILL HILL HILL HILL HILL HILL".into(), done: false }];
+        let mut draw = |m: &Model| {
+            let frame = view::Frame { size, scale, now: now(), instant: Instant::now(), editing: false };
+            let mut list = view::view(m, &tokens, frame, &mut ui.text);
+            list.ops.retain(|op| matches!(op, Op::Clipped { .. }));
+            for op in &mut list.ops {
+                if let Op::Clipped { ops, .. } = op {
+                    *ops = ops.iter().filter(|op| matches!(op, Op::Emphasis { .. } | Op::TextField { .. })).cloned().collect();
+                }
+            }
+            render(&mut ui, &list, size.0, size.1).unwrap()
+        };
+        let read = ink(&draw(&m));
+        let field = TextField::new(surface.hwnd(), Rect::new(0.0, 0.0, 100.0, 100.0), true, 13.0, tokens.colors.text).unwrap();
+        field.wrap_line();
+        field.set_text(&m.tasks[0].text).unwrap();
+        (m.task_edit, m.field) = (Some(0), Some(field));
+        draw(&m);
+        m.field.as_ref().unwrap().prepare().unwrap();
+        near(read, ink(&draw(&m)), 2);
+    }
+}
+
 /// The event editor once gave its field and its "Title: …" button the same id; AccessKit
 /// panics on a duplicate child and the release build aborted (0xC0000409) as soon as a UI
 /// Automation client read the widget. Every calendar view gives each hit its own id.
@@ -1366,13 +1513,8 @@ fn calendar_views_and_the_event_editor_give_every_hit_its_own_id() {
     for variant in ["month", "strip", "agenda"] {
         for editing in [false, true] {
             m.placed.settings.insert("variant".into(), json!(variant));
-            m.event_draft = editing.then(|| model::EventDraft {
-                title: "Dentist".into(),
-                date: "2026-11-05".into(),
-                time: String::new(),
-                color: 0,
-                part: model::EventPart::Title,
-            });
+            let event = json!({"title":"Dentist","date":"2026-11-05"});
+            m.event_draft = editing.then(|| model::EventDraft::new(Some(&event), now().date));
             for size in [(160, 160), (320, 310), (420, 420)] {
                 let frame = view::Frame {
                     size,
@@ -1575,4 +1717,61 @@ fn a_carried_widget_draws_its_own_plate_until_its_glass_is_back() {
     let half = plate_alpha(Some(down), 260).unwrap();
     assert!((0.3..0.7).contains(&half), "{half}");
     assert_eq!(down.opacity(landed + Duration::from_millis(400)), 0.0);
+}
+
+/// A tile switches only what this PC has, by the state Windows reported last.
+#[test]
+fn quick_toggles_switch_what_the_pc_has() {
+    use glaze_bars::flyouts::{quick::RadioKind, toggles::Toggle};
+    use switches::Switch;
+    let state = |m: &Model, key| view::toggles::switch(m, key);
+    let mut m = fixture("quick-toggles", temp("switches"));
+    assert_eq!(state(&m, "wifi"), Some((Switch::Radio(RadioKind::Wifi), true)));
+    assert_eq!(state(&m, "focus"), Some((Switch::Toggle(Toggle::Dnd), false)));
+    assert_eq!(state(&m, "sound"), Some((Switch::Sound, true)));
+    assert_eq!(state(&m, "display"), None, "a page");
+    let mut ui = Ui::new().unwrap();
+    let mut tiles = |m: &Model| {
+        let frame = view::Frame { size: (420, 300), scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        let list = view::view(m, &tokens(&m.placed.appearance), frame, &mut ui.text);
+        view::TOGGLES.iter().zip(view::ITEM..).filter(|(_, id)| list.hits.iter().any(|h| h.id == *id)).map(|((key, ..), _)| *key).collect::<Vec<_>>()
+    };
+    assert_eq!(tiles(&m).len(), 8);
+    // A desktop PC on a cable, without a radio or a battery.
+    let stats = m.stats.as_mut().unwrap();
+    stats.network.as_mut().unwrap().kind = glaze_widgets::stats::LinkKind::Ethernet;
+    stats.battery = None;
+    let shown = m.switches.as_mut().unwrap();
+    (shown.controls.radios, shown.controls.airplane) = (Vec::new(), None);
+    assert_eq!(state(&m, "wifi"), None, "a cable has no switch");
+    assert_eq!(tiles(&m), ["wifi", "focus", "nightlight", "sound", "display"]);
+    (m.switches, m.stats) = (None, None);
+    assert_eq!(state(&m, "focus"), None, "not known yet");
+    assert_eq!(tiles(&m).len(), 8);
+}
+
+/// The day under the pointer takes the total's place.
+#[test]
+fn activity_says_the_day_under_the_pointer() {
+    let mut m = fixture("heatmap", temp("activity"));
+    let mut ui = Ui::new().unwrap();
+    let mut words = |m: &Model, size| {
+        let frame = view::Frame { size, scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        let list = view::view(m, &tokens(&m.placed.appearance), frame, &mut ui.text);
+        let today = time::date_label(now().date, false);
+        let id = list.hits.iter().find(|h| h.label.starts_with(&today)).map(|h| h.id);
+        let words = list.ops.iter().filter_map(|op| match op {
+            Op::Text { text, .. } => Some(text.to_string()),
+            _ => None,
+        });
+        (id, words.collect::<Vec<_>>())
+    };
+    for (variant, size) in [("weeks", (412, 210)), ("month", (300, 300)), ("streak", (412, 210))] {
+        m.placed.settings.insert("variant".into(), json!(variant));
+        m.hover = None;
+        let (today, quiet) = words(&m, size);
+        m.hover = Some(today.unwrap_or_else(|| panic!("{variant}: today")));
+        let (_, told) = words(&m, size);
+        assert_ne!(quiet, told, "{variant}");
+    }
 }

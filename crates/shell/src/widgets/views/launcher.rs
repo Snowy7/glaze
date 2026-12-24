@@ -1,7 +1,7 @@
 //! The launcher: a search field over the apps, as a **dock** (one row of icons, the hovered one
 //! magnified), a **grid** of icons with names, or a **list** of rows. Short widgets keep only
 //! the search field.
-use super::{Ctx, ITEM, field};
+use super::{Ctx, ITEM, PRIMARY, field};
 use glaze_ui::icons::Icon;
 use glaze_ui::{Accessory, Align, Lead, ListRow, Op, Rect, Role, TextRole};
 use std::sync::Arc;
@@ -25,7 +25,8 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         r
     };
     if apps.is_empty() {
-        return c.empty(r, Some(Icon::Apps), "No apps yet", Some("Add some in this widget's Settings"));
+        c.hit(PRIMARY, r, Role::Button, "Choose apps");
+        return c.empty(r, Some(Icon::Apps), "No apps yet", Some("Click to choose some"));
     }
     match c.m.str("variant", "dock").as_str() {
         "list" => list(c, r, apps.len()),

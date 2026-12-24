@@ -511,16 +511,19 @@ const TWEAKS: [(&str, &str, &str); 3] = [
     ("game_mode", "Game Mode", "Windows puts the game first while you play"),
 ];
 
+/// Studio's own switches among the extras: the file index, then the desktop's menus.
+const SWITCHES: [&str; 3] = ["experimental_file_index", "desktop_menu", "classic_menu"];
+
 fn extras(app: &App, b: &mut B, c: &mut Col) {
     use crate::actions::Edit;
     use crate::docs::DocId;
     group(b, c, "Apps and search", |b, c| {
         super::editors::replace_switch(app, b, c, "Files, Settings, Task Manager, Notes and more, instead of Windows' own");
-        let s = crate::settings::Setting::get("experimental_file_index").unwrap();
+        let s = crate::settings::Setting::get(SWITCHES[0]).unwrap();
         super::controls::setting(app, b, c, s.id, s.label, s.hint);
     });
     group(b, c, "Desktop", |b, c| {
-        for id in ["desktop_menu", "classic_menu"] {
+        for &id in &SWITCHES[1..] {
             let s = crate::settings::Setting::get(id).unwrap();
             super::controls::setting(app, b, c, id, s.label, s.hint);
         }
@@ -538,17 +541,11 @@ fn extras(app: &App, b: &mut B, c: &mut Col) {
 
 /// How many extras are on, for the summary.
 fn extras_on(app: &App) -> usize {
-    let replaced = usize::from(super::editors::replaces_all(app));
-    replaced + [
-        "/experimental/file_index",
-        "/classic_context_menu",
-        "/system/show_extensions",
-        "/system/show_hidden",
-        "/system/game_mode",
-    ]
-    .into_iter()
-    .filter(|path| app.get(crate::docs::DocId::Config, path).and_then(serde_json::Value::as_bool) == Some(true))
-    .count()
+    let settings = SWITCHES.iter().filter(|id| app.value(crate::settings::Setting::get(id).unwrap()).as_bool() == Some(true));
+    let tweaks = TWEAKS.iter().filter(|(field, ..)| {
+        app.get(crate::docs::DocId::Config, &format!("/system/{field}")).and_then(serde_json::Value::as_bool) == Some(true)
+    });
+    usize::from(super::editors::replaces_all(app)) + settings.count() + tweaks.count()
 }
 
 fn summary(app: &App, b: &mut B, c: &mut Col, starter: Option<usize>, taskbar: usize) {

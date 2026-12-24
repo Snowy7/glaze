@@ -1,25 +1,23 @@
 //! The glass host presents its own bitmap. Give RichEdit a separate redirected GDI
 //! surface so its text, native caret, IME and selection survive every parent frame.
 //!
-//! Markdown and code are dressed as they are written ([`style`]): the editor holds rich text,
-//! but only plain text goes in and comes out.
+//! Markdown and code are dressed as they are written ([`glaze_writing`]): the editor holds rich
+//! text, but only plain text goes in and comes out.
 use crate::{
     app::{Action, Message, shortcut},
     clip::{self, Clip},
-    code::Rules,
     page,
     print::Printer,
-    style::{self, Ink, Look, Next, Piece},
 };
 use anyhow::{Context, Result, ensure};
 use glaze_app::{
     Handle,
-    glaze_ui::{Rect, Rgba, Theme, el::Modifiers, platform::windows::host},
+    glaze_ui::{Rect, Theme, el::Modifiers, platform::windows::host},
     picture,
 };
+use glaze_writing::{Dresser, Inks, Page, Wear, color, style};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -36,7 +34,7 @@ use windows::{
             HiDpi::GetDpiForWindow,
         },
     },
-    core::{BSTR, HSTRING, Interface, PCWSTR, w},
+    core::{HSTRING, Interface, PCWSTR, w},
 };
 
 thread_local! {
@@ -212,75 +210,13 @@ pub fn attach(parent: HWND, h: Handle<Message>) -> Result<()> {
 }
 #[derive(PartialEq)]
 struct Style {
-    family: String,
-    size: i32,
+    wear: Wear,
     background: COLORREF,
-    foreground: COLORREF,
     dark: bool,
     zoom: usize,
     wrap: bool,
-    theme: ThemeInks,
 }
-/// What the dressed text is drawn in: the look's own colours, resolved once per theme.
-#[derive(PartialEq, Clone, Copy)]
-struct ThemeInks {
-    text: COLORREF,
-    faint: COLORREF,
-    quiet: COLORREF,
-    link: COLORREF,
-    marker: COLORREF,
-    code: [COLORREF; 5],
-}
-impl ThemeInks {
-    fn of(t: &Theme) -> Self {
-        use crate::code::Tone::*;
-        use glaze_app::glaze_ui::theme::{contrast, over};
-        // RichEdit draws opaque ink: what the page shows through is worked out here.
-        let surface = t.color.surface;
-        let label = over(t.color.label, surface);
-        let on = |c: Rgba| {
-            let mut ink = over(c, surface);
-            for _ in 0..8 {
-                if contrast(ink, surface) >= 4.6 {
-                    break;
-                }
-                ink = over(label.with_alpha(0.2), ink);
-            }
-            color(ink)
-        };
-        Self {
-            text: on(t.color.label),
-            faint: on(t.color.tertiary),
-            quiet: on(t.color.secondary),
-            link: on(t.color.accent),
-            marker: color(over(page::marker(t), surface)),
-            code: [Comment, Text, Number, Word, Name].map(|tone| on(page::ink(tone, t))),
-        }
-    }
-    fn get(&self, ink: Ink) -> COLORREF {
-        match ink {
-            Ink::Text => self.text,
-            Ink::Faint => self.faint,
-            Ink::Quiet => self.quiet,
-            Ink::Link => self.link,
-            Ink::Code(tone) => self.code[tone as usize],
-        }
-    }
-}
-/// How the text of an editor is dressed.
-#[derive(Clone, Copy)]
-pub enum Dress {
-    Markdown,
-    Code(&'static Rules),
-}
-/// Whether a letter is read from the right.
-fn foreign(c: char) -> bool {
-    matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
-}
-fn color(c: Rgba) -> COLORREF {
-    let v = |x: f32| (x * 255.).round() as u32;
-    COLORREF(v(c.r) | (v(c.g) << 8) | (v(c.b) << 16))
-}
+pub use glaze_writing::Dress;
 
 pub struct Editor {
     pub hwnd: HWND,
@@ -291,12 +227,7 @@ pub struct Editor {
     dress: Option<Dress>,
     /// The editor's own object model, to dress text without touching the selection.
     document: Option<ITextDocument>,
-    /// What the text is dressed in now, and how long it was then.
-    pieces: RefCell<Vec<Piece>>,
-    length: Cell<i32>,
-    fonts: RefCell<HashMap<Look, ITextFont>>,
-    /// Whether some paragraph is, or was, set right to left.
-    turned: Cell<bool>,
+    dresser: Dresser,
     /// The key now down was used here: its character goes nowhere.
     eaten: Cell<bool>,
     wrong: RefCell<Wrong>,
@@ -318,6 +249,12 @@ impl Drop for Editor {
                 let _ = DestroyWindow(self.hwnd);
             }
         }
+    }
+}
+impl Page for Editor {
+    fn send(&self, msg: u32, w: usize, l: isize) -> isize {
+        // SAFETY: private synchronous calls on this thread. Callers retain all pointer arguments.
+        unsafe { SendMessageW(self.hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))).0 }
     }
 }
 impl Editor {
@@ -379,10 +316,7 @@ impl Editor {
             focus: Cell::new(true),
             dress,
             document: None,
-            pieces: RefCell::default(),
-            length: Cell::new(0),
-            fonts: RefCell::default(),
-            turned: Cell::new(false),
+            dresser: Dresser::default(),
             eaten: Cell::new(false),
             wrong: RefCell::default(),
         };
@@ -421,10 +355,6 @@ impl Editor {
         );
         Ok(e)
     }
-    fn send(&self, msg: u32, w: usize, l: isize) -> isize {
-        // SAFETY: private synchronous calls on this thread. Callers retain all pointer arguments.
-        unsafe { SendMessageW(self.hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))).0 }
-    }
     pub fn hide(&self) {
         if self.bounds.take().is_some() {
             // SAFETY: this editor owns its child window.
@@ -447,20 +377,21 @@ impl Editor {
     }
     pub fn place(&self, r: Rect, t: &Theme, font: &str, size: i32, zoom: usize, wrap: bool) {
         let notes = matches!(self.dress, Some(Dress::Markdown));
-        let theme = ThemeInks::of(t);
         let style = Style {
-            family: match font {
-                "" if notes => "Segoe UI Variable Text".into(),
-                "" => "Consolas".into(),
-                font => font.into(),
+            wear: Wear {
+                family: match font {
+                    "" if notes => "Segoe UI Variable Text".into(),
+                    "" => "Consolas".into(),
+                    font => font.into(),
+                },
+                size: size as f32 * 0.75,
+                headings: [1.75, 1.4, 1.18],
+                inks: Inks::of(t, t.color.surface),
             },
-            size,
             background: color(t.color.surface),
-            foreground: theme.text,
             dark: t.dark(),
             zoom,
             wrap: wrap || notes,
-            theme,
         };
         let wrap = style.wrap;
         let restyle = self.style.borrow().as_ref() != Some(&style);
@@ -470,13 +401,13 @@ impl Editor {
             let mut f = CHARFORMATW {
                 cbSize: size_of::<CHARFORMATW>() as u32,
                 dwMask: CFM_COLOR | CFM_SIZE | CFM_FACE,
-                crTextColor: style.foreground,
+                crTextColor: style.wear.inks.text,
                 yHeight: size * 15,
                 ..Default::default()
             };
             for (slot, c) in f.szFaceName[..31]
                 .iter_mut()
-                .zip(style.family.encode_utf16())
+                .zip(style.wear.family.encode_utf16())
             {
                 *slot = c
             }
@@ -512,9 +443,7 @@ impl Editor {
                     log::warn!("spacing a note's lines: {error}");
                 }
             }
-            self.fonts.borrow_mut().clear();
-            self.pieces.borrow_mut().clear();
-            self.length.set(0);
+            self.dresser.reset();
             MUTE.set(false);
             self.dress();
             MUTE.set(true);
@@ -560,50 +489,6 @@ impl Editor {
             }
         }
         self.mark_line();
-    }
-    pub fn len(&self) -> isize {
-        let args = GETTEXTLENGTHEX {
-            flags: GTL_NUMCHARS | GTL_PRECISE,
-            codepage: 1200,
-        };
-        self.send(EM_GETTEXTLENGTHEX, &args as *const _ as usize, 0)
-    }
-    pub fn text(&self) -> Result<String> {
-        Ok(String::from_utf16(&self.wide()?)?.replace(['\r', '\u{b}'], "\n"))
-    }
-    fn wide(&self) -> Result<Vec<u16>> {
-        let n = usize::try_from(self.len())?;
-        let mut buf = vec![0u16; n + 1];
-        let args = GETTEXTEX {
-            cb: u32::try_from(buf.len() * 2)?,
-            codepage: 1200,
-            ..Default::default()
-        };
-        let count = self.send(
-            EM_GETTEXTEX,
-            &args as *const _ as usize,
-            buf.as_mut_ptr() as isize,
-        );
-        ensure!(count == n as isize, "Could not read the whole document.");
-        buf.truncate(n);
-        Ok(buf)
-    }
-    pub fn selection(&self) -> CHARRANGE {
-        let mut range = CHARRANGE::default();
-        self.send(EM_EXGETSEL, 0, &mut range as *mut _ as isize);
-        range
-    }
-    pub fn select(&self, start: i32, end: i32) {
-        let range = CHARRANGE {
-            cpMin: start,
-            cpMax: end,
-        };
-        self.send(EM_EXSETSEL, 0, &range as *const _ as isize);
-        self.send(EM_SCROLLCARET, 0, 0);
-    }
-    pub fn replace(&self, s: &str) {
-        let text = HSTRING::from(s.replace('\n', "\r"));
-        self.send(EM_REPLACESEL, 1, text.as_ptr() as isize);
     }
     pub fn type_unit(&self, unit: u16) {
         self.send(WM_CHAR, unit as usize, 1);
@@ -654,134 +539,21 @@ impl Editor {
     /// Dresses what changed since the last time.
     fn dress(&self) {
         let (Some(dress), Some(document)) = (self.dress, &self.document) else { return };
-        let Ok(text) = self.text() else { return };
-        let new = match dress {
-            _ if text.len() > style::LONGEST => Vec::new(),
-            Dress::Markdown => style::markdown(&text),
-            Dress::Code(rules) => style::code(rules, &text),
-        };
-        let length = new.last().map_or(0, |p| p.end);
-        let grown = length - self.length.get();
-        let part = style::changed(&self.pieces.borrow(), &new, grown);
-        if !part.is_empty() {
-            let modified = self.modified();
-            MUTE.set(true);
-            // SAFETY: the document belongs to this thread's editor. What is suspended is
-            // resumed whatever happens between.
-            let done = unsafe {
-                let frozen = document.Freeze();
-                let kept = document.Undo(tomSuspend.0);
-                let done = self.apply(document, dress, &new[part], &text);
-                if kept.is_ok() {
-                    let _ = document.Undo(tomResume.0);
-                }
-                if frozen.is_ok() {
-                    let _ = document.Unfreeze();
-                }
-                done
-            };
-            MUTE.set(false);
-            if let Err(error) = done {
-                log::warn!("dressing a text: {error:#}");
-            }
-            if !modified {
-                self.saved();
-            }
+        let (Ok(text), style) = (self.text(), self.style.borrow()) else { return };
+        let Some(style) = style.as_ref() else { return };
+        let modified = self.modified();
+        MUTE.set(true);
+        let done = self.dresser.dress(document, dress, &text, &style.wear);
+        MUTE.set(false);
+        if let Err(error) = done {
+            log::warn!("dressing a text: {error:#}");
         }
-        *self.pieces.borrow_mut() = new;
-        self.length.set(length);
-    }
-    fn apply(&self, document: &ITextDocument, dress: Dress, pieces: &[Piece], text: &str) -> Result<()> {
-        let mut fonts = self.fonts.borrow_mut();
-        for p in pieces {
-            let font = match fonts.entry(p.look) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(self.font(document, p.look)?),
-            };
-            // SAFETY: the document belongs to this thread's editor.
-            unsafe { document.Range(p.start, p.end)?.SetFont(&*font)? };
+        if !modified {
+            self.saved();
         }
-        // Which way each paragraph reads, when some read from the right.
-        if matches!(dress, Dress::Markdown) && (self.turned.get() || text.contains(foreign)) {
-            self.turned.set(true);
-            let (from, to) = (pieces[0].start, pieces[pieces.len() - 1].end);
-            let mut at = 0;
-            for line in text.split('\n') {
-                let end = at + line.encode_utf16().count() as i32;
-                if end >= from && at <= to {
-                    let right = line.chars().find(|c| c.is_alphabetic()).is_some_and(foreign);
-                    // SAFETY: as above.
-                    unsafe {
-                        let para: ITextPara2 = document.Range(at, at)?.GetPara()?.cast()?;
-                        para.SetEffects(if right { tomParaEffectRTL.0 } else { 0 }, tomParaEffectRTL.0)?;
-                        para.SetAlignment(if right { tomAlignRight.0 } else { tomAlignLeft.0 })?;
-                    }
-                }
-                at = end + 1;
-            }
-        }
-        Ok(())
-    }
-    fn font(&self, document: &ITextDocument, look: Look) -> Result<ITextFont> {
-        let style = self.style.borrow();
-        let style = style.as_ref().context("not placed yet")?;
-        let on = |on: bool| if on { tomTrue.0 } else { tomFalse.0 };
-        let size = match look.level {
-            0 if look.mono && matches!(self.dress, Some(Dress::Markdown)) => 0.9,
-            1 => 1.75,
-            2 => 1.4,
-            3 => 1.18,
-            _ => 1.0,
-        };
-        let family = if look.mono { "Consolas" } else { &style.family };
-        // SAFETY: the copy belongs to this thread and to no text.
-        unsafe {
-            let font = document.Range(0, 0)?.GetFont()?.GetDuplicate()?;
-            // Only what is set here is given to a text: not the script or language the copy had.
-            font.Reset(tomUndefined)?;
-            font.SetName(&BSTR::from(family))?;
-            font.SetSize(style.size as f32 * 0.75 * size)?;
-            font.SetBold(on(look.bold))?;
-            font.SetItalic(on(look.italic))?;
-            font.SetStrikeThrough(on(look.strike))?;
-            font.SetUnderline(tomFalse.0)?;
-            font.SetForeColor(style.theme.get(look.ink).0 as i32)?;
-            font.SetBackColor(if look.marked { style.theme.marker.0 as i32 } else { tomAutoColor.0 })?;
-            Ok(font)
-        }
-    }
-
-    /// The paragraph a place is in: where it begins, and its text.
-    fn paragraph(&self, at: i32) -> Option<(i32, String)> {
-        let all = self.wide().ok()?;
-        let at = (at.max(0) as usize).min(all.len());
-        let start = all[..at].iter().rposition(|c| *c == 13).map_or(0, |i| i + 1);
-        let end = all[at..].iter().position(|c| *c == 13).map_or(all.len(), |i| at + i);
-        Some((start as i32, String::from_utf16_lossy(&all[start..end])))
-    }
-    /// Puts text over a stretch, as one step to undo. The caret goes after it.
-    fn put(&self, start: i32, end: i32, text: &str) {
-        let range = CHARRANGE { cpMin: start, cpMax: end };
-        self.send(EM_EXSETSEL, 0, &range as *const _ as isize);
-        self.replace(text);
     }
     pub fn selected_count(&self) -> usize {
         char::decode_utf16(self.selected_units()).count()
-    }
-    pub fn selected(&self) -> String {
-        String::from_utf16_lossy(&self.selected_units()).replace(['\r', '\u{b}'], "\n")
-    }
-    // The status bar follows the selection even on mouse moves. Leave the rest of the file alone.
-    fn selected_units(&self) -> Vec<u16> {
-        let range = self.selection();
-        if range.cpMin >= range.cpMax {
-            return Vec::new();
-        }
-        let mut units = vec![0u16; (range.cpMax - range.cpMin) as usize + 1];
-        let mut request = TEXTRANGEW { chrg: range, lpstrText: windows::core::PWSTR(units.as_mut_ptr()) };
-        let n = self.send(EM_GETTEXTRANGE, 0, &raw mut request as isize);
-        units.truncate(n.max(0) as usize);
-        units
     }
     /// Whether a key means something here that the editor would do otherwise.
     fn key(&self, key: u16, mods: Modifiers) -> bool {
@@ -802,45 +574,8 @@ impl Editor {
         match key {
             45 if mods.shift => self.paste(false),
             46 if mods.shift => _ = self.copy(true),
-            13 => {
-                let next = if notes && !mods.shift { self.next_item() } else { None };
-                match next {
-                    Some((start, end, Next::Stop)) => self.put(start, end, ""),
-                    Some((_, _, Next::Begin(mark))) => self.replace(&format!("\n{mark}")),
-                    // Shift+Enter would put in a mark that files don't have.
-                    None if mods.shift => self.replace("\n"),
-                    None => return false,
-                }
-            }
-            9 if notes && !mods.alt => return self.indent(mods.shift),
-            _ => return false,
+            _ => return self.typed(key, mods, notes),
         }
-        true
-    }
-    /// What Enter does when the caret is in an item, and the item's place.
-    fn next_item(&self) -> Option<(i32, i32, Next)> {
-        let range = self.selection();
-        let (start, line) = self.paragraph(range.cpMax)?;
-        let mark = style::marker(&line)?;
-        // Before the item's words, Enter makes room above it.
-        (range.cpMin == range.cpMax && range.cpMax - start >= mark as i32).then_some(())?;
-        Some((start, start + line.encode_utf16().count() as i32, style::enter(&line)?))
-    }
-    /// Moves an item in or out of the one above it.
-    fn indent(&self, out: bool) -> bool {
-        let range = self.selection();
-        let Some((start, line)) = self.paragraph(range.cpMax) else { return false };
-        if style::marker(&line).is_none() {
-            return false;
-        }
-        let by = if out { -((line.len() - line.trim_start_matches(' ').len()).min(4) as i32) } else { 4 };
-        if out {
-            self.put(start, start - by, "");
-        } else {
-            self.put(start, start, "    ");
-        }
-        let at = (range.cpMax + by).max(start);
-        self.select(at, at);
         true
     }
     /// Copies the chosen text as plain text.
@@ -877,19 +612,6 @@ impl Editor {
             _ => {}
         }
     }
-    /// Puts marks around the chosen words, or takes them away.
-    pub fn mark(&self, mark: &str) {
-        let range = self.selection();
-        let text = self.selected();
-        let len = mark.len() as i32;
-        if let Some(inside) = text.strip_prefix(mark).and_then(|t| t.strip_suffix(mark)) {
-            self.replace(inside);
-            self.select(range.cpMin, range.cpMax - 2 * len);
-        } else {
-            self.replace(&format!("{mark}{text}{mark}"));
-            self.select(range.cpMin + len, range.cpMax + len);
-        }
-    }
     /// Makes the chosen words a link, with the caret where its address goes.
     pub fn link(&self) {
         let range = self.selection();
@@ -913,31 +635,19 @@ impl Editor {
         self.select(at, at);
     }
 
-    fn character(&self, point: POINT) -> i32 {
-        self.send(EM_CHARFROMPOS, 0, &raw const point as isize) as i32
-    }
     /// A click that does something: on a box to tick, or on a link with Ctrl held.
     fn click(&self, point: POINT, mods: Modifiers) -> bool {
         if !matches!(self.dress, Some(Dress::Markdown)) || mods.shift {
             return false;
         }
-        let at = self.character(point);
-        let Some((start, line)) = self.paragraph(at) else { return false };
         if mods.ctrl {
+            let at = self.character(point);
+            let Some((start, line)) = self.paragraph(at) else { return false };
             let wide: Vec<u16> = line.encode_utf16().take((at - start).max(0) as usize).collect();
             post(Message::Follow(line, String::from_utf16_lossy(&wide).len()));
             return true;
         }
-        let Some(mark) = style::marker(&line).filter(|m| line[..*m].ends_with("] ")) else { return false };
-        let inside = start + mark as i32 - 3;
-        if !(inside - 1..=inside + 1).contains(&at) {
-            return false;
-        }
-        let old = self.selection();
-        let done = line.as_bytes()[mark - 3] != b' ';
-        self.put(inside, inside + 1, if done { " " } else { "x" });
-        self.send(EM_EXSETSEL, 0, &old as *const _ as isize);
-        true
+        self.tick(point)
     }
     fn caret(&self) -> POINT {
         let mut point = POINT::default();
@@ -1044,7 +754,7 @@ impl Editor {
             if focused {
                 strip.top = info.rcCaret.top.max(inside.top);
                 strip.bottom = info.rcCaret.bottom.min(inside.bottom);
-                SetDCBrushColor(dc, style.theme.faint);
+                SetDCBrushColor(dc, style.wear.inks.faint);
                 FillRect(dc, &strip, brush);
             }
             SetDCBrushColor(dc, old);
@@ -1127,8 +837,22 @@ impl Editor {
     }
 }
 
+/// RichEdit's fonts are shared by a process's threads, and it asks which keys are down on the
+/// real keyboard: its tests run one at a time, with none down.
+#[cfg(test)]
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let one = ONE.lock().unwrap_or_else(|broken| broken.into_inner());
+    // SAFETY: only this thread's own table of keys.
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState(&[0; 256]);
+    }
+    one
+}
+
 #[test]
 fn rich_edit_round_trip() -> Result<()> {
+    let _one = alone();
     // SAFETY: a message-only parent has no desktop surface or input focus.
     unsafe {
         LoadLibraryW(w!("Msftedit.dll"))?;
@@ -1149,13 +873,14 @@ fn rich_edit_round_trip() -> Result<()> {
 
 #[test]
 fn a_dressed_text_stays_the_text_it_was_and_undoes_only_typing() -> Result<()> {
+    let _one = alone();
     // SAFETY: a message-only parent has no desktop surface or input focus.
     unsafe {
         LoadLibraryW(w!("Msftedit.dll"))?;
     }
     let s = "# عنوان\n**bold** 🚀\n- [ ] do";
     let e = Editor::new(HWND_MESSAGE, s, Some(Dress::Markdown))?;
-    let theme = Theme::new(glaze_app::glaze_ui::Style::Liquid, glaze_app::glaze_ui::Scheme::Dark, Rgba::new(0., 0.5, 1., 1.));
+    let theme = Theme::new(glaze_app::glaze_ui::Style::Liquid, glaze_app::glaze_ui::Scheme::Dark, glaze_app::glaze_ui::Rgba::new(0., 0.5, 1., 1.));
     e.place(Rect::new(0., 0., 400., 300.), &theme, "", 16, 100, true);
     assert_eq!(e.text()?, s);
     let document = e.document.clone().context("no document")?;
@@ -1195,13 +920,14 @@ fn a_dressed_text_stays_the_text_it_was_and_undoes_only_typing() -> Result<()> {
 
 #[test]
 fn typed_signs_read_as_the_words_around_them_whatever_the_keyboard() -> Result<()> {
+    let _one = alone();
     // SAFETY: as Notes' own thread, where text services find what they need.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     // SAFETY: a message-only parent has no desktop surface or input focus.
     unsafe {
         LoadLibraryW(w!("Msftedit.dll"))?;
     }
-    let theme = Theme::new(glaze_app::glaze_ui::Style::Liquid, glaze_app::glaze_ui::Scheme::Dark, Rgba::new(0., 0.5, 1., 1.));
+    let theme = Theme::new(glaze_app::glaze_ui::Style::Liquid, glaze_app::glaze_ui::Scheme::Dark, glaze_app::glaze_ui::Rgba::new(0., 0.5, 1., 1.));
     for (s, right) in [("Done with **that**. (Yes)!", false), ("هذا **مهم**. نعم!", true)] {
         let e = Editor::new(HWND_MESSAGE, "", Some(Dress::Markdown))?;
         e.place(Rect::new(0., 0., 900., 300.), &theme, "", 16, 100, true);

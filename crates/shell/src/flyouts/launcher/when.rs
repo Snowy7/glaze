@@ -76,7 +76,7 @@ fn place(text: &str) -> Option<(&'static str, String)> {
 }
 
 /// `5pm`, `5:30 pm`, `17:30`, `noon`.
-fn clock_time(text: &str) -> Option<(u32, u32)> {
+pub(crate) fn clock_time(text: &str) -> Option<(u32, u32)> {
     match text.trim() {
         "noon" | "midday" => return Some((12, 0)),
         "midnight" => return Some((0, 0)),
@@ -193,7 +193,7 @@ fn named(names: &[&str], word: &str) -> Option<u32> {
 }
 
 /// A date as people write it. Without a year it is the next one, or the last with `past`.
-fn date(text: &str, today: Date, past: bool) -> Option<Date> {
+pub(crate) fn date(text: &str, today: Date, past: bool) -> Option<Date> {
     let text = text.trim();
     match text {
         "today" | "now" => return Some(today),

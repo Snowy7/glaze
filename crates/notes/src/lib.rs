@@ -4,7 +4,6 @@ mod agent;
 mod app;
 mod block;
 mod clip;
-mod code;
 mod compare;
 mod document;
 mod editor;
@@ -23,7 +22,6 @@ mod search;
 mod section;
 mod sheet;
 mod spell;
-mod style;
 mod view;
 
 pub fn main() -> std::process::ExitCode {

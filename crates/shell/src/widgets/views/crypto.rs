@@ -68,6 +68,7 @@ fn coin_row(c: &mut Ctx, rect: Rect, i: usize, coin: &Value, currency: &str, nar
         .unwrap_or_else(|| coin["id"].as_str().unwrap_or(name).chars().take(3).collect::<String>().to_uppercase());
     let price = coin["current_price"].as_f64().or_else(|| coin["price"].as_f64());
     let change = coin["price_change_percentage_24h"].as_f64().or_else(|| coin["change"].as_f64());
+    let value = price;
     let price = price.map_or("—".to_owned(), |p| price_label(p, currency));
     c.control(ITEM + i as u32, rect, c.px(8.0), Role::Link, name, None);
     let h = rect.height() / s;
@@ -87,8 +88,19 @@ fn coin_row(c: &mut Ctx, rect: Rect, i: usize, coin: &Value, currency: &str, nar
     c.styled(badge, &symbol.chars().next().unwrap_or('•').to_string(), &glyph, color.label, Align::Center, Align::Center);
     let price_style = c.display((h * 0.36).clamp(14.0, 22.0), 500);
     let change_w = if c.m.flag("showChange", true) && change.is_some() { c.px(64.0) } else { 0.0 };
+    // A price is never cut: without room it loses its cents, then some size.
+    let room = rest.width() * 0.62;
+    let mut price = price;
+    let mut price_style = price_style;
+    if c.f.text.measure(&price, &price_style).0 > room && value.is_some_and(|p| p >= 100.0) {
+        price.truncate(price.rfind('.').unwrap_or(price.len()));
+    }
+    let wide = c.f.text.measure(&price, &price_style).0;
+    if wide > room {
+        price_style.size = (price_style.size * room / wide).floor();
+    }
     let pw = c.f.text.measure(&price, &price_style).0;
-    let right_w = pw.max(change_w).min(rest.width() * 0.6);
+    let right_w = pw.max(change_w).min(room);
     let (right, left) = rest.take_right(right_w, c.px(8.0));
     let (a, b) = (c.f.line(TextRole::Headline), c.f.line(TextRole::Caption));
     let y = left.top + ((left.height() - a - b) / 2.0).round();

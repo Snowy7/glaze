@@ -9,7 +9,7 @@ pub fn draw(c: &mut Ctx, r: Rect) {
     let variant = c.m.str("variant", "bleed");
     c.hit(PRIMARY, r, Role::Button, "Next photo");
     let Some(image) = c.m.photo.current.clone() else {
-        let detail = c.m.error.clone().unwrap_or_else(|| "Choose images in Studio".into());
+        let detail = c.m.error.clone().unwrap_or_else(|| "Click to choose some".into());
         return c.empty(r, Some(Icon::Photo), "Your photos", Some(&detail));
     };
     // The paper of a mount or a print is light whatever the scheme.

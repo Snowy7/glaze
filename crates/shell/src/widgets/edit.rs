@@ -770,6 +770,7 @@ pub fn picker(
     );
     if let Some(field) = state.field {
         field.set_style(&f.font(glaze_ui::TextRole::Body), theme.color.label);
+        let field_rect = super::views::field_line(&mut f, field_rect);
         field.set_rect(field_rect);
         f.push(Op::TextField {
             rect: field_rect,

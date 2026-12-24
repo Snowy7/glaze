@@ -3,17 +3,20 @@
 use crate::{
     app::{App, Message},
     block::{self, Block, Kind, Mark, Side, Span, TAG, Table},
-    code::{self, Tone},
     open::{Paper, Pictures},
 };
 use glaze_app::{
     Handle, Pool,
     glaze_ui::{
-        Image, Rgba, Role, TextRole, Theme,
+        Image, Rgba, Role, TextRole,
         el::{self, Align, El, Justify, Paint, Run, TextAlign, VirtualRows, col, icon, row, text, token},
         icons::Icon,
     },
     parts,
+};
+use glaze_writing::{
+    code::{self, Tone},
+    style,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -243,35 +246,16 @@ fn rtl(text: &str) -> bool {
     first.is_some_and(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'))
 }
 
-/// Behind marked words.
-pub fn marker(theme: &Theme) -> Rgba {
-    if theme.dark() { Rgba::new(0.98, 0.8, 0.25, 0.32) } else { Rgba::new(1.0, 0.85, 0.2, 0.5) }
-}
-const MARKER: Paint = Paint::Theme(marker);
+const MARKER: Paint = Paint::Theme(style::marker_ink);
 const FOUND: Paint = Paint::Theme(|t| if t.dark() { Rgba::new(1.0, 0.6, 0.1, 0.55) } else { Rgba::new(1.0, 0.65, 0.1, 0.55) });
 
-/// The ink of a kind of code, calm on both a light and a dark page.
-pub fn ink(tone: Tone, theme: &Theme) -> Rgba {
-    let of = |light: u32, dark: u32| {
-        let v = if theme.dark() { dark } else { light };
-        let part = |shift: u32| ((v >> shift) & 255) as f32 / 255.0;
-        Rgba::new(part(16), part(8), part(0), 1.0)
-    };
-    match tone {
-        Tone::Comment => theme.color.tertiary,
-        Tone::Text => of(0x2e7d4f, 0x9cd6a8),
-        Tone::Number => of(0xa85a00, 0xf0b278),
-        Tone::Word => of(0x8a3fa0, 0xd29be8),
-        Tone::Name => of(0x1f6fb2, 0x8cc4f5),
-    }
-}
 fn paint(tone: Tone) -> Paint {
     match tone {
-        Tone::Comment => Paint::Theme(|t| ink(Tone::Comment, t)),
-        Tone::Text => Paint::Theme(|t| ink(Tone::Text, t)),
-        Tone::Number => Paint::Theme(|t| ink(Tone::Number, t)),
-        Tone::Word => Paint::Theme(|t| ink(Tone::Word, t)),
-        Tone::Name => Paint::Theme(|t| ink(Tone::Name, t)),
+        Tone::Comment => Paint::Theme(|t| style::ink(Tone::Comment, t)),
+        Tone::Text => Paint::Theme(|t| style::ink(Tone::Text, t)),
+        Tone::Number => Paint::Theme(|t| style::ink(Tone::Number, t)),
+        Tone::Word => Paint::Theme(|t| style::ink(Tone::Word, t)),
+        Tone::Name => Paint::Theme(|t| style::ink(Tone::Name, t)),
     }
 }
 

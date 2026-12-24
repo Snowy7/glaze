@@ -19,11 +19,13 @@ pub struct TypeFilter {
 
 impl TypeFilter {
     /// Current lowercase filter text.
+    #[cfg(test)]
     pub fn query(&self) -> &str {
         &self.query
     }
 
     /// Whether any filter is active.
+    #[cfg(test)]
     pub fn active(&self) -> bool {
         !self.query.is_empty()
     }

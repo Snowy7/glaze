@@ -25,8 +25,6 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use crate::bridge::{ErrorCode, MediaAction, Out, Target, WidgetError};
 use crate::wake::{Msg, Waker};
 
-/// Bigger thumbnails are left out.
-const MAX_ARTWORK: u64 = 256 << 10;
 /// Coalesces the burst of SMTC events one track change produces.
 const SETTLE: Duration = Duration::from_millis(80);
 /// A position this far from where it should be by now is a seek.
@@ -410,7 +408,8 @@ impl Worker {
             "{app}\n{title}\n{artist}\n{}",
             album.as_deref().unwrap_or_default()
         );
-        if self.artwork.as_ref().is_none_or(|(k, _)| *k != key) {
+        // Players publish a song's cover a moment after its title: none yet is asked for again.
+        if self.artwork.as_ref().is_none_or(|(k, art)| *k != key || art.is_none()) {
             self.artwork = Some((key, artwork(&properties)));
         }
         Some(MediaState {
@@ -447,7 +446,7 @@ fn artwork(properties: &Properties) -> Option<String> {
         .join()
         .ok()?;
     let size = stream.Size().ok()?;
-    if size == 0 || size > MAX_ARTWORK {
+    if size == 0 || size > glaze_integrations::media::MAX_ARTWORK {
         return None;
     }
     let kind = stream

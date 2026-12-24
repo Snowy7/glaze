@@ -138,7 +138,7 @@ impl Widgets {
                 if let Some(entry) = self.entries.get_mut(id) {
                     entry.model.data["field_action"] = action.into();
                 }
-                self.open_field(id, None);
+                self.open_field(ui, id, hit, None);
             }
             Some(Hit::Select { action, options, selected }) => {
                 use glaze_ui::menu::{Entry, Menu, screen_at};

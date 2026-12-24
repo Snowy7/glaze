@@ -27,8 +27,9 @@ mod quote;
 mod rss;
 mod system;
 mod timer;
+pub use timer::text as timer_text;
 mod todo;
-mod toggles;
+pub(super) mod toggles;
 pub(crate) mod weather;
 mod integrations;
 pub(crate) mod plugin;
@@ -74,22 +75,37 @@ pub const EVENT_TITLE: HitId = 16;
 /// Edit mode: the selected widget's "…" chip, which opens its menu.
 pub const MORE: HitId = 17;
 pub const EVENT_COLOR: HitId = 20;
+/// Steps of an event's day and time.
+pub const EVENT_DAY_BACK: HitId = 30;
+pub const EVENT_DAY_ON: HitId = 31;
+pub const EVENT_EARLIER: HitId = 32;
+pub const EVENT_LATER: HitId = 33;
+/// From one day's events back to the month.
+pub const DAY_CLOSE: HitId = 34;
+/// Deletes the event being written again.
+pub const EVENT_DELETE: HitId = 35;
+/// A new task, while another is being written.
+pub const ADD_TASK: HitId = 36;
 
 /// The widgets' default family: Segoe UI Variable through its axes (the kit's ramp).
 pub const DEFAULT_FAMILY: &str = glaze_ui::VARIABLE;
 
-/// Quick toggles: setting key, label, Segoe Fluent glyph (kept for the setting's wire format)
-/// and the Settings page each opens.
-pub const TOGGLES: [(&str, &str, &str, &str); 8] = [
-    ("wifi", "Wi-Fi", "\u{E701}", "ms-settings:network-wifi"),
-    ("bluetooth", "Bluetooth", "\u{E702}", "ms-settings:bluetooth"),
-    ("focus", "Focus", "\u{E708}", "ms-settings:quiethours"),
-    ("airplane", "Airplane mode", "\u{E709}", "ms-settings:network-airplanemode"),
-    ("nightlight", "Night light", "\u{E706}", "ms-settings:nightlight"),
-    ("sound", "Sound", "\u{E767}", "ms-settings:sound"),
-    ("display", "Display", "\u{E7F4}", "ms-settings:display"),
-    ("battery", "Battery", "\u{E850}", "ms-settings:batterysaver"),
+/// Quick toggles' tiles: setting key, label and Settings page.
+pub const TOGGLES: [(&str, &str, &str); 8] = [
+    ("wifi", "Wi-Fi", "ms-settings:network-wifi"),
+    ("bluetooth", "Bluetooth", "ms-settings:bluetooth"),
+    ("focus", "Do not disturb", "ms-settings:quiethours"),
+    ("airplane", "Airplane mode", "ms-settings:network-airplanemode"),
+    ("nightlight", "Night light", "ms-settings:nightlight"),
+    ("sound", "Sound", "ms-settings:sound"),
+    ("display", "Display", "ms-settings:display"),
+    ("battery", "Battery", "ms-settings:batterysaver"),
 ];
+
+/// The tile a hit of Quick toggles belongs to.
+pub fn toggle_at(hit: HitId) -> Option<(&'static str, &'static str, &'static str)> {
+    TOGGLES.get(hit.checked_sub(ITEM)? as usize).copied()
+}
 
 /// Calendar event colours (stored by index in events).
 pub const EVENT_COLORS: [[u8; 3]; 6] = [
@@ -269,6 +285,7 @@ pub fn view(model: &Model, tokens: &Tokens, frame: Frame, text: &mut Text) -> Di
     }
     c.f.hit(BODY, rect, Role::Pane, &model.placed.widget, true, None);
     let body = c.body();
+    model.places.borrow_mut().clear();
     content(&mut c, body);
     if let Some(message) = &model.notice {
         notice(&mut c, message);
@@ -480,6 +497,12 @@ impl Ctx<'_> {
                 i += 1;
             }
         }
+        self.thumb(viewport, offset, height);
+    }
+
+    /// The thumb of a view scrolled `offset` px over content `height` px tall.
+    pub fn thumb(&mut self, viewport: Rect, offset: f32, height: f32) {
+        let max = (height - viewport.height()).max(0.0);
         let m = self.f.theme.metrics;
         let (w, inset) = (self.px(m.scrollbar - 1.0), self.px(2.0));
         let track = viewport.inflate(-inset);
@@ -489,14 +512,16 @@ impl Ctx<'_> {
             0.0
         };
         let top = if max > 0.0 {
-            track.top + (track.height() - thumb) * (offset / s / max)
+            track.top + (track.height() - thumb) * (offset / max).min(1.0)
         } else {
             track.top
         };
         let shown = max > 0.0 && self.m.hover.is_some();
         let color = self.color().scrollbar;
+        // Beside the content, in the widget's own margin where it has one.
+        let left = (viewport.right + self.px(4.0)).min(self.rect.right - w - self.px(3.0));
         self.f.fill(
-            Rect::new(viewport.right - w - self.px(1.0), top.round(), w, thumb.round()),
+            Rect::new(left, top.round(), w, thumb.round()),
             w / 2.0,
             if shown { color } else { Rgba::TRANSPARENT },
         );
@@ -576,22 +601,20 @@ impl Ctx<'_> {
     }
 }
 
-/// A text field: the kit's well, with the model's RichEdit field in it while one is open, else
-/// the placeholder. Hit [`FIELD`].
+/// A one-line text field: the kit's well, with the model's RichEdit field in it while one is
+/// open, and the placeholder until something is typed. Hit [`FIELD`].
 pub fn field(c: &mut Ctx, rect: Rect, hint: &str, icon: Option<Icon>) {
+    field_before(c, rect, hint, icon, 0.0);
+}
+/// A [`field`] whose text ends `after` px before the well does, for controls in it.
+pub fn field_before(c: &mut Ctx, rect: Rect, hint: &str, icon: Option<Icon>, after: f32) {
     let open = c.m.field.as_ref();
-    let mut inner = c.f.field_frame(rect, hint, open.is_none(), open.is_some(), icon);
+    let empty = open.is_none_or(|field| field.text().is_ok_and(|text| text.is_empty()));
+    let mut inner = c.f.field_frame(rect, hint, empty, open.is_some(), icon);
+    inner.right -= after;
     if let Some(field) = open {
         field.set_style(&c.f.font(TextRole::Body), c.f.theme.color.label);
-        // RichEdit draws its line at the top of its rect: a one-line field gets a rect one line
-        // tall, centred like the icon and the placeholder (as the launcher's search field).
-        if !field.multiline() {
-            let style = c.f.font(TextRole::Body);
-            let (_, h) = c.f.text.measure("Ag", &style);
-            let line = h.ceil().min(inner.height());
-            let top = (inner.top + (inner.height() - line) / 2.0).round();
-            inner = Rect { top, bottom: top + line, ..inner };
-        }
+        inner = field_line(&mut c.f, inner);
         field.set_rect(inner);
         c.f.push(Op::TextField {
             rect: inner,
@@ -600,6 +623,30 @@ pub fn field(c: &mut Ctx, rect: Rect, hint: &str, icon: Option<Icon>) {
         });
     }
     c.hit(FIELD, rect, Role::TextInput, hint);
+}
+
+/// Where a one-line field goes in `inner` to stand level with its icon and placeholder:
+/// RichEdit draws its line at the top of its rect.
+pub fn field_line(f: &mut glaze_ui::Frame, inner: Rect) -> Rect {
+    let style = f.font(TextRole::Body);
+    let line = f.text.measure("Ag", &style).1.ceil().min(inner.height());
+    let top = (inner.top + (inner.height() - line) / 2.0).round();
+    Rect { top, bottom: top + line, ..inner }
+}
+
+/// The model's open field where a text was read in `lines` lines around the middle of `rect`, with
+/// no frame of its own: the words stay where they were.
+pub fn field_in_place(c: &mut Ctx, rect: Rect, lines: usize) {
+    let Some(field) = c.m.field.as_ref() else { return };
+    let mut style = c.f.font(TextRole::Body);
+    style.size = style.size.round();
+    field.set_style(&style, c.f.theme.color.label);
+    // RichEdit's lines are as tall as their letters ask for.
+    style.family = "Segoe UI".into();
+    let height = c.f.text.measure("Ag", &style).1.round() * lines as f32;
+    let rect = Rect::new(rect.left, (rect.center().y - height / 2.0).round(), rect.width(), height);
+    field.set_rect(rect);
+    c.f.push(Op::TextField { rect, field: field.clone(), revision: field.revision() });
 }
 
 /// A notice (a failed action, a hint) along the bottom edge, up to two lines.
@@ -749,8 +796,22 @@ pub fn price_label(price: f64, currency: &str) -> String {
     if price != 0.0 && price.abs() < 0.000_000_000_1 {
         format!("{symbol}{price:.2e}")
     } else {
-        format!("{symbol}{price:.decimals$}")
+        let text = format!("{price:.decimals$}");
+        let (whole, rest) = text.split_at(text.find('.').unwrap_or(text.len()));
+        format!("{symbol}{}{rest}", grouped(whole))
     }
+}
+
+/// "95123" as "95,123".
+fn grouped(digits: &str) -> String {
+    let mut out = String::with_capacity(digits.len() + 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && digit != '-' && (digits.len() - i).is_multiple_of(3) && !out.ends_with('-') {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// "now", "5m", "3h", "2d", else the date.

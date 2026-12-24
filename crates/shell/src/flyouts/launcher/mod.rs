@@ -8,7 +8,7 @@
 //! Ctrl+Enter or Ctrl+K lists what else can be done with a result (`actions.rs`), and Escape
 //! goes back one step at a time.
 
-mod actions;
+pub(crate) mod actions;
 mod answer;
 mod calc;
 mod color;
@@ -19,7 +19,7 @@ mod emoji;
 mod item;
 mod rank;
 mod view;
-mod when;
+pub(crate) mod when;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -1,0 +1,24 @@
+[package]
+name = "glaze-writing"
+description = "Writing Markdown and code in a RichEdit: for Notes and the note on the desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glaze-ui.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_RichEdit",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[lints]
+workspace = true

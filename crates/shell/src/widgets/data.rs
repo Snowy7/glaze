@@ -1,6 +1,10 @@
-//! One sleeping worker lane for built-in fetches and file reads. Never an async runtime or a
-//! periodic poller: the UI sends work only when a visible instance's deadline expires.
+//! One sleeping worker lane for built-in fetches and file reads, and one for Quick toggles.
+//! Never an async runtime or a periodic poller: the UI sends work only when a visible
+//! instance's deadline expires.
 use super::model::{Widget, number, string};
+use super::switches::{self, Change, Switches};
+use glaze_bars::flyouts::{Lane, on_lane};
+use glaze_plugin_weather::location::native::Apartment;
 use glaze_plugin_weather::{client::OpenMeteo, http::Http, service::Service};
 use glaze_widgets::feed;
 use serde_json::{Map, Value, json};
@@ -49,9 +53,23 @@ pub enum Answer {
         generation: u64,
         result: Result<glaze_ui::Image, String>,
     },
+    /// What Quick toggles' request `ask` read back, and why its change failed.
+    Switches {
+        instance: String,
+        generation: u64,
+        ask: u32,
+        switches: Switches,
+        error: Option<String>,
+    },
+}
+/// Tells the widgets' window that an answer is waiting.
+fn wake(window: isize) {
+    // SAFETY: wake only; the queue owns all returned data.
+    let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), super::WM_DATA, WPARAM(0), LPARAM(0)) };
 }
 pub struct Worker {
     tx: Option<mpsc::Sender<Work>>,
+    switches: Option<Lane<Option<Apartment>>>,
     rx: mpsc::Receiver<Answer>,
     answers: mpsc::Sender<Answer>,
     window: isize,
@@ -62,6 +80,7 @@ impl Worker {
         let (answers, rx) = mpsc::channel();
         Self {
             tx: None,
+            switches: None,
             rx,
             answers,
             window: window.0 as isize,
@@ -74,6 +93,16 @@ impl Worker {
     pub fn next(&self) -> Option<Answer> {
         self.rx.try_recv().ok()
     }
+    /// Makes `change` for a Quick toggles widget, then reads every switch.
+    pub fn switch(&mut self, instance: &str, generation: u64, ask: u32, change: Option<Change>) {
+        let (instance, answers, window) = (instance.to_owned(), self.answers.clone(), self.window);
+        on_lane(&mut self.switches, "widget-switches", || Apartment::new().ok(), move |_| {
+            let (switches, error) = switches::run(change);
+            if answers.send(Answer::Switches { instance, generation, ask, switches, error }).is_ok() {
+                wake(window);
+            }
+        });
+    }
     pub fn send(&mut self, work: Work) {
         let tx = self.tx.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel::<Work>();
@@ -83,8 +112,7 @@ impl Worker {
             std::thread::Builder::new()
                 .name("widget-data".into())
                 .spawn(move || {
-                    let _apartment =
-                        glaze_plugin_weather::location::native::Apartment::new().ok();
+                    let _apartment = Apartment::new().ok();
                     let weather = Service::new(OpenMeteo::new(), Duration::from_secs(600));
                     if let Ok(data_dir) = glaze_widgets::files::user("plugin-data/weather") {
                         let _ = weather.initialize(&json!({"dataDir":data_dir}));
@@ -157,15 +185,7 @@ impl Worker {
                         if answers.send(answer).is_err() {
                             break;
                         }
-                        // SAFETY: wake only; the queue owns all returned data.
-                        let _ = unsafe {
-                            PostMessageW(
-                                Some(HWND(window as *mut _)),
-                                super::WM_DATA,
-                                WPARAM(0),
-                                LPARAM(0),
-                            )
-                        };
+                        wake(window);
                     }
                 })
                 .expect("widget worker");
@@ -216,24 +236,23 @@ fn fetch_crypto(http: &Http, settings: &Map<String, Value>) -> Result<Value, Str
         return Ok(json!({"coins":[]}));
     }
     let currency = string(settings, "currency", "usd");
-    let raw: Value = http
-        .get("https://api.coingecko.com/api/v3/simple/price")
+    let market: Vec<Value> = http
+        .get("https://api.coingecko.com/api/v3/coins/markets")
         .query("ids", ids.join(","))
-        .query("vs_currencies", currency)
-        .query("include_24hr_change", "true")
+        .query("vs_currency", currency)
         .json()?;
-    let coins:Vec<_>=ids.iter().filter_map(|id|Some(json!({"id":id,"name":coin_name(id),"price":raw[*id][currency].as_f64()?,"change":raw[*id][format!("{currency}_24h_change")]}))).collect();
-    let data:Map<String,Value>=ids.iter().map(|id|((*id).to_owned(),json!({"price":raw[*id][currency],"change":raw[*id][format!("{currency}_24h_change")]}))).collect();
-    Ok(
-        json!({"key":format!("{}|{currency}",ids.join(",")),"at":super::time::epoch_ms(),"data":data,"coins":coins}),
-    )
-}
-fn coin_name(id: &str) -> String {
-    let mut text = id.replace('-', " ");
-    if let Some(first) = text.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    text
+    // In the person's own order, each with the symbol it is traded under.
+    let coins: Vec<_> = ids
+        .iter()
+        .filter_map(|id| {
+            let coin = market.iter().find(|coin| coin["id"] == **id)?;
+            Some(json!({
+                "id": id, "symbol": coin["symbol"], "name": coin["name"],
+                "price": coin["current_price"].as_f64()?, "change": coin["price_change_percentage_24h"],
+            }))
+        })
+        .collect();
+    Ok(json!({"key": format!("{}|{currency}", ids.join(",")), "at": super::time::epoch_ms(), "coins": coins}))
 }
 fn fetch_rss(http: &Http, settings: &Map<String, Value>) -> Result<Value, String> {
     let urls: Vec<_> = settings

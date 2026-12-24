@@ -1,7 +1,6 @@
 //! What a file is, and what it shows: text to write in, or something to read.
 use crate::{
     block::{self, Block},
-    code::{self, Rules},
     document::{self, Document},
     grid::Grid,
     html, markdown, office, pdf, rtf,
@@ -9,6 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use glaze_app::{glaze_ui::Image, picture};
+use glaze_writing::code::{self, Rules};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},

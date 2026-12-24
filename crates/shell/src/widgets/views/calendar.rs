@@ -2,10 +2,11 @@
 //! date large, the next event), a **week strip**, the **month** with the selected day's events
 //! under it when tall, or the **agenda** of what is coming. Today is the one filled disc.
 use super::{
-    CANCEL, Ctx, DELETE_TASK, EDIT_TASK, EVENT_COLOR, EVENT_COLORS, EVENT_DATE, EVENT_TIME,
-    EVENT_TITLE, ITEM, NEXT, PREVIOUS, PRIMARY, TODAY, field,
+    CANCEL, Ctx, DAY_CLOSE, DELETE_TASK, EDIT_TASK, EVENT_COLOR, EVENT_COLORS, EVENT_DATE, EVENT_DAY_BACK, EVENT_DELETE,
+    EVENT_DAY_ON, EVENT_EARLIER, EVENT_LATER, EVENT_TIME, EVENT_TITLE, ITEM, NEXT, PREVIOUS, PRIMARY, TODAY,
+    field_before,
 };
-use crate::widgets::model::Model;
+use crate::widgets::model::{EventDraft, EventPart, Model};
 use crate::widgets::time;
 use glaze_bars::clock;
 use glaze_config::time::Hijri;
@@ -40,6 +41,10 @@ pub fn draw(c: &mut Ctx, r: Rect) {
         editor(c, r);
         return;
     }
+    if c.m.day_open {
+        return one_day(c, r);
+    }
+    c.m.day_listed.set(true);
     let s = c.s();
     let (w, h) = (c.rect.width() / s, c.rect.height() / s);
     let variant = c.m.str("variant", "month");
@@ -248,9 +253,27 @@ fn month(c: &mut Ctx, r: Rect) {
         let id = ITEM + (date.ordinal() - month.month.ordinal()) as u32 + 1;
         day(c, cell, *date, size, false, id);
     }
+    c.m.day_listed.set(list.is_some());
     if let Some(list) = list {
         day_events(c, list, &events);
     }
+}
+
+/// The chosen day's events, where the month leaves them no room.
+fn one_day(c: &mut Ctx, r: Rect) {
+    let color = c.color();
+    let button = c.px(28.0);
+    let (row, list) = r.take_top(button, c.px(6.0));
+    let (back, rest) = row.take_left(button, c.px(6.0));
+    let (add, title) = rest.take_right(button, c.px(6.0));
+    c.f.icon_button(DAY_CLOSE, back, Icon::ChevronLeft, 28.0, "Back to the month", false);
+    c.f.icon_button(PRIMARY, add, Icon::Add, 28.0, "Add event for selected day", false);
+    let style = c.f.font(TextRole::Headline);
+    let day = c.m.selected;
+    let label = if clock::preferences().hijri == Hijri::Off { time::day_label(day) } else { dual_label(c, day, title.width(), &style) };
+    c.styled(title, &label, &style, color.label, Align::Start, Align::Center);
+    let events = on(c.m, day);
+    day_events(c, list, &events);
 }
 
 /// A week: the weekday over each day's number; the selected day's events under it when tall.
@@ -301,6 +324,7 @@ fn strip(c: &mut Ctx, r: Rect) {
         let muted = time::month_start(&prefs, date, 0) != time::month_start(&prefs, c.m.selected, 0);
         day(c, Rect::new(x, top + cap_h, col_w, row_h), date, size, muted, time::WEEK_DAY + i as u32);
     }
+    c.m.day_listed.set(detail);
     if detail {
         let list = Rect {
             top: top + cap_h + row_h + c.px(8.0),
@@ -556,50 +580,109 @@ fn next_event(c: &mut Ctx, r: Rect, e: &Value) {
     c.text(rest, &label, TextRole::Footnote, color.secondary, Align::Start);
 }
 
-/// Adding or editing an event: the title field, the date and time, a colour, Save and Cancel.
+/// Adding or editing an event: its title, day and time to type or step through, a colour, Save
+/// and Cancel.
 fn editor(c: &mut Ctx, r: Rect) {
     let Some(draft) = &c.m.event_draft else { return };
-    let color = c.color();
-    let control = c.px(c.f.theme.metrics.control);
     let gap = c.px(8.0);
-    let (title, rest) = r.take_top(c.f.line(TextRole::Headline), gap);
-    c.text(title, "Event", TextRole::Headline, color.label, Align::Start);
-    let (hint_box, _) = title.take_right(title.width() * 0.6, 0.0);
-    c.text(hint_box, "Enter saves · Esc cancels", TextRole::Footnote, color.tertiary, Align::End);
+    let control = c.px(c.f.theme.metrics.control);
+    // Day and time share a row where both have room, or where a second row has none.
+    let together = r.width() >= c.px(300.0) || r.height() < 4.0 * control + 3.0 * gap;
+    let (row, rest) = r.take_top(control, gap);
+    part(c, row, draft, EventPart::Title, None);
     let (row, rest) = rest.take_top(control, gap);
-    let part = match draft.part {
-        crate::widgets::model::EventPart::Title => "Event title",
-        crate::widgets::model::EventPart::Date => "Date (YYYY-MM-DD)",
-        crate::widgets::model::EventPart::Time => "Time or blank for all day",
+    let days = Some([(EVENT_DAY_BACK, "Day before"), (EVENT_DAY_ON, "Day after")]);
+    let times = Some([(EVENT_EARLIER, "Earlier"), (EVENT_LATER, "Later")]);
+    let rest = if together {
+        let (time, day) = row.take_right((row.width() * 0.45).round(), gap);
+        part(c, day, draft, EventPart::Date, days);
+        part(c, time, draft, EventPart::Time, times);
+        rest
+    } else {
+        part(c, row, draft, EventPart::Date, days);
+        let (row, rest) = rest.take_top(control, gap);
+        part(c, row, draft, EventPart::Time, times);
+        rest
     };
-    field(c, row, part, Some(Icon::Edit));
-    let (row, rest) = rest.take_top(control, gap);
-    let time_label = if draft.time.is_empty() { "All day" } else { draft.time.as_str() };
-    let (time_w, _) = c.f.button_size(time_label, true);
-    let (date_w, _) = c.f.button_size(&draft.date, true);
-    let icons = date_w + time_w + gap <= row.width();
-    let (time_w, _) = c.f.button_size(time_label, icons);
-    let (time_box, date) = row.take_right(time_w.min(row.width() * 0.5), gap);
-    c.f.button(EVENT_DATE, date, &draft.date, icons.then_some(Icon::Calendar), ButtonKind::Gray, true);
-    c.f.button(EVENT_TIME, time_box, time_label, icons.then_some(Icon::Clock), ButtonKind::Gray, true);
-    let (row, rest) = rest.take_top(control, gap);
-    let title_label = format!("Title: {}", draft.title);
-    c.f.button(EVENT_TITLE, row, &title_label, None, ButtonKind::Plain, true);
-    let (swatches, rest) = rest.take_top(c.px(24.0), gap);
-    let d = c.px(22.0);
+    let d = c.px(20.0);
+    let step = d + c.px(8.0);
+    let swatches = EVENT_COLORS.len() as f32 * step - c.px(8.0);
+    // The colours stand beside the buttons, over them, or give way.
+    let two = c.px(160.0);
+    if rest.width() >= swatches + gap + two {
+        let (row, _) = rest.take_top(control, 0.0);
+        let (row, colors) = row.take_right(two, gap);
+        swatch_row(c, colors, draft, d, step);
+        end_buttons(c, row, gap);
+        return;
+    }
+    let rest = if rest.height() >= d + gap + control && rest.width() >= swatches {
+        let (row, rest) = rest.take_top(d, gap);
+        swatch_row(c, row, draft, d, step);
+        rest
+    } else {
+        rest
+    };
+    let (row, _) = rest.take_top(control, 0.0);
+    end_buttons(c, row, gap);
+}
+
+fn end_buttons(c: &mut Ctx, row: Rect, gap: f32) {
+    // An event that was there before can also go.
+    let row = if c.m.task_edit.is_some() {
+        let (delete, rest) = row.take_left(row.height(), gap);
+        c.f.icon_button(EVENT_DELETE, delete, Icon::Delete, row.height() / c.s(), "Delete event", false);
+        rest
+    } else {
+        row
+    };
+    let (cancel, save) = row.take_left(((row.width() - gap) / 2.0).floor(), gap);
+    c.f.button(CANCEL, cancel, "Cancel", None, ButtonKind::Gray, true);
+    c.f.button(PRIMARY, save, "Save", None, ButtonKind::Filled, true);
+}
+
+fn swatch_row(c: &mut Ctx, row: Rect, draft: &EventDraft, d: f32, step: f32) {
     for i in 0..EVENT_COLORS.len() {
-        let at = Rect::new(swatches.left + i as f32 * (d + c.px(8.0)), swatches.top, d, d);
+        let at = Rect::new(row.left + i as f32 * step, (row.center().y - d / 2.0).round(), d, d);
         let id = EVENT_COLOR + i as u32;
         c.f.fill(at, d / 2.0, event_color(i));
         c.f.wash(id, at, d / 2.0, true);
         c.f.focus_ring(id, at, d / 2.0);
         if draft.color == i {
-            c.icon(at, Icon::Check, 13.0, Rgba::rgb8([255; 3], 1.0));
+            c.icon(at, Icon::Check, 12.0, Rgba::rgb8([255; 3], 1.0));
         }
         c.f.hit(id, at, Role::RadioButton, &format!("Event color {}", i + 1), true, Some(draft.color == i));
     }
-    let (buttons, _) = rest.take_bottom(control, 0.0);
-    let (save, cancel) = buttons.take_left((buttons.width() - gap) / 2.0, gap);
-    c.f.button(PRIMARY, save, "Save", None, ButtonKind::Filled, true);
-    c.f.button(CANCEL, cancel, "Cancel", None, ButtonKind::Gray, true);
+}
+
+/// One part of an event in its well: the open field while it is typed, else what it says, with
+/// steps back and on at its end.
+fn part(c: &mut Ctx, rect: Rect, draft: &EventDraft, part: EventPart, steps: Option<[(u32, &str); 2]>) {
+    let (id, hint, icon) = match part {
+        EventPart::Title => (EVENT_TITLE, "Event title", Icon::Edit),
+        EventPart::Date => (EVENT_DATE, "Day", Icon::Calendar),
+        EventPart::Time => (EVENT_TIME, "All day", Icon::Clock),
+    };
+    let b = c.px(22.0);
+    let roomy = rect.width() >= c.px(if part == EventPart::Date { 170.0 } else { 130.0 });
+    let icon = (part == EventPart::Title || roomy).then_some(icon);
+    let steps = steps.filter(|_| rect.width() >= c.px(104.0));
+    let after = steps.map_or(0.0, |_| 2.0 * b);
+    if draft.part == part && c.m.field.is_some() {
+        field_before(c, rect, hint, icon, after);
+    } else {
+        let text = draft.shown(part);
+        let mut inner = c.f.field_frame(rect, hint, text.is_empty(), false, icon);
+        inner.right -= after;
+        let radius = c.f.control_radius(rect.height());
+        c.f.wash(id, rect, radius, true);
+        let ink = c.color().label;
+        c.text(inner, &text, TextRole::Body, ink, Align::Start);
+        c.hit(id, rect, Role::TextInput, hint);
+    }
+    for (i, (id, label)) in steps.into_iter().flatten().enumerate() {
+        let left = rect.right - c.px(4.0) - (2 - i) as f32 * b;
+        let at = Rect::new(left, (rect.center().y - b / 2.0).round(), b, b);
+        c.f.icon_button(id, at, [Icon::ChevronLeft, Icon::ChevronRight][i], 22.0, label, false);
+    }
 }

@@ -235,7 +235,9 @@ fn app_name(aumid: &str) -> String {
         Some(at) if name[at..].eq_ignore_ascii_case(".exe") => &name[..at],
         _ => name,
     };
-    name.rsplit('.').next().unwrap_or(name).to_owned()
+    let name = name.rsplit('.').next().unwrap_or(name);
+    // Glaze's own player is Media, as its window says.
+    if name == "glaze-media" { "Media".into() } else { name.to_owned() }
 }
 
 #[cfg(test)]

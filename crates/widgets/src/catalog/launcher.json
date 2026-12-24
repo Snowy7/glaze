@@ -60,19 +60,19 @@
       "default": [
         {
           "label": "Files",
-          "target": "C:\\Windows\\explorer.exe"
+          "target": "glaze-files.exe"
         },
         {
-          "label": "Notepad",
-          "target": "C:\\Windows\\System32\\notepad.exe"
+          "label": "Notes",
+          "target": "glaze-notes.exe"
         },
         {
           "label": "Calculator",
-          "target": "C:\\Windows\\System32\\calc.exe"
+          "target": "glaze-calculator.exe"
         },
         {
-          "label": "Paint",
-          "target": "C:\\Windows\\System32\\mspaint.exe"
+          "label": "Photos",
+          "target": "glaze-photos.exe"
         },
         {
           "label": "Terminal",
@@ -80,7 +80,7 @@
         },
         {
           "label": "Settings",
-          "target": "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+          "target": "glaze-settings.exe"
         }
       ]
     },

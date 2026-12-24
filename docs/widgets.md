@@ -87,15 +87,35 @@ only for instances still removed when edit mode ends (or the shell stops).
 beside the original (right, below, left, above, else the first free spot) and selects the copy.
 Instance limits apply. The display-frame ticker is armed only during dragging/resizing,
 crossfades, flip transitions or finite launch feedback. Ctrl+Alt+Shift+O and the legacy overlay
-message remain accepted by the native host. Calendar event entry remains an on-widget content
-interaction: title, validated date/time, six color swatches, Save/Enter and Cancel/Escape.
+message remain accepted by the native host.
+
+**Writing in a widget.** Everything typed on the desktop goes into one kind of field, a windowless
+RichEdit whose caret the renderer draws (a layered window never shows the system's).
+
+- A note is written where it is read: the same letters, sizes and marks, with the caret where the
+  click was. Lists go on with Enter and move with Tab, a click on a box ticks it, Ctrl+B and Ctrl+I
+  mark, and pasting takes plain text (`widgets/writing.rs`, on the `glaze-writing` crate that Notes
+  uses too).
+- A task is edited in place too, over up to four lines, with its words standing still. It keeps what
+  was typed when the focus goes elsewhere, a new one as well; Escape takes it back. Enter on a new
+  task starts the next one. Long tasks read on two lines, and the menu has Clear completed.
+- An event has its title, day and time in three fields. A day is typed as `25`, `25/12`, `fri` or
+  `tomorrow`, a time as `9:30` or `5pm` (nothing: all day), or stepped with the arrows. Tab goes
+  round, Enter saves, Escape cancels, the bin deletes an existing event, and a click elsewhere
+  leaves the event open. Days say their year only when it is another one. Where the month
+  has no room for a list, a click on a day with events shows them in its place.
+- A timer's length is typed on the dial while it stands still: `25`, `1:30`, `90s`, `1h 20m`.
+- While something is typed, the widget's menu begins with Cut, Copy, Paste and Select all.
+
+With the pointer on a day of Activity, the total's place says that day's count and date.
 
 **The widget menu.** Right-click any widget, in edit mode or not (or use "…", Enter or the menu
 key on the selected one), for a kit menu: the widget's name, its quick sizes, its quick options
 (switches for booleans, a submenu of choices for selects, presets for numbers, from the
 manifest's settings schema and its `when` conditions; options a widget no longer draws, such as
 weather's `animate`, are left out), Edit widgets (outside edit mode), Duplicate, Remove widget
-and "More settings…", which opens Studio for text, lists, pictures and everything else. Remove
+and "More settings…", which opens this widget's page in Studio (`glaze-studio --widget <instance>`)
+for text, lists, pictures and everything else. Remove
 and Duplicate from outside edit mode open edit mode first, so the pill can offer the undo.
 A plugin's options use the same rows and reach it as `event::options`.
 
@@ -173,9 +193,9 @@ Each widget repaints once when a hold starts or ends; an unchanged list presents
 |---|---|
 | `clock` | digital, dial, flip, greeting and world clocks; minute default, optional seconds |
 | `calendar` | reusable `glaze_ui::calendar::MonthGrid`, month navigation, day/agenda and local event entry |
-| `now-playing`, `media-pill` | one media view, session metadata/artwork and transport controls; ids retained |
-| `quick-toggles` | native action grid with pages |
-| `launcher` | real app icons, launches, editable web search |
+| `now-playing`, `media-pill` | one media view, session metadata/artwork and transport controls; ids retained. The pill over the windows and its glass go away while nothing plays |
+| `quick-toggles` | Control Center's switches (`widgets/switches.rs`), read when shown, when the pointer comes, after a change and once a minute; Display, Battery and a tile with nothing to switch open their page, and the menu opens any tile's |
+| `launcher` | real app icons, launches, editable web search; starts with Glaze's own apps |
 | `weather` | linked weather service, cached Open-Meteo data, WinHTTP worker |
 | `system-monitor` | CPU, memory, GPU and network snapshots; visible-only 2 s samples |
 | `timer` | focus/break/custom modes, start/pause/reset/skip and shared activity counts |
@@ -209,8 +229,7 @@ including network and each drive, so disabling a preceding metric never swaps tr
 
 Scrollable notes, tasks, feeds, event lists, world clocks, forecasts and app lists expose all content.
 Wheel, arrows, Page Up/Down and Home/End move the viewport; Tab/Shift+Tab traverse visible actions,
-and Enter/Space invoke them. Task rows also accept F2 and Delete. Escape cancels a task edit; blur
-commits it. A launcher query's first Escape clears it and its second Escape exits the field.
+and Enter/Space invoke them. Task rows also accept F2 and Delete. A launcher query's first Escape clears it and its second Escape exits the field.
 Focus has a visible outline. Hover reveals full media metadata and heatmap date/count descriptions.
 Launcher hover magnification and finite launch feedback run only in response to input.
 

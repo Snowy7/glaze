@@ -6,6 +6,7 @@ use glaze_ui::menu::{Entry, Menu, screen_at};
 use serde_json::Value;
 
 use super::model::Widget;
+use super::writing::{self, Edit};
 use super::{Widgets, edit, grid_for_bars, plugin_options};
 
 /// What a widget menu row does to its instance.
@@ -20,23 +21,34 @@ pub(super) enum Command {
     Arrange,
     Duplicate,
     Remove,
-    /// Opens Studio.
+    /// Opens Studio at this widget's settings.
     Studio,
+    /// Cuts, copies or pastes in the text being typed.
+    Edit(Edit),
+    /// Takes the done tasks out of a list.
+    ClearDone,
+    /// Opens the Settings page of the tile that was right-clicked.
+    Page(&'static str),
 }
 
 /// Options a widget still reads from old layouts but no longer draws; the menu leaves them out.
 const INERT: [(&str, &str); 1] = [("weather", "animate")];
 
-/// The menu's rows: the widget's name, its quick sizes (when it has more than one), its options,
+/// The menu's rows: the widget's name, what can be done to its text now (`first`), its quick sizes (when it has more than one), its options,
 /// then the actions. Edit widgets is offered only outside edit mode.
 pub(super) fn items(
     name: &str,
+    first: Vec<Entry<Command>>,
     sizes: &[(&'static str, [u32; 2])],
     current: [u32; 2],
     options: Vec<Entry<Command>>,
     editing: bool,
 ) -> Vec<Entry<Command>> {
     let mut rows = vec![Entry::Header(name.to_owned())];
+    if !first.is_empty() {
+        rows.extend(first);
+        rows.push(Entry::Separator);
+    }
     if sizes.len() > 1 {
         rows.extend(sizes.iter().map(|&(label, size)| Entry::radio(label, Command::Size(size), size == current)));
         rows.push(Entry::Separator);
@@ -78,7 +90,29 @@ impl Widgets {
         if plugin && let Some(glaze_plugin_sdk::View::Panel { menu: Some(item), .. }) = self.plugins.face_view(id).map(|face| &face.body) {
             options.push(Entry::action(&item.label, Command::Plugin(item.action.clone())));
         }
-        let rows = items(&manifest.name, &sizes, entry.model.placed.size, options, self.editing)
+        let mut first = Vec::new();
+        if let Some(field) = &entry.model.field {
+            let action = |label: &str, what, enabled| Entry::Action {
+                label: label.to_owned(),
+                command: Command::Edit(what),
+                checked: None,
+                enabled,
+            };
+            let chosen = writing::chosen(field);
+            first.extend([
+                action("Cut", Edit::Cut, chosen),
+                action("Copy", Edit::Copy, chosen),
+                action("Paste", Edit::Paste, true),
+                action("Select all", Edit::All, true),
+            ]);
+        } else if entry.model.tasks.iter().any(|task| task.done) {
+            first.push(Entry::action("Clear completed", Command::ClearDone));
+        } else if entry.model.kind == Widget::QuickToggles
+            && let Some((_, title, page)) = entry.model.hover.and_then(super::views::toggle_at)
+        {
+            first.push(Entry::action(&format!("{title} settings…"), Command::Page(page)));
+        }
+        let rows = items(&manifest.name, first, &sizes, entry.model.placed.size, options, self.editing)
             .into_iter()
             .map(|row| tag(row, id))
             .collect();
@@ -107,13 +141,30 @@ impl Widgets {
             }
             Command::Duplicate => self.duplicate(ui, id),
             Command::Remove => self.remove_widget(ui, id),
-            Command::Studio => crate::apps::open_studio(),
+            Command::Studio => crate::apps::open_studio_widget(id),
+            Command::Edit(what) => {
+                if let Some(field) = self.entries.get(id).and_then(|entry| entry.model.field.as_ref()) {
+                    field.focus();
+                    writing::edit(field, what);
+                }
+            }
+            Command::Page(page) => self.worker.send(super::data::Work::Launch(page.into())),
+            Command::ClearDone => {
+                let Some(entry) = self.entries.get_mut(id) else { return };
+                let m = &mut entry.model;
+                for at in (0..m.tasks.len()).rev().filter(|at| m.tasks[*at].done).collect::<Vec<_>>() {
+                    m.tasks.remove(at);
+                    m.remove_counted(at);
+                }
+                m.save_at = Some(std::time::Instant::now());
+                m.dirty = true;
+            }
         }
     }
 
     /// Sets one option of widget `id`: checked against its schema, saved (undoable in edit
     /// mode), then drawn; a plugin also hears it as `event::options`.
-    fn set_option(&mut self, id: &str, key: String, value: Value) {
+    pub(super) fn set_option(&mut self, id: &str, key: String, value: Value) {
         let Some(entry) = self.entries.get(id) else { return };
         let Some(installed) = self.registry.get(&entry.model.placed.widget) else { return };
         let feedback = match (entry.model.kind, key.as_str(), value.as_bool()) {
@@ -168,7 +219,7 @@ mod tests {
     fn the_menu_offers_sizes_options_and_actions_in_that_order() {
         let options = vec![Entry::check("Show seconds", Command::Set("showSeconds".into(), true.into()), false)];
         let sizes = [("Small", [4, 3]), ("Medium", [6, 4]), ("Large", [8, 5])];
-        let rows = items("Clock", &sizes, [6, 4], options, false);
+        let rows = items("Clock", Vec::new(), &sizes, [6, 4], options, false);
         let labels: Vec<_> = rows.iter().map(Entry::label).collect();
         assert_eq!(
             labels,
@@ -176,7 +227,7 @@ mod tests {
         );
         let Entry::Action { checked, .. } = rows[2].plain() else { panic!("a size row") };
         assert_eq!(*checked, Some(true), "the current size is checked");
-        let editing = items("Clock", &sizes[..1], [6, 4], Vec::new(), true);
+        let editing = items("Clock", Vec::new(), &sizes[..1], [6, 4], Vec::new(), true);
         let labels: Vec<_> = editing.iter().map(Entry::label).collect();
         assert_eq!(labels, ["Clock", "Duplicate", "Remove widget", "", "More settings…"], "one size is no choice");
     }

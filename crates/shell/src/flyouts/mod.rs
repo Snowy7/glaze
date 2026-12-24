@@ -22,7 +22,7 @@ mod filter;
 mod glass_live;
 pub(crate) mod kit;
 mod language;
-mod launcher;
+pub(crate) mod launcher;
 mod level;
 pub mod look;
 mod menu_hold;

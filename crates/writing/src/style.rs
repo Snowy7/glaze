@@ -1,9 +1,7 @@
 //! How text looks while it is written: Markdown shows what its marks mean, with the marks
 //! themselves quiet, and code has its colours. Only the look changes, never the text.
-use crate::{
-    code::{self, Rules, Tone},
-    markdown,
-};
+use crate::code::{self, Rules, Tone};
+use glaze_ui::{Rgba, Theme};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
@@ -37,6 +35,34 @@ pub struct Piece {
     pub start: i32,
     pub end: i32,
     pub look: Look,
+}
+
+/// Behind marked words.
+pub fn marker_ink(theme: &Theme) -> Rgba {
+    if theme.dark() { Rgba::new(0.98, 0.8, 0.25, 0.32) } else { Rgba::new(1.0, 0.85, 0.2, 0.5) }
+}
+
+/// The ink of a kind of code, calm on both a light and a dark page.
+pub fn ink(tone: Tone, theme: &Theme) -> Rgba {
+    let of = |light: u32, dark: u32| {
+        let v = if theme.dark() { dark } else { light };
+        let part = |shift: u32| ((v >> shift) & 255) as f32 / 255.0;
+        Rgba::new(part(16), part(8), part(0), 1.0)
+    };
+    match tone {
+        Tone::Comment => theme.color.tertiary,
+        Tone::Text => of(0x2e7d4f, 0x9cd6a8),
+        Tone::Number => of(0xa85a00, 0xf0b278),
+        Tone::Word => of(0x8a3fa0, 0xd29be8),
+        Tone::Name => of(0x1f6fb2, 0x8cc4f5),
+    }
+}
+/// Where a tag that starts here ends: letters and numbers, not only numbers.
+pub fn tag(text: &str) -> Option<usize> {
+    let body = text.strip_prefix('#')?;
+    let end = body.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))).unwrap_or(body.len());
+    let name = &body[..end];
+    (name.chars().any(char::is_alphabetic) && !name.ends_with('/')).then_some(end + 1)
 }
 
 /// Every byte's look, painted over in the order things nest.
@@ -230,7 +256,7 @@ fn words(c: &mut Canvas, range: Range<usize>) {
         let rest = &text[i..];
         let fresh = c.text[..range.start + i].chars().next_back().is_none_or(|p| p.is_whitespace() || p == '(');
         let (len, ink) = match rest.as_bytes()[0] {
-            b'#' if fresh => (markdown::tag(rest), Ink::Link),
+            b'#' if fresh => (tag(rest), Ink::Link),
             b'h' if fresh && (rest.starts_with("https://") || rest.starts_with("http://")) => {
                 (Some(rest.find(char::is_whitespace).unwrap_or(rest.len())), Ink::Link)
             }

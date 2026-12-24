@@ -10,6 +10,7 @@ unsafe extern "system" {
 
 #[test]
 fn visible_typing() -> Result<()> {
+    let _one = alone();
     let name = HSTRING::from(format!("NotesTest{}", std::process::id()));
     // SAFETY: an independent desktop, only bound to the new thread until it exits.
     unsafe {
@@ -38,13 +39,13 @@ fn visible_typing() -> Result<()> {
                     SetWindowLongPtrW(parent, GWL_EXSTYLE, (WS_EX_LAYERED | WS_EX_TOOLWINDOW).0 as isize);
                     present()?;
                 }
-                let code = crate::code::rules("rs").context("Rust rules")?;
+                let code = glaze_writing::code::rules("rs").context("Rust rules")?;
                 for dress in [None, Some(Dress::Markdown), Some(Dress::Code(code))] {
                     let e = Editor::new(parent, "", dress).context("creating editor")?;
                     for zoom in [100, 150] {
                         for scheme in [glaze_app::glaze_ui::Scheme::Dark, glaze_app::glaze_ui::Scheme::Light] {
                             eprintln!("glass={glass}, zoom={zoom}, scheme={scheme:?}, dressed={}", dress.is_some());
-                            let theme = Theme::new(glaze_app::glaze_ui::Style::Liquid, scheme, Rgba::new(0., 0.5, 1., 1.));
+                            let theme = Theme::new(glaze_app::glaze_ui::Style::Liquid, scheme, glaze_app::glaze_ui::Rgba::new(0., 0.5, 1., 1.));
                             let place = || e.place(Rect::new(0., 0., 450., 260.), &theme, "", 16, zoom, true);
                             place();
                             let _ = SetFocus(Some(e.hwnd));

@@ -61,7 +61,7 @@
       "key": "showSeconds",
       "faces": ["desk", "flip", "analog"],
       "type": "boolean",
-      "label": "Seconds (Digital, Flip, Analog)",
+      "label": "Seconds",
       "group": "Time",
       "default": false
     },
@@ -76,7 +76,7 @@
       "key": "zones",
       "faces": ["world"],
       "type": "list",
-      "label": "Cities (World face)",
+      "label": "Cities",
       "group": "World",
       "maxItems": 8,
       "fields": [

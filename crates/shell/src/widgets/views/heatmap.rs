@@ -1,7 +1,8 @@
 //! Activity: finished tasks and focus sessions per day. **Weeks** (a column per week, as
 //! GitHub's graph, with the total and a legend), **month** (this month's days as squares with
 //! their numbers) or **streak** (the days in a row, and the last four weeks as a strip).
-//! Squares step from the quiet fill to the accent in four levels.
+//! Squares step from the quiet fill to the accent in four levels. While the pointer is on a
+//! day, the total's place says that day's.
 use super::{Ctx, ITEM};
 use glaze_ui::calendar::{Date, MONTHS, MonthGrid, WEEKDAYS};
 use glaze_ui::icons::Icon;
@@ -41,19 +42,29 @@ fn count(c: &Ctx, date: Date) -> u32 {
     c.m.counts.get(&date.key()).copied().unwrap_or(0)
 }
 
-/// A square for `date` with its hit (and its tooltip text as the label).
-fn square(c: &mut Ctx, id: u32, rect: Rect, date: Date, level: &impl Fn(u32) -> u32) {
+fn day_text(c: &Ctx, date: Date) -> String {
+    let day = super::super::time::date_label(date, false);
+    match count(c, date) {
+        0 => format!("{day}: no activity"),
+        n => format!("{day}: {n} done"),
+    }
+}
+
+/// Whether the pointer is on day `id`, for the views' totals.
+fn pointed(c: &Ctx, id: u32, date: Date) -> Option<Date> {
+    (c.m.hover == Some(id) && date <= c.now.date).then_some(date)
+}
+
+/// A square for `date` with its hit; its day when the pointer is on it.
+fn square(c: &mut Ctx, id: u32, rect: Rect, date: Date, level: &impl Fn(u32) -> u32) -> Option<Date> {
     let n = count(c, date);
     let future = date > c.now.date;
     let radius = (rect.width() * 0.28).round();
     c.f.fill(rect, radius, shade(c, level(n), future));
-    let label = if n == 0 {
-        format!("{}: no activity", super::super::time::date_label(date, false))
-    } else {
-        format!("{}: {n} done", super::super::time::date_label(date, false))
-    };
+    let label = day_text(c, date);
     c.f.wash(id, rect, radius, true);
     c.f.hit(id, rect, Role::Button, &label, true, None);
+    pointed(c, id, date)
 }
 
 fn weeks(c: &mut Ctx, r: Rect) {
@@ -64,17 +75,11 @@ fn weeks(c: &mut Ctx, r: Rect) {
     let h = c.rect.height() / s;
     let labels = c.m.flag("labels", true);
     let legend = c.m.flag("legend", true) && h > 120.0;
-    // The total over its caption at the top.
+    // The total and its caption at the top, written once the day under the pointer is known.
     let (head, rest) = if h > 120.0 {
-        let size = (h * 0.15).clamp(20.0, 40.0);
-        let style = c.display(size, 500);
-        let big = (style.size * 1.1).round();
-        let (head, rest) = r.take_top(big, c.px(8.0));
-        let tw = c.f.text.measure(&total.to_string(), &style).0;
-        c.styled(head, &total.to_string(), &style, color.label, Align::Start, Align::Center);
-        let caption = Rect { left: head.left + tw + c.px(8.0), ..head };
-        c.text(caption, "done", TextRole::Footnote, color.secondary, Align::Start);
-        (Some(head), rest)
+        let style = c.display((h * 0.15).clamp(20.0, 40.0), 500);
+        let (head, rest) = r.take_top((style.size * 1.1).round(), c.px(8.0));
+        (Some((head, style)), rest)
     } else {
         (None, r)
     };
@@ -95,15 +100,6 @@ fn weeks(c: &mut Ctx, r: Rect) {
     let first = today.add_days(-i64::from((today.weekday() + 7 - week_start) % 7) - (cols as i64 - 1) * 7);
     let grid_w = cols as f32 * (cell + gap) - gap;
     let left = plot.right - grid_w;
-    // A short strip keeps the total at its left when the weeks leave room for it.
-    if head.is_none() && left - plot.left - label_w >= c.px(90.0) {
-        let style = c.display(24.0, 500);
-        let (a, b) = ((style.size * 1.15).round(), c.f.line(TextRole::Caption));
-        let y = plot.top + ((plot.height() - a - b) / 2.0).round();
-        let w = left - plot.left - label_w - c.px(12.0);
-        c.styled(Rect::new(plot.left, y, w, a), &total.to_string(), &style, color.label, Align::Start, Align::Center);
-        c.text(Rect::new(plot.left, y + a, w, b), "done", TextRole::Caption, color.secondary, Align::Start);
-    }
     let top = plot.top + month_row + ((plot.height() - month_row - 7.0 * (cell + gap) + gap) / 2.0).max(0.0).round();
     if label_w > 0.0 {
         for row in [1, 3, 5] {
@@ -113,6 +109,7 @@ fn weeks(c: &mut Ctx, r: Rect) {
         }
     }
     let mut label_end = f32::MIN;
+    let mut day = None;
     for col in 0..cols {
         for row in 0..7 {
             let date = first.add_days((col * 7 + row) as i64);
@@ -129,8 +126,25 @@ fn weeks(c: &mut Ctx, r: Rect) {
                 continue;
             }
             let rect = Rect::new(x, top + row as f32 * (cell + gap), cell, cell);
-            square(c, ITEM + (col * 7 + row) as u32, rect, date, &level);
+            day = day.or(square(c, ITEM + (col * 7 + row) as u32, rect, date, &level));
         }
+    }
+    let shown = day.map_or(total, |d| count(c, d)).to_string();
+    if let Some((head, style)) = head {
+        let tw = c.f.text.measure(&shown, &style).0;
+        c.styled(head, &shown, &style, color.label, Align::Start, Align::Center);
+        let caption = Rect { left: head.left + tw + c.px(8.0), ..head };
+        let words = day.map_or("done".into(), |d| format!("done on {}", super::super::time::day_label(d)));
+        c.text(caption, &words, TextRole::Footnote, color.secondary, Align::Start);
+    } else if left - plot.left - label_w >= c.px(90.0) {
+        // A short strip keeps the total at its left when the weeks leave room for it.
+        let style = c.display(24.0, 500);
+        let (a, b) = ((style.size * 1.15).round(), c.f.line(TextRole::Caption));
+        let y = plot.top + ((plot.height() - a - b) / 2.0).round();
+        let w = left - plot.left - label_w - c.px(12.0);
+        c.styled(Rect::new(plot.left, y, w, a), &shown, &style, color.label, Align::Start, Align::Center);
+        let words = day.map_or("done".into(), |d| super::super::time::date_label(d, false));
+        c.text(Rect::new(plot.left, y + a, w, b), &words, TextRole::Caption, color.secondary, Align::Start);
     }
     if let Some(foot) = foot {
         // Less ▪▪▪▪▪ More, at the right.
@@ -177,14 +191,19 @@ fn month(c: &mut Ctx, r: Rect) {
     };
     let style = c.display(size, 500);
     let total: u32 = grid.cells.iter().flatten().map(|d| count(c, *d)).sum();
+    let day = grid.cells.iter().enumerate().find_map(|(i, d)| pointed(c, ITEM + i as u32, (*d)?));
+    let done = match day {
+        Some(d) => format!("{} {}: {} done", WEEKDAYS[d.weekday() as usize], d.day, count(c, d)),
+        None => format!("{total} done"),
+    };
     if wide {
         let (a, b) = ((style.size * 1.15).round(), c.f.line(TextRole::Footnote));
         let y = title_box.top + ((title_box.height() - a - b) / 2.0).round();
         c.styled(Rect::new(title_box.left, y, title_box.width(), a), MONTHS[today.month as usize - 1], &style, color.label, Align::Start, Align::Center);
-        c.text(Rect::new(title_box.left, y + a, title_box.width(), b), &format!("{total} done"), TextRole::Footnote, color.secondary, Align::Start);
+        c.text(Rect::new(title_box.left, y + a, title_box.width(), b), &done, TextRole::Footnote, color.secondary, Align::Start);
     } else {
         c.styled(title_box, MONTHS[today.month as usize - 1], &style, color.label, Align::Start, Align::Center);
-        c.text(title_box, &format!("{total} done"), TextRole::Footnote, color.secondary, Align::End);
+        c.text(title_box, &done, TextRole::Footnote, color.secondary, Align::End);
     }
     let u = (plot.width() / 7.0).min(plot.height() / rows as f32).floor();
     let gap = (u * 0.1).max(c.px(2.0)).round();
@@ -231,11 +250,14 @@ fn streak(c: &mut Ctx, r: Rect) {
     let n = 28;
     let gap = c.px(2.0);
     let w = ((strip.width() + gap) / n as f32 - gap).floor();
+    let mut on = None;
     for i in 0..n {
         let date = today.add_days(i as i64 - (n as i64 - 1));
+        on = on.or(pointed(c, ITEM + i as u32, date));
         let rect = Rect::new(strip.left + i as f32 * (w + gap), strip.top, w, strip.height());
         c.f.fill(rect, (strip.height() * 0.35).round(), shade(c, level(count(c, date)), false));
-        c.hit(ITEM + i as u32, rect, Role::Button, &date.key());
+        let label = day_text(c, date);
+        c.hit(ITEM + i as u32, rect, Role::Button, &label);
     }
     let side = top.width() > c.px(190.0);
     let (stats, main) = if side { top.take_right((top.width() * 0.38).round(), c.px(12.0)) } else { (Rect::new(0.0, 0.0, 0.0, 0.0), top) };
@@ -248,7 +270,11 @@ fn streak(c: &mut Ctx, r: Rect) {
     let unit = c.f.line(TextRole::Callout);
     let y = rest.top + ((rest.height() - nh - unit) / 2.0).round();
     c.styled(Rect::new(rest.left, y, rest.width(), nh), &current.to_string(), &style, color.label, Align::Start, Align::Center);
-    c.text(Rect::new(rest.left, y + nh, rest.width(), unit), if current == 1 { "day in a row" } else { "days in a row" }, TextRole::Callout, color.secondary, Align::Start);
+    let words = match on {
+        Some(d) => day_text(c, d),
+        None => if current == 1 { "day in a row" } else { "days in a row" }.into(),
+    };
+    c.text(Rect::new(rest.left, y + nh, rest.width(), unit), &words, TextRole::Callout, color.secondary, Align::Start);
     if side {
         let best = best_streak(c);
         let lines = [("Best", best.to_string()), ("Total", total.to_string())];

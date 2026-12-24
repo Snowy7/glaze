@@ -4,7 +4,7 @@
   "category": "System",
   "version": "1.0.0",
   "author": "Glaze",
-  "description": "Phone-style quick settings tiles that open the matching Windows Settings page, with live Wi-Fi and battery status.",
+  "description": "Switches for Wi-Fi, Bluetooth, do not disturb, airplane mode, night light and sound, with the display and battery beside them.",
   "size": {
     "default": [8, 4],
     "min": [4, 2],
@@ -58,7 +58,7 @@
     {
       "key": "focus",
       "type": "boolean",
-      "label": "Focus (do not disturb)",
+      "label": "Do not disturb",
       "group": "Tiles",
       "default": true
     },

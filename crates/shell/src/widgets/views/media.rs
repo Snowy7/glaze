@@ -392,8 +392,11 @@ fn pill(c: &mut Ctx, t: &Track) {
     }
     let h = rect.height();
     let pad = ((h - (h - c.px(16.0)).clamp(c.px(44.0), c.px(72.0))) / 2.0).max(c.px(6.0)) + c.px(4.0);
-    let inner = rect.inset(glaze_ui::Insets::xy((h / 2.0 - c.px(10.0)).max(pad), pad));
-    let cap_h = inner.height();
+    // How far the round end leaves its edge at the height of the cover's corners.
+    let round = |height: f32| h / 2.0 - ((h / 2.0).powi(2) - (height / 2.0).powi(2)).max(0.0).sqrt();
+    let cap_h = h - 2.0 * pad;
+    let inner = Rect::new(rect.left + (round(cap_h) + c.px(6.0)).round(), rect.top + pad, 0.0, cap_h);
+    let inner = Rect { right: rect.right - c.px(14.0), ..inner };
     let art_side = (cap_h).floor();
     if t.title.is_empty() {
         let (art, rest) = inner.take_left(art_side, c.px(10.0));
@@ -408,19 +411,21 @@ fn pill(c: &mut Ctx, t: &Track) {
     let play = (rect.height() * 0.52).min(cap_h + c.px(6.0)).min(c.px(40.0)).round();
     let skip = (rect.height() * 0.44).min(cap_h).min(c.px(32.0)).round();
     let mini = variant == "mini";
-    let skips = !mini && rect.width() / s > 260.0;
     let gap = c.px(2.0);
-    let controls = if skips { play + 2.0 * (skip + gap) } else { play };
+    // The song's name comes before the buttons beside play: next goes last.
+    let room = rest.width() - play - c.px(8.0) - c.px(96.0);
+    let beside = if mini { 0 } else { ((room / (skip + gap)).max(0.0) as usize).min(2) };
+    let controls = play + beside as f32 * (skip + gap);
     let (buttons, text) = rest.take_right(controls, c.px(8.0));
     let row = buttons.place(controls, play, Align::End, Align::Center);
     let mut x = row.left;
-    if skips {
+    if beside == 2 {
         c.f.icon_button(PREVIOUS, Rect::new(x, row.top, skip, play), Icon::Previous, skip / s, "Previous track", false);
         x += skip + gap;
     }
     c.f.icon_button(PRIMARY, Rect::new(x, row.top, play, play), if t.playing { Icon::Pause } else { Icon::Play }, play / s, "Play or pause", false);
     x += play + gap;
-    if skips {
+    if beside > 0 {
         c.f.icon_button(NEXT, Rect::new(x, row.top, skip, play), Icon::Next, skip / s, "Next track", false);
     }
     if mini {
@@ -509,6 +514,8 @@ fn app_name(app: &str) -> String {
     } else {
         let stem = app.rsplit(['\\', '/']).next().unwrap_or(app);
         let stem = stem.strip_suffix(".exe").unwrap_or(stem);
+        // Glaze's own player is Media, as its window says.
+        let stem = stem.strip_prefix("glaze-").unwrap_or(stem);
         let mut chars = stem.chars();
         chars
             .next()
@@ -520,5 +527,6 @@ fn app_name(app: &str) -> String {
 fn media_sources_read_as_app_names() {
     assert_eq!(app_name("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "Spotify");
     assert_eq!(app_name("chrome.exe"), "Chrome");
+    assert_eq!(app_name("glaze-media.exe"), "Media");
     assert_eq!(app_name(r"C:\Apps\foobar2000.exe"), "Foobar2000");
 }

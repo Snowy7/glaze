@@ -286,9 +286,6 @@ impl Launcher {
                 field.set_rect(text);
                 field.set_style(&style, c.label);
                 f.push(Op::TextField { rect: text, field: field.clone(), revision: field.revision() });
-                if let Some(caret) = field.caret() {
-                    f.fill(caret, 0.0, c.label);
-                }
             }
             None => plain(f, &self.query, c.label),
         }

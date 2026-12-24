@@ -21,6 +21,7 @@ use glaze_app::{
     kit::{Menu, MenuItem, Segmented, Tab, TabStrip},
     parts::{self, TitleBar, count},
 };
+use glaze_writing::Page as _;
 use std::{
     path::Path,
     sync::Arc,

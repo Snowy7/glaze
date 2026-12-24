@@ -85,6 +85,21 @@ impl IMMNotificationClient_Impl for DeviceChanged_Impl {
     }
 }
 
+/// Whether the default output plays (isn't muted), after setting that to `on` when given. For
+/// one look; [`Audio`] follows it. Needs COM on the calling thread.
+pub fn playing(on: Option<bool>) -> Option<bool> {
+    // SAFETY: COM calls on objects made and owned here; a null event context.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let volume = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()?;
+        if let Some(on) = on {
+            volume.SetMute(!on, std::ptr::null()).ok()?;
+        }
+        Some(!volume.GetMute().ok()?.as_bool())
+    }
+}
+
 /// A default device's volume, followed across device changes.
 pub struct Audio {
     enumerator: IMMDeviceEnumerator,

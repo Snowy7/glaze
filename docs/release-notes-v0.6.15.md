@@ -23,9 +23,12 @@ Download **GlazeSetup-0.6.15-x64.exe** for Windows x64 and run it over your exis
 
 **Settings → Apps → Windows' own apps** shows what came with your PC, how much of the disk and memory each one takes, and which of them start by themselves. Turn off starting in the background, or remove an app. Everything can be put back from the same page, and parts that Windows needs aren't offered.
 
+The dock's menu has check marks now, so you can see what is on.
+
 ## Tasks
 
 - **A new layout.** Processes, performance and startup programs sit in a rail that folds away, with denser rows and larger graphs.
+- **The graphs begin when you sign in**, not when you open Tasks. Glaze keeps the last hour and, by the minute, the last day in memory. Choose **All** to see it. It's only numbers, never written to disk.
 - **Performance** shows the processor, memory, disks, network and graphics cards with what is inside them: speeds, slots, temperatures where the PC tells them.
 - **What's slowing this PC down** names what is in the way right now, and why.
 
@@ -35,21 +38,49 @@ Download **GlazeSetup-0.6.15-x64.exe** for Windows x64 and run it over your exis
 - **A plain text workspace** for opening and editing files, beside your notes.
 - It fits small windows, and keeps your place and your selection when you switch.
 
+## Widgets
+
+- **Notes on the desktop are written where they are read.** The text keeps its size and marks, the cursor stands where you clicked, lists go on by themselves, and a click ticks a box. Before, the note turned into a grey box without a cursor. Arabic and Hebrew notes read in the right order now.
+- **A cursor in every widget's text field**, and Cut, Copy and Paste in the right-click menu.
+- **To do** edits a task right where it stands, over several lines if it is long. It keeps what you typed when you click elsewhere and clears the completed ones from its menu.
+- **Calendar:** type a day as "fri" or "25/12" and a time as "5pm", or step through them. An event you are writing stays until you save or cancel it, and one that exists has a delete button. Click a day to see its events, also in a small calendar.
+- **Timer:** click the time and type a new one, such as 25, 1:30 or 90s.
+- **Quick toggles really switch now:** Wi-Fi, Bluetooth, do not disturb, airplane mode, night light and sound turn on and off with a click and show their real state. Before, they only opened Settings. What your PC doesn't have, such as a battery, has no button.
+- **Activity** says what you finished on the day under the pointer.
+- **Now playing** shows the cover of songs from more players, Glaze's Media among them, also when it comes late, and the pill keeps room for the title.
+- **The list for adding widgets no longer opens behind them**, which happened with some console programs open, and a widget you drag stays clear above the place it will land.
+- The launcher starts with Glaze's own apps, prices in Markets are no longer cut off, the pill over your windows goes away while nothing plays, and "More settings…" opens the settings of that widget.
+- The "Hello" example plugin no longer comes with Glaze, so its entry is gone from the desktop menu.
+
 ## Files, search and the launcher
 
 - **You can see that Glaze is still reading your drives.** The launcher and Files say so, with how far they are, and show what they have found so far instead of nothing.
 - **Names are found while the index is still loading** after a restart.
-- **Archives open like folders**, and copies between SSDs run side by side.
+- **The index catches up faster after a restart**: the first search answered after 0.4 seconds instead of 1.4 in our test, with 6.3 million files.
+- **More archives open like folders:** 7z, RAR and tar next to ZIP. Copies between SSDs run side by side.
+- **Search inside documents** with `text:` and a word, in Word, Excel, PowerPoint and OpenDocument files too.
+- **Cloud folders and Linux (WSL)** are in the sidebar. **F11** fills the screen, and Ctrl+Y deletes again what you brought back with Ctrl+Z.
+
+## Settings
+
+- **VPN:** connect and disconnect the ones Windows knows.
+- **Sound for each app:** choose where an app plays and which microphone it uses.
+- **Security** shows at a glance whether antivirus, firewall, drive encryption and Secure Boot are on.
+- **Microsoft Edge** can stop loading itself in the background.
 
 ## Lighter
 
+- **On a PC without a graphics card** (a virtual machine, or a missing driver) moving wallpapers hold still. They used to take the whole processor. Videos work there too now, as a still picture.
+- **When a wallpaper can't be opened**, for example because its video was deleted, you see another one and Studio says why. Before, the desktop turned dark red.
+- **Settings always arrive.** On a PC that was busy while signing in, Glaze could miss every later change to the wallpaper, rotation and search until it was restarted.
 - **A minimized app of Glaze's could keep a processor core busy** until you opened it again. In our test Clock used 69 % of one core while minimized. It uses 0.3 % now.
-- **Everything is more compact:** rows, title bars and sidebars in every app, with the same size of text.
+- **Everything is more compact:** rows, title bars and sidebars in every app, with the same size of text. Buttons share a row with what they belong to instead of taking one of their own, and what is folded away opens again with a click.
 
 ## Also new
 
-- **Agents** can read performance, find what slows the PC down, search online wallpapers and switch Glaze's window for opening and saving files.
+- **Agents** can read performance since sign-in, find what slows the PC down, search online wallpapers, open archives, set the sound for an app and switch Glaze's window for opening and saving files.
 - **Page Down, End and clicking beside the scroll bar** scroll every page of Studio.
+- **What's new** shows the changes with pictures after an update, and lets you choose the new bar options right there.
 - **The question about error reports** comes first in the first run.
 - **Studio no longer covers the bars** on small screens.
 - **Removing Glaze gives back** the Windows apps and background work you turned off in it.

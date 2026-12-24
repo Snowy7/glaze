@@ -25,6 +25,7 @@ use glaze_app::{
     ocr::Word,
     picture,
 };
+use glaze_writing::Page as _;
 use std::{
     cell::RefCell,
     ops::Range,

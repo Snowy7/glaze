@@ -1,11 +1,11 @@
 //! Per-instance native state. Persisted values retain the HTML widgets' keys and JSON shapes.
 use super::time::{self, Stamp};
 use glaze_ui::calendar::Date;
-use glaze_ui::{Image, TextField};
+use glaze_ui::{HitId, Image, Point, Rect, Text, TextField, TextStyle};
 use glaze_widgets::{layout::Placed, stats::SystemStats, storage::Storage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -113,6 +113,19 @@ impl Timer {
             sessions,
         }
     }
+    /// The same session from its start, as long as the settings say now. A custom one keeps the
+    /// length somebody typed.
+    pub fn again(&self, settings: &Map<String, Value>) -> Self {
+        if self.mode == "custom" { self.set(self.total) } else { self.enter(settings, &self.mode) }
+    }
+    /// A session of a length of its own, in milliseconds.
+    pub fn set(&self, length: i64) -> Self {
+        Self { mode: "custom".into(), total: length, remaining: length, ends_at: None, finished_at: None, ..self.clone() }
+    }
+    /// Whether it was neither started nor finished.
+    pub fn untouched(&self) -> bool {
+        self.ends_at.is_none() && self.remaining == self.total
+    }
     pub fn left(&self, now: i64) -> i64 {
         self.ends_at.map_or(self.remaining, |end| end - now).max(0)
     }
@@ -154,37 +167,112 @@ pub enum EventPart {
     Date,
     Time,
 }
+/// An event being written: it stays until it is saved or cancelled, wherever else is clicked.
 pub struct EventDraft {
     pub title: String,
-    pub date: String,
-    pub time: String,
+    pub date: Date,
+    /// Minutes into the day; none lasts all day.
+    pub time: Option<u32>,
     pub color: usize,
+    /// The part being typed.
     pub part: EventPart,
 }
 impl EventDraft {
-    pub fn capture(&mut self, text: String) {
-        match self.part {
-            EventPart::Title => self.title = text,
-            EventPart::Date => self.date = text,
-            EventPart::Time => self.time = text,
+    pub fn new(event: Option<&Value>, day: Date) -> Self {
+        let text = |key: &str| event.and_then(|e| e[key].as_str()).unwrap_or_default();
+        Self {
+            title: text("title").into(),
+            date: Date::parse(text("date")).unwrap_or(day),
+            time: minutes(text("time")),
+            color: event.and_then(|e| e["color"].as_u64()).unwrap_or(0) as usize,
+            part: EventPart::Title,
         }
+    }
+    fn stored_time(&self) -> String {
+        self.time.map_or(String::new(), |t| format!("{:02}:{:02}", t / 60, t % 60))
+    }
+    /// A part as it is read, and as it is first typed over.
+    pub fn shown(&self, part: EventPart) -> String {
+        match part {
+            EventPart::Title => self.title.clone(),
+            EventPart::Date => time::day_label(self.date),
+            EventPart::Time => time::display_event_time(&self.stored_time()),
+        }
+    }
+    /// Takes what was typed over the part.
+    pub fn capture(&mut self, text: &str, today: Date) -> Result<(), String> {
+        if text == self.shown(self.part) {
+            return Ok(());
+        }
+        match self.part {
+            EventPart::Title => self.title = text.into(),
+            EventPart::Date if text.trim().is_empty() => {}
+            EventPart::Date => {
+                self.date = time::parse_day(text, today, self.date).ok_or("Try a date such as 25 Dec, 25/12 or Friday")?;
+            }
+            EventPart::Time if matches!(text.trim().to_lowercase().as_str(), "" | "all day") => self.time = None,
+            EventPart::Time => {
+                let time = time::parse_event_time(text).ok_or("Try a time such as 9:30 or 5 pm, or nothing for all day")?;
+                self.time = minutes(&time);
+            }
+        }
+        Ok(())
+    }
+    /// Half an hour on or back. Before midnight it lasts all day, and from there it starts at nine.
+    pub fn step_time(&mut self, later: bool) {
+        self.time = match (self.time, later) {
+            (None, _) => Some(9 * 60),
+            (Some(t), true) => Some((t + 30).min(23 * 60 + 30)),
+            (Some(t), false) => t.checked_sub(30),
+        };
     }
     pub fn event(&self) -> Result<Value, String> {
         let title = self.title.trim();
         if title.is_empty() {
-            return Err("Enter an event title".into());
+            return Err("What is it called?".into());
         }
-        let date = Date::parse(self.date.trim()).ok_or("Enter a valid date as YYYY-MM-DD")?;
-        let time = if self.time.trim().is_empty() {
-            String::new()
-        } else {
-            time::parse_event_time(&self.time).ok_or("Enter a valid time or leave it empty for all day")?
-        };
         Ok(
             json!({"id":format!("event-{}",time::epoch_ms()),"title":title.chars().take(80).collect::<String>(),
-            "date":date.key(),"time":time,"color":self.color.min(5)}),
+            "date":self.date.key(),"time":self.stored_time(),"color":self.color.min(5)}),
         )
     }
+}
+fn minutes(stored: &str) -> Option<u32> {
+    let (hour, minute) = stored.split_once(':')?;
+    Some(hour.parse::<u32>().ok().filter(|h| *h < 24)? * 60 + minute.parse::<u32>().ok().filter(|m| *m < 60)?)
+}
+
+/// A stretch of text as it was drawn, and where it is in what it was drawn from.
+pub struct Place {
+    /// What a click on it does.
+    pub hit: HitId,
+    pub rect: Rect,
+    /// In bytes.
+    pub at: usize,
+    pub text: String,
+    pub style: TextStyle,
+}
+/// Where in the source of `hit`'s text `point` is, in bytes: on the nearest line, between the
+/// nearest letters.
+pub fn place(places: &[Place], hit: HitId, point: Point, text: &mut Text) -> Option<usize> {
+    let beyond = |at: f32, from: f32, to: f32| (from - at).max(at - to).max(0.0);
+    let place = places.iter().filter(|p| p.hit == hit).min_by(|a, b| {
+        let far = |p: &Place| (beyond(point.y, p.rect.top, p.rect.bottom), beyond(point.x, p.rect.left, p.rect.right));
+        far(a).partial_cmp(&far(b)).unwrap_or(std::cmp::Ordering::Equal)
+    })?;
+    let words = place.text.trim_end();
+    let width = text.measure(words, &place.style).0;
+    let rtl = words.chars().find(|c| c.is_alphabetic()).is_some_and(glaze_writing::foreign);
+    let x = if rtl { place.rect.left + width - point.x } else { point.x - place.rect.left };
+    let mut last = 0.0;
+    for (i, c) in words.char_indices() {
+        let next = text.measure(&words[..i + c.len_utf8()], &place.style).0;
+        if x < (last + next) / 2.0 {
+            return Some(place.at + i);
+        }
+        last = next;
+    }
+    Some(place.at + words.len())
 }
 
 /// The flat plate a glass widget draws itself while it is carried. The wallpaper engine draws
@@ -249,6 +337,11 @@ pub struct Model {
     pub month: Date,
     pub selected: Date,
     pub stats: Option<SystemStats>,
+    /// Quick toggles: what Windows reports, the number of the newest request (only its answer
+    /// counts), and the tile being switched.
+    pub switches: Option<super::switches::Switches>,
+    pub switch_ask: u32,
+    pub switching: Option<glaze_ui::HitId>,
     pub history: BTreeMap<String, VecDeque<f64>>,
     pub counts: BTreeMap<String, u32>,
     pub photo: Photo,
@@ -259,6 +352,15 @@ pub struct Model {
     pub spectrum: Vec<f32>,
     pub field: Option<TextField>,
     pub field_keyboard: bool,
+    /// The note being written in `field`.
+    pub writing: Option<super::writing::Writing>,
+    /// Where the last click began, and the texts drawn under it, for the caret to go there.
+    pub press_at: Option<Point>,
+    pub places: RefCell<Vec<Place>>,
+    /// The calendar shows only the chosen day, where a month has no room for its events.
+    pub day_open: bool,
+    /// Whether the last view had room for the chosen day's events.
+    pub day_listed: Cell<bool>,
     pub task_edit: Option<usize>,
     pub quote_offset: usize,
     pub local_plate: bool,
@@ -296,7 +398,8 @@ impl Model {
             .ok_or_else(|| anyhow::anyhow!("unknown native widget"))?;
         let id = &placed.instance;
         let note = if kind == Widget::Notes {
-            storage.get(id, "text")?.as_str().unwrap_or_default().into()
+            // Before 0.6.15 the lines of an edited note ended as RichEdit ends them.
+            storage.get(id, "text")?.as_str().unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n")
         } else {
             String::new()
         };
@@ -372,6 +475,9 @@ impl Model {
             month: now.date,
             selected: now.date,
             stats: None,
+            switches: None,
+            switch_ask: 0,
+            switching: None,
             history: BTreeMap::new(),
             counts: BTreeMap::new(),
             photo: Photo::default(),
@@ -382,6 +488,11 @@ impl Model {
             spectrum: Vec::new(),
             field: None,
             field_keyboard: false,
+            writing: None,
+            press_at: None,
+            places: RefCell::default(),
+            day_open: false,
+            day_listed: Cell::new(true),
             task_edit: None,
             quote_offset: 0,
             local_plate: false,

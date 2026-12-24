@@ -1121,11 +1121,12 @@ pub fn search(app: &App, b: &mut B, c: &mut Col) {
         15.0,
         b.p.ink3,
     );
+    // As tall as a line, so what is typed stands where the placeholder stood.
     let inner = Rect::new(
         r.left + b.px(34.0),
-        r.top + b.px(4.0),
+        r.top + ((r.height() - b.px(20.0)) / 2.0).round(),
         r.width() - b.px(96.0),
-        r.height() - b.px(8.0),
+        b.px(20.0),
     );
     if let Some(f) = app.field.as_ref().filter(|f| f.id == id) {
         f.field.set_rect(inner);
