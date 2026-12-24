@@ -126,6 +126,8 @@ fn parse_bundle(source: &str, name: &dyn std::fmt::Debug) -> Value {
 /// The JSON a user's file resolves from, before parsing: each bar's design, then the preset,
 /// then the file with its shared `look` and `animation` folded under each bar's own. A design
 /// named in the file (`top.design`) beats the preset's; an unknown name is an error.
+/// A `floating` dock starts without modules: only the file's own lists count there, so what
+/// Studio lists is what the dock draws.
 pub fn layered(raw: &Map<String, Value>) -> Result<Value, serde_json::Error> {
     let preset = match raw.get("preset") {
         Some(name) => Preset::deserialize(name)?,
@@ -146,6 +148,15 @@ pub fn layered(raw: &Map<String, Value>) -> Result<Value, serde_json::Error> {
     }
     merge(&mut value, &pairing);
     merge(&mut value, &Value::Object(fold_shared(raw)));
+    if let Some(dock) = value["dock"].as_object_mut()
+        && dock.get("style").is_none_or(|style| style == "floating")
+    {
+        for zone in ["left", "right"] {
+            if raw.get("dock").and_then(|own| own.get(zone)).is_none() {
+                dock.insert(zone.to_owned(), Value::Array(Vec::new()));
+            }
+        }
+    }
     Ok(value)
 }
 

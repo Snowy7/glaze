@@ -46,6 +46,8 @@ pub struct Tokens {
     /// `look.transparent` (or `background: none`): no body at all, the items straight on the
     /// wallpaper with a soft shadow.
     pub bare: bool,
+    /// The color of the window the top bar blends into, painted over its whole band.
+    pub blend: Option<Rgba>,
     pub scale: f32,
     pub text_shadow: bool,
     pub border: bool,
@@ -320,6 +322,7 @@ impl Tokens {
             plate_style: plate_style(glass_style),
             popup: None,
             bare,
+            blend: None,
             theme,
             scale: appearance.scale.unwrap_or(1.0),
             text_shadow: appearance.shadow.unwrap_or(bare),

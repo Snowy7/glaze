@@ -166,7 +166,7 @@ fn run() -> Result<()> {
             (0, 4)
         } else {
             [
-                shell.widgets.as_ref().map_or(INFINITE, widgets::Widgets::timeout_ms),
+                shell.widgets.as_ref().filter(|_| !shell.bars.sliding()).map_or(INFINITE, widgets::Widgets::timeout_ms),
                 shell.bars.timeout(),
                 shell.flyouts.timeout_ms(),
                 coalesced.map_or(INFINITE, |at| {
@@ -279,8 +279,10 @@ fn run() -> Result<()> {
         wakes.worked();
         // A sweep over the dock posts ~250 moves a second; the widgets don't see them, so they
         // poll at most every POINTER_POLL then (their own deadlines and handles still wake them).
-        let poll_widgets = !(bar_pointer && cause == Some(Cause::Message))
-            || widgets_polled.elapsed() >= POINTER_POLL;
+        // Nor do they come back while a bar slides in for the same restored window: both draw here.
+        let poll_widgets = !shell.bars.sliding()
+            && (!(bar_pointer && cause == Some(Cause::Message))
+                || widgets_polled.elapsed() >= POINTER_POLL);
         if poll_widgets {
             widgets_polled = at;
         }

@@ -191,6 +191,32 @@ frost. Glass `style: none` disables the material, `frosted` removes lensing, and
 refraction, highlight, frost and explicitly set sheen/depth. Theme
 `bars.glass` is a partial layer under the bar's glass controls; removing fields restores defaults.
 
+### Windows that fill the display
+
+Each bar gets out of the way always (`autohide`), while a window fills its display
+(`hide_when_maximized`) or never. `top.maximized` and `dock.maximized` give a bar that stays
+another look meanwhile: `solid`, `glass`, `transparent` or `blend`, which takes the color that
+window shows most along the edge the bar touches (read from the screen on a thread of its own,
+after the window has settled).
+
+- A display is **filled** while any window on it is maximized or in full screen, also with a
+  smaller window in front of that one. It stops being filled when that window is restored,
+  minimized or closed, not when something else gets the focus. Each display is decided on its own.
+- A window counts as full screen once it was seen in front covering its display, for as long as it
+  still does. A program's large invisible overlay never counts.
+- While a window is being moved or sized, nothing changes on any display. The new state is applied
+  once it is let go.
+- A bar that returns slides in first and takes its space from the work area when it stands still.
+  Every program lays itself out again for a new work area, and so do the desktop widgets for a
+  window that no longer covers them: both wait for the slide.
+
+A dock that hides holds no space, so other programs' small floating bars sit where it comes back.
+While it shows, `lift.rs` moves them beside it, and back when it leaves. Large overlays, menus and
+windows of an administrator's program stay where they are.
+
+A floating dock has no modules of its own until some are added in Studio. `dock.extras` holds
+Show Desktop (`desktop`) and the Recycle Bin (`trash`).
+
 ### Native state and motion controls (2026-11-06)
 
 Appearance values override design defaults; explicit shared, per-bar and monitor `look` values

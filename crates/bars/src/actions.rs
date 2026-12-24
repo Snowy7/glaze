@@ -175,7 +175,7 @@ pub fn module_topic(module: &ModuleRef) -> Option<Topic> {
     }
 }
 
-/// The modules a bar of `config` draws: the top bar's zones, or a `taskbar` dock's sides.
+/// The modules a bar of `config` draws: the top bar's zones, or the dock's sides.
 pub fn bar_modules(kind: BarKind, config: &BarsConfig) -> impl Iterator<Item = &ModuleRef> + '_ {
     let (top, dock) = match kind {
         BarKind::Top => (Some(config.top.modules()), None),

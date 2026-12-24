@@ -65,7 +65,7 @@ fn fullscreen_keeps_dock_reveal_available_except_while_asleep_or_gaming() {
 fn floating_dock_draws_added_modules_without_revealing_hidden_defaults() {
     let mut ui = Ui::new().unwrap();
     let base = BarsConfig::parse(r#"{"preset":"macos","dock":{"pinned":[]}}"#).unwrap();
-    assert_eq!(visible_modules(BarKind::Dock, &base).count(), 0);
+    assert_eq!(glaze_bars::actions::bar_modules(BarKind::Dock, &base).count(), 0);
     let mut config =
         BarsConfig::parse(r#"{"preset":"macos","dock":{"left":["clock"],"right":[],"pinned":[]}}"#)
             .unwrap();

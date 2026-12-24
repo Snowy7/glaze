@@ -1,8 +1,10 @@
 //! Native top bar and dock. Windows services live in `glaze-bars`; UI and motion live here.
 mod bar;
+mod blend;
 pub mod jump_menu;
 pub(crate) mod icons;
 pub(crate) mod look;
+mod lift;
 mod maximized;
 #[cfg(test)]
 mod module_tests;
@@ -54,14 +56,6 @@ use std::{
     time::{Duration, Instant},
 };
 use view::Target;
-
-/// Floating docks expose only explicitly configured modules, sharing the view's rule.
-fn visible_modules(kind: BarKind, config: &BarsConfig) -> impl Iterator<Item = &ModuleRef> {
-    let top = (kind == BarKind::Top).then(|| config.top.modules());
-    let dock =
-        (kind == BarKind::Dock).then(|| view::dock_module_lists(config).into_iter().flatten());
-    top.into_iter().flatten().chain(dock.into_iter().flatten())
-}
 
 /// Fullscreen apps keep a dock edge available; lock, display-off and games suppress it.
 fn hidden_for_fullscreen(kind: BarKind, asleep: bool, fullscreen: bool, game: bool) -> bool {
@@ -269,6 +263,8 @@ pub struct Bars {
     reservation_due: Option<Instant>,
     recovery_due: Option<Instant>,
     maximized_due: Option<Instant>,
+    /// Started with the first bar that blends into full windows.
+    blend: Option<blend::Reader>,
     explorer_due: Option<Instant>,
     /// Last observed Explorer `Shell_TrayWnd` `(hwnd, pid)` to filter self-inflicted broadcasts.
     explorer: Option<(isize, u32)>,
@@ -279,6 +275,10 @@ pub struct Bars {
     display_off: bool,
     locked: bool,
     fullscreen: Option<String>,
+    /// Windows seen in front in full screen that still are, in front or not.
+    full_windows: Vec<isize>,
+    /// The displays where the frontmost window that fills them is one of those.
+    full_displays: Vec<String>,
     last_wheel: Option<Instant>,
     /// A click that waits to see whether a second one makes it a double click.
     single_due: Option<Single>,
@@ -342,16 +342,17 @@ struct BarAppearance<'a> {
 
 impl BarAppearance<'_> {
     fn tokens(&self, kind: BarKind, config: &BarsConfig, monitor: &Monitor, preview: Option<&look::Tokens>) -> look::Tokens {
-        self.tokens_as(kind, config, monitor, preview, None)
+        self.tokens_as(kind, config, monitor, preview, None, None)
     }
 
     /// The bar's look while a window fills its display, where the user gave it one of its own.
-    fn filled(&self, kind: BarKind, config: &BarsConfig, monitor: &Monitor) -> Option<look::Tokens> {
+    /// `window`: the color that window has beside the bar, once read.
+    fn filled(&self, kind: BarKind, config: &BarsConfig, monitor: &Monitor, window: Option<glaze_ui::Rgba>) -> Option<look::Tokens> {
         let filled = match kind {
             BarKind::Top => config.top.maximized,
             BarKind::Dock => config.dock.maximized,
         };
-        filled.map(|filled| self.tokens_as(kind, config, monitor, None, Some(filled)))
+        filled.map(|filled| self.tokens_as(kind, config, monitor, None, Some(filled), window))
     }
 
     fn tokens_as(
@@ -361,6 +362,7 @@ impl BarAppearance<'_> {
         monitor: &Monitor,
         preview: Option<&look::Tokens>,
         filled: Option<Filled>,
+        window: Option<glaze_ui::Rgba>,
     ) -> look::Tokens {
         let (surface, bar_key, mut look, animation, band) = match kind {
             BarKind::Top => ("top-bar", "top", config.top.look.clone(), &config.top.animation, config.top.band()),
@@ -373,18 +375,24 @@ impl BarAppearance<'_> {
         crate::look::settings::bar(self.desktop, glass::Family::Bars, config, bar_key,
             &mut look, &mut appearance, self.system, self.text);
         let colors = plugin_style::patch_look(surface, bar_key, config.raw(), &mut look, &mut appearance);
+        // The top bar paints the window's color over its whole band; a dock over its own plate.
+        let blends = filled == Some(Filled::Blend);
+        let spread = blends && kind == BarKind::Top;
         if let Some(filled) = filled {
-            look.transparent = Some(filled == Filled::Transparent);
+            look.transparent = Some(filled == Filled::Transparent || spread);
             if filled != Filled::Transparent {
                 look.background = None;
             }
         }
         let mut tokens = look::Tokens::resolve_settings(&look, &appearance, self.system, self.desktop, self.text);
-        if filled == Some(Filled::Solid) {
+        if blends || filled == Some(Filled::Solid) {
             let surface = tokens.fill.unwrap_or(tokens.theme.color.surface);
-            tokens.fill = Some(surface.with_alpha(1.0));
+            let fill = window.filter(|_| blends).unwrap_or(surface.with_alpha(1.0));
+            tokens.fill = Some(fill);
+            tokens.blend = spread.then_some(fill);
+            tokens.text_shadow &= !spread;
         }
-        if performance || filled == Some(Filled::Solid) {
+        if performance || blends || filled == Some(Filled::Solid) {
             tokens.material = None;
             tokens.theme.glass = None;
         }
@@ -395,10 +403,12 @@ impl BarAppearance<'_> {
         let auto_ink = matches!(self.desktop.text.tone, None | Some(glaze_config::look::Tone::Auto))
             && !look::explicit_look(config, bar_key, "/scheme")
             && config.appearance.text.is_none();
-        if !tokens.bare || auto_ink {
-            tokens.adapt_ink(&look, Some(Rect::new(
-                rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32,
-            )));
+        let rect = Rect::new(rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32);
+        if let Some(fill) = tokens.blend {
+            tokens.backdrop = Some((rect, tokens.theme.dark(), fill));
+        }
+        if !tokens.bare || auto_ink || spread {
+            tokens.adapt_ink(&look, Some(rect));
         }
         tokens.explicit_radius |= look::explicit_look(config, bar_key, "/radius");
         plugin_style::colors(&colors, config.raw(), &mut tokens.theme.color);
@@ -503,6 +513,7 @@ impl Bars {
             reservation_due: None,
             recovery_due: Some(Instant::now() + RECOVERY),
             maximized_due: None,
+            blend: None,
             explorer_due: None,
             explorer: providers::taskbar::explorer_identity(),
             explorer_changed: false,
@@ -511,6 +522,8 @@ impl Bars {
             display_off: false,
             locked: false,
             fullscreen: None,
+            full_windows: Vec::new(),
+            full_displays: Vec::new(),
             last_wheel: None,
             single_due: None,
             doubled: false,
@@ -654,6 +667,10 @@ impl Bars {
     pub fn owns_hwnd(&self, hwnd: windows::Win32::Foundation::HWND) -> bool {
         self.bars.iter().any(|b| b.owns_hwnd(hwnd))
     }
+    /// Whether a bar is on its way in or out. Work that can wait does, so that it moves evenly.
+    pub fn sliding(&self) -> bool {
+        self.bars.iter().any(Bar::sliding)
+    }
     /// Which deadline [`timeout`](Self::timeout) waits for, for the shell loop's wake counts.
     pub fn timeout_source(&self) -> &'static str {
         self.next_deadline().map_or("bars", |(_, source)| source)
@@ -665,6 +682,7 @@ impl Bars {
             (self.reservation_due, "bars.reservation"),
             (self.recovery_due, "bars.recovery"),
             (self.maximized_due, "bars.maximized_settle"),
+            (self.blend.as_ref().and_then(|b| b.due), "bars.blend"),
             (self.explorer_due, "bars.explorer"),
             (self.rehide_due, "bars.rehide"),
             (self.services.deadline(), "bars.services"),
@@ -777,6 +795,41 @@ impl Bars {
     }
 
     /// All drawing is gated by data changes or active animation. The ticker cancels at rest.
+    /// Keeps the bars that blend into full windows in those windows' colors.
+    fn tick_blend(&mut self, ui: &Ui, windows_changed: bool, now: Instant) {
+        if !self.bars.iter().any(Bar::blends) {
+            self.blend = None;
+            return;
+        }
+        let started = self.blend.is_none();
+        let waker = &self.services.waker;
+        let reader = self.blend.get_or_insert_with(|| blend::Reader::new(waker.clone()));
+        if started || windows_changed {
+            reader.changed(now);
+        }
+        if services::take_due(&mut reader.due, now) {
+            reader.read(self.bars.iter().filter_map(Bar::blend_line).collect());
+        }
+        let changed = reader.take(now);
+        if changed.is_empty() {
+            return;
+        }
+        let desktop = Config::load().unwrap_or_default().look;
+        let context = BarAppearance {
+            base: &self.appearance,
+            glass: self.theme_glass,
+            desktop: &desktop,
+            system: &self.system,
+            text: &ui.text,
+            battery: glaze_desktop::on_battery(),
+        };
+        for bar in self.bars.iter_mut().filter(|b| b.blends() && changed.contains(&b.monitor.device)) {
+            let window = reader.color(&bar.monitor.device);
+            if let Some(look) = context.filled(bar.kind, &bar.config, &bar.monitor, window) {
+                bar.recolor_filled_look(look);
+            }
+        }
+    }
     pub fn tick(&mut self, ui: &mut Ui) {
         let mut at = tick_start();
         if let Some(update) = self
@@ -845,6 +898,10 @@ impl Bars {
             }
         }
         let max_config = self.config_due.is_some_and(|at| at <= now);
+        // Laying the displays out again asks Explorer for the bars' space anew: not while one slides.
+        if self.display_due.is_some_and(|at| at <= now) && self.sliding() {
+            self.display_due = Some(now + Duration::from_millis(50));
+        }
         let max_display = self.display_due.is_some_and(|at| at <= now);
         at = tick_spent("services", at);
         if changes.theme {
@@ -976,6 +1033,13 @@ impl Bars {
             let fullscreen = fullscreen_app_monitor()
                 .and_then(|rect| monitor_infos().into_iter().find(|m| m.rect == rect))
                 .map(|m| m.device);
+            if fullscreen.is_some() {
+                // SAFETY: no preconditions.
+                let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+                if !self.full_windows.contains(&front) {
+                    self.full_windows.push(front);
+                }
+            }
             if fullscreen != self.fullscreen {
                 self.fullscreen = fullscreen;
                 self.subscribe();
@@ -1001,24 +1065,31 @@ impl Bars {
             self.maximized_due
                 .get_or_insert(now + Duration::from_millis(150));
         }
-        if maximized_event || maximized_settled {
-            // Focus and monitor changes invalidate every monitor's independent z-order decision.
-            // Fullscreen visibility is handled separately below.
-            let monitors: Vec<_> = self
-                .bars
-                .iter()
-                .filter(|b| b.hide_when_maximized() || b.follows_filled())
-                .map(|b| b.monitor.rect)
-                .collect();
-            let windows = maximized::ZOrder::read(&monitors);
+        if (maximized_event || maximized_settled) && maximized::dragging() {
             for b in &mut self.bars {
-                let hide = (b.hide_when_maximized() && windows.hides(b.monitor.rect))
-                    || (b.kind == BarKind::Dock
-                        && self.fullscreen.as_deref() == Some(&b.monitor.device));
-                b.maximized.observe(hide, now);
-                b.filled.observe(b.follows_filled() && windows.hides(b.monitor.rect), now);
+                b.maximized.hold();
+                b.filled.hold();
+            }
+            self.maximized_due = Some(now + Duration::from_millis(150));
+        } else if maximized_event || maximized_settled {
+            let windows = maximized::Filled::read(&mut self.full_windows);
+            self.full_displays.clear();
+            for monitor in &self.monitors {
+                // Exclusive full screen need not look like it covers anything.
+                if windows.on(monitor.rect) == Some(maximized::Fill::FullScreen)
+                    || self.fullscreen.as_ref() == Some(&monitor.device)
+                {
+                    self.full_displays.push(monitor.device.clone());
+                }
+            }
+            for b in &mut self.bars {
+                let filled = windows.on(b.monitor.rect).is_some();
+                let full = b.kind == BarKind::Dock && self.full_displays.contains(&b.monitor.device);
+                b.maximized.observe((b.hide_when_maximized() && filled) || full, now);
+                b.filled.observe(b.follows_filled() && filled, now);
             }
         }
+        self.tick_blend(ui, maximized_event, now);
         for b in &mut self.bars {
             if let Err(e) = b.tick_maximized(now) {
                 log::warn!("maximized auto-hide: {e:#}");
@@ -1034,7 +1105,7 @@ impl Bars {
             let hidden = hidden_for_fullscreen(
                 b.kind,
                 self.asleep,
-                self.fullscreen.as_deref() == Some(&b.monitor.device),
+                self.full_displays.contains(&b.monitor.device),
                 self.game_active,
             );
             if b.hidden != hidden {
@@ -1326,7 +1397,7 @@ impl Bars {
                         bar.studio_only = true;
                         bar.studio_session(self.studio_active);
                         bar.hidden = hidden_for_fullscreen(kind, self.asleep,
-                            self.fullscreen.as_deref() == Some(&monitor.device), self.game_active);
+                            self.full_displays.contains(&monitor.device), self.game_active);
                         self.bars.push(bar);
                         self.bars.last_mut().expect("just added")
                     };
@@ -1341,7 +1412,8 @@ impl Bars {
                         tokens.popup = bar.tokens.popup.take();
                     }
                     bar.studio_appearance(config.clone(), tokens, transient);
-                    bar.set_filled_look(if transient { None } else { context.filled(kind, &config, monitor) });
+                    let window = self.blend.as_ref().and_then(|b| b.color(&monitor.device));
+                    bar.set_filled_look(if transient { None } else { context.filled(kind, &config, monitor, window) });
                 }
             }
             // No reservation or config file changes during preview; only shell-owned pixels.
@@ -1661,7 +1733,7 @@ impl Bars {
                         _ => bar.config.top.right.len(),
                     }
                 } else {
-                    view::dock_module_lists(&bar.config)[i].len()
+                    [&bar.config.dock.left, &bar.config.dock.right][i].len()
                 };
                 result.push(Zone {
                     display: bar.monitor.device.clone(),
@@ -2863,7 +2935,8 @@ impl Bars {
             for kind in [BarKind::Top, BarKind::Dock] {
                 if bar::included(kind, &config, &monitor) {
                     let tokens = context.tokens(kind, &config, &monitor, None);
-                    let filled = context.filled(kind, &config, &monitor);
+                    let window = self.blend.as_ref().and_then(|b| b.color(&monitor.device));
+                    let filled = context.filled(kind, &config, &monitor, window);
                     let animate = self.system.animations;
                     wanted.push((kind, config.clone(), monitor.clone(), tokens, animate, filled));
                 }
@@ -2898,7 +2971,7 @@ impl Bars {
                 None => {
                     let mut bar = Bar::new(kind, config, monitor, tokens, animate)?;
                     bar.hidden = hidden_for_fullscreen(kind, self.asleep,
-                        self.fullscreen.as_deref() == Some(&bar.monitor.device), self.game_active);
+                        self.full_displays.contains(&bar.monitor.device), self.game_active);
                     bar.items = self.services.bar_items(&bar);
                     if self.owner.is_some() {
                         bar.reserve();
@@ -3007,7 +3080,7 @@ impl Bars {
                 .iter()
                 .filter(|b| b.shows_content())
                 .filter(|_| !self.game_active)
-                .flat_map(|b| visible_modules(b.kind, &b.config)),
+                .flat_map(|b| glaze_bars::actions::bar_modules(b.kind, &b.config)),
             self.bars
                 .iter()
                 .any(|b| !self.game_active && b.shows_content() && b.kind == BarKind::Dock),

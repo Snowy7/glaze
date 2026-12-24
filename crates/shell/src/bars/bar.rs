@@ -94,6 +94,10 @@ pub struct Bar {
     pub band: DesktopRect,
     pub edge_surface: Option<Surface>,
     slide: Value,
+    /// How evenly the running slide is drawn, for the log.
+    pace: Option<Pace>,
+    /// Other programs' small floating bars, clear of a hiding dock while it shows.
+    lifted: Option<super::lift::Lifted>,
     presentation: Reveal,
     reveal_snapshots: Vec<Option<Snapshot>>,
     presentation_transforms: Vec<Transform>,
@@ -175,6 +179,13 @@ pub fn included(kind: BarKind, config: &BarsConfig, monitor: &Monitor) -> bool {
         BarKind::Dock => (config.dock.enabled, &config.dock.monitors),
     };
     enabled && monitors.includes(&monitor.device, monitor.primary)
+}
+
+struct Pace {
+    start: Instant,
+    last: Instant,
+    longest: Duration,
+    frames: u32,
 }
 
 impl Bar {
@@ -261,6 +272,8 @@ impl Bar {
             band,
             edge_surface,
             slide,
+            pace: None,
+            lifted: None,
             presentation,
             reveal_snapshots: Vec::new(),
             presentation_transforms: Vec::new(),
@@ -528,8 +541,35 @@ impl Bar {
             self.swap_looks();
         }
     }
+    /// The same look again, in the color its window has now.
+    pub fn recolor_filled_look(&mut self, look: Tokens) {
+        if self.filled.active {
+            self.take_look(look);
+        } else {
+            self.other_look = Some(look);
+        }
+    }
     pub fn follows_filled(&self) -> bool {
         self.other_look.is_some()
+    }
+    pub fn blends(&self) -> bool {
+        self.follows_filled()
+            && match self.kind {
+                BarKind::Top => self.config.top.maximized,
+                BarKind::Dock => self.config.dock.maximized,
+            } == Some(glaze_bars::config::Filled::Blend)
+    }
+    /// The line of pixels beside the bar that says what color a window that fills the display has.
+    pub fn blend_line(&self) -> Option<super::blend::Line> {
+        let monitor = self.monitor.rect;
+        let y = match edge(self.kind, &self.config) {
+            Edge::Top => self.band.y + self.band.height + 2,
+            Edge::Bottom => self.band.y - 3,
+            _ => return None,
+        };
+        (self.blends() && (self.filled.active || self.filled.deadline().is_some())).then(|| {
+            (self.monitor.device.clone(), DesktopRect { x: monitor.x, y, width: monitor.width, height: 1 })
+        })
     }
     pub fn tick_filled(&mut self, now: Instant) {
         if self.filled.take_due(now).is_some() {
@@ -544,7 +584,7 @@ impl Bar {
     }
     /// Whether it lists the open apps among its modules.
     pub fn lists_windows(&self) -> bool {
-        super::visible_modules(self.kind, &self.config)
+        glaze_bars::actions::bar_modules(self.kind, &self.config)
             .any(|m| *m == glaze_bars::ModuleRef::Builtin(glaze_bars::Module::Windows))
     }
     /// Shows or hides what the bar's fold hides.
@@ -612,12 +652,7 @@ impl Bar {
             || included(self.kind, &self.config, &self.monitor)
     }
     pub fn topics(&self) -> std::collections::BTreeSet<glaze_bars::actions::Topic> {
-        let mut topics = bar_topics(self.kind, &self.config);
-        topics.extend(
-            super::visible_modules(self.kind, &self.config)
-                .filter_map(glaze_bars::actions::module_topic),
-        );
-        topics
+        bar_topics(self.kind, &self.config)
     }
     pub fn hide_when_maximized(&self) -> bool {
         hide_mode(self.kind, &self.config) == DockHide::WhenFilled
@@ -625,12 +660,36 @@ impl Bar {
     fn auto_hides(&self) -> bool {
         hide_mode(self.kind, &self.config) == DockHide::Always || self.maximized.active
     }
-    /// Whether windows are kept clear of it right now.
+    /// Whether windows are kept clear of it, or will be as soon as it stands still.
     fn holds_space(&self) -> bool {
         !self.auto_hides() && reserves(self.kind, &self.config)
     }
+    fn pace(&mut self, moved: bool, moving: bool) {
+        if moved {
+            let now = Instant::now();
+            let pace = self.pace.get_or_insert(Pace { start: now, last: now, longest: Duration::ZERO, frames: 0 });
+            pace.longest = pace.longest.max(now - pace.last);
+            pace.last = now;
+            pace.frames += 1;
+        }
+        if !moving && let Some(pace) = self.pace.take() {
+            log::debug!("{:?} slid {} in {} frames over {} ms, the longest gap {:.1} ms", self.kind,
+                if self.slide.value < 0.5 { "in" } else { "out" }, pace.frames,
+                (pace.last - pace.start).as_millis(), pace.longest.as_secs_f32() * 1000.0);
+        }
+    }
+    pub fn sliding(&self) -> bool {
+        !self.hidden && self.slide.moving()
+    }
+    /// It came in and stands still, but windows are not kept clear of it yet.
+    fn space_due(&self) -> bool {
+        !self.studio_only && self.studio_base.is_none()
+            && self.reservation.is_none() && self.holds_space() && !self.slide.moving()
+    }
     /// A visibility transition changes only this reservation. Explorer resizes maximized apps;
     /// restored windows keep their positions (no global work-area setter or window enumeration).
+    /// A bar that comes back takes its space after it slid in: every program lays itself out for
+    /// the new work area, and the slide would stutter along with them.
     pub fn tick_maximized(&mut self, now: Instant) -> Result<()> {
         if self.studio_only || self.studio_base.is_some() { return Ok(()); }
         self.tick_filled(now);
@@ -641,11 +700,13 @@ impl Bar {
             if hidden {
                 self.reservation = None;
             }
-            self.reserve();
             self.hide_at = None;
             self.slide
                 .target(if self.auto_hides() { 1.0 } else { 0.0 }, self.animate, now);
+            self.reserve();
             self.dirty = true;
+        } else if self.space_due() {
+            self.reserve();
         }
         Ok(())
     }
@@ -660,7 +721,8 @@ impl Bar {
         .round() as i32;
         let edge = edge(self.kind, &self.config);
         let monitor = self.monitor.rect;
-        let request = self.holds_space().then_some(super::explorer::Band { monitor, edge, thickness });
+        let request = (self.holds_space() && !self.slide.moving())
+            .then_some(super::explorer::Band { monitor, edge, thickness });
         if self.reservation != request || request.is_none() {
             self.reservation = request;
             self.grant(appbar::settle(monitor, edge, thickness));
@@ -682,6 +744,16 @@ impl Bar {
             for surface in std::iter::once(&self.surface).chain(&self.islands) {
                 raise(surface.hwnd());
             }
+        }
+        if self.lifted.is_none() && self.kind == BarKind::Dock && self.auto_hides() && self.studio_base.is_none() {
+            let (width, height) = (self.frame.size.0 as i32, self.frame.size.1 as i32);
+            let edge = edge(self.kind, &self.config);
+            // The dock's length along its edge, and the whole depth of its band.
+            let dock = match edge {
+                Edge::Top | Edge::Bottom => DesktopRect { x: self.band.x + (self.band.width - width) / 2, width, ..self.band },
+                Edge::Left | Edge::Right => DesktopRect { y: self.band.y + (self.band.height - height) / 2, height, ..self.band },
+            };
+            self.lifted = Some(super::lift::Lifted::clear(dock, edge, self.monitor.rect));
         }
         self.slide.target(0.0, self.animate, now);
         self.hide_at = Some(now + Duration::from_secs(1));
@@ -985,6 +1057,7 @@ impl Bar {
             }
         }
         let mut moving = self.slide.step(now);
+        self.pace(previous_slide != self.slide.value, moving);
         let zoom_changed = self.step_zoom(now, self.dirty, &mut moving);
         let interaction_changed = self.step_interactions(now, &mut moving);
         let activation_changed = !self.activation.is_empty();
@@ -1123,7 +1196,13 @@ impl Bar {
         if rebuilt && self.kind == BarKind::Dock {
             dock_timing(built, timing.elapsed() - built);
         }
+        if !self.auto_hides()
+            && let Some(lifted) = self.lifted.take()
+        {
+            lifted.keep();
+        }
         if self.slide.value >= 0.999 && self.auto_hides() {
+            self.lifted = None;
             if self.surface.is_visible() {
                 self.surface.hide();
             }
@@ -1956,5 +2035,58 @@ mod tests {
         let t4 = t2 + Duration::from_millis(90);
         bar.step_interactions(t4, &mut moving);
         assert_eq!(bar.tokens.interaction.get(&1), Some(&(1.0, 0.0)));
+    }
+
+    /// Slides a dock on the real display and says how evenly: how long a frame takes to make, and
+    /// how many refreshes of the display showed no new position. No input, no focus.
+    #[test]
+    #[ignore = "shows a dock on the display for a few seconds"]
+    fn live_slide() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+        use windows::Win32::System::Performance::QueryPerformanceCounter;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        crate::overlay_client::install();
+        let mut config = BarsConfig::parse(r#"{"preset":"macos","look":{"style":"liquid","scheme":"dark"},"dock":{"enabled":true}}"#).unwrap();
+        config.resolve(Vec::new);
+        let tokens = Tokens::resolve(&config.dock.look, &Default::default(), &glaze_bars::accent::read());
+        let monitor = glaze_desktop::monitor_infos().into_iter().find(|m| m.primary).unwrap();
+        let mut ui = Ui::new().unwrap();
+        let (model, mut images) = (super::super::tests::model(), Images::default());
+        let mut bar = Bar::new(BarKind::Dock, config, monitor, tokens, true).unwrap();
+        bar.items = super::super::tests::apps();
+        let mut ticker = glaze_ui::Ticker::new().unwrap();
+        for round in 0..6 {
+            let long_ago = Instant::now() - Duration::from_secs(1);
+            bar.maximized.observe(round % 2 == 0, long_ago);
+            bar.tick_maximized(Instant::now()).unwrap();
+            let (mut made, mut refreshes, mut first) = (Vec::new(), Vec::new(), None);
+            loop {
+                let start = Instant::now();
+                let moving = bar.paint(&mut ui, &model, &mut images, start, false).unwrap();
+                made.push(start.elapsed().as_secs_f32() * 1000.0);
+                let mut timing = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+                let mut now = 0i64;
+                // SAFETY: queries into locals, and a bounded wait for our own timer.
+                unsafe {
+                    DwmGetCompositionTimingInfo(HWND::default(), &mut timing).unwrap();
+                    QueryPerformanceCounter(&mut now).unwrap();
+                    let (vblank, period) = (timing.qpcVBlank as i64, timing.qpcRefreshPeriod as i64);
+                    refreshes.push((now - *first.get_or_insert(vblank)).div_euclid(period));
+                    if !bar.slide.moving() {
+                        break;
+                    }
+                    ticker.schedule(moving);
+                    WaitForSingleObject(ticker.handle(), 100);
+                }
+            }
+            let shown = refreshes.last().unwrap() - refreshes[0] + 1;
+            let mut distinct = refreshes.clone();
+            distinct.dedup();
+            made.sort_by(f32::total_cmp);
+            println!("{} frames over {shown} refreshes, {} without a new position, {} twice in one; making one took {:.2} ms, at most {:.2} ms",
+                refreshes.len(), shown as usize - distinct.len(), refreshes.len() - distinct.len(), made[made.len() / 2], made[made.len() - 1]);
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 }

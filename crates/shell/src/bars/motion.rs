@@ -196,6 +196,9 @@ impl Value {
             self.value = to;
         }
     }
+    pub fn moving(&self) -> bool {
+        self.animation.is_some()
+    }
     pub fn step(&mut self, now: Instant) -> bool {
         if let Some(animation) = self.animation {
             if animation.done(now) {

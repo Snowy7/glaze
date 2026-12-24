@@ -193,6 +193,8 @@ pub enum Filled {
     Glass,
     /// No bar behind the items.
     Transparent,
+    /// The window's own color, up to the display's edges, as if the bar were part of it.
+    Blend,
 }
 
 /// A bar's width: the whole edge, hugging its content, DIPs, or a share of the monitor.
@@ -623,9 +625,8 @@ pub enum ItemsAlign {
     Center,
 }
 
-/// A UI choice over a bar's two hiding flags; never a new field in bars.json.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// What a bar's two hiding flags come to; never a field in bars.json.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockHide {
     Never,
     WhenFilled,
@@ -638,14 +639,6 @@ impl DockHide {
             (true, _) => Self::Always,
             (false, true) => Self::WhenFilled,
             (false, false) => Self::Never,
-        }
-    }
-
-    pub const fn flags(self) -> (bool, bool) {
-        match self {
-            Self::Never => (false, false),
-            Self::WhenFilled => (false, true),
-            Self::Always => (true, false),
         }
     }
 }
@@ -805,10 +798,10 @@ impl DockConfig {
         self.size() + 2.0 * self.padding() + 2.0 * self.margin()
     }
 
-    /// The `taskbar` style's modules; a `floating` dock has none.
+    /// The dock's modules, before and after its apps. `presets::layered` leaves a `floating`
+    /// dock only those the user added.
     pub fn modules(&self) -> impl Iterator<Item = &ModuleRef> + '_ {
-        let taskbar = self.style == DockStyle::Taskbar;
-        self.left.iter().chain(&self.right).filter(move |_| taskbar)
+        self.left.iter().chain(&self.right)
     }
 
     fn fill_defaults(&mut self) {
@@ -1630,25 +1623,12 @@ pub fn set(root: &mut Map<String, Value>, section: &str, key: &str, value: Value
 #[cfg(test)]
 mod tests {
     #[test]
-    fn dock_hide_round_trips_legacy_flags_without_changing_the_format() {
-        for (flags, expected) in [
-            ((false, false), super::DockHide::Never),
-            ((false, true), super::DockHide::WhenFilled),
-            ((true, false), super::DockHide::Always),
-            ((true, true), super::DockHide::Always),
-        ] {
-            let mode = super::DockHide::from_flags(flags.0, flags.1);
-            assert_eq!(mode, expected);
-            let (autohide, hide_when_maximized) = mode.flags();
+    fn always_hiding_beats_hiding_for_full_windows() {
+        use super::DockHide::*;
+        for (autohide, hide_when_maximized, mode) in
+            [(false, false, Never), (false, true, WhenFilled), (true, false, Always), (true, true, Always)]
+        {
             assert_eq!(super::DockHide::from_flags(autohide, hide_when_maximized), mode);
-            let raw = serde_json::json!({"dock": {"autohide": autohide,
-                "hide_when_maximized": hide_when_maximized}});
-            let config = super::BarsConfig::parse(&raw.to_string()).unwrap();
-            assert_eq!(config.dock.hide_mode(), mode);
-            let saved = serde_json::to_value(&config.dock).unwrap();
-            assert_eq!(saved["autohide"], autohide);
-            assert_eq!(saved["hide_when_maximized"], hide_when_maximized);
-            assert!(saved.get("hide").is_none());
         }
     }
 

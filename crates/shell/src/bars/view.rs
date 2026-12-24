@@ -2094,6 +2094,9 @@ pub fn top(
     let mut out = Out::default();
     let mut f = kit::Frame::new(&mut ui.text, &tokens.theme, scale, &input);
     let radius = px(tokens.radius);
+    if let Some(window) = tokens.blend {
+        f.fill(Rect::new(0.0, 0.0, width as f32, h + 2.0 * m), 0.0, window);
+    }
     if !islands && !minimal {
         let r = if t.layout == TopLayout::Strip && !tokens.explicit_radius {
             0.0
@@ -2280,28 +2283,6 @@ pub fn top(
     out.finish(list, (width, (h + 2.0 * m).ceil() as u32))
 }
 
-pub(super) fn dock_module_lists(config: &BarsConfig) -> [&[ModuleRef]; 2] {
-    let taskbar = config.dock.style == DockStyle::Taskbar;
-    let explicit = |zone: &str| {
-        config
-            .raw()
-            .get("dock")
-            .is_some_and(|dock| dock.get(zone).is_some())
-    };
-    [
-        if taskbar || explicit("left") {
-            &config.dock.left
-        } else {
-            &[]
-        },
-        if taskbar || explicit("right") {
-            &config.dock.right
-        } else {
-            &[]
-        },
-    ]
-}
-
 /// Live pin-reorder visual state while dragging a dock item (none at rest).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DockDrag {
@@ -2387,7 +2368,7 @@ pub(super) fn dock_with_drag(
         .filter(|&i| i > 0);
     let extras_divider = !taskbar && !apps.is_empty() && !d.extras.is_empty();
     let dividers = split.map_or(0.0, |_| divider) + if extras_divider { divider } else { 0.0 };
-    let module_lists = dock_module_lists(config);
+    let module_lists = [config.dock.left.as_slice(), &config.dock.right];
     let mut groups = zones(
         &module_lists,
         model,

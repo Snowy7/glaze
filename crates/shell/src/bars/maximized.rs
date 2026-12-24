@@ -1,9 +1,6 @@
-//! Per-monitor z-order maximization and a trailing visibility debounce.
+//! Which displays a window fills, and a trailing visibility debounce.
 use glaze_desktop::Rect;
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::{
@@ -17,7 +14,6 @@ const DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Default)]
 struct Facts {
-    maximized: bool,
     minimized: bool,
     visible: bool,
     tool: bool,
@@ -39,7 +35,7 @@ fn normal_app(f: Facts) -> bool {
         && !f.overlay
 }
 
-fn system_ui(class: &str) -> bool {
+pub(super) fn system_ui(class: &str) -> bool {
     matches!(
         class,
         "XamlExplorerHostIslandWindow"
@@ -58,75 +54,122 @@ fn system_ui(class: &str) -> bool {
     )
 }
 
-fn topmost_overlay(ex: u32, style: u32) -> bool {
+pub(super) fn topmost_overlay(ex: u32, style: u32) -> bool {
     // A regular always-on-top app still participates; captionless utility overlays do not.
     ex & WS_EX_TOPMOST.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 && style & WS_CAPTION.0 != WS_CAPTION.0
 }
 
-/// Snapshot after window/config/display changes and the shell's infrequent recovery sweep.
-pub struct ZOrder(Vec<AppWindow>);
+/// What a window that fills a display means for the bars there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// It is maximized: it ends where the space the bars hold begins.
+    Maximized,
+    /// It covers the whole display (a video, a game), whether it has the focus or not.
+    FullScreen,
+}
 
-impl ZOrder {
-    /// The normal app windows from the front, until each of `monitors` has its frontmost one
-    /// (all that [`hides`](Self::hides) looks at): a busy desktop has hundreds of hidden
-    /// top-level windows behind them.
-    pub fn read(monitors: &[Rect]) -> Self {
-        let mut windows: Vec<AppWindow> = Vec::new();
-        if monitors.is_empty() {
-            return Self(windows);
-        }
-        let mut seen = HashSet::new();
-        // SAFETY: read-only queries. Track visited handles because windows can be reordered or
-        // destroyed during traversal; never loop indefinitely if the desktop changes under us.
-        unsafe {
-            let mut next = GetTopWindow(None).ok();
-            while let Some(hwnd) = next.filter(|hwnd| !hwnd.is_invalid()) {
-                if !seen.insert(hwnd.0 as usize) {
-                    break;
+/// The windows that fill a display, the topmost first. A smaller window in front of one changes
+/// nothing: the display stays filled until that window itself is restored, minimized or closed.
+#[derive(Default)]
+pub struct Filled(Vec<(Rect, Fill)>);
+
+impl Filled {
+    /// `full_screen` are the windows that were seen in front in full screen; those that no longer
+    /// are leave the list. No other window counts as one, however large: a program's invisible
+    /// overlay must never take the bars away.
+    pub fn read(full_screen: &mut Vec<isize>) -> Self {
+        let mut found = Vec::new();
+        let mut still = Vec::new();
+        for window in glaze_bars::apps::stacking() {
+            if full_screen.contains(&window) {
+                if let Some(monitor) = covers_display(HWND(window as _)) {
+                    still.push(window);
+                    found.push((monitor, Fill::FullScreen));
+                    continue;
                 }
-                next = GetWindow(hwnd, GW_HWNDNEXT).ok();
-                if let Some(window) = AppWindow::read(hwnd) {
-                    windows.push(window);
-                    if monitors
-                        .iter()
-                        .all(|m| windows.iter().any(|w| w.monitor == *m))
-                    {
-                        break;
-                    }
-                }
+                // Out of full screen a browser is an ordinary, perhaps maximized, window again.
+            }
+            if let Some(window) = AppWindow::read(HWND(window as _))
+                && window.fills()
+            {
+                found.push((window.monitor, Fill::Maximized));
             }
         }
-        Self(windows)
+        *full_screen = still;
+        Self(found)
     }
 
-    pub fn hides(&self, monitor: Rect) -> bool {
-        // Stop at the first normal app on this monitor, even if it is restored. Neither shell
-        // UI above it nor a foreground app on another monitor changes this monitor's decision.
-        self.0
-            .iter()
-            .find(|window| window.monitor == monitor && normal_app(window.facts))
-            .is_some_and(AppWindow::hides)
+    /// What the frontmost window that fills `monitor` is.
+    pub fn on(&self, monitor: Rect) -> Option<Fill> {
+        self.0.iter().find(|(m, _)| *m == monitor).map(|(_, fill)| *fill)
     }
 }
 
+/// Whether the person is moving or sizing a window right now. Until they let go nothing about the
+/// bars changes: the space they hold would change with every display the window passes, and with
+/// it the size of every maximized window there.
+pub fn dragging() -> bool {
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: a read-only query of the thread that owns the foreground window (0).
+    unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && info.flags.contains(GUI_INMOVESIZE)
+}
+
+/// The display a window covers completely, if it does and can be seen at all.
+fn covers_display(hwnd: HWND) -> Option<Rect> {
+    // SAFETY: read-only queries; a destroyed HWND simply fails them.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || cloaked(hwnd) {
+            return None;
+        }
+        // A maximized window with a title bar covers its display too when no bar holds space there.
+        let caption = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+        if caption && IsZoomed(hwnd).as_bool() {
+            return None;
+        }
+        let mut frame = RECT::default();
+        GetWindowRect(hwnd, &mut frame).ok()?;
+        let monitor: Rect = monitor(hwnd)?.rcMonitor.into();
+        Rect::from(frame).contains(&monitor).then_some(monitor)
+    }
+}
+
+fn cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: a read-only query into a local.
+    let _ = unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of_val(&cloaked) as u32)
+    };
+    cloaked != 0
+}
+
+fn monitor(hwnd: HWND) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: read-only queries into a local.
+    unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) }
+        .as_bool()
+        .then_some(info)
+}
+
 struct AppWindow {
-    facts: Facts,
     monitor: Rect,
     frame: Rect,
     work: Rect,
 }
 
 impl AppWindow {
+    /// A maximized window of an ordinary program.
     fn read(hwnd: HWND) -> Option<Self> {
         // SAFETY: read-only queries; a destroyed HWND simply fails the snapshot.
         unsafe {
-            // The cheap in-process checks first: most top-level windows are hidden, and the
-            // class name and DWM's cloak state (a call into DWM) are asked only of the rest.
+            // The cheap in-process checks first: a busy desktop has hundreds of hidden top-level
+            // windows, and the class name and DWM's cloak state are asked only of the rest.
+            if !IsZoomed(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+                return None;
+            }
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             let facts = Facts {
-                maximized: IsZoomed(hwnd).as_bool(),
                 minimized: IsIconic(hwnd).as_bool(),
-                visible: IsWindowVisible(hwnd).as_bool(),
+                visible: true,
                 tool: ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0,
                 owned: GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()),
                 overlay: topmost_overlay(ex, GetWindowLongPtrW(hwnd, GWL_STYLE) as u32),
@@ -138,15 +181,8 @@ impl AppWindow {
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             let class = glaze_bars::apps::class_name(hwnd);
-            let mut cloaked = 0u32;
-            let _ = DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                (&raw mut cloaked).cast(),
-                size_of_val(&cloaked) as u32,
-            );
             let facts = Facts {
-                cloaked: cloaked != 0,
+                cloaked: cloaked(hwnd),
                 ours: pid == std::process::id() || class.starts_with("glaze."),
                 system_ui: system_ui(&class),
                 ..facts
@@ -166,33 +202,19 @@ impl AppWindow {
                 )
                 .ok()?;
             }
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
-                .as_bool()
-            {
-                return None;
-            }
-            Some(Self {
-                facts,
-                monitor: info.rcMonitor.into(),
-                work: info.rcWork.into(),
-                frame: frame.into(),
-            })
+            let info = monitor(hwnd)?;
+            Some(Self { monitor: info.rcMonitor.into(), work: info.rcWork.into(), frame: frame.into() })
         }
     }
 
-    fn hides(&self) -> bool {
+    fn fills(&self) -> bool {
         let f = self.frame;
         let w = self.work;
         // DWM can round an extended frame by a physical pixel at fractional DPI.
-        let fills = f.x <= w.x + 2
+        f.x <= w.x + 2
             && f.y <= w.y + 2
             && f.x + f.width >= w.x + w.width - 2
-            && f.y + f.height >= w.y + w.height - 2;
-        self.facts.maximized && fills
+            && f.y + f.height >= w.y + w.height - 2
     }
 }
 
@@ -209,6 +231,11 @@ impl Debounce {
         } else if self.pending.is_none_or(|(value, _)| value != hidden) {
             self.pending = Some((hidden, now + DELAY));
         }
+    }
+
+    /// Forgets a change that has not happened yet.
+    pub fn hold(&mut self) {
+        self.pending = None;
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -230,14 +257,6 @@ impl Debounce {
 mod tests {
     use super::*;
 
-    fn maximized() -> Facts {
-        Facts {
-            maximized: true,
-            visible: true,
-            ..Default::default()
-        }
-    }
-
     const MONITOR: Rect = Rect {
         x: 0,
         y: 0,
@@ -249,91 +268,22 @@ mod tests {
         ..MONITOR
     };
 
-    fn window(facts: Facts, monitor: Rect) -> AppWindow {
-        AppWindow {
-            facts,
-            monitor,
-            frame: monitor,
-            work: monitor,
-        }
-    }
-
     #[test]
-    fn switcher_above_maximized_app_keeps_dock_hidden() {
-        for class in [
-            "XamlExplorerHostIslandWindow",
-            "MultitaskingViewFrame",
-            "ForegroundStaging",
-            "Windows.UI.Core.CoreWindow",
-        ] {
-            let windows = ZOrder(vec![
-                window(
-                    Facts {
-                        maximized: false,
-                        system_ui: system_ui(class),
-                        ..maximized()
-                    },
-                    MONITOR,
-                ),
-                window(maximized(), MONITOR),
-            ]);
-            assert!(windows.hides(MONITOR), "{class}");
-        }
-    }
-
-    #[test]
-    fn restored_app_above_maximized_app_shows_dock() {
-        let windows = ZOrder(vec![
-            window(
-                Facts {
-                    maximized: false,
-                    ..maximized()
-                },
-                MONITOR,
-            ),
-            window(maximized(), MONITOR),
+    fn each_display_follows_the_frontmost_window_that_fills_it() {
+        let windows = Filled(vec![
+            (OTHER, Fill::Maximized),
+            (MONITOR, Fill::FullScreen),
+            (MONITOR, Fill::Maximized),
         ]);
-        assert!(!windows.hides(MONITOR));
-    }
-
-    #[test]
-    fn maximized_app_on_another_monitor_has_no_effect() {
-        let windows = ZOrder(vec![window(maximized(), OTHER)]);
-        assert!(!windows.hides(MONITOR));
-        assert!(windows.hides(OTHER));
-    }
-
-    #[test]
-    fn focusing_another_monitor_keeps_this_monitors_dock_hidden() {
-        let mut windows = ZOrder(vec![
-            window(maximized(), MONITOR),
-            window(
-                Facts {
-                    maximized: false,
-                    ..maximized()
-                },
-                OTHER,
-            ),
-        ]);
-        assert!(windows.hides(MONITOR));
-        assert!(!windows.hides(OTHER));
-        // Focusing the restored app on the other monitor moves it to the front of z-order.
-        windows.0.swap(0, 1);
-        assert!(windows.hides(MONITOR));
-        assert!(!windows.hides(OTHER));
+        assert_eq!(windows.on(MONITOR), Some(Fill::FullScreen));
+        assert_eq!(windows.on(OTHER), Some(Fill::Maximized), "a maximized window over a video");
+        assert_eq!(Filled::default().on(MONITOR), None);
     }
 
     #[test]
     fn maximized_frame_overshoot_and_negative_monitor_coordinates() {
-        let monitor = Rect {
-            x: -2560,
-            y: 0,
-            width: 2560,
-            height: 1440,
-        };
         let mut app = AppWindow {
-            facts: maximized(),
-            monitor,
+            monitor: OTHER,
             work: Rect {
                 x: -2560,
                 y: 24,
@@ -347,50 +297,55 @@ mod tests {
                 height: 1358,
             },
         };
-        assert!(app.hides());
+        assert!(app.fills());
         app.frame.width = 900;
-        assert!(!app.hides());
+        assert!(!app.fills());
     }
 
     #[test]
-    fn non_app_windows_are_skipped_above_a_maximized_app() {
-        for facts in [
-            Facts {
-                minimized: true,
-                ..maximized()
-            },
-            Facts {
-                tool: true,
-                ..maximized()
-            },
-            Facts {
-                cloaked: true,
-                ..maximized()
-            },
-            Facts {
-                ours: true,
-                ..maximized()
-            },
-            Facts {
-                system_ui: true,
-                ..maximized()
-            },
-            Facts {
-                owned: true,
-                ..maximized()
-            },
-            Facts {
-                overlay: true,
-                ..maximized()
-            },
-            Facts {
-                visible: false,
-                ..maximized()
-            },
+    fn only_a_programs_own_visible_window_counts() {
+        let app = Facts { visible: true, ..Default::default() };
+        assert!(normal_app(app));
+        for other in [
+            Facts { minimized: true, ..app },
+            Facts { tool: true, ..app },
+            Facts { cloaked: true, ..app },
+            Facts { ours: true, ..app },
+            Facts { system_ui: true, ..app },
+            Facts { owned: true, ..app },
+            Facts { overlay: true, ..app },
+            Facts { visible: false, ..app },
         ] {
-            assert!(!normal_app(facts));
-            let windows = ZOrder(vec![window(facts, MONITOR), window(maximized(), MONITOR)]);
-            assert!(windows.hides(MONITOR));
+            assert!(!normal_app(other));
+        }
+        for class in ["XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging"] {
+            assert!(system_ui(class), "{class}");
+        }
+    }
+
+    /// Real windows, shown without taking the focus or a place in front of anything.
+    #[test]
+    fn a_window_seen_in_full_screen_counts_until_it_no_longer_covers_its_display() {
+        use windows::core::w;
+        let display = glaze_desktop::monitors()[0];
+        // SAFETY: a window of a system class on this thread, destroyed before returning.
+        unsafe {
+            let hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, w!("STATIC"), w!("full"),
+                WS_POPUP, display.x, display.y, display.width, display.height, None, None, None, None).unwrap();
+            // Fully transparent: nobody sees it.
+            SetLayeredWindowAttributes(hwnd, Default::default(), 0, LWA_ALPHA).unwrap();
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            assert_eq!(covers_display(hwnd), Some(display));
+            let mut seen = Vec::new();
+            Filled::read(&mut seen);
+            assert!(seen.is_empty(), "nobody saw it in front");
+            seen = vec![hwnd.0 as isize];
+            Filled::read(&mut seen);
+            assert_eq!(seen, [hwnd.0 as isize]);
+            SetWindowPos(hwnd, None, 0, 0, 300, 200, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
+            Filled::read(&mut seen);
+            assert!(seen.is_empty(), "it left full screen");
+            DestroyWindow(hwnd).unwrap();
         }
     }
 
@@ -422,5 +377,8 @@ mod tests {
         assert!(d.active);
         d.observe(false, now + Duration::from_millis(500));
         assert_eq!(d.take_due(now + Duration::from_millis(650)), Some(false));
+        d.observe(true, now + Duration::from_millis(700));
+        d.hold();
+        assert_eq!(d.take_due(now + Duration::from_millis(900)), None);
     }
 }
