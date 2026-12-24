@@ -9,16 +9,22 @@ Explorer itself stays installed. Its file windows still open where a program ask
 
 ## What you gain
 
-Measured in a fresh Windows 11 (build 26300, 4 GB of memory), 100 seconds after signing in:
+Measured in a fresh Windows 11 (build 26200, 8 GB of memory, no graphics card),
+four minutes after signing in, with a wallpaper, both bars and six widgets. Each line is the median of three sign-ins:
 
 | | Memory committed | Memory in use | Processes |
-|---|---|---|---|
-| Windows alone | 2,014 MB | 2,294 MB | 140 |
-| Windows with Glaze | 2,066 MB | 2,372 MB | 146 |
-| Glaze without Explorer | 1,718 MB | 2,012 MB | 136 |
+|---|---:|---:|---:|
+| Windows alone | 2,307 MB | 2,574 MB | 149 |
+| Glaze beside Explorer | 2,534 MB | 2,744 MB | 156 |
+| Glaze without Explorer | 1,955 MB | 2,242 MB | 139 |
+| Glaze without Explorer, with the safe choices for Windows' own apps | 1,703 MB | 1,917 MB | 132 |
 
-That is one measurement of each, and Windows itself varies by a few dozen MB between sign-ins. The
-difference is Explorer, Start, Search and the programs that serve them.
+Four minutes, because Windows starts its Widgets board by itself two minutes after you sign in. The
+difference is Explorer, Start, Search, Widgets and the programs that serve them. The safe choices are
+those of **Settings → Windows' own apps**.
+
+The test PC has no graphics card. With one, Glaze's wallpaper takes about 230 MB on two 2560x1440
+screens instead of the 83 MB here, because the card's driver comes with it.
 
 ## What does what
 

@@ -11,6 +11,42 @@ so differences under about 100 ms are within noise. Reports: `perf/results/`.
 
 ## 0.6.15 (24 December 2026)
 
+### Memory after signing in
+
+In a fresh Windows 11 (build 26200, 8 GB of memory, no graphics card),
+four minutes after signing in, with a wallpaper, both bars and six widgets. Each line is the median of three sign-ins, taken in turn:
+
+| | Memory committed | Memory in use | Processes |
+|---|---:|---:|---:|
+| Windows alone | 2,307 MB | 2,574 MB | 149 |
+| Glaze beside Explorer | 2,534 MB | 2,744 MB | 156 |
+| Glaze without Explorer | 1,955 MB | 2,242 MB | 139 |
+| Glaze without Explorer, with the safe choices for Windows' own apps | 1,703 MB | 1,917 MB | 132 |
+
+Windows starts its Widgets board by itself 124 seconds after signing in, so anything measured
+earlier misses six of its processes.
+
+The test PC has no graphics card. With one, Glaze's wallpaper takes about 230 MB on two 2560x1440
+screens instead of the 83 MB here, because the card's driver comes with it.
+
+### The apps beside Windows' own
+
+On the same PC: private memory of each app's own processes, 12 seconds after opening it, the median of
+three. Both show the same folder, text or picture, and both screenshot tools are choosing an area. What
+Windows starts beside its apps (ApplicationFrameHost, RuntimeBroker) isn't counted.
+
+| Glaze | | In place of | |
+|---|---:|---|---:|
+| Files | **14 MB** | Explorer window | 77 MB |
+| Tasks | **32 MB** | Task Manager | 50 MB |
+| Settings | **13 MB** | Settings | 66 MB |
+| Notes | **10 MB** | Notepad | 40 MB |
+| Photos | **19 MB** | Photos | 114 MB |
+| Media | **8 MB** | Media Player | 36 MB |
+| Calculator | **10 MB** | Calculator | 24 MB |
+| Clock | **10 MB** | Clock | 32 MB |
+| Capture | **34 MB** | Snipping Tool | 52 MB |
+
 ### The record behind Task Manager's graphs
 
 `glaze-core` writes one point every five seconds and an average every minute into a named piece of

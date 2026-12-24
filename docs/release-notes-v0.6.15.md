@@ -74,6 +74,8 @@ The dock's menu has check marks now, so you can see what is on.
 
 ## Lighter
 
+- **Less memory than Windows alone.** On a fresh Windows 11 we measured 1,917 MB in use after signing in instead of 2,574 MB, with Glaze's wallpaper, bars and widgets included. That is signed in without Explorer and with the safe choices in **Settings → Windows' own apps**. Without those choices it is 2,242 MB, and beside Explorer Glaze adds 170 MB. [How we measured](https://github.com/Snowy7/glaze/blob/v0.6.15/docs/performance.md).
+- **Glaze's nine apps use 150 MB together, Windows' own 492 MB**, each opened by itself with the same folder, text or picture.
 - **On a PC without a graphics card** (a virtual machine, or a missing driver) moving wallpapers hold still. They used to take the whole processor. Videos work there too now, as a still picture, and light themes are light: windows, dock and top bar were grey.
 - **When a wallpaper can't be opened**, for example because its video was deleted, you see another one and Studio says why. Before, the desktop turned dark red.
 - **The dock's old glass no longer stays behind it** when you change the theme while the PC is busy.

@@ -437,7 +437,7 @@ pub static SETTINGS: &[Setting] = &[
     sw(
         "without_explorer",
         "Sign in without Explorer",
-        "Saves about 300 MB of memory. From the next sign-in; hold Shift while signing in for Explorer",
+        "Saves about 500 MB of memory. From the next sign-in; hold Shift while signing in for Explorer",
         C,
         "/experimental/without_explorer",
         false,

@@ -3,61 +3,48 @@
 Settings → Windows’ own apps, or `glaze-settings.exe windows-apps`. The second tab also opens with
 `--replaced`. F5 refreshes the snapshot. Nothing samples in the background.
 
-## What was running
+## What it costs
 
-One read-only sample on Windows 11 build 26300.10251, 24 December 2026.
-The comparison is the project's fresh Windows 11 build 26300 VM, 4 GB, Explorer alone, 100 seconds
-after sign-in ([experiment](../../docs/no-explorer.md)). Both columns use private committed MiB and cumulative
-kernel plus user CPU seconds of living processes. The long-running desktop and fresh boot have
-different uptimes and workloads. A dash means the VM log did not list a process. It only kept
-the largest groups. Zero on this PC means no matching process was visible in this session.
+A fresh Windows 11 (build 26200, 8 GB of memory, no graphics card), four minutes after signing in, with
+nothing opened. Private memory, the median of three sign-ins:
 
-| Group | This PC, MiB | CPU s | Fresh Windows, MiB | CPU s |
-|---|---:|---:|---:|---:|
-| Phone Link | 155.1 | 783.3 | — | — |
-| Phone Link proxy | 114.3 | 74.9 | — | — |
-| CrossDeviceResume | 52.4 | 6.1 | 8.7 | 0.3 |
-| Widgets | 0 | 0 | 2.6 | 0.0 |
-| Copilot | 0 | 0 | — | — |
-| Edge, all seven processes | 292.9 | 86.1 | 207.1 | 2.8 |
-| Snipping Tool | 168.6 | 70.7 | — | — |
-| Game Bar | 0 | 0 | — | — |
-| Start menu | 682.1 | 541.4 | 57.7 | 1.5 |
-| Search | 97.4 | 100.6 | 41.2 | 1.5 |
-| OneDrive | 0 | 0 | 24.7 | 0.4 |
+| What starts by itself | Private memory |
+|---|---:|
+| Web pages inside Search and Widgets (WebView2) | 307 MB |
+| Microsoft Edge | 197 MB |
+| Start | 53 MB |
+| Explorer: taskbar and desktop | 44 MB |
+| Search | 39 MB |
+| OneDrive | 27 MB |
+| Widgets | 12 MB |
 
-The table groups the current session's `Get-Process` entries by executable, using
+They grow with use: on a PC that ran for a week Explorer held 990 MB and Start 610 MB.
+
+The page groups the current session's `Get-Process` entries by executable, using
 `PrivateMemorySize64` and `CPU`. Settings also matches package families, folding the proxy into
 Phone Link. See [PrivateUsage](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)
 and [GetProcessTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes).
-The historical sample excluded WebView2 and shared Windows hosts. The current Search row
-also counts WebView2 descendants when every parent in the same session is still present and
-older than its child. Shared Windows hosts remain excluded. Foreground work counts.
+The rows of Search and Widgets also count the WebView2 processes they started, when every parent in
+the same session is still present and older than its child. Shared Windows hosts are left out. Foreground work counts.
 Search features, tips, background permissions and Edge modes have no independent counters.
-Some apps appear in more than one list. These are costs observed once. Savings need a separate
-controlled measurement after sign-in. No setting was changed to obtain these numbers.
+Some apps appear in more than one list. What turning them off saves is in
+[no-explorer.md](../../docs/no-explorer.md#what-you-gain).
 
-### App files and running costs
+### Size of the app files
 
-The Settings inventory read at 13:24 on the same PC found 11 of the 13 listed apps. Quick Assist
-did not pass the Store signature check. The VM log has no file sizes or separate process counts
-for these apps. Snipping Tool appears in both samples. Do not add them together.
-
-| App | Files, MiB | Private MiB | CPU s |
-|---|---:|---:|---:|
-| Calculator | 18.4 | 0 | 0 |
-| Notepad | 17.7 | 3.1 | 1.6 |
-| Photos | 527.0 | 0 | 0 |
-| Media Player | 36.4 | 0 | 0 |
-| Clock | 24.5 | 0 | 0 |
-| Snipping Tool | 584.6 | 168.6 | 70.9 |
-| Clipchamp | Absent | 0 | 0 |
-| News | Absent | 0 | 0 |
-| Weather | 29.4 | 0 | 0 |
-| Solitaire | 75.8 | 0 | 0 |
-| Feedback Hub | 80.9 | 31.2 | 20.7 |
-| Get Help | 272.2 | 0 | 0 |
-| Quick Assist | 4.1 | 0 | 0 |
+| App | Files, MiB |
+|---|---:|
+| Calculator | 18.4 |
+| Notepad | 17.7 |
+| Photos | 527.0 |
+| Media Player | 36.4 |
+| Clock | 24.5 |
+| Snipping Tool | 584.6 |
+| Weather | 29.4 |
+| Solitaire | 75.8 |
+| Feedback Hub | 80.9 |
+| Get Help | 272.2 |
+| Quick Assist | 4.1 |
 
 ## What the switches control
 

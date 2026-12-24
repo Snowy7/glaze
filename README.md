@@ -5,65 +5,97 @@
 <h1 align="center">Glaze</h1>
 
 <p align="center">
-  <b>A native Windows desktop, rebuilt in Rust: live wallpapers, Liquid Glass, a top bar and dock, and widgets, in a few MB.</b>
+  <b>Your Windows desktop, rebuilt: live wallpapers, glass, a dock and top bar, a launcher, widgets,<br>and small native apps in place of Windows' own. Written in Rust, without a web view.</b>
 </p>
 
 <p align="center">
-  <a href="#whats-inside">What's inside</a> ·
+  <a href="https://github.com/Snowy7/glaze/releases/latest"><b>Download for Windows 10 and 11</b></a> ·
+  <a href="#one-desktop-many-looks">Looks</a> ·
+  <a href="#apps-in-place-of-windows-own">Apps</a> ·
+  <a href="#less-windows">Less Windows</a> ·
   <a href="#performance">Performance</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#install">Install</a> ·
-  <a href="#make-your-own">Make your own</a> ·
   <a href="docs/README.md">Docs</a>
 </p>
 
 <p align="center">
-  <img src="docs/media/readme/hero-desktop.jpg" alt="The rain-city wallpaper with Glaze's top bar, dock and widgets (clock, weather, system, calendar, now playing) on Liquid Glass" width="100%">
+  <img src="docs/media/readme/desktop.webp" alt="A starry mountain wallpaper with Glaze's top bar, dock and glass widgets: clock, weather, music, calendar, to-do and a countdown" width="100%">
 </p>
 
-- **Every wallpaper kind** on one wgpu engine: shaders, images, slideshows, hardware-decoded video,
-  glTF scenes, web pages and external renderers.
-- **Liquid Glass** on every surface, drawn by the engine with
-  stillkit-glass ([liquid-rust](https://github.com/al1h3n/liquid-rust) in stillkit), always live to what's behind it.
-- **Native shell** on software Direct2D: no WebView or hardware GPU device. Windows preferences and
-  frame styling are journaled and undone on quit, on the panic hotkey and
-  after a crash.
+- **One program for the whole desktop.** Wallpapers, bars, launcher, widgets and ten apps share one
+  look, one settings app and one small library.
+- **Light.** Signed in without Explorer, and with Windows' own background apps off, a fresh Windows 11 needs
+  660 MB less memory with Glaze than without it, wallpaper, bars and widgets included. [Measured](#performance).
+- **Yours to undo.** Every change to Windows is written down first. Quitting, removing Glaze or
+  **Ctrl+Alt+Shift+Backspace** puts it back.
+- **Free and open source**, MIT.
 
-> Looking for the old WebView2 prototype? It's tagged [`v0.0.1`](https://github.com/Snowy7/glaze/releases/tag/v0.0.1).
+## One desktop, many looks
 
-## What's inside
-
-### Themes for the whole PC
+<p align="center">
+  <img src="docs/media/readme/look-clear-day.webp" alt="Clear Day: light glass over a low-poly lake, with Files open" width="32.5%">
+  <img src="docs/media/readme/look-catppuccin.webp" alt="Catppuccin Mocha, with a note open in Notes" width="32.5%">
+  <img src="docs/media/readme/look-kanagawa.webp" alt="Kanagawa Wave over Hokusai's Great Wave, with Photos open" width="32.5%">
+</p>
+<p align="center">
+  <img src="docs/media/readme/look-gruvbox.webp" alt="Gruvbox Dark, with the Task Manager open" width="32.5%">
+  <img src="docs/media/readme/look-everforest.webp" alt="Everforest Dark, with music playing in Media" width="32.5%">
+  <img src="docs/media/readme/look-rose-pine-dawn.webp" alt="Rosé Pine Dawn, with the Calculator open" width="32.5%">
+</p>
 
 One click changes the wallpaper, bars, widgets, windows and apps together: Catppuccin, Tokyo Night,
 Nord, Dracula, Gruvbox, Rosé Pine, Everforest, Solarized and more, clear glass ones, and two made
-from your own wallpaper. Pointing at one in Studio shows it on the desktop first. Every color can
-be changed afterwards, in a floating card with ready colors and a picker for any color on the screen.
+from your own wallpaper. Point at one in Studio to see it on your desktop first, then change any color.
+Your pinned apps stay where they are.
+
+## Apps in place of Windows' own
+
+<p align="center">
+  <img src="docs/media/readme/app-files.webp" alt="Files: a folder of pictures with a preview beside it" width="49%">
+  <img src="docs/media/readme/app-tasks.webp" alt="Tasks: the processor's graph since sign-in, with memory, disk and network beside it" width="49%">
+</p>
+<p align="center">
+  <img src="docs/media/readme/app-photos.webp" alt="Photos: a month of pictures as a grid" width="49%">
+  <img src="docs/media/readme/app-notes.webp" alt="Notes: a packing list written in Markdown" width="49%">
+</p>
+<p align="center">
+  <img src="docs/media/readme/app-settings.webp" alt="Settings: what Windows' own apps take, with switches to turn them off" width="49%">
+  <img src="docs/media/readme/app-media.webp" alt="Media: a song with its cover and controls" width="49%">
+</p>
+
+| Glaze | In place of | What it does |
+|---|---|---|
+| **Files** | Explorer's windows | Tabs, two panes, previews, archives, batch rename, search over every drive, and a map of what fills the disk |
+| **Tasks** | Task Manager | Processes, graphs, startup programs, services, and what slows this PC down right now |
+| **Settings** | Settings | Displays, sound, network, Bluetooth, power, updates, and Windows' own apps |
+| **Notes** | Notepad | Markdown, text and code; reads PDF, Word, Excel and e-books |
+| **Photos** | Photos | Browse, compare, crop, draw, copy text out of a picture |
+| **Media** | Media Player | Video and music with a queue, subtitles, lyrics and a small player on top |
+| **Capture** | Snipping Tool | Areas, windows, long pages, text, QR codes, and recordings with sound |
+| **Calculator** · **Clock** | The same | Sums you can read back, units, money and dates; alarms, timers, focus rounds |
+| **System Tools** | Registry Editor, Event Viewer, Device and Disk Management | One window for all of them |
+
+They open by themselves once you switch on **Studio → Settings → In place of Windows**, and one switch
+gives everything back. A program you chose for a type of file keeps it. [More about the apps](docs/desktop-tools.md)
+and [Files](docs/files.md).
+
+## The desktop
 
 ### Wallpapers
 
-One engine process (`glaze-wallpaper`) draws every screen behind the desktop icons.
+One engine draws every screen behind the desktop icons: shaders, pictures, slideshows, hardware-decoded
+video, 3D scenes, web pages, and any renderer that takes a window. It pauses on covered screens, in
+full-screen games and while the PC is locked.
 
-| Kind | What it is |
-|---|---|
-| `shader` | A WGSL fragment shader, with an fps cap and render scale |
-| `image` · `slideshow` | Any format WIC decodes, decoded once at screen size; folders cross-fade |
-| `video` | Hardware decode, zero-copy into the GPU, paused when hidden |
-| `scene` | A glTF / GLB scene with orbit and parallax |
-| `web` · `app` | A page in WebView2, or any renderer that takes a window handle (e.g. Unity's `-parentHWND`) |
+- **Built in:** rainy city windows, snow, a fireplace, forests, the Milky Way, soft gradients. All are
+  openly licensed, with credit in [themes/CREDITS.md](themes/CREDITS.md). The download holds a picture
+  of each; big films come the first time you use one.
+- **Discover** finds more online: Wikimedia Commons' featured photographs and Wallhaven, each with
+  its author and licence.
+- **Wallpaper Engine:** videos, web wallpapers and flat scenes from
+  [your own library](docs/wallpaper-engine.md), with their settings.
+- **Make your own** from a picture, a video, layers and effects, or one shader function.
 
-The bundled themes are curated, openly licensed works: rainy city windows, snow, a fireplace,
-forests, the Milky Way, seascapes. Each keeps its own licence and credit in
-[themes/CREDITS.md](themes/CREDITS.md). Hidden means zero: covered screens, fullscreen games and a
-locked PC pause the engine. The GPU (`auto`, integrated or high-performance) and frame rate are
-settings, per wallpaper too; `auto` renders on the card that drives your screens.
-
-Videos, web wallpapers and flat scenes from your own Wallpaper Engine library work too, with their
-settings: see [docs/wallpaper-engine.md](docs/wallpaper-engine.md).
-
-Each display can have a wallpaper of its own, and the wallpaper can change by itself: every few
-minutes, hours or days, from your favorites or everything you have, in order or shuffled. It
-waits while a game or another fullscreen app is in front.
+Every screen can have its own, and they can change by themselves.
 
 ### Liquid Glass
 
@@ -72,149 +104,119 @@ waits while a game or another fullscreen app is in front.
   <sub>Left: a flat tint. Right: the engine's Liquid Glass, clarity set to clear.</sub>
 </p>
 
-The bars, dock, widgets, flyouts and menus all sit on glass that the engine draws with
-**stillkit-glass** (liquid-rust): a squircle lens refracts the backdrop (Snell's law, η 1.5), with light frost, a
-directional rim light and a soft shadow. Thin glass such as the 24 pt bar gets a shallow lens with a
-flat face. Clarity (clear to tinted), blur, refraction, highlight and tint are adjustable per family
-(bars, widgets, menus). Over app windows, menus, flyouts and covered bar surfaces use native DWM
-backdrop frost, with captured engine glass as fallback. Native glass bars keep this backdrop over
-wallpaper too, so movement never switches providers. Widgets also get live glass over `web` and `app` wallpapers, with capture released
-when covered. See [docs/glass.md](docs/glass.md#glass-over-web-and-app-wallpapers-p14-6-november-2026).
+Bars, dock, widgets, panels and menus can sit on glass that bends the live wallpaper behind it
+([liquid-rust](https://github.com/al1h3n/liquid-rust), in stillkit). Clarity, blur, highlight and
+tint are yours to set. If you prefer something calmer: frosted (**oneui**), acrylic (**fluent**), or no
+glass at all (**solid**, **mono**). [How the glass works](docs/glass.md).
 
-### Top bar and dock
+### Dock and top bar
 
-Choose from 21 bar and dock presets, or mix 20 top bars with 21 dock designs, from Paper's cream
-background and serif clock to Terminal's compact, labeled taskbar and a System monitor bar. You can
-keep the Windows taskbar, auto-hide it, or let Glaze replace it.
-The dock groups windows by app, magnifies, and shows live window previews. A real
-tray host shows your tray icons without injection. Bar modules cover
-graphs of the processor, memory and graphics card, disk space, weather, a timer, a sound
-visualizer, running apps, T3 Code, OBS, Docker, Tailscale and buttons of your own; write their text
-yourself and choose what a click or scroll does. See [docs/bars.md](docs/bars.md).
+- 21 ready designs for each, or your own: size, color, corners, magnification, modules, clicks.
+- Live window previews, tray icons, Show Desktop, the Recycle Bin.
+- Modules for the clock, media, network, battery, processor, memory, graphics card, weather, timers,
+  a sound visualizer, OBS, Docker, Tailscale and buttons of your own.
+- Over a window that fills the screen a bar can hide, stay, turn solid or take that window's color.
 
-### Five styles
+You can also keep Windows' taskbar. [More about bars](docs/bars.md).
 
-- **liquid**: Liquid Glass, the default.
-- **oneui**: frosted.
-- **fluent**: acrylic, 8 px corners.
-- **solid** and **mono**: no glass.
+### Launcher and panels
 
-The style applies to the bars, dock, flyouts, menus and widgets alike, in light and dark. The
-same `look.style` switch synchronizes Windows frames, accent and light/dark mode, with independent
-overrides. The `preset_style_grid` golden test renders every preset in every style. See
-[Windows styling](docs/windows-styling.md#one-switch-for-the-desktop).
+<p align="center">
+  <img src="docs/media/readme/panels.webp" alt="Control Center, the launcher's themes, and notifications above a calendar" width="100%">
+</p>
 
-The **App styler** is a separate, off-by-default experiment (`experimental.app_styler`) for
-Explorer's separate folder processes and Settings. Settings needs an explicit per-app opt-in;
-known hangs and crashes keep this experimental. Presets, undo and current limits are in
-[docs/windows-styling.md](docs/windows-styling.md#app-styler-experimental).
-
-### Panels and menus
-
-<img src="docs/media/readme/control-center.png" alt="Control Center: Wi-Fi, Bluetooth, do not disturb, night light, airplane mode, power mode, display and sound" width="300" align="right">
-
-- **Control Center:** Wi-Fi, Bluetooth, do not disturb, night light, power mode, display and
-  sound.
-- **Notifications:** grouped per app, with the month below.
-- **Launcher** opens with Win when Glaze replaces Start. One field finds apps, windows, settings,
-  files, clipboard history, emoji, themes and commands, and answers sums, units, money, times and
-  dates as you type. Ctrl+K shows what else a result can do. See [docs/launcher.md](docs/launcher.md).
-- **Desktop menu:** the full right-click menu, with each item's real icon.
-
-Flyouts also cover Wi-Fi, a per-app volume mixer, the keyboard layout, power and the tray. Our
-desktop menu replaces Windows' on the bare desktop, including Explorer's own verbs and the **New**
-submenu; Shift or right-clicking an icon still gets the native one. See
-[docs/desktop-extras.md](docs/desktop-extras.md).
-
-<br clear="right">
-
-### Files and search
-
-An optional native **file index** searches names and paths and supplies cached folder sizes to
-the launcher and Files. Enable `experimental.file_index`; `index.exclude` and `index.include`
-refine its built-in build/cache exclusions. Incomplete sizes are labelled. See
-[docs/index.md](docs/index.md).
-
-**Glaze Files** is an on-demand native browser: tabs, two panes, columns, previews, indexed search,
-batch rename and a map of what takes space, with ways to free it. Launch it directly, or opt into folder routing with `experimental.files_default`;
-Win+E routing uses the shell's existing Windows-key hook. See [docs/files.md](docs/files.md).
-
-### Windows preferences and games
-
-Optional, reversible system settings cover Game Mode, file extensions, hidden files, separate
-Explorer folder processes and power mode. During games, background widgets, plugins and index
-work pause; `engine.during_games` defaults to `"pause"` across all screens, or `"keep"` to animate
-uncovered screens. `system.game_activity: false` disables the observer. See
-[docs/system.md](docs/system.md#games).
+- **Launcher** (Win): apps, windows, settings, files, clipboard history, emoji and commands in one
+  field. It answers sums, units, money, times and dates as you type. [More](docs/launcher.md)
+- **Search over every drive** as you type, from Glaze's own [index](docs/index.md).
+- **Control Center**, notifications with a calendar, a volume mixer, Wi-Fi, power and the tray.
+- **Window switcher** with live pictures on Alt+Tab.
+- **Desktop menu** with every entry Windows has, drawn by Glaze.
 
 ### Widgets
 
-17 built-in native widgets, each with a designed layout per size: clock, calendar, countdown, timer,
-now playing, media pill, weather, RSS, crypto, system monitor, quick toggles, launcher, photos,
-notes, to-do, activity heatmap and quote. They snap to a per-monitor grid on the desktop layer, or
-float above apps as overlays.
+17 native widgets, each drawn for every size: clock, calendar, countdown, timer, now playing, a media
+pill, weather, news, crypto, system monitor, quick toggles, launcher, photos, notes, to-do, activity and quote. Others
+show T3 Code, Discord, Docker, OBS, Tailscale, Steam and Epic Games. They talk to an app only while you
+can see them.
 
 <p align="center">
-  <img src="docs/media/readme/edit-mode.jpg" alt="Widgets in edit mode on the desktop: clock, weather, system, calendar and now playing, each with resize handles" width="60%"><br>
+  <img src="docs/media/readme/edit-mode.webp" alt="Widgets in edit mode on the desktop, with Add widget, undo and Done above them" width="60%"><br>
   <sub><b>Edit mode</b> (Ctrl+Alt+Shift+W): drag and resize on the grid; <b>+</b> opens the widget picker.</sub>
 </p>
 
-**Integration widgets** run WebAssembly plugins in an on-demand helper and subscribe to local apps
-only while visible:
-
-- **T3 Code** combines activity, pending requests, 30-day usage and subscription limits
-  [across paired machines](docs/plugins.md#t3-code-across-machines). New threads and approvals
-  use this PC. Remote requests open in T3 Code on the right environment.
-- **Discord** (calls, recent and pinned chats), **Docker**, **OBS**, **Tailscale** and **Grok Bot**.
-- **Steam** and **Epic Games:** your games, read from files on this PC, and the free games of the week.
-- **Calendars:** read-only calendar sources shown in the calendar widget.
-- **Custom widgets:** your own, from a JSON file ([below](#make-your-own)).
-
-Settings for each live in Studio. See [docs/widgets.md](docs/widgets.md) and
-[docs/integrations.md](docs/integrations.md).
+[Widgets](docs/widgets.md) · [connected apps](docs/integrations.md) · [plugins](docs/plugins.md)
 
 ### Studio
 
 <p align="center">
-  <img src="docs/media/readme/studio-look.jpg" alt="Glaze Studio's Look page: a live preview of the desktop beside the five styles and their settings" width="85%">
+  <img src="docs/media/readme/app-studio.webp" alt="Glaze Studio: a live preview of the desktop beside quick switches and themes" width="85%">
 </p>
 
-Studio is the native settings app, on the same UI kit as the shell. It opens in about 0.3 s, uses
-about 37 MB while open and nothing once closed. Every page edits the same settings files the shell
-watches, so changes show on the desktop at once, with undo and redo:
+One app sets everything, with a live preview, undo and redo. **Ctrl+K** finds any setting. It runs only
+while it is open.
 
-- **Themes:** wallpaper, bars, widgets, windows and apps in one click.
-- **Wallpapers:** pick one per screen, tune it, or make your own on the picture.
-- **Look:** style, glass material, colors.
-- **Widgets:** arrange on a live preview.
-- **Bars** and **Connections:** modules, dock, and each connected app's settings.
+## Less Windows
 
-**Ctrl+K** finds any setting, wallpaper, widget or action. See
-[docs/studio-ux.md](docs/studio-ux.md).
+- **Windows' own apps** (in Glaze Settings) shows what came with the PC, what each app takes, and
+  which start by themselves. Turn off or remove what you don't use, and put it back from the same page.
+- **Sign in without Explorer** (experimental) lets Windows start Glaze as the desktop. Explorer's
+  taskbar, Start and Search never run. Hold Shift while signing in to get them back.
+  [What works and what doesn't](docs/no-explorer.md).
+
+On a fresh Windows 11, both together bring the memory in use after signing in from 2,574 MB to
+**1,917 MB**, and 17 fewer programs run.
+
+## Your agent can use it
+
+Connect Claude Code, Codex, OpenCode, Gemini CLI, Cursor or VS Code in **Settings → AI & agents**. Your
+agent can then change settings, make wallpapers, arrange widgets, find what fills a drive or slows the PC
+down, and look at the result. It works over MCP and as the [glaze-ctl](docs/agent-control.md) command
+line. Glaze asks you before files go to the Recycle Bin or a program ends.
 
 ## Performance
 
-Measured on the development machine: 16 logical CPUs, an AMD iGPU and an RTX 4070 SUPER, two
-2560×1440 screens, release builds, 5 November 2026. CPU is percent of **one core**; memory is
-private bytes.
+**After signing in.** A fresh Windows 11 (build 26200, 8 GB of memory, no graphics card), four minutes after signing
+in, with a wallpaper, both bars and six widgets. The median of three sign-ins, 24 December 2026:
 
-| What | Measured | Gate |
-|---|---:|---:|
-| Shell (bars, dock, 6 widgets), idle, both screens visible | **32 MB**, median of 3 | ≤40 MB |
-| Shell CPU over maximized apps | **0.05%** median | ≤0.05% |
-| Shell CPU with six widgets visible | 0.18% median | ≤0.1% (open) |
-| Core (supervisor, tray, journal) | **2 MB**, 0.00% | ≤8 MB |
-| Engine, rain-city at 30 fps, two screens, 16 glass plates, iGPU | **257 MiB** (was 448) | ≤272.4 MiB |
-| Engine on the RTX that drives the screens (one screen visible) | **180–198 MiB** | |
-| GPU for all 16 glass plates together, iGPU | **0.275 ms** per frame, median | ≤0.3 ms |
-| Liquid Glass per screen, 8-plate lab fixture | **0.08 ms** RTX 4070 SUPER · 2.48 ms AMD iGPU | ≤2 ms (iGPU open) |
-| Steady processes · WebView2 processes | **3 · 0** | 3 · 0 |
-| Studio, open · closed (0.5.0, 23 December 2026) | 16 MB, median of 3 · no process | |
+| | Memory committed | Memory in use | Processes |
+|---|---:|---:|---:|
+| Windows alone | 2,307 MB | 2,574 MB | 149 |
+| Glaze beside Explorer | 2,534 MB | 2,744 MB | 156 |
+| Glaze without Explorer | 1,955 MB | 2,242 MB | 139 |
+| Glaze without Explorer, with the safe choices for Windows' own apps | 1,703 MB | 1,917 MB | 132 |
 
-The other rows are from before 0.4.0. On 23 December 2026, on the same PC with 15 widgets, 0.5.0's
-shell used 29 MB, the core 5 MB, the taskbar recovery helper 1 MB and the plugin host 8 MB. Twelve
-seconds after opening, Files used 23 MB, Photos 29, Media 8, Settings 14, Notes 11, Calculator 11,
-System Tools 12, Clock 13 and Tasks 41 MB. Windows' Task Manager used 159 MB and its Settings 104 MB.
+The test PC has no graphics card. With one, Glaze's wallpaper takes about 230 MB on two 2560x1440
+screens instead of the 83 MB here, because the card's driver comes with it.
+The safe choices are one button in **Settings → Windows' own apps**, and one switch each to go back.
+
+**The apps.** Private memory of each one's own processes, 12 seconds after opening it, on the same PC. Both
+show the same folder, text or picture, and both screenshot tools are choosing an area. The median of three:
+
+| Glaze | | In place of | |
+|---|---:|---|---:|
+| Files | **14 MB** | Explorer window | 77 MB |
+| Tasks | **32 MB** | Task Manager | 50 MB |
+| Settings | **13 MB** | Settings | 66 MB |
+| Notes | **10 MB** | Notepad | 40 MB |
+| Photos | **19 MB** | Photos | 114 MB |
+| Media | **8 MB** | Media Player | 36 MB |
+| Calculator | **10 MB** | Calculator | 24 MB |
+| Clock | **10 MB** | Clock | 32 MB |
+| Capture | **34 MB** | Snipping Tool | 52 MB |
+
+**On a PC in daily use** Windows' parts grow and Glaze's hardly do. On the development PC (two 2560x1440
+screens, RTX 4070 SUPER) Explorer had 991 MB and Start 610 MB after a week. Glaze 0.6.1 had 385 MB after a
+day: a moving wallpaper on both screens, bars, widgets, plugins and the names of every file on every drive.
+
+**While it runs**, on the same PC in November, in percent of **one core**:
+
+| What | Measured |
+|---|---:|
+| Bars, dock and widgets over maximized apps | **0.05%** |
+| The same with six widgets in sight | 0.18% |
+| The core: supervisor, tray, undo journal | 0.00% |
+| Graphics time of all 16 glass surfaces together, AMD integrated graphics | **0.275 ms** per frame |
+| WebView2 processes of Glaze | **0** |
 
 **How it's measured.** `tools/perf` (`glaze-perf --native`) takes the desktop lock, launches the
 engine with a fixed plate fixture in isolated settings, and samples private bytes and process CPU
@@ -223,11 +225,6 @@ use `measure.ps1 -Seconds 60` on the live desktop. Budgets live in
 [perf/budget.toml](perf/budget.toml); the method, every before/after, and the gates still open are in
 [docs/performance.md](docs/performance.md), [docs/bars.md](docs/bars.md) and
 [docs/glass.md](docs/glass.md).
-
-The [6 November live measurements](docs/performance.md#live-engine-hillclimb-6-november-2026)
-also record the Studio-preview fix (about 26% → 3–4% of one core), releasing drawing resources
-after 10 s covered, game quiescence, and the cost of glass over web wallpapers. These live runs
-use a different fixture from the 5 November table above.
 
 **Why it stays small:**
 - **One hardware GPU device for the whole product.** A process with one pays about 240 MB for the
@@ -245,10 +242,11 @@ glaze-core         supervisor · tray · panic hotkey · Windows styling + undo 
  ├─ glaze-wallpaper  the engine (wgpu): wallpapers, glass plates, glass overlays. The only GPU device.
  ├─ glaze-shell      software Direct2D: top bar, dock, flyouts, menus, launcher, widgets, tray host
  │    └─ glaze-plugins  on demand: WebAssembly integrations
- ├─ glaze-index      experimental, off by default: file names and folder sizes
+ ├─ glaze-index      optional: file names and folder sizes of every drive
  └─ glaze-styler     experimental, off by default: app interiors
-glaze-files        native file browser; runs only while open
-glaze-studio       the settings app (software Direct2D); runs only while open
+glaze-files, -tasks, -settings, -notes, -photos, -media, -capture, …
+                   the apps; each runs only while open. They and the shell share one library, glaze_apps.dll
+glaze-studio       sets everything; runs only while open
 ```
 
 | Rule | What it means |
@@ -268,8 +266,12 @@ glaze-studio       the settings app (software Direct2D); runs only while open
 | `crates/shell` | Bars, dock, flyouts, desktop menu, widget views, integrations views |
 | `crates/widgets` · `crates/bars` · `crates/integrations` | Services: catalog, layout, storage, plugins; app bars and tray; integration providers |
 | `crates/studio` | Glaze Studio |
-| `crates/files` · `crates/index` | On-demand file browser; optional native name index and folder sizes |
-| `crates/app` · `crates/{photos,capture,media,tasks,session}` | The shared frame of the [desktop apps](docs/desktop-tools.md), and the apps: Photos, Capture, Media, Task Manager and Desktop Preview |
+| `crates/files` · `crates/index` | The file browser; the index of names and folder sizes |
+| `crates/app` · `crates/apps` | The frame every [app](docs/desktop-tools.md) shares, and the library that holds them all |
+| `crates/{tasks,settings,notes,photos,media,capture,clock,calculator,tools,session}` | The apps |
+| `crates/writing` | Writing Markdown and code, for Notes and the note on the desktop |
+| `crates/agent` | What a [coding agent](docs/agent-control.md) can do with Glaze |
+| `crates/logon` | Signing in [without Explorer](docs/no-explorer.md) |
 | `crates/assist` · `crates/assistant` | What apps ask the optional [assistant](docs/assistant.md) with, and the program that answers. A workspace of its own |
 | `crates/app-styler` | Experimental helper and XAML styling DLL for app interiors |
 | `crates/fswatch` | Shared native directory notifications, with no idle polling |
@@ -287,16 +289,9 @@ wallpaper; the films and big photos come from this repository the first time you
 **Try it first** in Setup runs Glaze for 15 minutes without installing it, then puts your desktop back.
 Glaze alerts you when a new release is available and waits for you to choose **Download**.
 You can also use **Check for updates** in the tray menu. See the
-[installation guide](docs/release.md) for signing, the ZIP option and removal.
-
-## Agent controls and compatibility
-
-Connect Claude Code, Codex, OpenCode, Gemini CLI, Cursor or VS Code in **Settings → AI & agents**, and
-your agent can change settings, make wallpapers, arrange widgets, find what fills a drive and more. It
-works over MCP and as the [glaze-ctl](docs/agent-control.md) command line. Glaze asks you before files go
-to the Recycle Bin or a program ends, and changes can be undone. Setup also includes
-[glaze-compat](docs/compatibility.md) for testing fullscreen transitions
-and observing ordinary apps. Real games and anti-cheat environments still need verification.
+[installation guide](docs/release.md) for signing, the ZIP option and removal, and
+[compatibility](docs/compatibility.md) for how to watch Glaze beside full-screen games. Real games and
+anti-cheat environments still need more testing.
 
 ## Build from source
 
@@ -344,15 +339,6 @@ Settings live in `%APPDATA%\glaze\` (`config.json`, `widgets.json`, `bars.json`,
 `integrations.json`). Every process watches them and applies changes live. Logs go to
 `%LOCALAPPDATA%\glaze\glaze.log`.
 
-Upgrading a local installation from the old `mypaper` name: stop its desktop and Studio,
-then run `powershell -NoProfile -File scripts/migrate-local.ps1` before deploying Glaze.
-The script backs up both AppData profiles under `%LOCALAPPDATA%\glaze-migration-backups`,
-moves settings, themes and caches, updates saved app paths, and copies integration credentials
-inside Windows Credential Manager. It refuses to overwrite an existing Glaze profile.
-If startup was enabled, disable it with the old core's `--autostart off` and re-enable it with
-`target\release\glaze-core.exe --autostart on` after deployment. Rebuild bundled components
-with `scripts/build-plugins.ps1` when upgrading the plugin contract.
-
 ## Make your own
 
 - **A custom widget** is one JSON file in `%APPDATA%\glaze\widgets\`. It shows up in the **+**
@@ -381,8 +367,6 @@ with `scripts/build-plugins.ps1` when upgrading the plugin contract.
 ## Roadmap
 
 - **Plugin ecosystem.** More downloadable integrations on the [WebAssembly SDK](docs/plugins.md).
-- **Studio redesign.** A refined canvas, search and focus, on the directions in
-  [docs/studio-ux.md](docs/studio-ux.md).
 - **Open performance gates:** shell CPU with widgets visible, Liquid Glass on integrated GPUs (2 ms
   per screen), and crash-to-bars recovery under 300 ms.
 - **Experimental:** stabilize the App styler and bring the new native services into Studio.

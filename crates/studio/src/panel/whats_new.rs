@@ -289,9 +289,9 @@ fn apps_picture(app: &App, b: &mut B, r: Rect) {
 
 /// What our test PC had in use after signing in, in MB (docs/no-explorer.md).
 const MEMORY: [(&str, f32); 3] = [
-    ("Windows alone", 2400.0),
-    ("Glaze, without Explorer", 1970.0),
-    ("And with the safe choices for Windows\u{2019} own apps", 1824.0),
+    ("Windows alone", 2570.0),
+    ("Glaze, without Explorer", 2240.0),
+    ("And with the safe choices for Windows\u{2019} own apps", 1920.0),
 ];
 
 fn memory(b: &mut B, c: &mut Col) {
