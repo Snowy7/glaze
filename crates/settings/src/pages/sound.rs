@@ -9,7 +9,14 @@ use crate::{
     ui,
 };
 use anyhow::{Context, Error, Result};
-use glaze_app::{Handle, glaze_ui::icons::Icon, parts};
+use glaze_app::{
+    Handle,
+    glaze_ui::{
+        el::{self, col},
+        icons::Icon,
+    },
+    parts,
+};
 use glaze_bars::{
     audio::{Audio, Side, Volume},
     flyouts::mixer::{Device, MixerLane, Session},
@@ -53,6 +60,8 @@ pub struct State {
     now: Option<[End; 2]>,
     apps: Vec<Session>,
     routes: Vec<Route>,
+    /// The app whose devices show under its volume.
+    unfolded: Option<String>,
 }
 
 /// Core Audio's objects, which stay on the worker's thread. They tell when something changes.
@@ -89,12 +98,15 @@ fn read(desk: &mut Desk) -> State {
         });
     }
     let routes = routes::read(ends.each_ref().map(|end| end.devices.as_slice()));
-    State { now: Some(ends), apps: desk.mixer.read(true).sessions, routes }
+    State { now: Some(ends), apps: desk.mixer.read(true).sessions, routes, unfolded: None }
 }
 
 pub fn load(app: &mut App) {
     let handle = app.handle.clone();
-    app.read("sound", move || desk(&handle, read), |app, state| app.state.sound = state);
+    app.read("sound", move || desk(&handle, read), |app, state| {
+        let unfolded = app.state.sound.unfolded.take();
+        app.state.sound = State { unfolded, ..state };
+    });
 }
 
 pub fn route(app: &mut App, route: Route, id: String) {
@@ -209,12 +221,34 @@ pub fn view(app: &App) -> Vec<ui::V> {
     let state = &app.state.sound;
     let Some(now) = &state.now else { return vec![ui::waiting("Listening…")] };
     let mut parts: Vec<_> = now.iter().enumerate().filter_map(|(at, one)| end(app, at, one)).collect();
+    let devices = now.each_ref().map(|end| end.devices.as_slice());
+    // An app's devices are folded under its volume. One that only listens has no volume here.
+    let folded = |id: &str| state.routes.iter().filter(|route| route.owns(id)).collect::<Vec<_>>();
+    let any = state.apps.iter().any(|own| !folded(&own.id).is_empty());
+    let alone = state.routes.iter().filter(|route| !state.apps.iter().any(|own| route.owns(&own.id)));
     parts.extend(ui::group(
         "Apps",
         state.apps.iter().map(|own| {
             let (id, dragged, muted) = (own.id.clone(), own.id.clone(), own.muted);
             let press = format!("{} {}", if muted { "Unmute" } else { "Mute" }, own.name);
-            ui::Row::new(own.name.clone())
+            let routes = folded(&own.id);
+            let open = state.unfolded.as_ref() == Some(&own.id);
+            let mut row = ui::Row::new(own.name.clone());
+            if !routes.is_empty() {
+                let (id, name) = (own.id.clone(), format!("Devices for {}", own.name));
+                row = row.more(
+                    parts::tool(if open { Icon::ChevronUp } else { Icon::ChevronDown }, name, move |app: &mut App| {
+                        app.state.sound.unfolded = (!open).then(|| id.clone());
+                    })
+                    .expanded(open),
+                );
+                if open {
+                    row = row.below(col().w_full().pad_x(28.0).children(routes.iter().map(|route| route.row(app, devices, true))));
+                }
+            } else if any {
+                row = row.more(el::el().w(30.0));
+            }
+            row
                 .key(format!("app/{}", own.id))
                 .detail(if own.active { "Playing" } else { "" })
                 .lead(parts::tool(speaker(own.level, muted), press, move |app: &mut App| {
@@ -223,10 +257,9 @@ pub fn view(app: &App) -> Vec<ui::V> {
                 .level(app, own.level, 0.02, &if muted { "Muted".into() } else { percent(own.level) }, move |app, level| {
                     set_app(app, &dragged, Some(level), None);
                 })
-        }),
+        })
+        .chain(alone.map(|route| route.row(app, devices, false))),
     ));
-    let devices = now.each_ref().map(|end| end.devices.as_slice());
-    parts.extend(ui::group("App devices", state.routes.iter().map(|route| route.row(app, devices))));
     parts.extend(ui::groups(app, GROUPS));
     parts.extend(ui::group(
         "",

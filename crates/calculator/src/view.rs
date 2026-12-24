@@ -19,6 +19,10 @@ const MODES: [Mode; 8] = [
     Standard, Scientific, Programmer, Units, Currency, Dates, Sheet, Graph,
 ];
 
+/// From these widths on, the title bar has room for the history and the pin.
+const HISTORY_FITS: f32 = 350.;
+const PIN_FITS: f32 = 420.;
+
 fn control(label: &str, key: &str, press: impl Fn(&mut App) + 'static) -> View {
     row()
         .align(Align::Center)
@@ -279,6 +283,17 @@ fn menu(m: &App, which: &str) -> el::Overlay<App> {
                     .on_press(move |m: &mut App| m.switch(mode)),
             )
         }
+        // What a narrow title bar has no room for.
+        let w = m.window.size().0;
+        if w < PIN_FITS {
+            menu = menu.separator();
+            if w < HISTORY_FITS && !matches!(m.mode, Sheet | Graph) {
+                menu = menu.item(MenuItem::new("History").key("history").checked(m.panel).on_press(|m: &mut App| m.panel = !m.panel))
+            }
+            menu = menu.item(
+                MenuItem::new("Always on top").key("pin").checked(m.window.is_topmost()).on_press(|m: &mut App| m.pin()),
+            )
+        }
     } else {
         let from = which == "from";
         let (_, a, b) = m.pair();
@@ -305,7 +320,7 @@ fn menu(m: &App, which: &str) -> el::Overlay<App> {
     )
     .at(
         if which == "to" { 142. } else { inset(m) },
-        if which == "mode" { 84. } else { 166. },
+        if which == "mode" { 42. } else { 126. },
     )
     .on_dismiss(|m| m.menu = None)
 }
@@ -314,48 +329,52 @@ pub fn page(m: &App) -> View {
     let (w, h) = m.window.size();
     let wide = w >= 620. && !matches!(m.mode, Sheet | Graph);
     let panel = m.panel && !wide;
-    let title =
-        TitleBar::new(if w < 355. { "Calc" } else { "Calculator" }).trailing(parts::chosen(
-            parts::tool(Icon::Pin, "Always on top", |m: &mut App| {
-                m.window.set_topmost(!m.window.is_topmost())
-            }),
-            m.window.is_topmost(),
-        ));
-    let mut head = row()
-        .align(Align::Center)
-        .h(32.)
-        .child(
+    // What it calculates, and what belongs to that, stand in the title bar: the rest is keys.
+    let mut title = TitleBar::new("Calculator").strip(
+        row().align(Align::Center).child(
             control("Choose mode", "mode", |m| m.menu = Some("mode"))
                 .gap(6.)
-                .pad_x(6.)
-                .h(32.)
+                .pad_x(8.)
+                .h(30.)
                 .child(text(format!("{:?}", m.mode)).font(TextRole::Headline))
                 .child(el::icon(Icon::ChevronDown).size(14.)),
-        )
-        .child(el::el().grow(1.));
-    if m.mode == Graph {
-        head = head.child(crate::graph::controls(m))
-    } else if m.mode == Sheet {
-        head = head
-            .child(
-                small("‹", |m| m.open_sheet(m.book.id.saturating_sub(1)))
-                    .label("Previous sheet")
-                    .disabled(m.book.id <= 1),
-            )
-            .child(text(format!("{}", m.book.id.max(1))))
-            .child(
-                small("›", |m| m.open_sheet(m.book.id.saturating_add(1)))
-                    .label("Next sheet")
-                    .disabled(m.book.id >= m.book.last),
-            )
-            .child(
-                small("New", |m| m.open_sheet(m.book.last.saturating_add(1)))
-                    .disabled(m.book.loading),
-            );
-    } else if !wide {
-        head = head.child(parts::chosen(
+        ),
+    );
+    let tools = match m.mode {
+        Graph => Some(crate::graph::controls(m)),
+        Sheet => Some(
+            row()
+                .align(Align::Center)
+                .child(
+                    small("‹", |m| m.open_sheet(m.book.id.saturating_sub(1)))
+                        .label("Previous sheet")
+                        .disabled(m.book.id <= 1),
+                )
+                .child(text(format!("{}", m.book.id.max(1))))
+                .child(
+                    small("›", |m| m.open_sheet(m.book.id.saturating_add(1)))
+                        .label("Next sheet")
+                        .disabled(m.book.id >= m.book.last),
+                )
+                .child(small("New", |m| m.open_sheet(m.book.last.saturating_add(1))).disabled(m.book.loading)),
+        ),
+        _ => None,
+    };
+    let roomy = w >= 560.;
+    let (up, own) = if roomy { (tools, None) } else { (None, tools) };
+    if let Some(tools) = up {
+        title = title.trailing(tools)
+    }
+    if !wide && !matches!(m.mode, Sheet | Graph) && w >= HISTORY_FITS {
+        title = title.trailing(parts::chosen(
             parts::tool(Icon::Clock, "History", |m: &mut App| m.panel = !m.panel).key("history"),
             panel,
+        ))
+    }
+    if w >= PIN_FITS {
+        title = title.trailing(parts::chosen(
+            parts::tool(Icon::Pin, "Always on top", |m: &mut App| m.pin()),
+            m.window.is_topmost(),
         ))
     }
     let mut body = col()
@@ -365,7 +384,7 @@ pub fn page(m: &App) -> View {
         .gap(6.)
         .pad_x(inset(m))
         .pad_y(8.)
-        .child(head);
+        .children(own.map(|tools| row().justify(Justify::End).child(tools)));
     if m.mode == Graph {
         body = body.child(crate::graph::view(m))
     } else if m.mode == Sheet {

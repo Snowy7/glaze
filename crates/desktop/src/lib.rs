@@ -20,6 +20,7 @@ mod power;
 pub mod raw_input;
 pub mod startup;
 pub mod startup_programs;
+pub mod usage_record;
 pub mod win_events;
 
 pub use config_watch::{ConfigWatcher, watch_config, watch_file};
@@ -29,7 +30,7 @@ pub use explorer::DesktopEvents;
 pub use fullscreen::{fullscreen_app_in_front, fullscreen_app_monitor};
 pub use host::DesktopHost;
 pub use monitors::{Monitor, Rect, display_paths, monitor_infos, monitors};
-pub use power::on_battery;
+pub use power::{has_battery, on_battery};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 

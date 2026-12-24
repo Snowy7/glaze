@@ -6,7 +6,43 @@ use crate::{
     slow::{AppDelay, BootReport, BootTiming},
     startup::Startup,
 };
+use glaze_desktop::usage_record::{EVERY, Points, Record};
 use std::sync::Arc;
+
+/// Five hours up to `end`, as `glaze-core` would have recorded them.
+pub fn record(end: u64) -> Record {
+    let line = |at: &[u64], seed: f32, base: f32, by: f32| -> Vec<f32> {
+        at.iter()
+            .map(|at| {
+                let t = (end - at) as f32 / 240. + seed * 7.;
+                let calm = (t * 0.31).sin() * 0.4 + (t * 1.7).sin() * 0.2 + (t * 5.3).sin() * 0.15;
+                let busy = ((t * 0.11 + seed).sin() - 0.75).max(0.) * 7.;
+                (base + by * (calm + busy)).max(base * 0.3)
+            })
+            .collect()
+    };
+    let points = |every: u64, at: Vec<u64>| Points {
+        every,
+        lines: [
+            ("CPU", 1., 14., 11.),
+            ("Memory", 2., 48., 6.),
+            ("Disk 0 (C:)", 3., 6., 9.),
+            ("Disk 1 (D:)", 4., 2., 3.),
+            ("Wi-Fi", 5., 4e5, 6e5),
+            ("send:Wi-Fi", 6., 9e4, 1e5),
+            ("GPU 0", 7., 9., 14.),
+        ]
+        .into_iter()
+        .map(|(name, seed, base, by)| (name.to_string(), line(&at, seed, base, by)))
+        .collect(),
+        at,
+    };
+    let hour = end - 3600;
+    Record {
+        recent: points(EVERY, (hour..end).step_by(EVERY as usize).collect()),
+        minutes: points(60, (hour - 4 * 3600 + 30..hour).step_by(60).collect()),
+    }
+}
 
 pub fn sample(frame: usize) -> Sample {
     let wave = |seed: usize| {

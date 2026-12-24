@@ -179,11 +179,13 @@ pub struct Row {
     lead: Option<V>,
     /// Under the line, across the card.
     below: Option<V>,
+    /// After the control.
+    more: Option<V>,
 }
 impl Row {
     pub fn new(label: impl Into<Arc<str>>) -> Self {
         let label = label.into();
-        Self { key: label.to_string(), label, detail: "".into(), lead: None, below: None }
+        Self { key: label.to_string(), label, detail: "".into(), lead: None, below: None, more: None }
     }
     /// For rows whose names can repeat.
     pub fn key(mut self, key: impl Into<String>) -> Self {
@@ -203,6 +205,12 @@ impl Row {
     }
     pub fn below(mut self, below: V) -> Self {
         self.below = Some(below);
+        self
+    }
+
+    /// A small tool after the control, such as one that unfolds what is below.
+    pub fn more(mut self, tool: V) -> Self {
+        self.more = Some(tool);
         self
     }
 
@@ -234,7 +242,8 @@ impl Row {
             .align(Align::Center)
             .children(self.lead)
             .child(words)
-            .children(control);
+            .children(control)
+            .children(self.more);
         let mut whole = col().key(format!("row/{}", self.key)).w_full().child(line);
         if let Some(below) = self.below {
             whole = whole.child(col().w_full().pad_x(10.0).child(below).child(el::el().h(7.0)));

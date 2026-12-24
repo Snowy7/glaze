@@ -543,7 +543,7 @@ impl Media {
 
     pub fn prev_track(&mut self) {
         // Past 3 seconds, Previous restarts the current item (familiar player convention).
-        if self.position > 3.0 {
+        if self.played() > 3.0 {
             self.seek(0.0);
             return;
         }
@@ -858,12 +858,7 @@ impl Media {
     }
 
     pub fn seek_by(&mut self, delta: f64) {
-        let current = self
-            .engine
-            .as_ref()
-            .map(|e| e.current_time())
-            .unwrap_or(self.position);
-        self.seek(current + delta);
+        self.seek(self.played() + delta);
         self.wake_hud();
     }
 
@@ -1090,21 +1085,21 @@ impl Media {
         let Some(track) = self.queue.current_track() else {
             return;
         };
-        let pos = self
-            .engine
-            .as_ref()
-            .map(|e| e.current_time())
-            .unwrap_or(self.position);
-        let dur = self.duration;
         self.store.remember_position(
             &track.path,
             self.has_video || track.kind == Kind::Video,
-            pos,
-            dur,
+            self.played(),
+            self.duration,
         );
         self.store.volume = self.volume;
         self.store.muted = self.muted;
         self.save_settings();
+    }
+
+    /// How far the song is now. `position` is what was drawn last, which stands still while the
+    /// window is minimized.
+    fn played(&self) -> f64 {
+        self.engine.as_ref().filter(|_| self.loaded).map_or(self.position, |e| e.current_time())
     }
 
     pub fn sync_smtc_track(&self) {
@@ -1116,7 +1111,7 @@ impl Media {
             );
             smtc.set_status(self.playing, self.loaded);
             if self.duration > 0.0 {
-                smtc.set_timeline(self.position, self.duration);
+                smtc.set_timeline(self.played(), self.duration);
             }
         }
     }
@@ -1125,7 +1120,7 @@ impl Media {
         if let Some(smtc) = &self.smtc {
             smtc.set_status(self.playing, self.loaded);
             if self.duration > 0.0 {
-                smtc.set_timeline(self.position, self.duration);
+                smtc.set_timeline(self.played(), self.duration);
             }
         }
     }

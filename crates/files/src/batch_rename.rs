@@ -754,11 +754,6 @@ fn draw_input(
             field: editor.clone(),
             revision: editor.revision(),
         });
-        if let Some(caret) = editor.caret()
-            && box_r.contains(caret.center())
-        {
-            f.fill(caret, 0.0, c.label);
-        }
         *active_rect = box_r;
     } else if !value.is_empty() {
         f.text_in(inner, value, TextRole::Body, c.label, Align::Start);
@@ -1636,8 +1631,7 @@ mod tests {
     #[test]
     fn batch_rename_executes_through_one_shell_operation_in_scratch() -> Result<()> {
         let _sta = shell::Apartment::new()?;
-        let root = std::path::PathBuf::from(r"D:\glaze-targets\round8\batch-rename-test")
-            .join(format!("p-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("glaze-batch-rename-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root)?;
         let a = root.join("alpha.txt");

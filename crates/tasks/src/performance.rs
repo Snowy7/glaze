@@ -16,6 +16,7 @@ use glaze_app::{
     kit::{Button, ButtonKind},
     parts,
 };
+use glaze_desktop::usage_record::{EVERY, Points, Record};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
@@ -151,11 +152,25 @@ impl Program {
     }
 }
 
-const HOUR: usize = 3600;
+const HOUR: u64 = 3600;
+const DAY: u64 = 24 * HOUR;
+/// The three busiest programs by processor, memory, disk and network, and graphics.
+type Top = [[Option<(Rc<Program>, f32)>; 3]; 4];
 struct Moment {
     at: u64,
-    top: [[Option<(Rc<Program>, f32)>; 3]; 4],
+    /// How many samples it averages.
+    of: u32,
+    /// `None` for what `glaze-core` recorded while Task Manager wasn't open.
+    top: Option<Box<Top>>,
 }
+impl Moment {
+    /// Seconds to a neighbor that still belongs to the same line; past them something is missing.
+    fn reach(&self) -> u64 {
+        3 * u64::from(self.of).max(EVERY)
+    }
+}
+/// What the graphs show: this window's samples, and before and between them what `glaze-core`
+/// recorded since sign-in. The last hour is kept point by point, the rest of the day by minute.
 #[derive(Default)]
 pub struct History {
     lines: HashMap<String, VecDeque<f32>>,
@@ -165,8 +180,10 @@ pub struct History {
     pub cursor: Option<u64>,
     pub pinned: bool,
 }
-const SECONDS: [usize; 4] = [60, 300, 900, HOUR];
+const SECONDS: [u64; 4] = [60, 300, 900, HOUR];
 const RANGE_LABELS: [&str; 4] = ["60 seconds", "5 minutes", "15 minutes", "1 hour"];
+/// The ranges as the header's switch names them; the last one is everything there is.
+pub const RANGES: [&str; 5] = ["60 s", "5 m", "15 m", "1 h", "All"];
 
 fn now() -> u64 {
     SystemTime::now()
@@ -189,15 +206,17 @@ impl History {
                 line.pop_back();
             }
         }
-        while self
-            .frames
-            .front()
-            .is_some_and(|f| at - f.at >= HOUR as u64)
-        {
+        while self.frames.front().is_some_and(|f| at - f.at >= DAY) {
             self.frames.pop_front();
             for line in self.lines.values_mut() {
                 line.pop_front();
             }
+        }
+        // Past an hour, one point a minute is enough.
+        let mut old = self.frames.partition_point(|f| at - f.at >= HOUR);
+        while old >= 2 && self.frames[old - 1].at / 60 == self.frames[old - 2].at / 60 {
+            old -= 1;
+            self.fold(old);
         }
         // A cold sampler has no rate counters yet. Preserve graphs over a minimize or pause.
         for line in self.lines.values_mut() {
@@ -280,24 +299,115 @@ impl History {
                 })
             })
         });
-        self.frames.push_back(Moment { at, top });
+        self.frames.push_back(Moment { at, of: 1, top: Some(Box::new(top)) });
         if self.cursor.is_some_and(|t| at.abs_diff(t) >= self.span()) {
             self.reset();
         }
+    }
+    /// Averages the frame at `i` into the one before it.
+    fn fold(&mut self, i: usize) {
+        let gone = self.frames.remove(i).unwrap();
+        let kept = &mut self.frames[i - 1];
+        let part = gone.of as f32 / (gone.of + kept.of) as f32;
+        kept.of += gone.of;
+        for line in self.lines.values_mut() {
+            let new = line.remove(i).unwrap();
+            let old = &mut line[i - 1];
+            if *old < 0. {
+                *old = new;
+            } else if new >= 0. {
+                *old += (new - *old) * part;
+            }
+        }
+    }
+    /// Puts in what was recorded while this window wasn't sampling. Its own samples stay.
+    pub fn fill(&mut self, record: &Record) {
+        self.merge(&record.recent);
+        self.merge(&record.minutes);
+    }
+    fn merge(&mut self, points: &Points) {
+        // Where each frame of the result comes from: ours, the record's, or a line of each.
+        let mut from: Vec<(Option<usize>, Option<usize>)> = vec![];
+        let mut ours = 0;
+        for (i, &at) in points.at.iter().enumerate() {
+            while self.frames.get(ours).is_some_and(|f| f.at < at) {
+                from.push((Some(ours), None));
+                ours += 1;
+            }
+            if self.frames.get(ours).is_some_and(|f| f.at == at) {
+                from.push((Some(ours), Some(i)));
+                ours += 1;
+                continue;
+            }
+            let near = |f: Option<&Moment>| f.is_some_and(|f| 2 * f.at.abs_diff(at) < points.every);
+            if !near(self.frames.get(ours)) && !near(ours.checked_sub(1).and_then(|i| self.frames.get(i))) {
+                from.push((None, Some(i)));
+            }
+        }
+        from.extend((ours..self.frames.len()).map(|i| (Some(i), None)));
+        for (key, _) in &points.lines {
+            self.lines.entry(key.clone()).or_insert_with(|| vec![-1.; self.frames.len()].into());
+        }
+        for (key, line) in &mut self.lines {
+            let theirs = points.lines.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+            *line = from
+                .iter()
+                .map(|&(own, other)| {
+                    let own = own.map(|i| line[i]).filter(|v| *v >= 0.);
+                    own.or_else(|| Some(theirs?[other?])).unwrap_or(-1.)
+                })
+                .collect();
+        }
+        let mut frames: Vec<_> = self.frames.drain(..).map(Some).collect();
+        self.frames = from
+            .into_iter()
+            .map(|(own, other)| match own {
+                Some(i) => frames[i].take().unwrap(),
+                None => Moment { at: points.at[other.unwrap()], of: points.every as u32, top: None },
+            })
+            .collect();
     }
     pub fn reset(&mut self) {
         self.cursor = None;
         self.pinned = false;
     }
+    /// Seconds the graph covers.
     fn span(&self) -> u64 {
-        SECONDS[self.range] as u64
+        let all = || self.last().saturating_sub(self.frames.front().map_or(0, |f| f.at)) + 1;
+        SECONDS.get(self.range).copied().unwrap_or_else(|| all().max(60))
+    }
+    /// What the graph covers, in words.
+    fn covers(&self) -> String {
+        if let Some(label) = RANGE_LABELS.get(self.range) {
+            return (*label).into();
+        }
+        let span = self.span();
+        if span + 60 >= DAY {
+            return "Last 24 hours".into();
+        }
+        let since = glaze_app::when::local(UNIX_EPOCH + Duration::from_secs(self.last() + 1 - span));
+        let ago = match (span / HOUR, span % HOUR / 60) {
+            (0, m) => format!("{} min", m.max(1)),
+            (h, 0) => format!("{h} h"),
+            (h, m) => format!("{h} h {m} min"),
+        };
+        format!("Since {:02}:{:02} ({ago})", since.wHour, since.wMinute)
+    }
+    /// The frame closest to `at`, unless nothing was recorded around then.
+    fn near(&self, at: u64) -> Option<usize> {
+        let next = self.frames.partition_point(|f| f.at < at);
+        let i = [next.checked_sub(1), Some(next)]
+            .into_iter()
+            .flatten()
+            .filter(|i| *i < self.frames.len())
+            .min_by_key(|i| self.frames[*i].at.abs_diff(at))?;
+        (self.frames[i].at.abs_diff(at) <= self.frames[i].reach()).then_some(i)
     }
     pub fn last(&self) -> u64 {
         self.frames.back().map_or(0, |f| f.at)
     }
     fn index(&self) -> Option<usize> {
-        let at = self.cursor.unwrap_or_else(|| self.last());
-        self.frames.binary_search_by_key(&at, |f| f.at).ok()
+        self.near(self.cursor.unwrap_or_else(|| self.last()))
     }
     pub fn step(&mut self, right: bool) {
         let Some(i) = self.index() else { return };
@@ -314,15 +424,9 @@ impl History {
         self.ceiling_min(key, secondary, 1024.0)
     }
     pub fn ceiling_min(&self, key: &str, secondary: Option<&str>, floor: f64) -> f64 {
-        let span = self.span() as usize;
+        let from = self.frames.partition_point(|f| self.last() - f.at >= self.span());
         let peak = |k: &str| {
-            self.lines.get(k).map_or(0., |l| {
-                l.iter()
-                    .rev()
-                    .take(span)
-                    .copied()
-                    .fold(0.0_f32, f32::max) as f64
-            })
+            self.lines.get(k).map_or(0., |l| l.iter().skip(from).copied().fold(0.0_f32, f32::max) as f64)
         };
         let raw = peak(key).max(secondary.map_or(0., peak)) * 1.15;
         if raw <= floor || !raw.is_finite() {
@@ -337,21 +441,22 @@ impl History {
         }
         10.0 * base
     }
+    /// Time, place across the graph and value of every point in the last `span` seconds, newest
+    /// first. A gap has a point below zero in it.
     fn collect_series(&self, key: &str, span: u64) -> Vec<(u64, f32, f32)> {
         let end = self.last();
         let pos = |at: u64| 1. - end.saturating_sub(at) as f32 / (span.saturating_sub(1).max(1)) as f32;
-        self.lines
-            .get(key)
-            .map(|l| {
-                self.frames
-                    .iter()
-                    .zip(l)
-                    .rev()
-                    .take_while(|(f, _)| end.saturating_sub(f.at) < span)
-                    .map(|(f, v)| (f.at, pos(f.at), *v))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let mut out = vec![];
+        let mut newer: Option<&Moment> = None;
+        let Some(line) = self.lines.get(key) else { return out };
+        for (f, v) in self.frames.iter().zip(line).rev().take_while(|(f, _)| end - f.at < span) {
+            if newer.is_some_and(|n| n.at - f.at > n.reach().max(f.reach())) {
+                out.push((f.at, pos(f.at), -1.));
+            }
+            out.push((f.at, pos(f.at), *v));
+            newer = Some(f);
+        }
+        out
     }
     fn graph(
         &self,
@@ -376,6 +481,8 @@ impl History {
         };
         let max_f = max.max(1e-6) as f32;
         el::paint(move |f, r, _| {
+            let values = thin(&values, r.width());
+            let secondary_values = secondary_values.as_ref().map(|v| thin(v, r.width()));
             let color = device_color(f.theme, kind);
             let dark = f.theme.dark();
             // Quiet recessed graph canvas (never overrides theme.color.well's own subtle alpha).
@@ -461,7 +568,7 @@ impl History {
             for pair in values.windows(2).rev() {
                 // Reversed so segments sweep left-to-right monotonically with zero column overlap.
                 let (a, b) = (pair[0], pair[1]);
-                if a.0.saturating_sub(b.0) > 2 || a.2 < 0. || b.2 < 0. {
+                if a.2 < 0. || b.2 < 0. {
                     continue;
                 }
                 let p_left = to_point(b.1, b.2);
@@ -497,7 +604,7 @@ impl History {
                 let sec_w = f.px(1.25);
                 for pair in sec.windows(2) {
                     let (a, b) = (pair[0], pair[1]);
-                    if a.0.saturating_sub(b.0) > 2 || a.2 < 0. || b.2 < 0. {
+                    if a.2 < 0. || b.2 < 0. {
                         continue;
                     }
                     f.push(Op::Line {
@@ -512,7 +619,7 @@ impl History {
             // Primary series line.
             for pair in values.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
-                if a.0.saturating_sub(b.0) > 2 || a.2 < 0. || b.2 < 0. {
+                if a.2 < 0. || b.2 < 0. {
                     continue;
                 }
                 f.push(Op::Line {
@@ -547,6 +654,25 @@ impl History {
         .role(Role::Image)
         .label(format!("{key} graph"))
     }
+}
+
+/// Averages the points that fall on the same pixel of a graph this wide: an hour has 3,600.
+fn thin(points: &[(u64, f32, f32)], width: f32) -> Vec<(u64, f32, f32)> {
+    let mut out: Vec<(u64, f32, f32)> = vec![];
+    let mut same = 1.;
+    for &point in points {
+        match out.last_mut() {
+            Some(last) if last.2 >= 0. && point.2 >= 0. && (last.1 * width).floor() == (point.1 * width).floor() => {
+                same += 1.;
+                last.2 += (point.2 - last.2) / same;
+            }
+            _ => {
+                same = 1.;
+                out.push(point);
+            }
+        }
+    }
+    out
 }
 
 struct DeviceEntry<'a> {
@@ -880,6 +1006,12 @@ fn fact_row(label: &str, value: String) -> El<App> {
         )
 }
 
+/// The chosen device's whole name, for the page's heading.
+pub fn device_name(m: &App) -> std::sync::Arc<str> {
+    let entries = device_entries(&m.sample);
+    entries.iter().find(|e| e.key == m.device).unwrap_or(&entries[0]).full_name.clone().into()
+}
+
 pub fn performance(m: &App) -> El<App> {
     let entries = device_entries(&m.sample);
     let current = entries
@@ -975,31 +1107,14 @@ pub fn performance(m: &App) -> El<App> {
         "100%".into()
     };
 
-    let header = row()
-        .align(Align::Center)
-        .gap(12.)
-        .child(
-            text(current.title.clone())
-                .font(TextRole::Title2)
-                .color(token::LABEL),
-        )
-        .child(el::el().grow(1.))
-        .child(
-            text(current.full_name.clone())
-                .tooltip(current.full_name.clone())
-                .font(TextRole::Callout)
-                .color(token::SECONDARY)
-                .min_w(0.),
-        );
-
     let extra_band = current.key == "Memory"
         || current
             .device
             .is_some_and(|d| d.kind == Kind::Gpu && !d.engines.is_empty());
     let graph_h = if extra_band {
-        (m.window.size().1 - 430.).clamp(110., 290.)
+        (m.window.size().1 - 398.).clamp(110., 320.)
     } else {
-        (m.window.size().1 - 375.).clamp(112., 310.)
+        (m.window.size().1 - 343.).clamp(112., 340.)
     };
     let plot = if cpu && m.cores && !m.sample.cores.is_empty() {
         let count = m.sample.cores.len();
@@ -1033,7 +1148,7 @@ pub fn performance(m: &App) -> El<App> {
             let t = h.last().saturating_sub(
                 ((1. - e.local.x / e.size.0) * (h.span() - 1) as f32).round() as u64,
             );
-            let next = h.frames.binary_search_by_key(&t, |f| f.at).ok().map(|_| t);
+            let next = h.near(t).map(|i| h.frames[i].at);
             let changed = h.cursor != next;
             h.cursor = next;
             h.pinned = e.phase == Down && next.is_some();
@@ -1069,7 +1184,7 @@ pub fn performance(m: &App) -> El<App> {
             row()
                 .align(Align::Center)
                 .child(
-                    text(RANGE_LABELS[h.range])
+                    text(h.covers())
                         .font(TextRole::Caption)
                         .color(token::SECONDARY),
                 )
@@ -1087,7 +1202,6 @@ pub fn performance(m: &App) -> El<App> {
         .h_full()
         .scroll(Axis::Vertical)
         .gap(10.)
-        .child(header)
         .child(graph_block);
 
     // Memory composition bar
@@ -1300,10 +1414,15 @@ pub fn performance(m: &App) -> El<App> {
     }
     let mut top_list = col().gap(1.).child(top_head);
     if let Some(i) = index {
-        let top = &h.frames[i].top[current.rank];
+        let none = Default::default();
+        let recorded = h.frames[i].top.as_ref();
+        let top = recorded.map_or(&none, |top| &top[current.rank]);
         if top[0].is_none() {
             top_list = top_list.child(
-                text("No activity recorded")
+                text(match recorded {
+                    Some(_) => "No activity recorded",
+                    None => "Task Manager wasn't open then, so programs aren't listed.",
+                })
                     .font(TextRole::Footnote)
                     .color(token::SECONDARY),
             );
@@ -1866,13 +1985,81 @@ mod tests {
         s.tasks[0].id.1 = 2;
         h.record(&s, 2);
         h.step(false);
-        let p = &h.frames[h.index().unwrap()].top[0][0].as_ref().unwrap().0;
+        let p = &h.frames[h.index().unwrap()].top.as_ref().unwrap()[0][0].as_ref().unwrap().0;
         assert_eq!(p.id, Id(12, 1));
         assert_eq!(p.ended.get(), Some(2));
-        h.record(&s, 3601);
+        h.record(&s, DAY + 1);
         assert_eq!(h.frames.len(), 2);
         assert!(h.cursor.is_none());
         assert!(h.lines.values().all(|l| l.len() == 2));
+    }
+
+    fn with_cpu(cpu: f64) -> Sample {
+        Sample { cpu: Some(cpu), ..Default::default() }
+    }
+
+    #[test]
+    fn the_record_fills_what_came_before_and_the_gaps_but_never_our_own_samples() {
+        let start = 1_800_000_000;
+        let line = |n: usize, v: f32| vec![("CPU".to_string(), vec![v; n]), ("Disk 1 (D:)".into(), vec![7.; n])];
+        let record = |to: u64| Record {
+            recent: Points {
+                every: EVERY,
+                at: (start + 3600..to).step_by(5).collect(),
+                lines: line((start + 3600..to).step_by(5).count(), 50.),
+            },
+            minutes: Points { every: 60, at: (0..60).map(|m| start + m * 60 + 30).collect(), lines: line(60, 20.) },
+        };
+        let mut h = History::default();
+        h.record(&with_cpu(90.), start + 4000);
+        h.record(&with_cpu(90.), start + 4001);
+        h.fill(&record(start + 4000));
+        let cpu = |h: &History| h.collect_series("CPU", DAY);
+        // Oldest first: an hour of minutes, 400 seconds of points, two samples of our own.
+        assert_eq!(cpu(&h).len(), 60 + 80 + 2);
+        assert_eq!(cpu(&h).iter().rev().step_by(70).map(|p| p.2).collect::<Vec<_>>(), [20., 50., 90.]);
+        assert_eq!((cpu(&h)[0].2, cpu(&h)[1].2), (90., 90.));
+        assert!(h.lines.values().all(|l| l.len() == h.frames.len()));
+        h.range = 4;
+        assert_eq!(h.span(), 4001 - 30 + 1);
+
+        // Paused for a minute: the gap is filled, and filling again changes nothing.
+        h.record(&with_cpu(90.), start + 4060);
+        h.fill(&record(start + 4060));
+        let filled = cpu(&h);
+        assert!(filled.iter().all(|p| p.2 >= 0.));
+        assert_eq!(filled.iter().filter(|p| p.2 == 90.).count(), 3);
+        h.fill(&record(start + 4060));
+        assert_eq!(cpu(&h), filled);
+
+        // A moment from the record has values but no programs.
+        h.cursor = Some(start + 3702);
+        let i = h.index().unwrap();
+        assert_eq!((h.frames[i].at, h.frames[i].top.is_none()), (start + 3700, true));
+    }
+
+    #[test]
+    fn a_long_session_keeps_the_hour_by_second_and_the_day_by_minute() {
+        let mut h = History::default();
+        let start = 1_800_000_000 / 60 * 60;
+        for i in 0..3 * HOUR {
+            h.record(&with_cpu((i % 60) as f64), start + i);
+        }
+        let old = h.frames.partition_point(|f| h.last() - f.at >= HOUR);
+        assert_eq!((old, h.frames.len() - old), (120, HOUR as usize));
+        assert!(h.lines["CPU"].iter().take(119).all(|v| (*v - 29.5).abs() < 0.01));
+        // Drawn 500 pixels wide, every pixel has the mean of its points.
+        let drawn = thin(&h.collect_series("CPU", HOUR), 500.);
+        assert_eq!(drawn.len(), 501);
+        assert!(drawn[1..500].iter().all(|p| (0. ..60.).contains(&p.2)));
+
+        // A pause longer than a few seconds shows as a gap, and hovering it finds nothing.
+        let end = h.last();
+        h.record(&with_cpu(1.), end + 10);
+        assert!(h.collect_series("CPU", 60).iter().all(|p| p.2 >= 0.));
+        h.record(&with_cpu(1.), end + 50);
+        assert!(h.collect_series("CPU", 60).iter().any(|p| p.2 < 0.));
+        assert!(h.near(end + 30).is_none() && h.near(end + 49).is_some());
     }
 
     #[test]

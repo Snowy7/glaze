@@ -9,6 +9,28 @@ Machine: 16 logical CPUs, an AMD iGPU (the wallpaper's) and an NVIDIA RTX 4070 S
 visible). Release builds. Other agents were compiling on the same machine during some runs,
 so differences under about 100 ms are within noise. Reports: `perf/results/`.
 
+## 0.6.15 (24 December 2026)
+
+### The record behind Task Manager's graphs
+
+`glaze-core` writes one point every five seconds and an average every minute into a named piece of
+memory, so the graphs start at sign-in. It never reaches the disk, and nothing reads it until Task
+Manager opens. What each part costs:
+
+| Work | How often | Processor time |
+|---|---|---|
+| Processor, memory, disks and network | every 5 s | 0.5 ms |
+| Graphics cards | every 15 s | 4 to 5 ms |
+| Speeds and names, looked at again | every minute | 9 ms |
+
+That is about 30 ms a minute, 0.05 % of one core. The memory grows with the number of disks,
+adapters and cards: 270 KB for thirty lines, of which only the part already written is in use.
+
+### A minimized window
+
+Every app of Glaze kept asking for the next frame while it was minimized. Clock used 68.7 % of one
+core that way before, and 0.3 % after.
+
 ## 0.5.0 (23 December 2026)
 
 Same PC, both versions from their release builds, private memory 12 seconds after opening a window

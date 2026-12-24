@@ -25,6 +25,7 @@ glaze-index = { path = "crates/index" }
 glaze-desktop = { path = "crates/desktop" }
 glaze-sound = { path = "crates/sound" }
 glaze-workshop = { path = "crates/workshop" }
+glaze-writing = { path = "crates/writing" }
 glaze-inject = { path = "crates/inject" }
 glaze-tweaks = { path = "crates/tweaks" }
 glaze-bars = { path = "crates/bars" }

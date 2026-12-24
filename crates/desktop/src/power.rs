@@ -8,3 +8,12 @@ pub fn on_battery() -> bool {
     // SAFETY: `status` outlives the call.
     unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == OFFLINE
 }
+
+/// True on a laptop, plugged in or not.
+pub fn has_battery() -> bool {
+    /// Also set in the "unknown" value, 255.
+    const NONE: u8 = 128;
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `status` outlives the call.
+    unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.BatteryFlag & NONE == 0
+}

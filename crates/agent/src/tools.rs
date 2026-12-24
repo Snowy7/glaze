@@ -595,7 +595,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "performance",
         title: "Hardware and load",
-        about: "Processor, memory, disks, network and graphics: models, clocks, temperatures and load.",
+        about: "Processor, memory, disks, network and graphics: models, clocks, temperatures, load now and since sign-in.",
         program: Tasks,
         effect: Reads,
         first: "",

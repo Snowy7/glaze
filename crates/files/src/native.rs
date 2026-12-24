@@ -525,7 +525,7 @@ mod tests {
     fn search_selection_binds_a_menu_across_two_parent_folders() -> Result<()> {
         use anyhow::Context as _;
         let _sta = crate::shell::Apartment::new()?;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::path::absolute(env!("CARGO_MANIFEST_DIR"))?;
         let picked = |path: std::path::PathBuf| Picked {
             directory: path.is_dir(),
             path: path.to_string_lossy().into_owned(),

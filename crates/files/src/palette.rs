@@ -379,11 +379,6 @@ pub fn draw(f: &mut Frame<'_>, pal: &mut Palette, editor: &TextField, bounds: Re
         field: editor.clone(),
         revision: editor.revision(),
     });
-    if let Some(caret) = editor.caret()
-        && box_r.contains(caret.center())
-    {
-        f.fill(caret, 0.0, c.label);
-    }
     f.hit(
         input_id,
         search_r,
@@ -1317,8 +1312,7 @@ mod tests {
     #[test]
     fn move_groups_executes_in_scratch_creating_subfolders_and_moving_files() -> Result<()> {
         let _sta = shell::Apartment::new()?;
-        let root = std::path::PathBuf::from(r"D:\glaze-targets\round8\palette-move-test")
-            .join(format!("p-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("glaze-move-groups-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root)?;
         let a = root.join("jan.txt");

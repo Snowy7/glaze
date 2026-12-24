@@ -4,6 +4,7 @@ use crate::{
     hardware::{self, DiskInfo, NetworkInfo},
     sample::{Device, Kind, Sample},
 };
+use glaze_desktop::usage_record::Record;
 use std::collections::{BTreeMap, HashMap};
 use windows::{
     Win32::{Storage::FileSystem::*, System::Performance::*},
@@ -34,6 +35,8 @@ const PATHS: [&str; 18] = [
 #[derive(Clone, Default)]
 struct GpuMeta {
     name: String,
+    /// Windows' own stand-in for a graphics card; nobody looks for it here.
+    software: bool,
     dedicated_total: Option<u64>,
     shared_total: Option<u64>,
 }
@@ -89,6 +92,35 @@ impl Drop for Counters {
     }
 }
 impl Counters {
+    /// What `glaze-core` recorded since sign-in, under the names of this sample's devices.
+    pub fn recorded(&self, s: &Sample) -> Option<Record> {
+        let mut record = glaze_desktop::usage_record::read()?;
+        let disk = |number: &str| {
+            let raw = self.disk_info.keys().find(|raw| raw.split_whitespace().next() == Some(number))?;
+            Some(format_disk_name(raw))
+        };
+        let gpu = |adapter: &str| {
+            let real = |id: &&String| self.gpu_meta.get(*id).is_none_or(|m| !m.software);
+            let i = self.gpu_known_adapters.keys().filter(real).position(|id| id.starts_with(adapter))?;
+            Some(format!("GPU {i}"))
+        };
+        for points in [&mut record.recent, &mut record.minutes] {
+            points.lines.retain_mut(|(name, _)| {
+                let shown = match name.split_once(':') {
+                    Some(("disk", number)) => disk(number),
+                    Some(("gpu", adapter)) => gpu(adapter),
+                    _ => return true,
+                };
+                let known = shown.is_some_and(|n| {
+                    *name = n;
+                    s.devices.iter().any(|d| d.name == *name)
+                });
+                known
+            });
+        }
+        Some(record)
+    }
+
     fn values_filtered(&mut self, i: usize, skip_zero: bool, mut add: impl FnMut(&str, f64)) {
         let h = self.counters[i];
         if h.0.is_null() {
@@ -353,14 +385,17 @@ impl Counters {
             for p in &mut s.tasks {
                 p.usage.gpu = Some(gpu.get(&p.id.0).copied().unwrap_or(0.).min(100.));
             }
-            for (i, (id, eng_map)) in engine_totals.into_iter().enumerate() {
+            let found: Vec<_> = engine_totals
+                .into_iter()
+                .map(|(id, engines)| {
+                    let meta = self.gpu_meta.entry(id.clone()).or_insert_with(|| read_gpu_meta(&id));
+                    (id, engines, meta.clone())
+                })
+                .filter(|(.., meta)| !meta.software)
+                .collect();
+            for (i, (id, eng_map, meta)) in found.into_iter().enumerate() {
                 let engines: Vec<(String, f64)> = eng_map.into_iter().collect();
                 let value = engines.iter().map(|(_, v)| *v).fold(0., f64::max);
-                let meta = self
-                    .gpu_meta
-                    .entry(id.clone())
-                    .or_insert_with(|| read_gpu_meta(&id))
-                    .clone();
                 let (mut temp_c, mut facts) = if performance {
                     driver_data(&id, (selected_gpu == Some(i)).then_some(&self.nvml))
                 } else {
@@ -492,6 +527,16 @@ fn read_gpu_meta(id: &str) -> GpuMeta {
                 .trim()
                 .to_string();
         }
+        // D3DKMT_ADAPTERTYPE, whose bit 2 is SoftwareDevice.
+        let mut kind = 0_u32;
+        meta.software = D3DKMTQueryAdapterInfo(&mut D3DKMT_QUERYADAPTERINFO {
+            hAdapter: h,
+            Type: KMTQAITYPE_ADAPTERTYPE,
+            pPrivateDriverData: (&raw mut kind).cast(),
+            PrivateDriverDataSize: size_of_val(&kind) as u32,
+        })
+        .0 >= 0
+            && kind & (1 << 2) != 0;
         let mut seg = D3DKMT_SEGMENTSIZEINFO::default();
         if D3DKMTQueryAdapterInfo(&mut D3DKMT_QUERYADAPTERINFO {
             hAdapter: h,

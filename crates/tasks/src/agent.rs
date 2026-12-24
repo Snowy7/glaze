@@ -8,10 +8,11 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use glaze_agent::{Answer, Call, SoFar};
-use glaze_app::{ask, files::size};
+use glaze_app::{ask, files::size, when};
+use glaze_desktop::usage_record::Record;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::{Duration, UNIX_EPOCH}};
 
 pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
     match call.tool.as_str() {
@@ -253,7 +254,36 @@ fn performance_json(s: &Sample) -> Value {
         "disks": disks,
         "networks": networks,
         "gpus": gpus,
+        "since_sign_in": s.record.as_ref().map(record_json),
     })
+}
+
+/// Average and peak of everything `glaze-core` recorded: up to a day, by the minute.
+fn record_json(record: &Record) -> Value {
+    let time = |at: u64| {
+        let t = when::local(UNIX_EPOCH + Duration::from_secs(at));
+        format!("{:02}:{:02}", t.wHour, t.wMinute)
+    };
+    let hour = record.recent.at.first().copied().unwrap_or(u64::MAX);
+    let first = record.minutes.at.first().copied().unwrap_or(hour).min(hour);
+    let mut out = json!({"since": (first < u64::MAX).then(|| time(first))});
+    for (name, _) in record.recent.lines.iter().filter(|(name, _)| !name.starts_with("core-")) {
+        let points: Vec<(u64, f64, f64)> = [&record.minutes, &record.recent]
+            .into_iter()
+            .flat_map(|p| {
+                let line = p.lines.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+                p.at.iter().zip(line.into_iter().flatten()).map(|(at, v)| (*at, f64::from(*v), p.every as f64))
+            })
+            .filter(|(at, v, every)| *v >= 0. && (*every < 60. || *at < hour))
+            .collect();
+        let Some(peak) = points.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+        let seconds: f64 = points.iter().map(|p| p.2).sum();
+        let average = points.iter().map(|p| p.1 * p.2).sum::<f64>() / seconds;
+        let network = name.starts_with("send:") || record.recent.lines.iter().any(|(n, _)| *n == format!("send:{name}"));
+        let show = |v: f64| if network { rate(v) } else { percent(v) };
+        out[name] = json!({"average": show(average), "peak": show(peak.1), "peak_at": time(peak.0)});
+    }
+    out
 }
 
 fn slow_json(s: &Sample, boot: &slow::BootReport) -> Value {
@@ -567,6 +597,13 @@ mod tests {
         assert_eq!(perf["memory"]["type"], "DDR5");
         assert_eq!(perf["disks"].as_array().unwrap().len(), 2);
         assert_eq!(perf["gpus"][0]["temperature_c"], 51.0);
+
+        let end = 1_800_000_000;
+        let past = performance_json(&Sample { record: Some(crate::fixture::record(end)), ..s.clone() });
+        let past = &past["since_sign_in"];
+        assert!(past["CPU"]["average"].as_str().unwrap().ends_with('%'));
+        assert!(past["Wi-Fi"]["peak"].as_str().unwrap().ends_with("/s") && past["send:Wi-Fi"]["peak_at"].is_string());
+        assert_eq!(perf["since_sign_in"], Value::Null);
 
         let slow_out = slow_json(&s, &crate::fixture::boot_report());
         assert!(slow_out["issues"].as_u64().unwrap() >= 2);

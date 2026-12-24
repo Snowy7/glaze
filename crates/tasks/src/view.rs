@@ -302,6 +302,37 @@ fn rail(m: &App, wide: bool) -> View {
     side
 }
 
+/// Which programs the list shows. With little room the row scrolls sideways.
+fn filters(m: &App) -> View {
+    let mut chips = line().w(0.).grow(1.).h(28.).gap(2.).scroll(el::Axis::Horizontal);
+    for (filter, label) in [
+        (Filter::All, "All"),
+        (Filter::Apps, "Apps"),
+        (Filter::Background, "Background"),
+        (Filter::Windows, "Windows"),
+        (Filter::Gpu, "Using GPU"),
+        (Filter::Hung, "Not responding"),
+    ] {
+        chips = chips.child(parts::chosen(
+            line()
+                .pad_x(9.)
+                .h(28.)
+                .radius(6.)
+                .key(format!("filter/{label}"))
+                .label(label)
+                .role(Role::Button)
+                .hovered(|e| e.fill(parts::HOVER))
+                .child(text(label).font(TextRole::Footnote))
+                .on_press(move |m: &mut App| {
+                    m.table.filter = filter;
+                    m.arrange(false);
+                }),
+            m.table.filter == filter,
+        ));
+    }
+    chips
+}
+
 fn main_content(m: &App, compact: bool, narrow: bool) -> View {
     let mut content = col()
         .w(0.)
@@ -332,7 +363,14 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
         };
         head = head.child(quiet(count_text));
     }
-    head = head.child(el::el().grow(1.));
+    // What the page shows sits beside its name, not in a row of its own.
+    head = match m.page {
+        Page::Processes => head.child(filters(m)),
+        Page::Performance => head.child(
+            quiet(performance::device_name(m)).w(0.).grow(1.).tooltip(performance::device_name(m)),
+        ),
+        _ => head.child(el::el().grow(1.)),
+    };
 
     match m.page {
         Page::Processes => {
@@ -342,7 +380,7 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
                     button(end_label, "head-end", |m| m.end(false)),
                     m.can_end_selected(),
                 ))
-                .child(if compact {
+                .child(if m.window.size().0 < 1180. {
                     parts::tool(Icon::Add, "Run new task (Ctrl+N)", new_task).key("run")
                 } else {
                     Button::new("Run new task")
@@ -379,14 +417,14 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
                 );
             }
             head = head.child(
-                Segmented::new("History", ["60 s", "5 m", "15 m", "1 h"], m.history.range)
+                Segmented::new("History", crate::performance::RANGES, m.history.range)
                     .key("range")
                     .on_change(|m: &mut App, i| {
                         m.history.range = i;
                         m.history.reset()
                     })
                     .build()
-                    .w(226.),
+                    .w(270.),
             );
         }
         Page::AppHistory => {
@@ -474,36 +512,6 @@ fn main_content(m: &App, compact: bool, narrow: bool) -> View {
                 .on_input(App::filter)
                 .build(),
         );
-    }
-
-    if m.page == Page::Processes {
-        let mut chips = line().h(28.).gap(4.).scroll(el::Axis::Horizontal);
-        for (filter, label) in [
-            (Filter::All, "All"),
-            (Filter::Apps, "Apps"),
-            (Filter::Background, "Background"),
-            (Filter::Windows, "Windows"),
-            (Filter::Gpu, "Using GPU"),
-            (Filter::Hung, "Not responding"),
-        ] {
-            chips = chips.child(parts::chosen(
-                line()
-                    .pad_x(9.)
-                    .h(28.)
-                    .radius(6.)
-                    .key(format!("filter/{label}"))
-                    .label(label)
-                    .role(Role::Button)
-                    .hovered(|e| e.fill(parts::HOVER))
-                    .child(text(label).font(TextRole::Footnote))
-                    .on_press(move |m: &mut App| {
-                        m.table.filter = filter;
-                        m.arrange(false);
-                    }),
-                m.table.filter == filter,
-            ));
-        }
-        content = content.child(chips);
     }
 
     if m.page == Page::Glaze {

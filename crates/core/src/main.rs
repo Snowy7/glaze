@@ -31,6 +31,7 @@ mod styling;
 mod system;
 mod taskbar_guard;
 mod tray;
+mod usage;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -157,6 +158,7 @@ fn run() -> Result<()> {
         restore_background();
     }
     startup::ready("core", "spawn_ms");
+    usage::start();
     glaze_telemetry::start_core();
     // Detached guard outside core's live process tree: restores Explorer's taskbar from Glaze's
     // journal if both core and shell are killed together (docs/restore.md).
@@ -181,6 +183,7 @@ fn run() -> Result<()> {
     // Dropping it (any exit path) restores everything.
     let theme = theme_override.as_deref().unwrap_or(&config.theme);
     log::info!("theme: {theme}");
+    let _config_watch = styling::follow_config();
     let mut styling = Styling::new(&config.theme)
         .inspect_err(|e| log::warn!("no window styling: {e:#}"))
         .ok();

@@ -17,6 +17,18 @@ const PREVIEW_ICON: Icon = Icon::Path(&IconPath {
     name: "files-preview",
     d: "M4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18V6Q2 4 4 4ZM14 4V20M6 9H10M6 13H9",
 });
+const NEW_FOLDER: Icon = Icon::Path(&IconPath {
+    name: "files-new-folder",
+    d: "M12 10V16M9 13H15M20 20A2 2 0 0 0 22 18V8A2 2 0 0 0 20 6H12.1A2 2 0 0 1 10.4 5.1L9.6 3.9A2 2 0 0 0 7.9 3H4A2 2 0 0 0 2 5V18A2 2 0 0 0 4 20Z",
+});
+const LIST: Icon = Icon::Path(&IconPath {
+    name: "files-details",
+    d: "M8 6H21M8 12H21M8 18H21M3 6H3.01M3 12H3.01M3 18H3.01",
+});
+const COLUMNS_ICON: Icon = Icon::Path(&IconPath {
+    name: "files-columns",
+    d: "M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM9 3V21M15 3V21",
+});
 const SCISSORS: Icon = Icon::Path(&IconPath {
     name: "files-cut",
     d: "M9 6A3 3 0 1 1 3 6A3 3 0 1 1 9 6ZM9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18ZM8 8L21 21M8 16L21 3",
@@ -160,9 +172,6 @@ fn field(
         field: value.clone(),
         revision: value.revision(),
     });
-    if let Some(caret) = value.caret() && inner.contains(caret.center()) {
-        f.fill(caret, 0.0, f.theme.color.label);
-    }
     inner
 }
 
@@ -255,7 +264,6 @@ pub(crate) fn compose_scaled(
         0.0,
     );
     let storage_area = main;
-    let (commands, main) = main.take_top(px(40.0), 0.0);
     let (preview, main) = if show_preview {
         main.take_right(
             px(360.0).min((main.width() * 0.34).max(px(258.0))).round(),
@@ -531,6 +539,7 @@ pub(crate) fn compose_scaled(
         );
         f.quiet_icon_button(id, rect, icon, label, enabled, false);
     }
+    let nav = if app.storage.active() { nav } else { tools(&mut f, app, nav, bounds.width(), show_preview) };
     let (search, address) = nav.take_right(px(260.0).min(nav.width() * 0.36), px(12.0));
     let notice = app.search_notice.as_ref();
     let busy = notice.is_some_and(crate::search::Notice::busy);
@@ -749,206 +758,8 @@ pub(crate) fn compose_scaled(
         }];
         return list;
     }
-    let this_pc = app.drive_tiles();
-    let command_inner = commands.inset(Insets::xy(inset, px(5.0)));
-    let (more, rest) = command_inner.take_right(px(34.0), px(6.0));
-    let compact_preview = bounds.width() < px(860.0);
-    let (preview_button, rest) =
-        rest.take_right(px(if compact_preview { 34.0 } else { 100.0 }), px(8.0));
-    let (split_button, rest) = if picking {
-        (Rect::default(), rest)
-    } else {
-        rest.take_right(px(34.0), px(12.0))
-    };
-    let (modes, mut actions) = rest.take_right(px(if picking { 144. } else { 214. }), px(10.0));
-    if this_pc {
-        f.text_in(
-            actions,
-            "Devices and drives",
-            TextRole::Title3,
-            color.label,
-            Align::Start,
-        );
-    } else if picking {
-        let writable = !app.busy && app.location.as_ref().is_some_and(|l| l.filesystem);
-        let new_width = f.button_size("New folder", true).0;
-        f.button(
-            NEW,
-            actions.take_left(new_width, 0.).0,
-            "New folder",
-            Some(Icon::Add),
-            ButtonKind::Plain,
-            writable,
-        );
-        f.segmented(
-            DETAILS,
-            modes,
-            &["Details", "Icons"],
-            usize::from(app.preferences.view == View::Icons),
-        );
-    } else if app.in_bin() {
-        let ready = !app.busy && !app.shown.is_empty();
-        let chosen = !app.selection.items.is_empty();
-        let all = [
-            (RESTORE, "Restore", Icon::Undo, ready && chosen),
-            (RESTORE_ALL, "Restore all", Icon::Layers, ready),
-            (EMPTY_BIN, "Empty Recycle Bin…", Icon::Delete, ready),
-        ];
-        let widths = all.map(|(_, label, ..)| f.button_size(label, true).0);
-        let roomy = widths.iter().sum::<f32>() + px(24.0) <= actions.width();
-        for ((id, label, icon, enabled), width) in all.into_iter().zip(widths) {
-            if roomy || id == RESTORE {
-                let (rect, rest) = actions.take_left(width, px(8.0));
-                actions = rest;
-                f.button(id, rect, label, Some(icon), ButtonKind::Plain, enabled);
-            } else {
-                let (rect, rest) = actions.take_left(px(36.0), px(2.0));
-                actions = rest;
-                f.quiet_icon_button(id, rect, icon, label, enabled, false);
-            }
-        }
-        f.segmented(
-            DETAILS,
-            modes.take_right(px(144.0), 0.0).0,
-            &["Details", "Icons"],
-            usize::from(app.preferences.view == View::Icons),
-        );
-        f.separator_v(
-            modes.top + px(6.0),
-            modes.bottom - px(6.0),
-            modes.right + px(8.0),
-        );
-    } else {
-        let new_width = f.button_size("New folder", true).0;
-        let (new, remaining) = actions.take_left(new_width, px(12.0));
-        let writable = !app.busy && app.location.as_ref().is_some_and(|l| l.filesystem);
-        if remaining.width() >= px(190.0) {
-            actions = remaining;
-            f.button(
-                NEW,
-                new,
-                "New folder",
-                Some(Icon::Add),
-                ButtonKind::Plain,
-                writable,
-            );
-        } else {
-            let (new, remaining) = actions.take_left(px(34.0), px(12.0));
-            actions = remaining;
-            f.quiet_icon_button(
-                NEW,
-                new,
-                Icon::Add,
-                "New folder (Ctrl+Shift+N)",
-                writable,
-                false,
-            );
-        }
-        f.separator_v(
-            actions.top + px(7.0),
-            actions.bottom - px(7.0),
-            actions.left - px(6.0),
-        );
-        for (id, icon, label, enabled) in [
-            (CUT, SCISSORS, "Cut (Ctrl+X)", app.can_modify_selection()),
-            (
-                COPY,
-                Icon::Copy,
-                "Copy (Ctrl+C)",
-                !app.selection.items.is_empty(),
-            ),
-            (
-                PASTE,
-                Icon::Clipboard,
-                "Paste (Ctrl+V)",
-                !app.busy && app.location.as_ref().is_some_and(shell::Location::accepts_files) && clipboard_has_files(),
-            ),
-            (
-                RENAME,
-                Icon::Edit,
-                "Rename (F2)",
-                app.can_rename_selection(),
-            ),
-            (
-                DELETE,
-                Icon::Delete,
-                "Recycle (Delete)",
-                app.can_modify_selection(),
-            ),
-        ] {
-            let (rect, rest) = actions.take_left(px(36.0), px(2.0));
-            actions = rest;
-            f.quiet_icon_button(id, rect, icon, label, enabled && !app.busy, false);
-        }
-        f.segmented(
-            DETAILS,
-            modes,
-            &["Details", "Icons", "Columns"],
-            match app.preferences.view {
-                View::Details => 0,
-                View::Icons => 1,
-                View::Columns => 2,
-            },
-        );
-        f.separator_v(
-            modes.top + px(6.0),
-            modes.bottom - px(6.0),
-            modes.right + px(8.0),
-        );
-    }
-    let on = show_preview;
-    if !picking {
-        f.quiet_icon_button(
-            crate::pane::SPLIT_BUTTON,
-            split_button,
-            crate::pane::SPLIT_ICON,
-            "Second pane (F6)",
-            true,
-            app.split.is_some(),
-        );
-    }
-    if compact_preview {
-        f.quiet_icon_button(
-            PREVIEW,
-            preview_button,
-            PREVIEW_ICON,
-            "Preview pane (Alt+P)",
-            true,
-            on,
-        );
-    } else {
-        if on {
-            f.fill(preview_button, px(6.0), color.accent_wash);
-        }
-        f.wash(PREVIEW, preview_button, px(6.0), true);
-        let (symbol, label) = preview_button
-            .inset(Insets::xy(px(10.0), 0.0))
-            .take_left(px(20.0), px(6.0));
-        f.icon(
-            symbol,
-            PREVIEW_ICON,
-            18.0,
-            if on { color.accent } else { color.secondary },
-        );
-        f.text_in(
-            label,
-            "Preview",
-            TextRole::Callout,
-            color.label,
-            Align::Start,
-        );
-        f.hit(
-            PREVIEW,
-            preview_button,
-            Role::Switch,
-            "Preview pane (Alt+P)",
-            true,
-            Some(on),
-        );
-    }
-    f.quiet_icon_button(MORE, more, Icon::More, "More actions", true, false);
-    f.separator(commands.left, commands.right, commands.bottom);
 
+    let this_pc = app.drive_tiles();
     let main = if let Some(text) = &message {
         let (banner, rest) = main.take_top(px(30.), 0.);
         f.text_in(banner.inset(Insets::xy(inset, 0.)), text, TextRole::Footnote, color.label, Align::Start);
@@ -1196,7 +1007,7 @@ pub(crate) fn compose_scaled(
     if let Some(p) = &app.picker {
         picker_footer(&mut f, app, p, status);
     } else {
-        let status_inner = status.inset(Insets::xy(px(18.0), 0.0));
+        let status_inner = selection_tools(&mut f, app, status.inset(Insets { right: px(8.0), left: px(18.0), ..Insets::default() }));
         let n = app.shown.len();
         let suffix = if n == 1 { "" } else { "s" };
         let shown = glaze_app::parts::count(n);
@@ -1491,6 +1302,93 @@ pub(crate) fn compose_scaled(
         ops: list.ops.into(),
     }];
     list
+}
+
+/// The buttons at the right end of the address row; everything in them is in the More menu too.
+/// Gives back what is left for the address and the search field.
+fn tools(f: &mut Frame<'_>, app: &App, mut nav: Rect, width: f32, preview: bool) -> Rect {
+    let picking = app.picker.is_some();
+    let bin = app.in_bin();
+    let (button, gap, small) = (f.px(32.0), f.px(10.0), f.px(4.0));
+    let roomy = width >= f.px(900.0);
+    let mut take = |width: f32, gap: f32| {
+        let (rect, rest) = nav.take_right(width, gap);
+        nav = rest;
+        rect
+    };
+    let more = take(button, 0.0);
+    let show = take(button, 0.0);
+    let split = (!picking).then(|| take(button, if roomy { gap } else { 0.0 }));
+    // Choosing a file is quicker with the pictures at hand, however small the window is.
+    let mut views = vec![];
+    if !app.drive_tiles() && (roomy || picking) {
+        views = vec![(DETAILS, LIST, "Details", View::Details), (ICONS, Icon::Apps, "Icons", View::Icons)];
+        if !picking && !bin {
+            views.push((COLUMNS, COLUMNS_ICON, "Columns", View::Columns));
+        }
+    }
+    let views: Vec<_> = views.into_iter().rev().map(|v| (v, take(button, 0.0))).collect();
+    let new = (!bin && !app.drive_tiles()).then(|| take(button, if views.is_empty() { 0.0 } else { gap }));
+    if bin {
+        let ready = !app.busy && !app.shown.is_empty();
+        for (id, label, icon, enabled) in [
+            (EMPTY_BIN, "Empty Recycle Bin\u{2026}", Icon::Delete, ready),
+            (RESTORE_ALL, "Restore all", Icon::Layers, ready),
+            (RESTORE, "Restore", Icon::Undo, ready && !app.selection.items.is_empty()),
+        ] {
+            if roomy {
+                let rect = take(f.button_size(label, true).0, small);
+                f.button(id, rect, label, Some(icon), ButtonKind::Plain, enabled);
+            } else {
+                f.quiet_icon_button(id, take(button, 0.0), icon, label, enabled, false);
+            }
+        }
+    }
+    take(0.0, gap);
+
+    if let Some(new) = new {
+        let writable = !app.busy && app.location.as_ref().is_some_and(|l| l.filesystem);
+        f.quiet_icon_button(NEW, new, NEW_FOLDER, "New folder (Ctrl+Shift+N)", writable, false);
+    }
+    for ((id, icon, label, view), rect) in views.into_iter().rev() {
+        f.quiet_icon_button(id, rect, icon, label, true, app.preferences.view == view);
+    }
+    if let Some(split) = split {
+        f.quiet_icon_button(
+            crate::pane::SPLIT_BUTTON,
+            split,
+            crate::pane::SPLIT_ICON,
+            "Second pane (F6)",
+            true,
+            app.split.is_some(),
+        );
+    }
+    f.quiet_icon_button(PREVIEW, show, PREVIEW_ICON, "Preview pane (Alt+P)", true, preview);
+    f.quiet_icon_button(MORE, more, Icon::More, "More actions", true, false);
+    nav
+}
+
+/// What can be done with the selected files, at the right end of the status row, and Paste while
+/// there is something to paste. Gives back what is left of the row.
+fn selection_tools(f: &mut Frame<'_>, app: &App, mut row: Rect) -> Rect {
+    if app.in_bin() || app.busy {
+        return row;
+    }
+    let chosen = !app.selection.items.is_empty();
+    let accepts = app.location.as_ref().is_some_and(shell::Location::accepts_files);
+    let all = [
+        (CUT, SCISSORS, "Cut (Ctrl+X)", app.can_modify_selection()),
+        (COPY, Icon::Copy, "Copy (Ctrl+C)", chosen),
+        (PASTE, Icon::Clipboard, "Paste (Ctrl+V)", accepts && clipboard_has_files()),
+        (RENAME, Icon::Edit, "Rename (F2)", app.can_rename_selection()),
+        (DELETE, Icon::Delete, "Recycle (Delete)", app.can_modify_selection()),
+    ];
+    for (id, icon, label, _) in all.into_iter().filter(|a| a.3).rev() {
+        let (rect, rest) = row.take_right(f.px(32.0), 0.0);
+        row = rest;
+        f.quiet_icon_button(id, rect.inset(Insets::xy(0.0, f.px(1.0))), icon, label, true, false);
+    }
+    row
 }
 
 fn picker_footer(f: &mut Frame<'_>, app: &App, p: &picker::Picker, status: Rect) {

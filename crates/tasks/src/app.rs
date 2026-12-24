@@ -225,6 +225,7 @@ impl App {
                 app.app_history.update(&s);
                 app.sample = Arc::new(s);
             }
+            app.history.fill(&fixture::record(1740000000));
             app.boot_report = Some(fixture::boot_report());
         }
         app.opened(args);
@@ -877,6 +878,9 @@ impl App {
                             .into();
                 }
                 self.history.push(&sample);
+                if let Some(record) = &sample.record {
+                    self.history.fill(record);
+                }
                 self.app_history.update(&sample);
                 if let Some(m) = &mut self.measurement
                     && let Some(report) = m.push(&sample)
@@ -1031,6 +1035,9 @@ impl Model for App {
         }
         if args.iter().any(|a| a == "--cores") {
             self.cores = true;
+        }
+        if args.iter().any(|a| a == "--all") {
+            self.history.range = crate::performance::RANGES.len() - 1;
         }
         if args.iter().any(|a| a == "--rail-wide") {
             self.rail_wide = true;

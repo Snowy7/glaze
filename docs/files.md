@@ -72,7 +72,11 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   Middle-click a breadcrumb or place to open it in a new tab. Ctrl-click also works in Places.
   Refresh sits beside Up. A failed path stays in the address bar for correction or retry.
   Back returns to the last visited folder after a failed address or while a new path loads.
-- The toolbar groups **Details**, **Icons** and **Columns** in one segmented control. Switching
+- One row holds the way back and up, the address, the search field and at its end New folder, the
+  layouts (**Details**, **Icons**, **Columns**), the second pane and the preview; a narrow window
+  keeps the layouts in the **More** menu. What can be done with a selection (cut, copy, rename,
+  recycle, and paste while there is something to paste) stands at the end of the bottom row.
+  Switching
   layouts keeps the visible focus or the first visible item in view. **View** also sets the
   size of icons (`Ctrl++`, `Ctrl+-`, `Ctrl+0`), compact or comfortable rows, and hidden items.
 - Columns (`Ctrl+Shift+3`) shows the way to the open folder, one column per folder, with the
@@ -91,7 +95,7 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   30 days, Earlier this year and then the year.
 - Drag from an empty spot to select with a box. Hold it past the top or bottom edge, or turn the
   wheel, to go on: rows that scroll out of sight stay selected.
-- This PC uses drive tiles with a capacity bar and available/total space. Its toolbar hides
+- This PC uses drive tiles with a capacity bar and available/total space. Its row hides
   the layout switch until a search shows regular results.
   Each drive's `GetDiskFreeSpaceExW` query runs on an independent one-shot worker, so a
   slow network mapping or removable device cannot delay other capacities or navigation.
@@ -213,7 +217,7 @@ without a choice of its own is sorted by name, and sorting search results change
 each item was in and when it was deleted. With **Open folders in Glaze Files** on, the desktop icon
 and the dock's bin open it too.
 
-- **Restore** in the toolbar or on a right click puts the selected items back, and **Restore all**
+- **Restore** beside the address or on a right click puts the selected items back, and **Restore all**
   everything. Folders that are gone are made again, and Windows asks before anything is replaced.
 - Drag an item onto a folder, or cut and paste it, to put it somewhere else. Drop anything on the
   bin in the sidebar to delete it.
@@ -267,9 +271,7 @@ only excluded folders reads **—**. No recursive work is started to fill these 
 
 The internal value is `model::Size::{Exact(u64), LowerBound(u64), Excluded}`; missing index
 results remain `None`. Focused pure tests cover flag conversion, labels, exact-only bar inputs,
-both sorting directions, metadata precedence and mixed selection totals. The manual
-`glaze-files-size-proof` example renders the production view with isolated metadata, independent
-of the live helper's current generation; run it only under the desktop lock. The inspected
+both sorting directions, metadata precedence and mixed selection totals. The inspected
 [capture](../crates/files/evidence/size-flags/exact-lower-excluded.png) shows all three states,
 the excluded tooltip, and a lower-bound selection total.
 
@@ -322,7 +324,7 @@ With an assistant enabled, **What is this?** on a folder sends its redacted path
 and up to 32 child names and file sizes. No file contents are sent. Its explanation
 cannot change the basket.
 
-## Previews and toolbar
+## Previews
 
 The **Preview** toggle (`Alt+P`) opens a separate right pane. Select one item to see its
 name, type, size and modification time where available. Selecting a drive shows free space.

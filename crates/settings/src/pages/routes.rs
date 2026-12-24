@@ -186,7 +186,13 @@ impl Route {
         Ok(())
     }
 
-    pub fn row(&self, app: &App, devices: [&[Device]; 2]) -> ui::V {
+    /// Whether a mixer session, by its identifier, belongs to this app.
+    pub fn owns(&self, session: &str) -> bool {
+        session.rsplit_once("%b").and_then(|(_, pid)| pid.parse().ok()) == Some(self.pid)
+    }
+
+    /// The choice as a row: under its app, which then needs no name again, or by itself.
+    pub fn row(&self, app: &App, devices: [&[Device]; 2], under: bool) -> ui::V {
         let mut ids = vec![DEFAULT.to_owned()];
         let mut names = ids.clone();
         for device in devices[self.at] {
@@ -198,7 +204,8 @@ impl Route {
             ids.len()
         });
         let route = self.clone();
-        ui::Row::new(self.name.clone()).detail(LABELS[self.at]).key(self.id())
+        let row = if under { ui::Row::new(LABELS[self.at]) } else { ui::Row::new(self.name.clone()).detail(LABELS[self.at]) };
+        row.key(self.id())
             .choice(app, names, at, move |app, at| {
                 if let Some(id) = ids.get(at) {
                     super::sound::route(app, route.clone(), id.clone());
@@ -211,6 +218,12 @@ impl Route {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_session_belongs_to_the_app_whose_process_ends_its_name() {
+        let route = Route { pid: 4312, created: 0, name: String::new(), at: 0, current: DEFAULT.into() };
+        assert!(route.owns(r"{0.0.0.00000000}.{a}|\Device\HarddiskVolume3\music.exe%b{00000000-0000-0000-0000-000000000000}|1%b4312"));
+        assert!(!route.owns(r"{0.0.0.00000000}.{a}|#%b{A9EF3FD9-4240-455E-A4D5-F2B3301887B2}"));
+    }
     #[test]
     fn default_is_null_and_input_cannot_be_mistaken_for_output() {
         assert!(endpoint(0, DEFAULT).is_empty());

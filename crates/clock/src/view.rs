@@ -177,7 +177,7 @@ fn alarm(m: &App, i: &Item, minute: u16, days: u8) -> V {
     let id = i.id;
     let copy = i.clone();
     let repeat = match days {
-        0 => "Once".into(),
+        0 => String::from("Once"),
         31 => "Weekdays".into(),
         127 => "Every day".into(),
         _ => DAYS
@@ -190,24 +190,18 @@ fn alarm(m: &App, i: &Item, minute: u16, days: u8) -> V {
     let left = i.due.map(|at| {
         let min = ((at - m.now + 59999) / 60000).max(0);
         match min {
-            0 => "Due now".into(),
-            1..60 => format!("In {min} min"),
-            _ => format!("In {} h {} min", min / 60, min % 60),
+            0 => "due now".into(),
+            1..60 => format!("in {min} min"),
+            _ => format!("in {} h {} min", min / 60, min % 60),
         }
     });
-    let mut body = col()
-        .gap(3.)
+    let when = left.map_or(repeat.clone(), |left: String| format!("{repeat}  ·  {left}"));
+    let body = line()
         .w(0.)
         .grow(1.)
-        .child(
-            line()
-                .child(digits(hm(minute), 30.))
-                .child(text(i.name.clone()).grow(1.).min_w(0.)),
-        )
-        .child(note(repeat));
-    if let Some(left) = left {
-        body = body.child(note(left))
-    }
+        .gap(14.)
+        .child(digits(hm(minute), 30.))
+        .child(col().w(0.).grow(1.).child(text(i.name.clone())).child(note(when)));
     tile()
         .key(format!("alarm/{id}"))
         .gap(4.)
@@ -241,9 +235,10 @@ fn alarms(m: &App) -> V {
     let mut list = col().gap(10.).child(
         line()
             .child(
-                col()
+                line()
                     .grow(1.)
-                    .gap(3.)
+                    .gap(14.)
+                    .flow_wrap()
                     .child(digits(
                         here.map(|t| t.format("%H:%M:%S").to_string())
                             .unwrap_or_default(),
@@ -679,12 +674,9 @@ pub fn page(m: &App) -> V {
         } else if small {
             12.
         } else {
-            28.
+            24.
         })
         .gap(16.);
-    if !small && !pinned && m.edit.is_none() {
-        main = main.child(text(name).font(TextRole::Title2))
-    }
     if m.busy && m.clock.items.is_empty() && m.page == Alarms {
         main = main.child(note("Checking alarms…"))
     }

@@ -1869,6 +1869,7 @@ dependencies = [
  "glaze-app",
  "glaze-config",
  "glaze-fswatch",
+ "glaze-writing",
  "log",
  "pulldown-cmark",
  "regex",
@@ -2019,6 +2020,7 @@ dependencies = [
  "glaze-theme",
  "glaze-tweaks",
  "glaze-widgets",
+ "glaze-writing",
  "log",
  "resvg",
  "serde",
@@ -2027,6 +2029,7 @@ dependencies = [
  "unicode-segmentation",
  "windows",
  "windows-core",
+ "windows-future",
 ]
 
 [[package]]
@@ -2195,6 +2198,16 @@ dependencies = [
  "log",
  "png 0.18.1",
  "serde_json",
+]
+
+[[package]]
+name = "glaze-writing"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "pulldown-cmark",
+ "stillkit",
+ "windows",
 ]
 
 [[package]]

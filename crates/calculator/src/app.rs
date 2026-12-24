@@ -106,6 +106,10 @@ impl App {
         }
         Ok(app)
     }
+    /// Keeps the window above others, or no longer.
+    pub fn pin(&mut self) {
+        self.window.set_topmost(!self.window.is_topmost())
+    }
     pub fn switch(&mut self, mode: Mode) {
         self.menu = None;
         self.panel = false;

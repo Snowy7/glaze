@@ -4,6 +4,7 @@ use crate::{
     hardware::{CpuInfo, MemoryInfo},
 };
 use anyhow::{Result, ensure};
+use glaze_desktop::usage_record::{EVERY, Record};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use windows::{
     Win32::{
@@ -129,6 +130,9 @@ pub struct Sample {
     pub devices: Vec<Device>,
     pub total: u64,
     pub idle: u64,
+    /// What `glaze-core` recorded while nothing sampled here: with the first two samples and the
+    /// first one after a pause.
+    pub record: Option<Record>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -382,6 +386,8 @@ pub struct Sampler {
     buf: Vec<u64>,
     previous: Option<(Instant, Arc<Sample>)>,
     counters: Counters,
+    /// Disks and graphics adapters have names from the second sample on.
+    named: bool,
 }
 impl Sampler {
     pub fn read(&mut self, performance: bool, selected_gpu: Option<usize>) -> Result<Arc<Sample>> {
@@ -516,6 +522,10 @@ impl Sampler {
             offset += e.NextEntryOffset as usize;
         }
         self.counters.update(&mut s, performance, selected_gpu);
+        if !self.named || seconds > 3. * EVERY as f64 {
+            self.named = s.cpu.is_some();
+            s.record = self.counters.recorded(&s);
+        }
         let s = Arc::new(s);
         self.previous = Some((at, s.clone()));
         Ok(s)

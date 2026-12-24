@@ -162,11 +162,13 @@ pub fn page(m: &App) -> View {
             .tooltip(hint),
         )
     }
-    let mut head = line().h(42.).child(
-        text(m.page.title())
-            .font(TextRole::Title1)
-            .role(Role::Heading),
-    );
+    // The registry's path stands where other pages have their name: the sidebar says which page
+    // this is.
+    let mut head = if m.page == Page::Registry {
+        address(m)
+    } else {
+        line().h(36.).child(text(m.page.title()).font(TextRole::Title1).role(Role::Heading))
+    };
     let detail = match m.page {
         Page::Registry if m.searching => format!("{} matches", m.hits.len()),
         Page::Registry => format!(
@@ -186,18 +188,19 @@ pub fn page(m: &App) -> View {
         Page::Disks => format!("{} disks", m.disks.len()),
         _ => format!("{}", m.len()),
     };
-    if !narrow || m.page == Page::Disks {
+    if (!narrow || m.page == Page::Disks) && (m.page != Page::Registry || m.window.size().0 >= 1180.) {
         head = head.child(quiet(if m.loading {
             "Reading…".into()
         } else {
             detail
         }))
     }
-    head = head.child(flex());
+    if m.page != Page::Registry {
+        head = head.child(flex());
+    }
     head = match m.page {
         Page::Registry => head
-            .child(button("New key", |m| m.ask(Prompt::Key(false))))
-            .child(button("New value", |m| m.edit(None)))
+            .children(roomy(m).then(new).into_iter().flatten())
             .child(tool(Icon::Search, "Find in branch (Ctrl+F)", |m| {
                 m.ask(Prompt::Search)
             }))
@@ -322,8 +325,17 @@ fn results(m: &App, key: &'static str, height: f32, make: impl Fn(usize) -> View
         el::variable_list(key, &m.rows, make)
     }
 }
-fn registry(m: &App) -> View {
-    let address = line()
+/// Whether the registry's row has room for the buttons that are otherwise among its actions.
+fn roomy(m: &App) -> bool {
+    m.window.size().0 >= 880.
+}
+fn new() -> [View; 2] {
+    [button("New key", |m| m.ask(Prompt::Key(false))), button("New value", |m| m.edit(None))]
+}
+/// Back, forward, the path to type or paste, and what to do with it.
+fn address(m: &App) -> View {
+    line()
+        .h(36.)
         .gap(3.)
         .child(parts::enabled(
             tool(Icon::ChevronLeft, "Back", |m| m.step(false)),
@@ -353,8 +365,10 @@ fn registry(m: &App) -> View {
         .child(tool(Icon::ChevronDown, "Favourites", |m| {
             m.ask(Prompt::Favourites)
         }))
-        .child(tool(Icon::Copy, "Copy path", |m| m.copy(m.path.clone())));
-    let mut body = col().h(0.).grow(1.).gap(6.).child(address);
+        .child(tool(Icon::Copy, "Copy path", |m| m.copy(m.path.clone())))
+}
+fn registry(m: &App) -> View {
+    let mut body = col().h(0.).grow(1.).gap(6.);
     for path in &m.completion {
         let p = path.clone();
         body = body.child(
@@ -892,6 +906,7 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
             let root = !m.path.contains('\\');
             extra = extra
                 .child(menu)
+                .children((!roomy(m)).then(|| line().children(new())))
                 .child(
                     line()
                         .flow_wrap()
