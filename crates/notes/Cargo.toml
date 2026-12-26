@@ -12,6 +12,7 @@ log.workspace = true
 glaze-agent.workspace = true
 glaze-app.workspace = true
 glaze-config.workspace = true
+glaze-files = { path = "../files" }
 glaze-fswatch.workspace = true
 glaze-writing.workspace = true
 serde = { workspace = true, features = ["rc"] }

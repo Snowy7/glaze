@@ -150,7 +150,7 @@ Notes is for whatever is written down: your own notes, text and code to edit, an
 
 **Your notes** are plain Markdown files in **Documents → Notes**, so they are yours in any app. **More → Notes folder…** chooses another folder, such as an Obsidian vault.
 
-- A note saves itself and takes its name from its first line. Delete one and it goes to the Recycle Bin.
+- A note saves itself and takes its name from its first line. Delete one and it goes to the Recycle Bin; **Undo** in the message brings it back.
 - The sidebar searches every note as you type. Pin the ones you use, or choose a `#tag`. **Ctrl+N** starts a note, **Ctrl+D** opens today's, and **Ctrl+Shift+F** goes to the search.
 - Headings, bold, lists and links take shape as you type them, and the text stays exactly what you wrote. Enter goes on with a list, and Tab moves an item in. Click a box to tick it.
 - `[[Another note]]` links to a note. Ctrl+click follows a link, and a note you read shows which others link to it.

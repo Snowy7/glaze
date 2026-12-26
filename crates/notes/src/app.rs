@@ -146,6 +146,13 @@ pub fn shortcut(key: u16, mods: Modifiers) -> Option<Action> {
     })
 }
 
+/// A file that was moved to the Recycle Bin, at a moment of its clock.
+pub struct Deleted {
+    pub path: PathBuf,
+    pub since: u64,
+    open: bool,
+}
+
 pub enum Message {
     Edit(isize),
     Typed(u64, u16),
@@ -178,6 +185,7 @@ pub enum Message {
     Unlocked(u64, Result<Option<pdf::Loaded>>),
     /// The notes changed on disk.
     Stale,
+    Deleted(Deleted),
     Notes(Vec<Note>),
     NotesWatch(glaze_fswatch::Watch),
     NotesFound(String, Vec<(Note, String)>),
@@ -375,6 +383,8 @@ pub struct App {
     top: usize,
     pub zoom: usize,
     pub notice: String,
+    /// What was deleted last, until its message goes.
+    pub deleted: Option<Deleted>,
     pub comparison: Option<String>,
     pub loading: usize,
     pub closing: bool,
@@ -442,6 +452,7 @@ impl App {
             top: 0,
             zoom: 100,
             notice: String::new(),
+            deleted: None,
             comparison: None,
             loading: 0,
             closing: false,
@@ -1066,7 +1077,8 @@ impl App {
     /// Puts a file in the Recycle Bin, and closes it if it is open.
     pub fn recycle(&mut self, path: PathBuf) {
         let h = self.handle.clone();
-        if let Some(i) = self.tabs.iter().position(|t| t.doc.path.as_ref() == Some(&path)) {
+        let open = self.tabs.iter().position(|t| t.doc.path.as_ref() == Some(&path));
+        if let Some(i) = open {
             // What is on disk is what goes: nothing may write it back.
             self.tabs[i].watch = None;
             self.tabs[i].dirty = false;
@@ -1074,8 +1086,27 @@ impl App {
             self.activate(i);
             self.discard();
         }
-        self.window.modal(move |hwnd| match glaze_app::files::recycle(hwnd, &[path]) {
-            Ok(_) => h.send(Message::Stale),
+        self.deleted = None;
+        self.window.modal(move |hwnd| {
+            let since = glaze_files::now();
+            match glaze_app::files::recycle(hwnd, std::slice::from_ref(&path)) {
+                Ok(true) => h.send(Message::Deleted(Deleted { path, since, open: open.is_some() })),
+                Ok(false) => h.send(Message::Stale),
+                Err(error) => h.send(Message::Say(glaze_app::explain(&error))),
+            }
+        });
+    }
+    /// Takes the last deletion back, and opens the file again if it was open.
+    pub fn put_back(&mut self) {
+        let Some(Deleted { path, since, open }) = self.deleted.take() else { return };
+        let h = self.handle.clone();
+        self.window.modal(move |hwnd| match glaze_files::put_back(std::slice::from_ref(&path), since, hwnd) {
+            Ok(()) => {
+                h.send(Message::Stale);
+                if open {
+                    h.send(Message::Open(vec![path]));
+                }
+            }
             Err(error) => h.send(Message::Say(glaze_app::explain(&error))),
         });
     }
@@ -1877,6 +1908,10 @@ impl App {
                 }
             }
             Message::Stale => self.scan_notes(),
+            Message::Deleted(deleted) => {
+                self.deleted = Some(deleted);
+                self.scan_notes();
+            }
             Message::NotesWatch(watch) => self.folder_watch = Some(watch),
             Message::Notes(notes) => {
                 self.notes = Arc::new(notes);

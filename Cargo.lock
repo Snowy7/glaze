@@ -1881,6 +1881,7 @@ dependencies = [
  "glaze-agent",
  "glaze-app",
  "glaze-config",
+ "glaze-files",
  "glaze-fswatch",
  "glaze-writing",
  "log",

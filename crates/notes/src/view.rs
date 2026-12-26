@@ -2,7 +2,7 @@
 use crate::{
     app::{
         Action::{self, *},
-        App, BarMenu, OpenMenu, Show, shortcut,
+        App, BarMenu, Deleted, OpenMenu, Show, shortcut,
     },
     document::{Encoding, Ending},
     grid,
@@ -709,13 +709,40 @@ fn hits(m: &App) -> Option<String> {
 }
 
 fn notice(m: &App) -> View {
-    let mut bar = line().w_full().pad_x(14.0).pad_y(5.0).fill(parts::CHOSEN).child(
+    let mut bar = line().w(0.0).grow(1.0).pad_x(14.0).pad_y(5.0).fill(parts::CHOSEN).radius(parts::SHEET_RADIUS).child(
         text(m.notice.clone()).font(TextRole::Callout).wrap(2).tooltip(m.notice.clone()).min_w(0.0).grow(1.0),
     );
     if m.tab().dirty && !m.tab().note {
         bar = bar.child(action("Save as…", SaveAs));
     }
-    bar.child(parts::tool(Icon::Close, "Dismiss message", |m: &mut App| m.notice.clear()))
+    let bar = bar.child(parts::tool(Icon::Close, "Dismiss message", |m: &mut App| m.notice.clear()));
+    // As wide as the sheet below it.
+    let gap = || el::el().size(parts::SHEET_GAP);
+    col().w_full().child(row().w_full().children((!m.sided()).then(gap)).child(bar).child(gap())).child(gap())
+}
+/// What was just moved to the Recycle Bin, with a way back. It takes the place of the counts: the
+/// text above is Windows' own field, which nothing can lie over.
+fn deleted(gone: &Deleted) -> View {
+    let name = gone.path.file_stem().unwrap_or_default().to_string_lossy();
+    let undo = line()
+        .key("put-back")
+        .h(28.0)
+        .pad_x(8.0)
+        .radius(6.0)
+        .role(Role::Button)
+        .label("Undo")
+        .on_press(App::put_back)
+        .child(text("Undo").font(TextRole::Footnote).color(token::ACCENT));
+    line()
+        .key(format!("deleted/{}", gone.since))
+        .w(0.0)
+        .grow(1.0)
+        .gap(4.0)
+        .pad_x(4.0)
+        .child(el::icon(Icon::Delete).size(14.0).color(token::SECONDARY))
+        .child(quiet(format!("“{name}” is in the Recycle Bin")).min_w(0.0))
+        .child(undo)
+        .on_timeout(Duration::from_secs(10), |m: &mut App| m.deleted = None)
 }
 /// Where in a very long text the part being edited is.
 fn sections(m: &App) -> View {
@@ -903,7 +930,10 @@ fn status(m: &App) -> View {
         let tip = if t.writing() { "Read (Ctrl+E)" } else { "Write (Ctrl+E)" };
         bar = bar.child(parts::chosen(small(mode, "mode", tip, |m| m.action(Read)), t.writing()));
     }
-    bar = bar.child(quiet(said.clone()).label(said.clone()).tooltip(said).pad_x(4.0).min_w(0.0).grow(1.0));
+    bar = bar.child(match &m.deleted {
+        Some(gone) => deleted(gone),
+        None => quiet(said.clone()).label(said.clone()).tooltip(said).pad_x(4.0).min_w(0.0).grow(1.0),
+    });
     if t.note && !m.window.is_headless() {
         let kept = match (t.saving || t.dirty, &t.doc.path) {
             (true, _) => "Saving…",
