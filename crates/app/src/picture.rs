@@ -425,7 +425,21 @@ fn shell_image(path: &Path, side: u32, flags: SIIGBF) -> Option<Image> {
     }
 }
 
-/// Copies a GDI bitmap's pixels out. Bitmaps without any alpha are opaque.
+/// Makes the BGRA pixels of a shell bitmap what is drawn: colors multiplied by their alpha. The
+/// shell gives icons that way, small pictures of files with transparency not, and some without any
+/// alpha at all: those are opaque.
+pub fn premultiply(pixels: &mut [u8]) {
+    let (pixels, _) = pixels.as_chunks_mut::<4>();
+    if pixels.iter().all(|p| p[3] == 0) {
+        pixels.iter_mut().for_each(|p| p[3] = 255);
+    } else if pixels.iter().any(|p| p[..3].iter().any(|c| *c > p[3])) {
+        for [color @ .., alpha] in pixels {
+            color.iter_mut().for_each(|c| *c = ((u32::from(*c) * u32::from(*alpha) + 127) / 255) as u8);
+        }
+    }
+}
+
+/// Copies a GDI bitmap's pixels out.
 unsafe fn from_bitmap(bitmap: HBITMAP) -> Option<Image> {
     // SAFETY: the buffer holds height rows of width BGRA pixels, as the header asks for.
     unsafe {
@@ -455,9 +469,7 @@ unsafe fn from_bitmap(bitmap: HBITMAP) -> Option<Image> {
         if rows == 0 || width == 0 || height == 0 {
             return None;
         }
-        if pixels.iter().skip(3).step_by(4).all(|a| *a == 0) {
-            pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-        }
+        premultiply(&mut pixels);
         Some(Image {
             width,
             height,
@@ -824,6 +836,17 @@ fn difference(a: [u8; 3], b: [u8; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_pixels_are_multiplied_by_their_alpha_once() {
+        let after = |mut pixels: Vec<u8>| {
+            premultiply(&mut pixels);
+            pixels
+        };
+        assert_eq!(after(vec![200, 100, 0, 128, 255, 255, 255, 0]), [100, 50, 0, 128, 0, 0, 0, 0], "plain colors");
+        assert_eq!(after(vec![100, 50, 0, 128, 0, 0, 0, 0]), [100, 50, 0, 128, 0, 0, 0, 0], "already done");
+        assert_eq!(after(vec![9, 8, 7, 0]), [9, 8, 7, 255], "no alpha at all");
+    }
 
     #[test]
     fn a_pictures_colors_are_different_and_a_small_vivid_part_counts() {

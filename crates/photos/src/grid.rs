@@ -467,7 +467,7 @@ fn rail(library: &Library, height: f32) -> Option<El<Photos>> {
     // Where the strokes are, for dragging: how far down each ends, and the picture it begins with.
     let mut ends = Vec::new();
     let mut down = 0.0;
-    let mut rail = col().w(RAIL).align(Align::Stretch).label("Months");
+    let mut rail = col().w(RAIL).align(Align::Stretch).role(Role::Slider).label("Months");
     for slot in slots {
         let (height, line) = match &slot {
             Slot::Year(year) => (
@@ -497,12 +497,8 @@ fn rail(library: &Library, height: f32) -> Option<El<Photos>> {
                         .key(format!("rail/{first}"))
                         .justify(Justify::End)
                         .align(Align::Center)
-                        .role(Role::Button)
-                        .label(name.clone())
                         .tooltip(format!("{name}, {}", parts::counted(count, "picture", "pictures")))
-                        .radius(4.0)
-                        .skip_tab()
-                        .on_press(move |m: &mut Photos| m.library.go_to(first))
+                        .label(name)
                         .child(stroke),
                 )
             }
@@ -510,12 +506,14 @@ fn rail(library: &Library, height: f32) -> Option<El<Photos>> {
         down += height;
         rail = rail.child(line.h(height).pad_x(10.0));
     }
-    let whole = down;
-    let rail = rail.on_drag(move |m: &mut Photos, _, y| {
-        let at = ends.iter().find(|(end, _)| y * whole < *end).or(ends.last());
-        if let Some((_, first)) = at.filter(|(_, first)| *first < m.library.photos.len()) {
-            m.library.go_to(*first);
+    let rail = rail.on_pointer(move |m: &mut Photos, e, _| {
+        if !matches!(e.phase, el::PointerPhase::Down | el::PointerPhase::Move) || e.button != glaze_app::glaze_ui::Button::Left {
+            return false;
         }
+        let at = ends.iter().find(|(end, _)| e.local.y < *end).or(ends.last());
+        let Some((_, first)) = at.filter(|(_, first)| *first < m.library.photos.len()) else { return false };
+        m.library.go_to(*first);
+        true
     });
     Some(col().h_full().pad_y(10.0).child(rail))
 }

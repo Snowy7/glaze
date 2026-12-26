@@ -466,12 +466,7 @@ fn bitmap_image(bitmap: HBITMAP) -> Result<Image> {
         ReleaseDC(None, dc);
         ensure!(lines != 0, "reading shell thumbnail");
     }
-    // Opaque thumbnails sometimes carry no alpha at all; shell icons already use premultiplied BGRA.
-    if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-        for p in pixels.as_chunks_mut::<4>().0 {
-            p[3] = 255;
-        }
-    }
+    glaze_app::picture::premultiply(&mut pixels);
     Ok(Image {
         width,
         height,
