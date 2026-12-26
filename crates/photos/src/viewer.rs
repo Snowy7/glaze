@@ -1,22 +1,24 @@
 //! One picture at a time: zoom, pan, the strip of what is around it, and what the file knows.
 use crate::{
     app::{Message, Photos},
-    library::{Photo, Small, Thumbs},
+    grid::filled,
+    library::Photo,
+    narrow,
+    thumbs::Small,
 };
 use anyhow::Result;
 use glaze_app::{
     Handle, Pool, Window, files,
     glaze_ui::{
-        Cursor, Image, Point, Rect, Role, TextRole,
+        Cursor, Image, Point, Rect, Rgba, Role, TextRole,
         el::{
-            self, Align, El, Justify, PointerEvent, PointerPhase, Transition, Tx, WheelEvent, col, el, icon, row, text,
-            token,
+            self, Align, El, Justify, PointerEvent, PointerPhase, Transition, Tx, WheelEvent, col, el, row, text, token,
         },
         icons::Icon,
     },
     icons,
     kit::{Button, ButtonKind},
-    parts::{self, TITLE, TitleBar},
+    parts::{self, TitleBar},
     picture::{self, Details},
     when,
 };
@@ -27,13 +29,18 @@ use std::{
     time::Duration,
 };
 
-const STRIP: f32 = 68.0;
-const INFO: f32 = 284.0;
+/// The row at the bottom, and what the tools at each of its ends get.
+const FOOT: f32 = 68.0;
+const ENDS: f32 = 156.0;
+const INFO: f32 = 264.0;
+/// In a window narrower than this the details lie over the picture instead of beside it.
+const ROOM: f32 = 620.0;
 const MARGIN: f32 = 0.0;
-/// The strip's tiles, and how many go either side of the current one.
-const SMALL: f32 = 44.0;
-const SMALL_STEP: f32 = SMALL + 4.0;
-const AROUND: usize = 28;
+/// The strip's pictures, how tall the current one is, and how many go either side of it.
+const SMALL: (f32, f32) = (32.0, 38.0);
+const SMALL_GAP: f32 = 3.0;
+const CURRENT: f32 = 46.0;
+const AROUND: usize = 32;
 /// The most a picture is enlarged, in screen pixels per picture pixel.
 const CLOSEST: f32 = 16.0;
 const ANIMATION: usize = 160 << 20;
@@ -45,7 +52,8 @@ pub struct Opened {
     /// The file's own size.
     pub size: (u32, u32),
     pub details: Details,
-    histogram: Box<[u32; 64]>,
+    /// The colors that stand out in it, from dark to light.
+    colors: Vec<[u8; 3]>,
     /// Its moving pictures, when it is an animation.
     steps: Vec<(Arc<Image>, Duration)>,
 }
@@ -69,19 +77,10 @@ fn open(job: &Job) -> Result<Opened> {
     } else {
         picture::fitted(picture.image, (w * k).ceil() as u32, (h * k).ceil() as u32)
     };
-    let mut histogram = [0u32; 64];
-    for p in image
-        .pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .step_by((image.pixels.len() / 400_000).max(1))
-    {
-        let light = (p[2] as usize * 54 + p[1] as usize * 183 + p[0] as usize * 19) / 1024;
-        histogram[light] += 1;
-    }
+    let mut colors = picture::colors(&image, 5);
+    colors.sort_by_key(|[r, g, b]| u32::from(*r) * 54 + u32::from(*g) * 183 + u32::from(*b) * 19);
     Ok(Opened {
-        histogram: Box::new(histogram),
+        colors,
         image: Arc::new(image),
         size: picture.size,
         details: picture.details,
@@ -160,6 +159,8 @@ pub struct Viewer {
     pub from_library: bool,
     zoom: Zoom,
     pub info: bool,
+    /// The words in a picture, for the details. Empty while they are read and when there are none.
+    pub inside: Option<(PathBuf, String)>,
     opened: Vec<(PathBuf, Arc<Opened>)>,
     asked: HashSet<(PathBuf, bool)>,
     failed: Option<(PathBuf, String)>,
@@ -185,6 +186,7 @@ impl Viewer {
             from_library,
             zoom: Zoom::default(),
             info: false,
+            inside: None,
             opened: Vec::new(),
             asked: HashSet::new(),
             failed: None,
@@ -220,8 +222,12 @@ impl Viewer {
     }
     fn stage(&self, window: &Window) -> (f32, f32) {
         let (w, h) = window.size();
-        let width = if self.info { w - INFO } else { w };
+        let width = w - self.beside(w);
         (if self.compare { width / 2. } else { width }, h)
+    }
+    /// What the details take of a window's width.
+    fn beside(&self, width: f32) -> f32 {
+        if self.info && width >= ROOM { INFO } else { 0.0 }
     }
     /// Asks for what the current picture still needs, then for its neighbours.
     pub fn load(&mut self, window: &Window, pool: &Pool<Job>) {
@@ -370,7 +376,7 @@ pub fn view(m: &Photos, viewer: &Viewer) -> El<Photos> {
         root = root.child(stage(m, viewer, true).absolute(width, 0.).w(width).h(h));
     }
     if viewer.info {
-        root = root.child(info(viewer).absolute(w - INFO, TITLE).h(h - TITLE));
+        root = root.child(info(viewer).absolute(w - INFO, 0.).h(h));
     }
     if viewer.slideshow
         && viewer.photos.len() > 1
@@ -397,23 +403,18 @@ pub fn view(m: &Photos, viewer: &Viewer) -> El<Photos> {
     if !viewer.awake && !hold {
         return root;
     }
-    let over = |bar: El<Photos>| {
-        bar.fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.91)))
-            .transition(Transition::fade())
-    };
     let top = if full {
         leave_bar(viewer)
     } else {
-        title(viewer).build(m.window.is_maximized())
+        title(m, viewer).floating().build(m.window.is_maximized())
     };
-    let bar_width = if viewer.info { w - INFO } else { w };
-    root = root.child(over(top).absolute(0., 0.).w(w).h(TITLE)).child(
-        over(footer(m, viewer))
-            .key("over/strip")
-            .absolute(0., h - STRIP)
-            .w(bar_width)
-            .h(STRIP),
-    );
+    root = root.child(top.absolute(0., 0.).w(w).transition(Transition::fade()));
+    // Details over the picture reach over the strip too.
+    if !viewer.info || w >= ROOM {
+        let bottom = w - viewer.beside(w);
+        root = root
+            .child(footer(m, viewer).key("foot").absolute(0., h - FOOT).w(bottom).h(FOOT).transition(Transition::fade()));
+    }
     if !hold {
         let moved = viewer.moved;
         root = root.child(el().key(format!("rest/{moved}")).absolute(0., 0.).on_timeout(
@@ -434,8 +435,11 @@ fn position(viewer: &Viewer) -> String {
     format!("{} of {}", viewer.at + 1, viewer.photos.len())
 }
 
-fn title(viewer: &Viewer) -> TitleBar<Photos> {
-    let name = viewer.photo().map(Photo::name).unwrap_or_default();
+fn title(m: &Photos, viewer: &Viewer) -> TitleBar<Photos> {
+    // What there is room for: the name, and the tools that have a key or are in the menu too.
+    let width = m.window.size().0;
+    let (named, all) = (width >= 520.0, width >= 420.0);
+    let name = viewer.photo().map(Photo::name).filter(|_| named).unwrap_or_default();
     let mut title = TitleBar::new(name);
     title = if viewer.from_library {
         title.leading(parts::tool(
@@ -446,61 +450,75 @@ fn title(viewer: &Viewer) -> TitleBar<Photos> {
     } else {
         title.leading(parts::tool(Icon::Grid, "Show the library", Photos::leave))
     };
-    if viewer.photos.len() > 1 {
+    if viewer.photos.len() > 1 && named {
         title = title.detail(position(viewer));
     }
     let ready = viewer.current().is_some_and(|o| o.steps.is_empty());
-    let edit = Button::new("Edit")
-        .key("edit")
-        .kind(ButtonKind::Gray)
-        .icon(Icon::Edit)
-        .disabled(!ready)
-        .on_press(Photos::edit)
-        .build();
-    title
-        .trailing(edit)
-        .trailing(parts::chosen(
-            parts::tool(Icon::Info, "Details (I)", Photos::toggle_info),
-            viewer.info,
-        ))
-        .trailing(parts::tool(
+    let edit = if all {
+        let edit = Button::new("Edit").key("edit").kind(ButtonKind::Gray).icon(Icon::Edit);
+        edit.disabled(!ready).on_press(Photos::edit).build().h(28.0)
+    } else {
+        parts::enabled(parts::tool(Icon::Edit, "Edit", Photos::edit), ready)
+    };
+    let star = viewer.photo().map(|photo| {
+        let on = m.library.favorites.contains(&photo.path);
+        let path = photo.path.clone();
+        let tool = parts::tool(
+            Icon::Heart,
+            if on { "Remove from favorites" } else { "Add to favorites" },
+            move |m: &mut Photos| m.star(path.clone()),
+        );
+        parts::chosen(tool, on)
+    });
+    let roomy = width >= 820.0;
+    title = title.trailing(edit);
+    for tool in star.into_iter().chain([parts::tool(Icon::Copy, "Copy (Ctrl+C)", Photos::copy)]).filter(|_| roomy) {
+        title = title.trailing(tool);
+    }
+    title = title.trailing(parts::chosen(
+        parts::tool(Icon::Info, "Details (I)", Photos::toggle_info),
+        viewer.info,
+    ));
+    if all {
+        title = title.trailing(parts::tool(
             icons::FULL_SCREEN,
             "Full screen (F11)",
             |m: &mut Photos| {
                 m.window.toggle_fullscreen();
             },
-        ))
+        ));
+    }
+    title
         .trailing(parts::tool(
             Icon::Delete,
             "Move to the Recycle Bin (Delete)",
             Photos::delete_current,
         ))
         .trailing(parts::tool(Icon::More, "More", |m: &mut Photos| {
-            let at = (m.window.size().0 - 300.0, TITLE);
+            let at = (m.window.size().0 - 380.0, parts::ISLAND + 12.0);
             m.menu = m.viewer.as_ref().and_then(Viewer::photo).map(|p| (p.path.clone(), at));
         }))
 }
 
 fn leave_bar(viewer: &Viewer) -> El<Photos> {
     let name = viewer.photo().map(Photo::name).unwrap_or_default();
-    row()
-        .pad_x(12.0)
+    let name = row()
         .gap(10.0)
+        .child(text(name).font(TextRole::Headline).min_w(0.0))
+        .child(text(position(viewer)).font(TextRole::Footnote).color(token::SECONDARY));
+    row()
+        .h(parts::ISLAND + 16.0)
+        .pad_x(8.0)
         .align(Align::Center)
-        .child(text(name).font(TextRole::Headline))
-        .child(
-            text(position(viewer))
-                .font(TextRole::Footnote)
-                .color(token::SECONDARY)
-                .grow(1.0),
-        )
-        .child(parts::tool(
+        .child(parts::island(name).pad_x(12.0).min_w(0.0))
+        .child(el().w(8.0).grow(1.0))
+        .child(parts::island(row().child(parts::tool(
             icons::LEAVE_FULL_SCREEN,
             "Leave full screen (Esc)",
             |m: &mut Photos| {
                 m.window.toggle_fullscreen();
             },
-        ))
+        ))))
 }
 
 fn stage(m: &Photos, viewer: &Viewer, other: bool) -> El<Photos> {
@@ -633,7 +651,8 @@ fn stage(m: &Photos, viewer: &Viewer, other: bool) -> El<Photos> {
             parts::tool(glyph, label, move |m: &mut Photos| m.step(by))
                 .size(44.0)
                 .radius(22.0)
-                .fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.72)))
+                .fill(parts::FLOATING)
+                .shadow()
                 .absolute(x, room.1 / 2.0 - 22.0)
         })
     };
@@ -705,161 +724,193 @@ fn footer(m: &Photos, viewer: &Viewer) -> El<Photos> {
             * m.window.scale()
     });
     let percent = k.map_or(String::new(), |k| format!("{:.0}%", k * 100.0));
-    let zoom = row()
-        .w(152.0)
-        .justify(Justify::End)
-        .align(Align::Center)
-        .child(parts::tool(Icon::Remove, "Zoom out (−)", |m: &mut Photos| {
-            m.zoom(1.0 / 1.4)
-        }))
-        .child(
-            row()
-                .key("zoom")
-                .w(58.0)
-                .h(34.0)
-                .radius(8.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .role(Role::Button)
-                .label("Fit or full size")
-                .tooltip("Fit or full size (0, 1)")
-                .on_press(|m: &mut Photos| m.actual())
-                .child(text(percent).font(TextRole::Callout).color(token::SECONDARY)),
-        )
-        .child(parts::tool(Icon::Add, "Zoom in (+)", |m: &mut Photos| m.zoom(1.4)));
-    let info = if viewer.info { INFO } else { 0.0 };
-    let width = (m.window.size().0 - info - 152.0 * 2.0 - 24.0).max(0.0);
+    let zoom = parts::island(
+        row()
+            .child(parts::tool(Icon::Remove, "Zoom out (−)", |m: &mut Photos| {
+                m.zoom(1.0 / 1.4)
+            }))
+            .child(
+                row()
+                    .key("zoom")
+                    .w(54.0)
+                    .h(28.0)
+                    .radius(8.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .role(Role::Button)
+                    .label("Fit or full size")
+                    .tooltip("Fit or full size (0, 1)")
+                    .on_press(|m: &mut Photos| m.actual())
+                    .child(text(percent).font(TextRole::Callout).color(token::LABEL)),
+            )
+            .child(parts::tool(Icon::Add, "Zoom in (+)", |m: &mut Photos| m.zoom(1.4))),
+    );
+    let looking = parts::island(
+        row()
+            .child(parts::chosen(
+                parts::tool(Icon::Notes, "Select text (T)", Photos::read_text),
+                viewer.words.is_some(),
+            ))
+            .child(parts::tool(
+                if viewer.slideshow { Icon::Pause } else { Icon::Play },
+                "Slideshow (Space)",
+                Photos::slideshow,
+            )),
+    );
+    let whole = m.window.size().0;
+    let width = (whole - viewer.beside(whole) - ENDS * 2.0).max(0.0);
+    let end = || row().w(ENDS).pad_x(10.0);
     row()
-        .pad_x(12.0)
         .align(Align::Center)
-        .child(
-            row()
-                .w(152.)
-                .align(Align::Center)
-                .child(parts::chosen(
-                    parts::tool(Icon::Notes, "Select text (T)", Photos::read_text),
-                    viewer.words.is_some(),
-                ))
-                .child(parts::tool(
-                    if viewer.slideshow { Icon::Pause } else { Icon::Play },
-                    "Slideshow (Space)",
-                    Photos::slideshow,
-                )),
-        )
-        .child(strip(&m.small, viewer, width).w(width).h(SMALL + 8.0))
-        .child(if k.is_some() { zoom } else { el().w(152.0) })
+        .child(end().child(looking))
+        .child(strip(m, viewer, width).w(width).h(CURRENT + 8.0))
+        .child(end().justify(Justify::End).children(k.is_some().then_some(zoom)))
 }
 
-fn strip(small: &Thumbs, viewer: &Viewer, width: f32) -> El<Photos> {
+/// What is around the current picture, which stays in the middle in its own shape.
+fn strip(m: &Photos, viewer: &Viewer, width: f32) -> El<Photos> {
     if viewer.photos.len() < 2 {
         return el();
     }
-    small.tick();
+    m.small.tick();
+    let scale = m.window.scale();
     let first = viewer.at.saturating_sub(AROUND);
     let last = (viewer.at + AROUND + 1).min(viewer.photos.len());
-    // The current picture stays in the middle; the strip slides under it.
-    let left = width / 2.0 - SMALL / 2.0 - viewer.at as f32 * SMALL_STEP;
+    let step = SMALL.0 + SMALL_GAP;
+    let shape = viewer.photo().map_or(1.0, |photo| m.library.shapes.of(photo));
+    let wide = (CURRENT * shape).round().clamp(SMALL.0, CURRENT * 2.0);
+    let left = (width - wide) / 2.0 - viewer.at as f32 * step;
     let tiles = (first..last).map(|index| {
         let photo = &viewer.photos[index];
         let here = index == viewer.at;
+        let (w, h) = if here { (wide, CURRENT) } else { SMALL };
+        // Those behind the current one make room for it.
+        let x = index as f32 * step + if index > viewer.at { wide - SMALL.0 } else { 0.0 };
         let mut tile = el()
             .key(format!("strip/{}", photo.path.display()))
-            .absolute(index as f32 * SMALL_STEP, 4.0)
-            .size(SMALL)
-            .radius(6.0)
-            .fill(token::FILL)
+            .absolute(x, (CURRENT - h) / 2.0 + 4.0)
+            .w(w)
+            .h(h)
+            .radius(4.0)
+            .fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.6)))
             .role(Role::Button)
             .label(photo.name())
             .selected(here)
             .skip_tab()
-            .opacity(if here { 1.0 } else { 0.62 })
+            .opacity(if here { 1.0 } else { 0.78 })
             .hovered(|e| e.opacity(1.0))
             .on_press(move |m: &mut Photos| m.show(index));
-        if let Small::Ready(image) = small.get(&photo.path) {
-            tile = tile.child(el::image(image).size(SMALL).radius(6.0));
+        if let Small::Ready(image) = m.small.get(&photo.path, ((w * scale).ceil() as u32, (h * scale).ceil() as u32)) {
+            tile = tile.child(filled(image, w, h, 4.0));
         }
-        if here { tile.border(2.0, token::ACCENT) } else { tile }
+        tile
     });
     el().clip().child(
         el().key("strip")
             .absolute(left, 0.0)
             .h_full()
-            .w(viewer.photos.len() as f32 * SMALL_STEP)
+            .w(viewer.photos.len() as f32 * step + wide)
             .animate()
             .children(tiles),
     )
 }
 
+/// What the file knows, what stands out in it and what is written on it.
 fn info(viewer: &Viewer) -> El<Photos> {
     let mut panel = col()
         .key("info")
         .w(INFO)
         .h_full()
-        .fill(parts::SIDE)
-        .pad(20.0)
+        .fill(token::SURFACE)
+        .pad_x(16.0)
         .gap(16.0)
+        .label("Details")
         .scroll(el::Axis::Vertical)
-        .child(
-            text("Details")
-                .font(TextRole::Title3)
-                .role(Role::Heading)
-                .label("Details"),
-        );
+        // Under the window's buttons.
+        .child(el().h(parts::ISLAND + 8.0));
     let Some(photo) = viewer.photo() else { return panel };
-    let line = |glyph: Icon, main: String, more: String| {
-        row()
-            .gap(12.0)
-            .child(icon(glyph).size(18.0).color(token::SECONDARY))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(1.0)
-                    .child(text(main).wrap(3).selectable())
-                    .children((!more.is_empty()).then(|| {
-                        text(more)
-                            .wrap(3)
-                            .font(TextRole::Footnote)
-                            .color(token::SECONDARY)
-                            .selectable()
-                    })),
-            )
+    let small = |said: String| text(said).wrap(3).font(TextRole::Footnote).color(token::SECONDARY).selectable();
+    let group = |title: &'static str| {
+        col().gap(3.0).child(text(title).font(TextRole::Footnote).color(token::TERTIARY).role(Role::Heading).label(title))
     };
     let at = when::local(photo.changed);
-    panel = panel
-        .child(line(Icon::Photo, photo.name(), files::size(photo.bytes)))
-        .child(line(Icon::Calendar, when::date(&at), when::time(&at)));
-    if let Some(opened) = viewer.current() {
-        let (w, h) = opened.size;
-        let millions = f64::from(w) * f64::from(h) / 1e6;
-        let more = if millions >= 0.95 {
-            format!("{millions:.1} megapixels")
-        } else {
-            String::new()
-        };
-        panel = panel.child(line(Icon::Resize, format!("{w} × {h}"), more));
-        let peak = opened.histogram.iter().max().copied().unwrap_or(1).max(1) as f32;
-        panel = panel.child(
-            row().h(72.).align(Align::End).label("Brightness histogram").children(
-                opened
-                    .histogram
-                    .iter()
-                    .map(|n| el().grow(1.).h(72. * (*n as f32 / peak).sqrt()).fill(token::SECONDARY)),
-            ),
-        );
-        if let Some((camera, settings)) = camera(&opened.details) {
-            panel = panel.child(line(Icon::Camera, camera, settings));
-        }
-    }
-    let folder = photo.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    panel = panel.child(
+        col()
+            .gap(2.0)
+            .child(text(photo.name()).wrap(3).font(TextRole::Headline).selectable())
+            .child(small(format!("{}, {}", when::date(&at), when::time(&at)))),
+    );
+    let opened = viewer.current();
+    let bytes = files::size(photo.bytes);
+    let size = opened.map_or(bytes.clone(), |o| format!("{} × {}, {bytes}", o.size.0, o.size.1));
+    let folder = photo.path.parent().unwrap_or(Path::new(""));
     let path = photo.path.clone();
-    panel.child(line(Icon::Folder, folder, String::new())).child(
-        Button::new("Show in folder")
-            .key("show-in-folder")
-            .kind(ButtonKind::Gray)
-            .on_press(move |m: &mut Photos| m.reveal(path.clone()))
-            .build(),
-    )
+    panel = panel.child(
+        group("Picture").child(text(size).selectable()).child(
+            small(format!("{} in {}", narrow::kind(&photo.path), short(folder)))
+                .key("show-in-folder")
+                .role(Role::Button)
+                .label("Show in folder")
+                .tooltip(format!("Show in {}", folder.display()))
+                .on_press(move |m: &mut Photos| m.reveal(path.clone())),
+        ),
+    );
+    if let Some((camera, settings)) = opened.and_then(|o| camera(&o.details)) {
+        panel = panel.child(
+            group("Camera")
+                .child(text(camera).wrap(2).selectable())
+                .children((!settings.is_empty()).then(|| small(settings))),
+        );
+    }
+    if let Some(opened) = opened.filter(|o| !o.colors.is_empty()) {
+        panel = panel.child(group("Colors").gap(6.0).child(row().gap(4.0).children(opened.colors.iter().map(|rgb| {
+            let [r, g, b] = *rgb;
+            let code = format!("#{r:02X}{g:02X}{b:02X}");
+            let copied = code.clone();
+            el().grow(1.0)
+                .key(format!("color/{code}"))
+                .h(24.0)
+                .radius(5.0)
+                .fill(Rgba::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0))
+                .role(Role::Button)
+                .label(format!("Copy {code}"))
+                .tooltip(format!("Copy {code}"))
+                .on_press(move |m: &mut Photos| m.copy_words(copied.clone()))
+        }))));
+    }
+    if let Some((_, words)) = viewer.inside.as_ref().filter(|(path, words)| *path == photo.path && !words.is_empty()) {
+        let copied = words.clone();
+        panel = panel.child(
+            group("Words inside")
+                .gap(6.0)
+                .child(
+                    col().fill(token::FILL).radius(7.0).pad_x(10.0).pad_y(8.0).child(
+                        text(words.clone()).font(TextRole::Callout).wrap(WORDS).selectable(),
+                    ),
+                )
+                .child(
+                    row().child(
+                        Button::new("Copy")
+                            .key("copy-words")
+                            .kind(ButtonKind::Gray)
+                            .on_press(move |m: &mut Photos| m.copy_words(copied.clone()))
+                            .build(),
+                    ),
+                ),
+        );
+    }
+    panel.child(el().h(8.0))
+}
+
+/// Lines of a picture's words in the details; the rest can still be copied.
+const WORDS: usize = 12;
+
+/// The end of a folder's path, as far as it says something: "Pictures › Trips".
+fn short(folder: &Path) -> String {
+    let mut parts: Vec<_> = folder.iter().rev().take(2).map(|part| part.to_string_lossy()).collect();
+    parts.retain(|part| part != "\\");
+    parts.reverse();
+    parts.join(" › ")
 }
 
 /// What took it, and how: "ƒ/1.8 · 1/120 s · ISO 64 · 24 mm".

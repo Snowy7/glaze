@@ -86,6 +86,22 @@ pub fn metadata(path: &Path) -> Result<Details> {
     }
 }
 
+/// How large a picture is, upright. Only the head of the file is read.
+pub fn size(path: &Path) -> Option<(u32, u32)> {
+    let wic = factory().ok()?;
+    // SAFETY: the read-only decoder owns the frame through the calls.
+    unsafe {
+        let decoder = wic
+            .CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let turn = upright(frame.GetMetadataQueryReader().ok().as_ref());
+        (w > 0 && h > 0).then_some(if turn.0 & 1 == 1 { (h, w) } else { (w, h) })
+    }
+}
+
 /// Opens a file whole.
 pub fn open(path: &Path) -> Result<Picture> {
     open_within(path, MAX_PIXELS)
@@ -149,7 +165,7 @@ fn decode(wic: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, most: u64) ->
         frame.GetSize(&mut w, &mut h)?;
         ensure!(w > 0 && h > 0, "the picture is empty");
         let meta = frame.GetMetadataQueryReader().ok();
-        let turn = turn(meta.as_ref().and_then(|m| field::<u16>(m, w!("System.Photo.Orientation"))));
+        let turn = upright(meta.as_ref());
         let mut source: IWICBitmapSource = frame.cast()?;
         let pixels = u64::from(w) * u64::from(h);
         if pixels > most {
@@ -184,6 +200,11 @@ fn decode(wic: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, most: u64) ->
             details: meta.map(|m| details(&m)).unwrap_or_default(),
         })
     }
+}
+
+/// How a picture has to be turned to stand upright, by what the camera wrote.
+fn upright(meta: Option<&IWICMetadataQueryReader>) -> WICBitmapTransformOptions {
+    turn(meta.and_then(|m| field::<u16>(m, w!("System.Photo.Orientation"))))
 }
 
 /// EXIF orientation 1..=8 as WIC's clockwise turn, with its mirror.
@@ -759,9 +780,60 @@ pub fn crop(image: &Image, x: u32, y: u32, w: u32, h: u32) -> Image {
     }
 }
 
+/// Up to `most` clearly different colors of a picture, the ones that stand out first: common
+/// colors and vivid ones both count.
+pub fn colors(image: &Image, most: usize) -> Vec<[u8; 3]> {
+    let mut cells = std::collections::HashMap::<[u8; 3], (u32, [u32; 3])>::new();
+    let every = (image.pixels.len() / 4 / 20_000).max(1);
+    for pixel in image.pixels.chunks_exact(4).step_by(every).filter(|pixel| pixel[3] >= 128) {
+        let rgb = [pixel[2], pixel[1], pixel[0]];
+        let (count, sum) = cells.entry(rgb.map(|channel| channel >> 4)).or_default();
+        *count += 1;
+        for (sum, channel) in sum.iter_mut().zip(rgb) {
+            *sum += u32::from(channel);
+        }
+    }
+    let mut cells: Vec<_> = cells
+        .into_values()
+        .map(|(count, sum)| {
+            let rgb = sum.map(|sum| (sum / count) as u8);
+            let vivid = f32::from(rgb.iter().max().unwrap() - rgb.iter().min().unwrap()) / 255.0;
+            ((count as f32).sqrt() * (0.12 + vivid), rgb)
+        })
+        .collect();
+    cells.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut list: Vec<[u8; 3]> = Vec::new();
+    for (_, rgb) in cells {
+        if list.iter().all(|other| difference(*other, rgb) > 70.0) {
+            list.push(rgb);
+            if list.len() == most {
+                break;
+            }
+        }
+    }
+    list
+}
+
+/// How different two colors look, about 0 to 765 (the "redmean" weighting).
+fn difference(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let [r, g, blue] = [0, 1, 2].map(|i| f32::from(a[i]) - f32::from(b[i]));
+    let red = (f32::from(a[0]) + f32::from(b[0])) / 2.0 / 256.0;
+    ((2.0 + red) * r * r + 4.0 * g * g + (3.0 - red) * blue * blue).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pictures_colors_are_different_and_a_small_vivid_part_counts() {
+        let mut pixels = [60u8, 50, 40, 255].repeat(900);
+        pixels.extend([30u8, 60, 240, 255].repeat(60));
+        pixels.extend([62u8, 52, 42, 255].repeat(100));
+        let list = colors(&Image { width: 1060, height: 1, pixels }, 9);
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert!(list.contains(&[240, 60, 30]));
+    }
 
     fn checks(w: u32, h: u32) -> Image {
         let pixels = (0..w * h)

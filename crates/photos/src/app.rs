@@ -3,8 +3,10 @@ use crate::{
     actions::{Action, Outcome, Review},
     editor::{self, Editor, Mode},
     export::Export,
-    library::{self, Library, Photo, Thumbs},
+    grid,
+    library::{self, Library, Photo},
     narrow,
+    thumbs::{self, Thumbs},
     viewer::{self, Opened, Viewer},
 };
 use anyhow::{Context, Result};
@@ -21,6 +23,7 @@ use glaze_app::{
 };
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -53,16 +56,22 @@ pub enum Message {
         photos: Option<Vec<Photo>>,
         last: bool,
     },
+    /// Pictures' shapes, by what [`crate::shapes`] calls them.
+    Shapes(Vec<(u64, f32)>),
+    /// What the sidebar says about each of its entries.
+    Overview(library::Overview),
     Small {
         path: PathBuf,
-        side: u32,
-        image: Option<Image>,
+        size: thumbs::Size,
+        image: Option<Arc<Image>>,
     },
     Opened {
         path: PathBuf,
         whole: bool,
         result: Result<Opened, String>,
     },
+    /// The words in a picture, for its details.
+    Inside(PathBuf, String),
     /// The other pictures in the opened one's folder, by name.
     Around(Vec<Photo>),
     /// Files or a folder to show: dropped, or picked in a dialog.
@@ -71,7 +80,7 @@ pub enum Message {
     Prepared(Option<PathBuf>, Result<Image>),
     Estimate(u64, bool, Result<String>),
     Exported(Result<Vec<PathBuf>>),
-    Gone(PathBuf),
+    Gone(Vec<PathBuf>),
     /// Something worth a line, with a file to show when there is one.
     Say(Icon, String, Option<PathBuf>),
     /// The editor's work is over, and didn't lead to a file.
@@ -95,7 +104,7 @@ pub struct Photos {
     pub provider: Option<&'static str>,
     pub handle: Handle<Message>,
     pub library: Library,
-    /// The grid's small pictures, and the strip's smaller ones.
+    /// The grid's small pictures, and the smaller ones in the strip and the sidebar.
     pub thumbs: Thumbs,
     pub small: Thumbs,
     opener: Pool<viewer::Job>,
@@ -107,6 +116,8 @@ pub struct Photos {
     pub leaving: Option<library::Leaving>,
     /// The filter's panel is open.
     pub narrowing: bool,
+    /// The menu with the grid's layout is.
+    pub laying_out: bool,
     notes: Vec<Note>,
     next_note: u64,
     export_id: u64,
@@ -149,6 +160,7 @@ impl Photos {
             menu: None,
             leaving: None,
             narrowing: false,
+            laying_out: false,
             notes: Vec::new(),
             next_note: 0,
             export_id: 0,
@@ -175,7 +187,6 @@ impl Photos {
                 })
             }
             [flag, dir] if flag == "--history" => {
-                app.thumbs.contain = true;
                 app.library.show_history(PathBuf::from(dir));
                 app.reload();
             }
@@ -219,10 +230,11 @@ impl Photos {
         self.library.filter = library::Filter::Pictures;
         self.library.source = Default::default();
         self.library.generation += 1;
-        self.library.selected.clear();
+        self.library.deselect();
         self.library.here = place;
         self.library.photos.clear();
-        self.library.arrange(&self.window, &self.thumbs);
+        self.library.aspects.clear();
+        self.library.arrange(&self.window);
         self.reload();
     }
     pub fn reload(&mut self) {
@@ -335,6 +347,24 @@ impl Photos {
             self.library.filter(&self.handle);
         }
     }
+    /// Hearts for all that are chosen, or none when they have one already.
+    pub fn star_chosen(&mut self) {
+        let chosen: Vec<PathBuf> = self.library.chosen().into_iter().map(|photo| photo.path).collect();
+        let stars = &mut self.library.favorites;
+        if chosen.iter().all(|path| stars.contains(path)) {
+            stars.retain(|path| !chosen.contains(path));
+        } else {
+            stars.extend(chosen);
+        }
+        self.lists.push((library::FAVORITES, stars.clone()));
+        self.library.deselect();
+        if self.library.filter == library::Filter::Stars {
+            self.library.filter(&self.handle);
+        }
+    }
+    pub fn choose_all(&mut self) {
+        self.library.selected = (0..self.library.photos.len()).collect();
+    }
     /// Takes a folder out of "Everything", or back in.
     pub fn leave_out(&mut self, folder: PathBuf) {
         self.library.leave_out(folder, &self.handle);
@@ -357,8 +387,18 @@ impl Photos {
             return;
         }
         if let Some(viewer) = &mut self.viewer {
-            self.thumbs.size(0);
+            self.thumbs.clear();
             viewer.load(&self.window, &self.opener);
+            if viewer.info
+                && let Some(path) = viewer.photo().map(|photo| photo.path.clone())
+                && viewer.inside.as_ref().is_none_or(|(of, _)| *of != path)
+            {
+                viewer.inside = Some((path.clone(), String::new()));
+                self.handle.spawn("words-inside", move |handle| match glaze_app::words::written(&path) {
+                    Ok(words) => handle.send(Message::Inside(path, words)),
+                    Err(error) => log::warn!("reading a picture's words: {error:#}"),
+                });
+            }
             let name = viewer.photo().map(Photo::name);
             self.window
                 .set_title(name.map_or("Photos".into(), |name| format!("{name} - Photos")));
@@ -378,7 +418,7 @@ impl Photos {
         } else if self.window.is_fullscreen() {
             self.window.toggle_fullscreen();
         } else if let Some(viewer) = self.viewer.take() {
-            self.library.arrange(&self.window, &self.thumbs);
+            self.library.arrange(&self.window);
             self.window.set_title("Photos");
             if viewer.from_library {
                 let index = viewer
@@ -489,16 +529,27 @@ impl Photos {
     }
     pub fn delete_current(&mut self) {
         if let Some(path) = self.viewer.as_ref().and_then(Viewer::photo).map(|p| p.path.clone()) {
-            self.delete(path);
+            self.delete(vec![path]);
         }
     }
-    fn delete(&mut self, path: PathBuf) {
+    /// The chosen pictures when `path` is one of them, else it alone.
+    fn with(&self, path: PathBuf) -> Vec<PathBuf> {
+        let chosen: Vec<PathBuf> = self.library.chosen().into_iter().map(|photo| photo.path).collect();
+        if self.viewer.is_none() && chosen.contains(&path) { chosen } else { vec![path] }
+    }
+    pub fn delete_chosen(&mut self) {
+        self.delete(self.library.chosen().into_iter().map(|photo| photo.path).collect());
+    }
+    fn delete(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
         let handle = self.handle.clone();
         self.window
             .modal(move |owner| {
                 let owner = owner.0 as isize;
-                glaze_app::aside("photos-delete", move || match files::recycle(windows::Win32::Foundation::HWND(owner as _), std::slice::from_ref(&path)) {
-                    Ok(true) => handle.send(Message::Gone(path)),
+                glaze_app::aside("photos-delete", move || match files::recycle(windows::Win32::Foundation::HWND(owner as _), &paths) {
+                    Ok(true) => handle.send(Message::Gone(paths)),
                     Ok(false) => {}
                     Err(why) => handle.send(problem(&why)),
                 });
@@ -551,6 +602,15 @@ impl Photos {
         } else if let Some(path) = self.viewer.as_ref().and_then(Viewer::photo).map(|p| p.path.clone()) {
             self.copy_file(path);
         }
+    }
+    pub fn copy_words(&mut self, text: String) {
+        let owner = self.owner;
+        self.handle.spawn("copy-text", move |h| {
+            h.send(match picture::copy_text(windows::Win32::Foundation::HWND(owner as _), &text) {
+                Ok(()) => Message::Say(Icon::Copy, "Copied".into(), None),
+                Err(e) => problem(&e),
+            });
+        });
     }
     fn copy_file(&mut self, path: PathBuf) {
         let owner = self.owner;
@@ -682,7 +742,7 @@ impl Photos {
             return menu
                 .item(item("Rename…", Icon::Edit, "F2", |m, p| m.review(p, Action::Rename)))
                 .item(item("Show in folder", Icon::Folder, "", Self::reveal))
-                .item(item("Move to Recycle Bin", Icon::Delete, "Del", Self::delete))
+                .item(item("Move to Recycle Bin", Icon::Delete, "Del", |m, path| m.delete(m.with(path))))
                 .on_dismiss(|m| m.menu = None);
         }
         let menu = Menu::new()
@@ -754,9 +814,7 @@ impl Photos {
             ));
         }
         menu.separator()
-            .item(item("Move to Recycle Bin", Icon::Delete, "Del", |m, path| {
-                m.delete(path)
-            }))
+            .item(item("Move to Recycle Bin", Icon::Delete, "Del", |m, path| m.delete(m.with(path))))
             .on_dismiss(|m| m.menu = None)
     }
 }
@@ -842,8 +900,8 @@ impl Model for Photos {
         if visible {
             self.resized();
         } else {
-            self.thumbs.size(0);
-            self.small.size(0);
+            self.thumbs.clear();
+            self.small.clear();
             self.opener.keep(0);
             if let Some(v) = &mut self.viewer {
                 v.suspend();
@@ -854,15 +912,14 @@ impl Model for Photos {
         if self.hidden {
             return;
         }
-        self.library.arrange(&self.window, &self.thumbs);
-        self.small.size((44.0 * self.window.scale()).ceil() as u32);
+        self.library.arrange(&self.window);
         self.load_viewer();
     }
     fn watched_scroll(&self) -> Option<&'static str> {
         (self.editor.is_none() && self.viewer.is_none()).then_some("grid")
     }
-    fn scrolled(&mut self, offset: f32) -> bool {
-        self.library.scrolled(offset)
+    fn scrolled(&mut self, _: f32) -> bool {
+        self.library.scrolled()
     }
     fn shortcut(&mut self, event: &glaze_app::glaze_ui::Event, mods: el::Modifiers) -> bool {
         use glaze_app::glaze_ui::Event;
@@ -881,7 +938,7 @@ impl Model for Photos {
             && mods.ctrl
             && let glaze_app::glaze_ui::Event::Wheel(_, delta) = event
         {
-            self.library.resize(*delta, &self.window, &self.thumbs);
+            self.library.resize(*delta, &self.window);
             return true;
         }
         false
@@ -952,13 +1009,19 @@ impl Model for Photos {
                     self.library.inside = inside;
                     self.library.choices = choices;
                     self.library.set_results(photos);
-                    self.library.arrange(&self.window, &self.thumbs);
+                    self.library.arrange(&self.window);
+                    self.library.shapes.read(&self.library.photos, &self.handle);
                 }
             }
-            Message::Small { path, side, image } => {
-                // Each keeps only its own size.
-                self.small.put(path.clone(), side, image.clone());
-                self.thumbs.put(path, side, image);
+            Message::Shapes(read) => {
+                self.library.learn(read);
+                self.library.arrange(&self.window);
+            }
+            Message::Overview(overview) => self.library.overlook(overview),
+            Message::Small { path, size, image } => {
+                // Each takes only what it asked for.
+                self.small.put(&path, size, image.clone());
+                self.thumbs.put(&path, size, image);
             }
             Message::Opened { path, whole, result } => {
                 if self.hidden || self.editor.is_some() {
@@ -971,7 +1034,6 @@ impl Model for Photos {
             }
             Message::Folder(path) => {
                 self.library.history = false;
-                self.thumbs.contain = false;
                 self.editor = None;
                 self.viewer = None;
                 self.library.go(path);
@@ -1018,6 +1080,11 @@ impl Model for Photos {
                         self.review = None;
                         self.note(Icon::Check, message.into(), None);
                     }
+                }
+            }
+            Message::Inside(path, words) => {
+                if let Some(inside) = self.viewer.as_mut().and_then(|v| v.inside.as_mut()).filter(|(of, _)| *of == path) {
+                    inside.1 = words;
                 }
             }
             Message::Around(photos) => {
@@ -1100,18 +1167,22 @@ impl Model for Photos {
                     }
                 }
             },
-            Message::Gone(path) => {
-                self.thumbs.forget(&path);
-                self.small.forget(&path);
-                std::sync::Arc::make_mut(&mut self.library.source).retain(|p| p.path != path);
-                self.library.selected.clear();
-                self.library.photos.retain(|p| p.path != path);
-                self.library.arrange(&self.window, &self.thumbs);
-                if self.viewer.as_mut().is_some_and(|v| !v.remove(&path)) {
-                    self.leave();
+            Message::Gone(paths) => {
+                self.library.forget(&paths);
+                self.library.arrange(&self.window);
+                for path in &paths {
+                    self.thumbs.forget(path);
+                    self.small.forget(path);
+                    if self.viewer.as_mut().is_some_and(|v| !v.remove(path)) {
+                        self.leave();
+                    }
                 }
                 self.load_viewer();
-                self.note(Icon::Delete, "Moved to the Recycle Bin".into(), None);
+                let said = match paths.len() {
+                    1 => "Moved to the Recycle Bin".into(),
+                    n => format!("Moved {n} files to the Recycle Bin"),
+                };
+                self.note(Icon::Delete, said, None);
             }
             Message::Say(icon, text, file) => self.note(icon, text, file),
             Message::Finished => {
@@ -1166,15 +1237,7 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
         }
         if tx.modifiers().ctrl && key == KeyCode::of('C') && v.words.is_some() {
             if let Some(text) = v.selected_text() {
-                let owner = m.owner;
-                m.handle.spawn("copy-text", move |h| {
-                    h.send(
-                        match picture::copy_text(windows::Win32::Foundation::HWND(owner as _), &text) {
-                            Ok(()) => Message::Say(Icon::Copy, "Copied text".into(), None),
-                            Err(e) => problem(&e),
-                        },
-                    );
-                });
+                m.copy_words(text);
             }
             return Handled::Yes;
         }
@@ -1186,20 +1249,18 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
     } else if key == F5 {
         m.reload();
     } else if m.viewer.is_none() {
-        if let Some(path) = m.library.focused().map(|p| p.path.clone()) {
-            if key == KeyCode::DELETE && m.library.selected.len() == 1 {
-                m.delete(path);
+        if key == KeyCode::DELETE && !m.library.selected.is_empty() {
+            m.delete_chosen();
+            return Handled::Yes;
+        }
+        if let Some(path) = m.library.focused().map(|p| p.path.clone()).filter(|path| !library::video(path)) {
+            if ctrl && letter('C') {
+                m.copy_file(path);
                 return Handled::Yes;
             }
-            if !library::video(&path) {
-                if ctrl && letter('C') {
-                    m.copy_file(path);
-                    return Handled::Yes;
-                }
-                if !ctrl && letter('E') {
-                    m.edit_file(path);
-                    return Handled::Yes;
-                }
+            if !ctrl && letter('E') {
+                m.edit_file(path);
+                return Handled::Yes;
             }
         }
         if ctrl && letter('F') {
@@ -1207,11 +1268,11 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
             return Handled::Yes;
         }
         if ctrl && letter('A') {
-            m.library.selected = (0..m.library.photos.len()).collect();
+            m.choose_all();
             return Handled::Yes;
         }
         if key == KeyCode::ESCAPE {
-            m.library.selected.clear();
+            m.library.deselect();
             return Handled::Yes;
         }
         if key == KeyCode::ENTER && m.library.selected.len() == 2 {
@@ -1220,7 +1281,7 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
         }
         // Arrows start on the first picture when nothing has the focus yet.
         return if matches!(key, KeyCode::DOWN | KeyCode::RIGHT) {
-            library::first(m, tx)
+            grid::first(m, tx)
         } else {
             Handled::No
         };

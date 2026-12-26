@@ -90,7 +90,7 @@ impl Facts {
 }
 
 /// A file's type by the name people know it by.
-fn kind(path: &Path) -> &'static str {
+pub fn kind(path: &Path) -> &'static str {
     let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     match ending.as_str() {
         "jpg" | "jpeg" | "jfif" => "JPEG",
@@ -174,40 +174,38 @@ pub fn clear(m: &mut Photos) {
     m.library.filter(&m.handle);
 }
 
-/// The button in the row of tools. With rules on it names them, where there is room for that, and a
-/// cross takes them off.
-pub fn button(m: &Photos) -> El<Photos> {
+/// What is at the end of the search field: each rule that is on, to be taken off with a press, and
+/// the button that opens the choices.
+pub fn chips(m: &Photos) -> El<Photos> {
     let library = &m.library;
-    let press = |m: &mut Photos| m.narrowing = !m.narrowing;
-    // The panel hangs from all of it: it stays where it is when the names and the cross come.
-    let place = row().min_w(0.0).align(Align::Center).overlay(panel(m));
-    if library.rules.is_empty() {
-        let tool = parts::tool(FUNNEL, "Filter", press);
-        return place.child(parts::enabled(tool, !library.choices.is_empty() || m.narrowing));
-    }
-    let names: Vec<String> = library.rules.iter().map(|rule| rule.name()).collect();
-    let names = names.join(", ");
-    if m.window.size().0 < 860.0 {
-        let tool = parts::tool(FUNNEL, format!("Filter: {names}"), press).key("tool/Filter");
-        return place.child(parts::chosen(tool, true));
-    }
-    let open = row()
-        .key("tool/Filter")
-        .h(32.0)
-        .min_w(0.0)
-        .pad_x(8.0)
-        .gap(7.0)
+    let on = !library.rules.is_empty();
+    let names = || library.rules.iter().map(|rule| rule.name()).collect::<Vec<_>>().join(", ");
+    let roomy = m.window.size().0 >= 760.0;
+    let chip = |rule: Rule| {
+        row()
+            .key(format!("chip/{}", rule.name()))
+            .h(24.0)
+            .pad_x(8.0)
+            .gap(6.0)
+            .align(Align::Center)
+            .radius(6.0)
+            .role(Role::Button)
+            .label(format!("Take off {}", rule.name()))
+            .on_press(move |m: &mut Photos| toggle(m, rule))
+            .child(text(rule.name()).font(TextRole::Footnote))
+            .child(el::icon(Icon::Close).size(11.0))
+    };
+    let label = if on { format!("Filter: {}", names()) } else { "Filter".into() };
+    let open = parts::tool(FUNNEL, label, |m: &mut Photos| m.narrowing = !m.narrowing).key("tool/Filter").size(28.0);
+    row()
+        .gap(4.0)
         .align(Align::Center)
-        .radius(8.0)
-        .role(Role::Button)
-        .label(format!("Filter: {names}"))
-        .cascade_ink()
-        .on_press(press)
-        .child(el::icon(FUNNEL).size(17.0))
-        .child(text(names).font(TextRole::Callout).min_w(0.0));
-    place
-        .child(parts::chosen(open, true))
-        .child(parts::tool(Icon::Close, "Take the filter off", clear))
+        .children(library.rules.iter().filter(|_| roomy).map(|rule| parts::chosen(chip(*rule).cascade_ink(), true)))
+        // The panel hangs from the button, which stays where it is when chips come.
+        .child(row().overlay(panel(m)).child(parts::enabled(
+            parts::chosen(open, on && !roomy),
+            on || m.narrowing || !library.choices.is_empty(),
+        )))
 }
 
 /// Every choice as a small button, with how many pictures it leaves.

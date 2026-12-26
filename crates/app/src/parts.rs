@@ -68,7 +68,25 @@ pub struct TitleBar<M> {
     strip: Option<El<M>>,
     centre: Option<El<M>>,
     trailing: Vec<El<M>>,
+    floats: bool,
 }
+
+/// The height of an [`island`].
+pub const ISLAND: f32 = 36.0;
+/// Tools on a piece of the window's surface of their own, over a picture that fills the window.
+pub fn island<M>(tools: El<M>) -> El<M> {
+    tools
+        .h(ISLAND)
+        .pad_x(4.0)
+        .align(Align::Center)
+        .radius(10.0)
+        .clip()
+        .fill(FLOATING)
+        .shadow()
+}
+/// Lighter than the window, and with a shadow: a picture may be as dark or as white as the window.
+pub const FLOATING: Paint = Paint::Theme(|t| t.color.elevated.with_alpha(0.94));
+
 impl<M: Model> TitleBar<M> {
     /// A band naming what the window shows.
     pub fn new(title: impl Into<Arc<str>>) -> Self {
@@ -79,7 +97,14 @@ impl<M: Model> TitleBar<M> {
             strip: None,
             centre: None,
             trailing: Vec::new(),
+            floats: false,
         }
+    }
+    /// The name, the tools and Windows' buttons each on their own [`island`], with what is behind
+    /// the band showing between them.
+    pub fn floating(mut self) -> Self {
+        self.floats = true;
+        self
     }
     /// A quieter line beside the title, first to go when room is short.
     pub fn detail(mut self, detail: impl Into<Arc<str>>) -> Self {
@@ -108,6 +133,7 @@ impl<M: Model> TitleBar<M> {
     }
     /// Builds the title bar element directly (for apps that float it over content).
     pub fn build(self, maximized: bool) -> El<M> {
+        let named = !self.title.is_empty();
         let mut name = row()
             .gap(10.0)
             .align(Align::Center)
@@ -122,6 +148,34 @@ impl<M: Model> TitleBar<M> {
             );
         }
         let size = if maximized { icons::RESTORE } else { icons::MAXIMIZE };
+        let floats = self.floats;
+        let minimize = caption_button(MINIMIZE, Icon::Remove, "Minimize", |m: &mut M| {
+            m.window().minimize();
+        });
+        let maximize = caption_button(MAXIMIZE, size, "Maximize or restore", |m: &mut M| {
+            m.window().toggle_maximize();
+        });
+        let close = caption_button(CLOSE, Icon::Close, "Close", |m: &mut M| {
+            if m.may_close() {
+                m.window().close();
+            }
+        })
+        .hovered(|e| e.fill(DANGER).color(Rgba::new(1.0, 1.0, 1.0, 1.0)));
+        if floats {
+            let button = |button: El<M>| button.w(40.0).h(ISLAND);
+            return row()
+                .key(CAPTION)
+                .drags_window()
+                .w_full()
+                .h(ISLAND + 16.0)
+                .pad_x(8.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .child(island(row().gap(4.0).children(self.leading).children(named.then(|| name.pad_x(6.0)))).min_w(0.0))
+                .child(el::el().w(GRIP).grow(1.0))
+                .child(island(row().gap(2.0).children(self.trailing)))
+                .child(island(row().child(button(minimize)).child(button(maximize)).child(button(close))).pad_x(0.0));
+        }
         let side = || row().w(0.0).grow(1.0).gap(4.0).align(Align::Center);
         let start = side().children(self.leading);
         let (start, end) = match self.strip {
@@ -139,20 +193,9 @@ impl<M: Model> TitleBar<M> {
             .child(start.pad_x(14.0))
             .children(self.centre)
             .child(end.pad_x(8.0))
-            .child(caption_button(MINIMIZE, Icon::Remove, "Minimize", |m: &mut M| {
-                m.window().minimize();
-            }))
-            .child(caption_button(MAXIMIZE, size, "Maximize or restore", |m: &mut M| {
-                m.window().toggle_maximize();
-            }))
-            .child(
-                caption_button(CLOSE, Icon::Close, "Close", |m: &mut M| {
-                    if m.may_close() {
-                        m.window().close();
-                    }
-                })
-                .hovered(|e| e.fill(DANGER).color(Rgba::new(1.0, 1.0, 1.0, 1.0))),
-            )
+            .child(minimize)
+            .child(maximize)
+            .child(close)
     }
 }
 
@@ -310,9 +353,39 @@ pub fn place<M: 'static>(
     here: bool,
     press: impl Fn(&mut M) + 'static,
 ) -> El<M> {
-    let title = title.into();
     let ink = if here { token::ACCENT } else { token::SECONDARY };
-    let mut line = row()
+    place_with(icon(glyph).size(16.0).color(ink), title, count, here, press)
+}
+
+/// The same with something else than an icon in front, such as a small picture.
+pub fn place_with<M: 'static>(
+    lead: El<M>,
+    title: impl Into<Arc<str>>,
+    count: Option<usize>,
+    here: bool,
+    press: impl Fn(&mut M) + 'static,
+) -> El<M> {
+    let title = title.into();
+    let line = place_row(title.clone(), here, press)
+        .child(lead)
+        .child(text(title).grow(1.0).min_w(0.0).color(token::LABEL));
+    line.children(count.map(|n| text(self::count(n)).font(TextRole::Footnote).color(token::SECONDARY)))
+}
+
+/// What is left of it in a window too narrow for names: the thing in front, and the name in its
+/// tooltip.
+pub fn place_folded<M: 'static>(
+    lead: El<M>,
+    title: impl Into<Arc<str>>,
+    here: bool,
+    press: impl Fn(&mut M) + 'static,
+) -> El<M> {
+    let title = title.into();
+    place_row(title.clone(), here, press).child(lead).tooltip(title)
+}
+
+fn place_row<M: 'static>(title: Arc<str>, here: bool, press: impl Fn(&mut M) + 'static) -> El<M> {
+    let line = row()
         .key(format!("place/{title}"))
         .h(ROW)
         .pad_x(12.0)
@@ -320,18 +393,9 @@ pub fn place<M: 'static>(
         .align(Align::Center)
         .radius(8.0)
         .role(Role::Button)
-        .label(title.clone())
+        .label(title)
         .selected(here)
-        .on_press(press)
-        .child(icon(glyph).size(16.0).color(ink))
-        .child(text(title).grow(1.0).min_w(0.0).color(token::LABEL));
-    if let Some(count) = count {
-        line = line.child(
-            text(count.to_string())
-                .font(TextRole::Footnote)
-                .color(token::SECONDARY),
-        );
-    }
+        .on_press(press);
     if here { line.fill(HERE) } else { line }
 }
 

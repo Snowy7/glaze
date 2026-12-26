@@ -7,8 +7,11 @@ mod app;
 mod edit;
 mod editor;
 mod export;
+mod grid;
 mod library;
 mod narrow;
+mod shapes;
+mod thumbs;
 mod viewer;
 
 pub fn main() -> std::process::ExitCode {

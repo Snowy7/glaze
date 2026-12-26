@@ -11,7 +11,7 @@ use crate::{
 use glaze_ui::color_row::popover::{self, Hsv, Part};
 use glaze_ui::controls::{Align, Behavior, key};
 use glaze_ui::icons::{Icon, IconPath};
-use glaze_ui::{Button, Event, Image, Point, Rect, Rgba, Role};
+use glaze_ui::{Button, Event, Point, Rect, Rgba, Role};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -415,50 +415,9 @@ fn wallpaper_colors(app: &App, edit: &Edit) -> Vec<[u8; 3]> {
         None => super::specimens::wallpaper(app),
     };
     let Some(image) = image else { return Vec::new() };
-    let list = picture_colors(&image, ACROSS);
+    let list = glaze_app::picture::colors(&image, ACROSS);
     *cache = Some((place, list.clone()));
     list
-}
-
-/// Up to `most` clearly different colors of a picture, the ones that stand out first: common
-/// colors and vivid ones both count.
-pub fn picture_colors(image: &Image, most: usize) -> Vec<[u8; 3]> {
-    let mut cells = std::collections::HashMap::<[u8; 3], (u32, [u32; 3])>::new();
-    let every = (image.pixels.len() / 4 / 20_000).max(1);
-    for pixel in image.pixels.chunks_exact(4).step_by(every).filter(|pixel| pixel[3] >= 128) {
-        let rgb = [pixel[2], pixel[1], pixel[0]];
-        let (count, sum) = cells.entry(rgb.map(|channel| channel >> 4)).or_default();
-        *count += 1;
-        for (sum, channel) in sum.iter_mut().zip(rgb) {
-            *sum += u32::from(channel);
-        }
-    }
-    let mut cells: Vec<_> = cells
-        .into_values()
-        .map(|(count, sum)| {
-            let rgb = sum.map(|sum| (sum / count) as u8);
-            let hsv = Hsv::from_rgb(rgb);
-            ((count as f32).sqrt() * (0.12 + hsv.saturation * hsv.value), rgb)
-        })
-        .collect();
-    cells.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    let mut list: Vec<[u8; 3]> = Vec::new();
-    for (_, rgb) in cells {
-        if list.iter().all(|other| difference(*other, rgb) > 70.0) {
-            list.push(rgb);
-            if list.len() == most {
-                break;
-            }
-        }
-    }
-    list
-}
-
-/// How different two colors look, about 0 to 765 (the "redmean" weighting).
-fn difference(a: [u8; 3], b: [u8; 3]) -> f32 {
-    let [r, g, blue] = [0, 1, 2].map(|i| f32::from(a[i]) - f32::from(b[i]));
-    let red = (f32::from(a[0]) + f32::from(b[0])) / 2.0 / 256.0;
-    ((2.0 + red) * r * r + 4.0 * g * g + (3.0 - red) * blue * blue).sqrt()
 }
 
 /// Dragging the card, and closing it when something else is pressed (which still happens).
@@ -540,15 +499,5 @@ mod tests {
         let narrow = Rect::new(0.0, 48.0, 360.0, 572.0);
         let card = place(narrow, Rect::new(16.0, 300.0, 328.0, 56.0), size, 8.0);
         assert!(card.left >= 8.0 && card.right <= 352.0 && card.top >= 56.0 && card.bottom <= 612.0, "{card:?}");
-    }
-
-    #[test]
-    fn a_pictures_colors_are_different_and_a_small_vivid_part_counts() {
-        let mut pixels = [60u8, 50, 40, 255].repeat(900);
-        pixels.extend([30u8, 60, 240, 255].repeat(60));
-        pixels.extend([62u8, 52, 42, 255].repeat(100));
-        let list = picture_colors(&Image { width: 1060, height: 1, pixels }, 9);
-        assert_eq!(list.len(), 2, "{list:?}");
-        assert!(list.contains(&[240, 60, 30]));
     }
 }

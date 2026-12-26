@@ -1,25 +1,26 @@
 //! The library: the pictures in one place, newest first, in months.
 use crate::{
     app::{Message, Photos},
+    grid::{self, Line, Month},
     narrow::{self, Rule},
+    shapes::Shapes,
+    thumbs::Small,
 };
 use glaze_app::{
-    Handle, Pool, Window, files,
+    Handle, Window, files,
     glaze_ui::{
-        Image, Role, TextRole,
-        el::{self, Align, El, Handled, Justify, KeyCode, Transition, Tx, VirtualRows, col, row, text, token},
+        TextRole,
+        el::{self, Align, El, Justify, VirtualRows, col, icon, row, text, token},
         icons::Icon,
     },
-    kit::{Button, ButtonKind},
+    kit::{Button, ButtonKind, Menu, MenuItem, SearchField},
     parts::{self, TitleBar},
     picture, when,
     words,
 };
 use glaze_index::words::{File, Known, plain};
 use std::{
-    cell::RefCell,
     collections::{BTreeSet, HashMap},
-    ops::Range,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -31,13 +32,15 @@ use windows::Win32::UI::Shell::{
 
 /// More than this and a folder is somebody's archive, not a library to scroll.
 const MOST: usize = 60_000;
-const SIDEBAR: f32 = 224.0;
-/// The line over a month or a day.
-const MONTH: f32 = 52.0;
-const PAD: f32 = 24.0;
-const GAP: f32 = 8.0;
-/// Tile sides to aim for; the columns then share the width exactly.
-const SIZES: [f32; 3] = [116.0, 164.0, 232.0];
+const SIDEBAR: f32 = 212.0;
+/// The sidebar without names, for a window narrower than [`NARROW`].
+const FOLDED: f32 = 66.0;
+const NARROW: f32 = 620.0;
+fn narrow(window: &Window) -> bool {
+    window.size().0 < NARROW
+}
+/// The small pictures in the sidebar.
+const COVER: f32 = 22.0;
 
 /// A picture file.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +78,8 @@ pub struct Place {
     deep: bool,
     /// All that the file index knows of, on every drive. It has no folder of its own.
     everywhere: bool,
+    /// Listed because many pictures are in it.
+    found: bool,
 }
 impl Place {
     pub fn is_everywhere(&self) -> bool {
@@ -92,6 +97,7 @@ impl Place {
             folder,
             deep: true,
             everywhere: false,
+            found: false,
         }
     }
 }
@@ -125,6 +131,7 @@ pub fn places() -> Vec<Place> {
             folder: files::meant(id)?,
             deep,
             everywhere: false,
+            found: false,
         })
     })
     .chain(indexed().then(|| Place {
@@ -133,6 +140,7 @@ pub fn places() -> Vec<Place> {
         folder: PathBuf::new(),
         deep: true,
         everywhere: true,
+        found: false,
     }))
     .collect()
 }
@@ -233,166 +241,93 @@ fn newest_first(photos: &mut [Photo]) {
     photos.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
 }
 
-/// One row of the grid.
-#[derive(Debug, Clone, PartialEq)]
-enum Line {
-    Month(String, usize),
-    Tiles(Range<usize>),
-}
-
-/// Rows of `columns` pictures under their months. `month` names the one a time is in.
-fn lines(photos: &[Photo], columns: usize, month: impl Fn(SystemTime) -> String) -> Vec<Line> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    while start < photos.len() {
-        let name = month(photos[start].changed);
-        let end = start + photos[start..].partition_point(|p| month(p.changed) == name);
-        lines.push(Line::Month(name, end - start));
-        for first in (start..end).step_by(columns) {
-            lines.push(Line::Tiles(first..(first + columns).min(end)));
-        }
-        start = end;
-    }
-    lines
-}
-
-/// Small pictures of files, made when one is first in sight and kept while it is likely to be
-/// seen again.
-pub struct Thumbs {
-    pool: Pool<(PathBuf, u32, bool)>,
-    pub contain: bool,
-    kept: RefCell<Kept>,
-}
-#[derive(Clone)]
-pub enum Small {
-    Waiting,
-    Ready(Arc<Image>),
-    /// The file has no picture to show.
-    Nothing,
-}
-#[derive(Default)]
-struct Kept {
-    /// Each with when it was last in sight.
-    small: HashMap<PathBuf, (Small, u64)>,
-    side: u32,
-    bytes: usize,
-    clock: u64,
-}
-impl Thumbs {
-    const BUDGET: usize = 20 << 20;
-    /// Scrolling fast passes hundreds of pictures; only the last ones are still in sight.
-    const WAITING: usize = 240;
-
-    pub fn new(handle: &Handle<Message>, threads: usize) -> Self {
-        let pool = Pool::new(
-            handle,
-            "glaze-thumbs",
-            threads,
-            |(path, side, contain): (PathBuf, u32, bool), handle| {
-                let image = picture::thumbnail(&path, side * 2)
-                    .or_else(|| picture::open(&path).ok().map(|p| p.image))
-                    .map(|image| {
-                        if !contain {
-                            return picture::cover(&image, side, side);
-                        }
-                        let k = side as f32 / image.width.max(image.height) as f32;
-                        picture::cover(
-                            &image,
-                            (image.width as f32 * k).round().max(1.) as u32,
-                            (image.height as f32 * k).round().max(1.) as u32,
-                        )
-                    });
-                handle.send(Message::Small { path, side, image });
-            },
-        );
-        Self {
-            pool,
-            contain: false,
-            kept: RefCell::default(),
-        }
-    }
-    /// Pictures are wanted `side` device pixels across from now on.
-    pub fn size(&self, side: u32) {
-        let mut kept = self.kept.borrow_mut();
-        if kept.side != side {
-            *kept = Kept {
-                side,
-                clock: kept.clock,
-                ..Kept::default()
-            };
-            drop(kept);
-            self.pool.keep(0);
-        }
-    }
-    /// The picture as far as it is. Asks for it the first time.
-    pub fn get(&self, path: &Path) -> Small {
-        let mut kept = self.kept.borrow_mut();
-        let clock = kept.clock;
-        if let Some((image, used)) = kept.small.get_mut(path) {
-            *used = clock;
-            return image.clone();
-        }
-        kept.small.insert(path.to_owned(), (Small::Waiting, clock));
-        self.pool.push((path.to_owned(), kept.side, self.contain));
-        for (path, _, _) in self.pool.keep(Self::WAITING) {
-            kept.small.remove(&path);
-        }
-        Small::Waiting
-    }
-    /// Takes a finished picture, and lets go of those out of sight the longest when it is over
-    /// its budget.
-    pub fn put(&self, path: PathBuf, side: u32, image: Option<Image>) {
-        let mut kept = self.kept.borrow_mut();
-        if kept.side != side {
-            return;
-        }
-        let clock = kept.clock;
-        let Some(image) = image else {
-            kept.small.insert(path, (Small::Nothing, clock));
-            return;
-        };
-        kept.bytes += image.pixels.len();
-        kept.small.insert(path, (Small::Ready(Arc::new(image)), clock));
-        if kept.bytes <= Self::BUDGET {
-            return;
-        }
-        let mut old: Vec<_> = kept
-            .small
-            .iter()
-            .filter(|(_, (small, used))| matches!(small, Small::Ready(_)) && used + 2 < clock)
-            .map(|(path, (_, used))| (*used, path.clone()))
-            .collect();
-        old.sort();
-        for (_, path) in old {
-            if kept.bytes <= Self::BUDGET * 3 / 4 {
-                break;
-            }
-            if let Some((Small::Ready(image), _)) = kept.small.remove(&path) {
-                kept.bytes -= image.pixels.len();
-            }
-        }
-    }
-    /// A file is gone or has changed.
-    pub fn forget(&self, path: &Path) {
-        let mut kept = self.kept.borrow_mut();
-        if let Some((Small::Ready(image), _)) = kept.small.remove(path) {
-            kept.bytes -= image.pixels.len();
-        }
-    }
-    /// A new view is being made: what it uses counts as in sight.
-    pub fn tick(&self) {
-        self.kept.borrow_mut().clock += 1;
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum Filter {
     #[default]
     Pictures,
-    Recent,
     Stars,
     Videos,
     Screenshots,
+}
+impl Filter {
+    /// Whether a file belongs there, by its name alone.
+    fn fits(self, photo: &Photo) -> bool {
+        (self == Self::Videos) == video(&photo.path)
+            && (self != Self::Screenshots || photo.name().to_lowercase().contains("screenshot"))
+    }
+}
+
+/// How many pictures an entry of the sidebar has, and the newest of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Group {
+    count: usize,
+    cover: Option<PathBuf>,
+}
+impl Group {
+    fn add(&mut self, photo: &Photo) {
+        self.count += 1;
+        self.cover.get_or_insert_with(|| photo.path.clone());
+    }
+}
+/// What the sidebar says about each entry, from all that is known of the whole PC.
+#[derive(Debug, Default, PartialEq)]
+pub struct Overview {
+    filters: [(Filter, Group); 4],
+    folders: Vec<(PathBuf, Group)>,
+}
+impl Overview {
+    /// Folders that get an entry of their own beside the usual ones.
+    const FOUND: usize = 6;
+    /// Fewer pictures than this in a folder aren't worth one.
+    const LEAST: usize = 8;
+
+    /// Goes through `photos`, the newest first. The folders with the most pictures directly in one
+    /// of `places` come behind those.
+    fn of(photos: &[Photo], places: &[Place], stars: &BTreeSet<PathBuf>) -> Self {
+        let mut filters = [Filter::Pictures, Filter::Stars, Filter::Videos, Filter::Screenshots]
+            .map(|filter| (filter, Group::default()));
+        let mut usual: Vec<(PathBuf, Group)> =
+            places.iter().filter(|place| !place.everywhere).map(|place| (place.folder.clone(), Group::default())).collect();
+        let mut found = HashMap::<PathBuf, Group>::new();
+        for photo in photos {
+            for (filter, group) in &mut filters {
+                if if *filter == Filter::Stars { stars.contains(&photo.path) } else { filter.fits(photo) } {
+                    group.add(photo);
+                }
+            }
+            let Some(folder) = photo.path.parent().filter(|_| !video(&photo.path)) else { continue };
+            for (place, (_, group)) in places.iter().filter(|place| !place.everywhere).zip(&mut usual) {
+                let Ok(inner) = folder.strip_prefix(&place.folder) else { continue };
+                match inner.components().next() {
+                    None => group.add(photo),
+                    Some(first) => {
+                        if place.deep {
+                            group.add(photo);
+                        }
+                        let first = place.folder.join(first);
+                        match found.get_mut(&first) {
+                            Some(group) => group.add(photo),
+                            None => found.entry(first).or_default().add(photo),
+                        }
+                    }
+                }
+            }
+        }
+        let mut found: Vec<_> = found
+            .into_iter()
+            .filter(|(folder, group)| group.count >= Self::LEAST && !usual.iter().any(|(known, _)| known == folder))
+            .collect();
+        found.sort_by(|a, b| b.1.count.cmp(&a.1.count).then_with(|| a.0.cmp(&b.0)));
+        found.truncate(Self::FOUND);
+        usual.extend(found);
+        Self { filters, folders: usual }
+    }
+    fn filter(&self, filter: Filter) -> Option<&Group> {
+        self.filters.iter().find(|(f, group)| *f == filter && group.count > 0).map(|(_, group)| group)
+    }
+    fn folder(&self, folder: &Path) -> Option<&Group> {
+        self.folders.iter().find(|(f, group)| f == folder && group.count > 0).map(|(_, group)| group)
+    }
 }
 
 pub fn video(path: &Path) -> bool {
@@ -436,20 +371,26 @@ pub struct Library {
     pub rules: Vec<Rule>,
     pub choices: Vec<(Rule, usize)>,
     pub selected: BTreeSet<usize>,
+    /// Pressing a picture chooses it, even while none is chosen yet.
+    pub selecting: bool,
     pub favorites: BTreeSet<PathBuf>,
     pub search: String,
     pub days: bool,
-    bursts: HashMap<PathBuf, Vec<Photo>>,
-    expanded: bool,
+    pub bursts: HashMap<PathBuf, Vec<Photo>>,
+    pub expanded: bool,
     pub dragging: bool,
     pub generation: u64,
     pub pending: bool,
     pub places: Vec<Place>,
     pub here: usize,
     pub photos: Vec<Photo>,
+    /// The width over the height of each of those.
+    pub aspects: Vec<f32>,
+    pub shapes: Shapes,
+    pub overview: Overview,
     pub loading: bool,
     /// It has taken long enough to say so.
-    slow: bool,
+    pub slow: bool,
     /// Why the pictures couldn't be looked up.
     pub failed: bool,
     /// Which scan is the current one.
@@ -460,25 +401,30 @@ pub struct Library {
     whole: Option<Arc<Vec<Photo>>>,
     /// Folders whose pictures "Everything" is without.
     pub left_out: BTreeSet<PathBuf>,
-    size: usize,
+    /// Which of [`grid::SIZES`].
+    pub size: usize,
     /// The picture the arrow keys are on.
-    cursor: usize,
+    pub cursor: usize,
     /// What is shown next isn't the same pictures with more behind them.
     fresh: bool,
     /// The grid begins at its top the next time it is laid out.
     top: bool,
-    lines: Vec<Line>,
-    dates: Vec<(f32, String)>,
-    sticky: usize,
+    pub lines: Vec<Line>,
+    pub rows: VirtualRows,
+    pub months: Vec<Month>,
+    /// Which of them is in sight, and whether the grid has left its top.
+    pub month: usize,
+    pub down: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    rows: VirtualRows,
-    columns: usize,
-    side: f32,
 }
 impl Library {
     pub fn new() -> Self {
+        let places = places();
+        let shapes = glaze_tweaks::palette::local_dir().ok().map(|dir| dir.join("photos-shapes.bin"));
         Self {
-            places: places(),
+            // All of it, where the file index knows that.
+            here: places.iter().position(|place| place.everywhere).unwrap_or(0),
+            places,
             history: false,
             inside: Inside::default(),
             favorites: kept(FAVORITES),
@@ -488,6 +434,7 @@ impl Library {
             rules: Vec::new(),
             choices: Vec::new(),
             selected: BTreeSet::new(),
+            selecting: false,
             search: String::new(),
             days: false,
             bursts: HashMap::new(),
@@ -495,8 +442,10 @@ impl Library {
             dragging: false,
             generation: 0,
             pending: false,
-            here: 0,
             photos: Vec::new(),
+            aspects: Vec::new(),
+            shapes: Shapes::new(shapes),
+            overview: Overview::default(),
             loading: false,
             slow: false,
             failed: false,
@@ -508,12 +457,11 @@ impl Library {
             fresh: true,
             top: true,
             lines: Vec::new(),
-            dates: vec![],
-            sticky: 0,
+            rows: VirtualRows::new(grid::SIZES[1]),
+            months: Vec::new(),
+            month: 0,
+            down: false,
             cancel: Arc::default(),
-            rows: VirtualRows::new(88.),
-            columns: 1,
-            side: SIZES[1],
         }
     }
     pub fn place(&self) -> Option<&Place> {
@@ -594,25 +542,45 @@ impl Library {
         if first {
             // The same pictures as before are still there: nothing to move for.
             if *self.source == photos && !photos.is_empty() {
+                self.remember(handle);
                 return;
             }
             self.source = Arc::new(photos);
         } else if !photos.is_empty() {
             Arc::make_mut(&mut self.source).extend(photos);
         } else if !self.source.is_empty() {
-            self.remember();
+            self.remember(handle);
             return;
         }
         if last {
-            self.remember();
+            self.remember(handle);
         }
         self.fresh |= first;
         self.sift(handle);
     }
-    fn remember(&mut self) {
+    /// Keeps the whole PC's pictures, and has the sidebar's entries counted. Without the file index
+    /// that is done for the folder that is open.
+    fn remember(&mut self, handle: &Handle<Message>) {
         if self.place().is_some_and(|place| place.everywhere) {
             self.whole = Some(self.source.clone());
+        } else if self.everything().is_some() {
+            return;
         }
+        let (whole, stars) = (self.source.clone(), self.favorites.clone());
+        // Those found the last time are looked for again.
+        let usual: Vec<Place> = self.places.iter().filter(|place| !place.found).cloned().collect();
+        handle.spawn("photo-places", move |handle| {
+            handle.send(Message::Overview(Overview::of(&whole, &usual, &stars)));
+        });
+    }
+    /// Takes what the sidebar says, with a line for each folder that was found.
+    pub fn overlook(&mut self, overview: Overview) {
+        for (folder, _) in &overview.folders {
+            if !self.places.iter().any(|place| place.folder == *folder) {
+                self.places.push(Place { found: true, ..Place::chosen(folder.clone()) });
+            }
+        }
+        self.overview = overview;
     }
     /// Takes a folder's pictures out of "Everything", or back in.
     pub fn leave_out(&mut self, folder: PathBuf, handle: &Handle<Message>) {
@@ -625,8 +593,8 @@ impl Library {
         // A folder in it needs no line of its own any more.
         self.left_out.retain(|inner| !inner.starts_with(&folder));
         self.left_out.insert(folder);
-        self.remember();
-        self.selected.clear();
+        self.remember(handle);
+        self.deselect();
         self.sift(handle);
     }
     /// The folders a picture is in that can be left out, the nearest first, and how many of the
@@ -677,11 +645,7 @@ impl Library {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     return false;
                 }
-                let is_video = video(&photo.path);
-                if !history && (filter == Filter::Videos) != is_video {
-                    return false;
-                }
-                if filter == Filter::Screenshots && !photo.name().to_lowercase().contains("screenshot") {
+                if !history && !filter.fits(photo) {
                     return false;
                 }
                 if query.is_empty() {
@@ -697,7 +661,7 @@ impl Library {
                 {
                     return true;
                 }
-                if is_video {
+                if video(&photo.path) {
                     return false;
                 }
                 let camera = |photo: &Photo| picture::metadata(&photo.path).ok()?.camera;
@@ -715,9 +679,6 @@ impl Library {
             let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
             let show = |mut photos: Vec<Photo>, inside| {
                 newest_first(&mut photos);
-                if filter == Filter::Recent {
-                    photos.truncate(200);
-                }
                 let choices = narrow::narrow(&mut photos, &rules, SystemTime::now());
                 if !cancelled() {
                     h.send(Message::Filtered(generation, photos, choices, inside));
@@ -748,7 +709,7 @@ impl Library {
         self.bursts.clear();
         self.photos.clear();
         if std::mem::take(&mut self.fresh) {
-            self.selected.clear();
+            self.deselect();
             self.cursor = 0;
             self.top = true;
         }
@@ -766,17 +727,46 @@ impl Library {
                 self.photos.push(p);
             }
         }
+        self.measure();
     }
-    pub fn resize(&mut self, delta: i16, window: &Window, thumbs: &Thumbs) {
+    fn measure(&mut self) {
+        self.aspects = self.photos.iter().map(|photo| self.shapes.of(photo)).collect();
+    }
+    /// The shapes of pictures became known.
+    pub fn learn(&mut self, read: Vec<(u64, f32)>) {
+        self.shapes.learn(read);
+        self.measure();
+    }
+    /// These files are gone.
+    pub fn forget(&mut self, gone: &[PathBuf]) {
+        let left = |photo: &Photo| !gone.contains(&photo.path);
+        Arc::make_mut(&mut self.source).retain(left);
+        self.photos.retain(left);
+        self.measure();
+        self.deselect();
+    }
+    pub fn deselect(&mut self) {
+        self.selected.clear();
+        self.selecting = false;
+    }
+    /// Whether pressing a picture chooses it.
+    pub fn selects(&self) -> bool {
+        self.selecting || !self.selected.is_empty()
+    }
+    pub fn resize(&mut self, delta: i16, window: &Window) {
         let size = (self.size as i32 + delta.signum() as i32).clamp(0, 2) as usize;
         if size != self.size {
             self.size = size;
-            self.arrange(window, thumbs);
+            self.arrange(window);
         }
     }
-    pub fn scrolled(&mut self, offset: f32) -> bool {
-        let index = self.dates.partition_point(|(top, _)| *top <= offset);
-        std::mem::replace(&mut self.sticky, index) != index
+    /// Takes note of what is at the top now. Says whether that is another month.
+    pub fn scrolled(&mut self) -> bool {
+        let first = self.in_sight().map_or(0, |(_, picture)| picture);
+        let month = self.months.partition_point(|month| month.first() <= first).saturating_sub(1);
+        let (before, now) = ((self.month, self.down), (month, self.rows.top() > 0));
+        (self.month, self.down) = now;
+        before != now
     }
     pub fn focused(&self) -> Option<&Photo> {
         self.photos.get(self.selected.first().copied().unwrap_or(self.cursor))
@@ -796,275 +786,65 @@ impl Library {
         self.expanded = true;
         self.days = true;
     }
-    /// Lays the grid out again for new pictures or another width.
-    pub fn arrange(&mut self, window: &Window, thumbs: &Thumbs) {
-        let rail = if self.photos.len() >= 20 { 38. } else { 0. };
-        let sidebar = if self.history { parts::SHEET_GAP } else { SIDEBAR } + parts::SHEET_GAP;
-        let room = (window.size().0 - sidebar - PAD * 2.0 - rail).max(SIZES[0]);
-        self.columns = ((room + GAP) / (SIZES[self.size] + GAP)).round().max(1.0) as usize;
-        self.side = ((room + GAP) / self.columns as f32 - GAP).floor();
-        thumbs.size((self.side * window.scale()).ceil().max(1.0) as u32);
-        self.lines = lines(&self.photos, self.columns, |at| {
-            if self.days {
-                when::date(&when::local(at))
-            } else {
-                when::month(&when::local(at))
-            }
-        });
-        self.dates.clear();
-        self.sticky = 0;
-        let mut offset = 0.;
-        for line in &self.lines {
-            match line {
-                Line::Month(date, _) => {
-                    offset += MONTH;
-                    self.dates.push((offset, date.clone()));
-                }
-                Line::Tiles(_) => offset += self.side + GAP,
-            }
-        }
-        self.rows.set_keys(self.lines.iter().map(|line| match line {
-            Line::Month(name, _) => format!("month/{name}"),
-            Line::Tiles(range) => row_key(range.start),
-        }));
-        self.rows.invalidate();
-        if std::mem::take(&mut self.top)
-            && let Some(Line::Month(name, _)) = self.lines.first()
-        {
-            self.rows.reveal(format!("month/{name}"));
-        }
+    /// The width the pictures share.
+    fn room(&self, window: &Window) -> f32 {
+        let sidebar = match self.history {
+            true => parts::SHEET_GAP,
+            false if narrow(window) => FOLDED,
+            false => SIDEBAR,
+        } + parts::SHEET_GAP;
+        let rail = if self.months.len() > 1 { grid::RAIL } else { grid::PAD };
+        (window.size().0 - sidebar - grid::PAD - rail).max(grid::SIZES[0])
+    }
+    /// Lays the grid out again for new pictures, shapes or another width. The picture at the top
+    /// stays there.
+    pub fn arrange(&mut self, window: &Window) {
+        let before = self.in_sight().map(|(line, picture)| (line.key(), picture));
+        self.months = grid::months(&self.photos);
+        let name: fn(&windows::Win32::Foundation::SYSTEMTIME) -> String = if self.days { when::date } else { when::month };
+        let height = grid::SIZES[self.size];
+        self.lines = grid::lines(&self.photos, &self.aspects, self.room(window), height, |at| name(&when::local(at)));
         self.cursor = self.cursor.min(self.photos.len().saturating_sub(1));
-    }
-    /// Puts the grid where picture `index` can be seen, for coming back from it.
-    pub fn reveal(&mut self, index: usize) {
-        self.cursor = index;
-        let line = self.lines.iter().find_map(|line| match line {
-            Line::Tiles(range) if range.contains(&index) => Some(range.start),
-            _ => None,
-        });
-        if let Some(first) = line {
-            self.rows.reveal(row_key(first));
-        }
-    }
-    /// The picture above or below in the grid, which months interrupt.
-    fn vertical(&self, down: bool) -> usize {
-        let tiles: Vec<&Range<usize>> = self
-            .lines
-            .iter()
-            .filter_map(|line| {
-                if let Line::Tiles(range) = line {
-                    Some(range)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let Some(at) = tiles.iter().position(|range| range.contains(&self.cursor)) else {
-            return 0;
+        let keys: Vec<String> = self.lines.iter().map(Line::key).collect();
+        let to = if std::mem::take(&mut self.top) {
+            keys.first().cloned()
+        } else {
+            // Rows that begin with other pictures now aren't the same rows.
+            let lost = before.filter(|(key, _)| !keys.contains(key));
+            lost.and_then(|(_, picture)| self.line_of(picture)).map(|line| keys[line].clone())
         };
-        let column = self.cursor - tiles[at].start;
-        let next = if down { at + 1 } else { at.wrapping_sub(1) };
-        tiles
-            .get(next)
-            .map_or(self.cursor, |range| (range.start + column).min(range.end - 1))
+        self.rows.set_rows(keys.into_iter().zip(self.lines.iter().map(Line::height)));
+        if let Some(key) = to {
+            self.rows.reveal(key);
+        }
+        self.scrolled();
     }
 }
 
-fn row_key(first: usize) -> String {
-    format!("row/{first}")
-}
-fn tile_key(photo: &Photo) -> String {
-    format!("photo/{}", photo.path.display())
-}
+/// The row over the grid.
+const TOOLS: f32 = 52.0;
 
 pub fn view(m: &Photos) -> El<Photos> {
     let library = &m.library;
     m.thumbs.tick();
-    let mut side = parts::sidebar(SIDEBAR);
-    let everything = library.everything();
-    if let Some(at) = everything {
-        side = side.child(parts::place(
-            Icon::Images,
-            "Everything",
-            None,
-            library.here == at && library.filter == Filter::Pictures,
-            move |m: &mut Photos| m.visit(at),
-        ));
-    }
-    for (filter, glyph, name) in [
-        (Filter::Recent, Icon::Clock, "Recent"),
-        (Filter::Stars, Icon::Heart, "Favorites"),
-        (Filter::Screenshots, Icon::Desktop, "Screenshots"),
-        (Filter::Videos, Icon::Video, "Videos"),
-    ] {
-        side = side.child(parts::place(
-            glyph,
-            name,
-            None,
-            library.filter == filter,
-            // These are about the whole PC, where the file index knows it.
-            move |m: &mut Photos| {
-                if let Some(at) = everything.filter(|at| *at != m.library.here) {
-                    m.visit(at);
-                }
-                m.library.filter = filter;
-                m.library.filter(&m.handle);
-            },
-        ));
-    }
-    side = side.child(parts::heading("Folders"));
-    // With the whole PC known, "Screenshots" above has that folder's pictures too.
-    let twice = |place: &Place| everything.is_some() && place.name == "Screenshots";
-    for (i, place) in library.places.iter().enumerate().filter(|(_, place)| !place.everywhere && !twice(place)) {
-        side = side.child(
-            parts::place(
-                place.glyph,
-                place.name.clone(),
-                None,
-                i == library.here && library.filter == Filter::Pictures,
-                move |m: &mut Photos| m.visit(i),
-            )
-            // An opened folder may be called "Pictures" too.
-            .key(format!("place/{i}")),
-        );
-    }
-    let mut side = side.child(el::el().h(8.0)).child(parts::place(
-        Icon::Add,
-        "Open folder…",
-        None,
-        false,
-        Photos::pick_folder,
-    ));
-    if everything.is_some() && !library.left_out.is_empty() {
-        side = side.child(
-            parts::place(glaze_app::icons::EYE_OFF, "Left out", Some(library.left_out.len()), false, |m: &mut Photos| {
-                m.leaving = Some(Leaving::Back)
-            })
-            .key("left-out")
-            .tooltip("Folders whose pictures aren't shown"),
-        );
-    }
-    let search = glaze_app::kit::SearchField::new("")
-        .key("search")
-        .placeholder("Name, date or words")
-        .value(library.search.clone())
-        .on_input(|m: &mut Photos, value| {
-            m.library.search = value.into();
-            m.library.generation += 1;
-            m.library.pending = true;
-        })
-        .build()
-        .w(SIDEBAR - 20.);
-    let side = col()
-        .w(SIDEBAR)
-        .h_full()
-        .pad_y(10.)
-        .align(Align::Center)
-        .child(search)
-        .child(
-            side.fill(el::Paint::Theme(|t| t.color.surface.with_alpha(0.)))
-                .h(0.)
-                .grow(1.),
-        );
-    let mut title = TitleBar::new(if library.history { "Capture history" } else { "Photos" })
-        .trailing(parts::tool(Icon::Refresh, "Look again (F5)", |m: &mut Photos| {
-            m.reload()
-        }))
+    m.small.tick();
+    let title = TitleBar::new(if library.history { "Capture history" } else { "Photos" })
+        .detail(what_is_shown(library))
+        .trailing(parts::tool(Icon::Refresh, "Look again (F5)", Photos::reload))
         .trailing(parts::tool(Icon::Photo, "Open a picture (Ctrl+O)", Photos::pick_file));
-    let selected = library.selected.len();
-    if library.history {
-        title = title.centre(
-            glaze_app::kit::SearchField::new("")
-                .key("search")
-                .placeholder("Name or text")
-                .value(library.search.clone())
-                .on_input(|m: &mut Photos, value| {
-                    m.library.search = value.into();
-                    m.library.generation += 1;
-                    m.library.pending = true;
-                })
-                .build()
-                .w(if m.window.size().0 < 900. { 198. } else { 318. }),
-        );
-    }
-    if selected > 0 {
-        title = title.detail(format!("{selected} selected")).trailing(parts::tool(
-            Icon::Close,
-            "Clear selection (Esc)",
-            |m: &mut Photos| m.library.selected.clear(),
-        ));
-        if library.filter != Filter::Videos && !library.history {
-            title = title.trailing(parts::tool(Icon::Download, "Save copies (Ctrl+S)", Photos::save_copy));
-        }
-        if selected == 2 && !library.history && library.filter != Filter::Videos {
-            title = title.centre(Button::new("Compare").key("compare").on_press(Photos::compare).build());
-        }
-    }
-    let mut tools = row().h(58.).align(Align::Center).pad_x(PAD).gap(8.);
-    let name = match library.filter {
-        Filter::Pictures => library.place().map(|p| p.name.clone()).unwrap_or_default(),
-        Filter::Recent => "Recent".into(),
-        Filter::Videos => "Videos".into(),
-        Filter::Stars => "Favorites".into(),
-        Filter::Screenshots => "Screenshots".into(),
-    };
-    let name = if library.sticky > 0 {
-        library.dates[library.sticky - 1].1.clone()
-    } else {
-        name
-    };
-    tools = tools
-        .child(text(name).font(TextRole::Title3).min_w(0.))
-        .child(
-            text(match (library.photos.len(), library.loading) {
-                (0, true) => "Looking…".into(),
-                // More come in below.
-                (n, true) => format!("{}…", parts::count(n)),
-                (n, false) => parts::count(n),
-            })
-            .color(token::SECONDARY)
-            .grow(1.),
-        )
-        .children(look_inside(library.inside))
-        .child(narrow::button(m))
-        // Ctrl and the wheel do the same.
-        .children((m.window.size().0 >= 700.).then(|| size_switch(library.size)))
-        .child(parts::chosen(
-            parts::tool(Icon::Layers, "Stack bursts", |m: &mut Photos| {
-                m.library.expanded = !m.library.expanded;
-                m.library.filter(&m.handle);
-            }),
-            !library.expanded,
-        ))
-        .child(
-            glaze_app::kit::Segmented::new("Group by", ["Month", "Day"], library.days as usize)
-                .on_change(|m: &mut Photos, i| {
-                    m.library.days = i == 1;
-                    m.library.arrange(&m.window, &m.thumbs);
-                })
-                .build()
-                .w(140.),
-        );
+    let bar = if library.selects() { with_chosen(m) } else { tools(m) };
     let mut body = col()
         .h_full()
         .min_w(0.)
         .grow(1.)
-        .children((!library.history).then_some(tools))
-        .child(
-            row()
-                .h(0.)
-                .grow(1.)
-                .child(content(m).grow(1.).min_w(0.))
-                .child(scrubber(library)),
-        );
+        .child(bar.h(TOOLS).align(Align::Center).pad_x(grid::PAD).gap(8.))
+        .child(content(m).w_full().h(0.).grow(1.));
     if library.pending {
         body = body.child(
             el::el()
                 .absolute(0., 0.)
                 .key(format!("search/{}", library.generation))
-                .on_timeout(std::time::Duration::from_millis(280), |m: &mut Photos| {
-                    m.library.filter(&m.handle)
-                }),
+                .on_timeout(Duration::from_millis(280), |m: &mut Photos| m.library.filter(&m.handle)),
         );
     }
     parts::page(
@@ -1072,67 +852,224 @@ pub fn view(m: &Photos) -> El<Photos> {
         title,
         row()
             .h_full()
-            .children((!library.history).then_some(side))
+            .children((!library.history).then(|| sidebar(m)))
             .child(parts::sheet(body, !library.history)),
     )
 }
 
-fn scrubber(library: &Library) -> El<Photos> {
-    if library.photos.len() < 20 {
-        return el::el();
+/// The month in sight, or how many pictures there are while the first ones are.
+fn what_is_shown(library: &Library) -> String {
+    if library.down && let Some(month) = library.months.get(library.month) {
+        return month.name().into();
     }
-    let mut rail = col().w(38.).pad_y(14.).justify(Justify::Between);
-    let n = library.photos.len();
-    let date = |at: usize| when::local(library.photos[at].changed);
-    // Years when the pictures cover several, months otherwise. A stop in the same one is a dash.
-    let years = date(0).wYear != date(n - 1).wYear;
-    let mut last = String::new();
-    for i in 0..8 {
-        let at = (n - 1) * i / 7;
-        let date = date(at);
-        let name = if years { date.wYear.to_string() } else { when::month(&date).chars().take(3).collect() };
-        let mark = if name == last {
-            el::el().w(12.).h(2.).fill(token::TERTIARY)
-        } else {
-            text(name.clone()).font(TextRole::Caption).color(token::SECONDARY)
-        };
-        last = name;
-        rail = rail.child(
-            row()
-                .h(26.)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .key(format!("date/{i}"))
-                .tooltip(format!("{} {}", date.wDay, when::month(&date)))
-                .role(Role::Button)
-                .on_press(move |m: &mut Photos| m.library.reveal(at))
-                .child(mark),
-        );
+    let videos = library.filter == Filter::Videos;
+    let (one, several) = if videos { ("video", "videos") } else { ("picture", "pictures") };
+    match (library.photos.len(), library.loading) {
+        (0, true) => "Looking…".into(),
+        (0, false) => String::new(),
+        // More come in below.
+        (n, true) => format!("{}…", parts::counted(n, one, several)),
+        (n, false) => parts::counted(n, one, several),
     }
-    rail.on_drag(|m: &mut Photos, _, y| {
-        let at = (m.library.photos.len().saturating_sub(1) as f32 * y).round() as usize;
-        m.library.reveal(at);
-    })
 }
 
-fn size_switch(size: usize) -> El<Photos> {
-    let step = |glyph, label: &'static str, to: Option<usize>| {
-        let tool = parts::tool(glyph, label, move |m: &mut Photos| {
-            if let Some(size) = to {
-                m.library.size = size;
-                m.library.arrange(&m.window, &m.thumbs);
-            }
+fn sidebar(m: &Photos) -> El<Photos> {
+    let library = &m.library;
+    let everything = library.everything();
+    let folded = narrow(&m.window);
+    let entry = |group: Option<&Group>, glyph: Icon, name: String, here: bool, press: Box<dyn Fn(&mut Photos)>| {
+        let cover = group.and_then(|group| group.cover.as_ref()).map(|path| {
+            let side = (COVER * m.window.scale()).ceil() as u32;
+            m.small.get(path, (side, side))
         });
-        parts::enabled(tool, to.is_some())
+        let lead = match cover {
+            Some(Small::Ready(image)) => el::image(image).size(COVER).radius(5.0),
+            _ => row().size(COVER).align(Align::Center).justify(Justify::Center).child(
+                icon(glyph).size(16.0).color(if here { token::ACCENT } else { token::SECONDARY }),
+            ),
+        };
+        match folded {
+            true => parts::place_folded(lead, name, here, press),
+            false => parts::place_with(lead, name, group.map(|group| group.count), here, press),
+        }
     };
+    let mut side = parts::sidebar(if folded { FOLDED } else { SIDEBAR });
+    for (filter, glyph, name) in [
+        (Filter::Pictures, Icon::Images, "Everything"),
+        (Filter::Stars, Icon::Heart, "Favorites"),
+        (Filter::Screenshots, Icon::Desktop, "Screenshots"),
+        (Filter::Videos, Icon::Video, "Videos"),
+    ] {
+        let all = filter == Filter::Pictures;
+        if all && everything.is_none() {
+            continue;
+        }
+        // Hearts are given and taken while the rest is counted now and then.
+        let stars = (filter == Filter::Stars && !library.favorites.is_empty()).then(|| Group {
+            count: library.favorites.len(),
+            cover: library.overview.filter(filter).and_then(|group| group.cover.clone()),
+        });
+        side = side.child(entry(
+            stars.as_ref().or(library.overview.filter(filter).filter(|_| filter != Filter::Stars)),
+            glyph,
+            name.into(),
+            library.filter == filter && (!all || everything == Some(library.here)),
+            // These are about the whole PC, where the file index knows it.
+            Box::new(move |m: &mut Photos| {
+                if let Some(at) = everything.filter(|at| *at != m.library.here) {
+                    m.visit(at);
+                }
+                m.library.filter = filter;
+                m.library.filter(&m.handle);
+            }),
+        ));
+    }
+    side = side.child(if folded { el::el().h(16.) } else { parts::heading("Folders") });
+    // With the whole PC known, "Screenshots" above has that folder's pictures too.
+    let twice = |place: &Place| everything.is_some() && place.name == "Screenshots";
+    for (i, place) in library.places.iter().enumerate().filter(|(_, place)| !place.everywhere && !twice(place)) {
+        let here = i == library.here && library.filter == Filter::Pictures;
+        let group = library.overview.folder(&place.folder);
+        // An opened folder may be called "Pictures" too.
+        side = side.child(
+            entry(group, place.glyph, place.name.clone(), here, Box::new(move |m: &mut Photos| m.visit(i)))
+                .key(format!("place/{i}")),
+        );
+    }
+    side = side.child(el::el().h(8.0)).child(entry(
+        None,
+        Icon::Add,
+        "Open folder…".into(),
+        false,
+        Box::new(Photos::pick_folder),
+    ));
+    if everything.is_some() && !library.left_out.is_empty() {
+        let group = Group { count: library.left_out.len(), cover: None };
+        let open = Box::new(|m: &mut Photos| m.leaving = Some(Leaving::Back));
+        side = side.child(
+            entry(Some(&group), glaze_app::icons::EYE_OFF, "Left out".into(), false, open)
+                .key("left-out")
+                .tooltip("Folders whose pictures aren't shown"),
+        );
+    }
+    side
+}
+
+/// What is looked for, how it is laid out, and the way to choose several.
+fn tools(m: &Photos) -> El<Photos> {
+    let library = &m.library;
+    let search = SearchField::new("")
+        .key("search")
+        .placeholder(if m.window.size().0 < 760. { "Search" } else { "Search names, dates and words inside" })
+        .value(library.search.clone())
+        .on_input(|m: &mut Photos, value| {
+            m.library.search = value.into();
+            m.library.generation += 1;
+            m.library.pending = true;
+        })
+        .accessory(narrow::chips(m))
+        .build()
+        .w(0.)
+        .grow(1.);
+    let open = |m: &mut Photos| m.laying_out = !m.laying_out;
+    let choose = |m: &mut Photos| m.library.selecting = true;
+    let (layout_button, select) = if narrow(&m.window) {
+        (
+            parts::tool(Icon::Grid, "View", open).key("view"),
+            parts::enabled(parts::tool(Icon::Check, "Select", choose).key("select"), !library.photos.is_empty()),
+        )
+    } else {
+        (
+            Button::new("View").key("view").kind(ButtonKind::Gray).on_press(open).build(),
+            Button::new("Select")
+                .key("select")
+                .kind(ButtonKind::Gray)
+                .disabled(library.photos.is_empty())
+                .on_press(choose)
+                .build(),
+        )
+    };
+    let layout = layout_button.overlay(m.laying_out.then(|| layout(library).overlay().align(Align::End)));
+    row().child(search).children(look_inside(library.inside)).child(layout).child(select)
+}
+
+/// How the grid is laid out.
+fn layout(library: &Library) -> Menu<Photos> {
+    let mut menu = Menu::new().on_dismiss(|m: &mut Photos| m.laying_out = false).section("Size");
+    // Ctrl and the wheel do the same.
+    for (size, name) in ["Small", "Medium", "Large"].into_iter().enumerate() {
+        menu = menu.item(MenuItem::new(name).radio(library.size == size).on_press(move |m: &mut Photos| {
+            m.library.size = size;
+            m.library.arrange(&m.window);
+        }));
+    }
+    menu = menu.separator().section("Group by");
+    for (days, name) in [(false, "Month"), (true, "Day")] {
+        menu = menu.item(MenuItem::new(name).radio(library.days == days).on_press(move |m: &mut Photos| {
+            m.library.days = days;
+            m.library.arrange(&m.window);
+        }));
+    }
+    menu.separator().item(MenuItem::new("Stack bursts").checked(!library.expanded).on_press(|m: &mut Photos| {
+        m.library.expanded = !m.library.expanded;
+        m.library.filter(&m.handle);
+    }))
+}
+
+/// What can be done with the chosen pictures.
+fn with_chosen(m: &Photos) -> El<Photos> {
+    let library = &m.library;
+    let n = library.selected.len();
+    let chosen = || library.selected.iter().filter_map(|i| library.photos.get(*i));
+    let pictures = n > 0 && !chosen().any(|photo| video(&photo.path));
+    let stars = n > 0 && chosen().all(|photo| library.favorites.contains(&photo.path));
+    let said = match n {
+        _ if narrow(&m.window) => parts::count(n),
+        0 => "Choose pictures".into(),
+        n => format!("{} selected", parts::count(n)),
+    };
+    let star = parts::tool(
+        Icon::Heart,
+        if stars { "Remove from favorites" } else { "Add to favorites" },
+        Photos::star_chosen,
+    );
     row()
-        .child(step(Icon::Remove, "Smaller", size.checked_sub(1)))
-        .child(step(Icon::Add, "Larger", Some(size + 1).filter(|s| *s < SIZES.len())))
+        .child(text(said).font(TextRole::Headline).min_w(0.).grow(1.))
+        .children(
+            (n == 2 && pictures).then(|| {
+                Button::new("Compare").key("compare").kind(ButtonKind::Gray).on_press(Photos::compare).build()
+            }),
+        )
+        .children((!library.history).then(|| parts::enabled(parts::chosen(star, stars), n > 0)))
+        .child(parts::enabled(parts::tool(Icon::Download, "Save copies (Ctrl+S)", Photos::save_copy), pictures))
+        .child(parts::enabled(
+            parts::tool(Icon::Delete, "Move to the Recycle Bin (Delete)", Photos::delete_chosen),
+            n > 0,
+        ))
+        .child(
+            Button::new("All")
+                .key("all")
+                .kind(ButtonKind::Gray)
+                .disabled(n == library.photos.len())
+                .on_press(Photos::choose_all)
+                .build()
+                .tooltip("Choose all (Ctrl+A)"),
+        )
+        .child(
+            Button::new("Done")
+                .key("done")
+                .on_press(|m: &mut Photos| m.library.deselect())
+                .build()
+                .tooltip("Back to all pictures (Esc)"),
+        )
 }
 
 fn content(m: &Photos) -> El<Photos> {
     let library = &m.library;
-    if library.history && library.photos.is_empty() && !library.loading && library.search.is_empty() {
+    if !library.photos.is_empty() {
+        return grid::view(m);
+    }
+    if library.history && !library.loading && library.search.is_empty() {
         return parts::empty(
             Icon::Camera,
             "No saved captures",
@@ -1140,7 +1077,7 @@ fn content(m: &Photos) -> El<Photos> {
             None,
         );
     }
-    if library.photos.is_empty() && !library.search.is_empty() {
+    if !library.search.is_empty() {
         return parts::empty(
             Icon::Search,
             "No matches",
@@ -1148,7 +1085,7 @@ fn content(m: &Photos) -> El<Photos> {
             (!library.rules.is_empty()).then(unfiltered),
         );
     }
-    if library.photos.is_empty() && !library.loading && !library.rules.is_empty() {
+    if !library.loading && !library.rules.is_empty() {
         return parts::empty(
             glaze_app::icons::FUNNEL,
             "Nothing fits the filter",
@@ -1156,62 +1093,28 @@ fn content(m: &Photos) -> El<Photos> {
             Some(unfiltered()),
         );
     }
-    if library.photos.is_empty() {
-        return if library.loading {
-            waiting(library)
-        } else if library.failed {
-            parts::empty(
-                Icon::Images,
-                "Couldn't look through this PC",
-                "The file index didn't answer. It may still be starting.",
-                Some(Button::new("Try again").key("again").kind(ButtonKind::Gray).on_press(Photos::reload).build()),
-            )
-        } else {
-            let (title, note) = match library.filter {
-                Filter::Stars => ("No favorites yet", "Press the heart on a picture to keep it here."),
-                Filter::Videos => ("No videos here", "Recordings and films show up here once there are some."),
-                Filter::Screenshots => ("No screenshots yet", "Take one with Win+Shift+S."),
-                _ => (
-                    "No pictures here",
-                    "Pictures saved to this folder show up here. Drop one on the window to open it.",
-                ),
-            };
-            parts::empty(
-                Icon::Images,
-                title,
-                note,
-                Some(
-                    Button::new("Open folder…")
-                        .key("open-folder")
-                        .kind(ButtonKind::Gray)
-                        .on_press(Photos::pick_folder)
-                        .build(),
-                ),
-            )
-        };
+    if library.loading {
+        return grid::waiting(library, library.room(&m.window));
     }
-    el::variable_list("grid", &library.rows, |i| match &library.lines[i] {
-        Line::Month(name, count) => row()
-            .h(MONTH)
-            .pad_x(PAD)
-            .gap(10.0)
-            .align(Align::Center)
-            .child(
-                text(name.clone())
-                    .font(TextRole::Headline)
-                    .role(Role::Heading)
-                    .label(name.clone()),
-            )
-            .child(text(count.to_string()).font(TextRole::Footnote).color(token::TERTIARY)),
-        Line::Tiles(range) => row()
-            .h(library.side + GAP)
-            .pad_x(PAD)
-            .gap(GAP)
-            .children(range.clone().map(|index| tile(m, index))),
-    })
-    .w_full()
-    .h_full()
-    .on_key(keys)
+    if library.failed {
+        return parts::empty(
+            Icon::Images,
+            "Couldn't look through this PC",
+            "The file index didn't answer. It may still be starting.",
+            Some(Button::new("Try again").key("again").kind(ButtonKind::Gray).on_press(Photos::reload).build()),
+        );
+    }
+    let (title, note) = match library.filter {
+        Filter::Stars => ("No favorites yet", "Press the heart on a picture to keep it here."),
+        Filter::Videos => ("No videos here", "Recordings and films show up here once there are some."),
+        Filter::Screenshots => ("No screenshots yet", "Take one with Win+Shift+S."),
+        Filter::Pictures => (
+            "No pictures here",
+            "Pictures saved to this folder show up here. Drop one on the window to open it.",
+        ),
+    };
+    let open = Button::new("Open folder…").key("open-folder").kind(ButtonKind::Gray).on_press(Photos::pick_folder);
+    parts::empty(Icon::Images, title, note, Some(open.build()))
 }
 
 /// Offers to look for the words inside pictures nobody read yet, and says how far that is.
@@ -1236,33 +1139,6 @@ fn unfiltered() -> El<Photos> {
     Button::new("Take the filter off").key("unfiltered").kind(ButtonKind::Gray).on_press(narrow::clear).build()
 }
 
-/// Where the pictures will be, while they are looked up. Most folders are read before anyone
-/// sees this: it only shows after a moment.
-fn waiting(library: &Library) -> El<Photos> {
-    if !library.slow {
-        return el::el().key(format!("wait/{}", library.scan)).on_timeout(
-            std::time::Duration::from_millis(180),
-            |m: &mut Photos| m.library.slow = true,
-        );
-    }
-    let tile = || el::el().size(library.side).radius(6.0).fill(token::FILL);
-    let rows = (0..3).map(|n| {
-        let left = 1.0 - n as f32 * 0.3;
-        row().gap(GAP).opacity(left).children((0..library.columns).map(|_| tile()))
-    });
-    col()
-        .key("waiting")
-        .w_full()
-        .h_full()
-        .clip()
-        .pad_x(PAD)
-        .gap(GAP)
-        .label("Looking for pictures")
-        .transition(Transition::fade())
-        .child(el::el().h(MONTH - GAP))
-        .children(rows)
-}
-
 /// The end of a long path, which says the most.
 fn ending(path: &Path) -> String {
     const MOST: usize = 44;
@@ -1279,7 +1155,6 @@ pub enum Leaving {
     Back,
 }
 pub fn leaving(m: &Photos) -> Option<el::Overlay<Photos>> {
-    use glaze_app::kit::{Menu, MenuItem};
     let mut menu = Menu::new().on_dismiss(|m: &mut Photos| m.leaving = None);
     let item = |name: String, folder: PathBuf, count: Option<usize>| {
         let item = MenuItem::new(name).icon(Icon::Folder).on_press(move |m: &mut Photos| m.leave_out(folder.clone()));
@@ -1305,177 +1180,6 @@ pub fn leaving(m: &Photos) -> Option<el::Overlay<Photos>> {
             menu.overlay().anchor("left-out")
         }
     })
-}
-
-fn tile(m: &Photos, index: usize) -> El<Photos> {
-    let photo = &m.library.photos[index];
-    let side = m.library.side;
-    let path = photo.path.clone();
-    let selected = m.library.selected.contains(&index);
-    let mut tile = el::el()
-        .key(tile_key(photo))
-        .size(side)
-        .radius(6.0)
-        .fill(token::FILL)
-        .role(Role::Button)
-        .label(photo.name())
-        .selected(selected)
-        .on_press_with(move |m: &mut Photos, tx| {
-            if std::mem::take(&mut m.library.dragging) {
-                return;
-            }
-            let l = &mut m.library;
-            if tx.modifiers().shift {
-                l.selected.extend(l.cursor.min(index)..=l.cursor.max(index));
-            } else if tx.modifiers().ctrl || !l.selected.is_empty() {
-                if !l.selected.insert(index) {
-                    l.selected.remove(&index);
-                }
-                l.cursor = index;
-            } else {
-                m.open_at(index);
-            }
-        })
-        .on_pointer(move |m: &mut Photos, e, _| {
-            use el::PointerPhase::*;
-            if e.button != glaze_app::glaze_ui::Button::Left {
-                return false;
-            }
-            let l = &mut m.library;
-            match e.phase {
-                Down => {
-                    l.dragging = false;
-                    false
-                }
-                Move if e.travel().x.hypot(e.travel().y) > 6. && e.mods.shift && !l.photos.is_empty() => {
-                    l.dragging = true;
-                    let by = (e.travel().y / (l.side + GAP)).round() as isize * l.columns as isize
-                        + (e.travel().x / (l.side + GAP)).round() as isize;
-                    let end = index.saturating_add_signed(by).min(l.photos.len() - 1);
-                    let next: BTreeSet<_> = (index.min(end)..=index.max(end)).collect();
-                    if l.selected == next {
-                        return false;
-                    }
-                    l.selected = next;
-                    true
-                }
-                Move if !l.dragging && e.travel().x.hypot(e.travel().y) > 6. => {
-                    l.dragging = true;
-                    let Some(p) = l.photos.get(index) else {
-                        return false;
-                    };
-                    let paths = if l.selected.contains(&index) {
-                        l.chosen().into_iter().map(|p| p.path).collect()
-                    } else {
-                        vec![p.path.clone()]
-                    };
-                    let thumbnail = match m.thumbs.get(&p.path) {
-                        Small::Ready(i) => Some(i),
-                        _ => None,
-                    };
-                    m.window.modal(move |_| {
-                        let _ = glaze_app::drag::pictures(&paths, thumbnail.as_deref());
-                    });
-                    true
-                }
-                _ => false,
-            }
-        })
-        .on_context_menu(move |m: &mut Photos, x, y| m.menu = Some((path.clone(), (x, y))));
-    tile = match m.thumbs.get(&photo.path) {
-        Small::Waiting => tile,
-        Small::Ready(image) if m.library.history => {
-            let k = side / image.width.max(image.height) as f32;
-            let (w, h) = (image.width as f32 * k, image.height as f32 * k);
-            tile.child(
-                el::image(image)
-                    .key("small")
-                    .absolute((side - w) / 2., (side - h) / 2.)
-                    .w(w)
-                    .h(h)
-                    .radius(4.),
-            )
-        }
-        Small::Ready(image) => tile.child(
-            el::image(image)
-                .key("small")
-                .absolute(0.0, 0.0)
-                .size(side)
-                .radius(6.0)
-                .transition(Transition::fade()),
-        ),
-        Small::Nothing => tile
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .child(el::icon(Icon::Photo).size(24.0).color(token::TERTIARY)),
-    };
-    if video(&photo.path) {
-        tile = tile.child(
-            el::icon(Icon::Play)
-                .absolute(8., 8.)
-                .size(24.)
-                .pad(4.)
-                .radius(12.)
-                .fill(token::SURFACE)
-                .color(token::LABEL),
-        );
-    }
-    if let Some(group) = m.library.bursts.get(&photo.path) {
-        tile = tile.child(
-            row()
-                .absolute(8., 8.)
-                .pad_x(7.)
-                .pad_y(3.)
-                .radius(6.)
-                .fill(token::SURFACE)
-                .color(token::LABEL)
-                .cascade_ink()
-                .child(text(format!("{} shots", group.len())).font(TextRole::Footnote)),
-        );
-    }
-    if selected || m.library.favorites.contains(&photo.path) {
-        tile = tile.child(
-            el::icon(if selected { Icon::Check } else { Icon::Heart })
-                .size(24.)
-                .absolute(side - 32., 8.)
-                .pad(4.)
-                .radius(12.)
-                .fill(token::SURFACE)
-                .color(token::ACCENT),
-        );
-    }
-    if selected { tile.border(3., token::ACCENT) } else { tile }
-}
-
-/// Puts the focus on the picture the arrows are on.
-pub fn first(m: &mut Photos, tx: &mut Tx) -> Handled {
-    let at = m.library.cursor;
-    let Some(photo) = m.library.photos.get(at) else {
-        return Handled::No;
-    };
-    tx.focus(tile_key(photo));
-    m.library.reveal(at);
-    Handled::Yes
-}
-
-fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
-    let library = &m.library;
-    let last = library.photos.len().saturating_sub(1);
-    let to = match key {
-        KeyCode::LEFT => library.cursor.saturating_sub(1),
-        KeyCode::RIGHT => (library.cursor + 1).min(last),
-        KeyCode::UP => library.vertical(false),
-        KeyCode::DOWN => library.vertical(true),
-        KeyCode::HOME => 0,
-        KeyCode::END => last,
-        _ => return Handled::No,
-    };
-    let Some(photo) = library.photos.get(to) else {
-        return Handled::No;
-    };
-    tx.focus(tile_key(photo));
-    m.library.reveal(to);
-    Handled::Yes
 }
 
 /// Taken within a second of each other and named alike but for their numbers, as a camera does.
@@ -1544,36 +1248,6 @@ mod tests {
             library.folders_of(Path::new(r"D:\a\b\1.jpg")),
             [(PathBuf::from(r"D:\a\b"), 1), (PathBuf::from(r"D:\a"), 2)]
         );
-    }
-
-    #[test]
-    fn months_start_a_new_row_and_every_picture_is_shown_once() {
-        // 7 pictures in one "month", 3 in the next.
-        let photos: Vec<Photo> = (0..10).rev().map(|d| photo(&d.to_string(), d)).collect();
-        let month = |at: SystemTime| {
-            let day = at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() / 86_400;
-            if day >= 3 { "new" } else { "old" }.to_owned()
-        };
-        let lines = lines(&photos, 4, month);
-        assert_eq!(
-            lines,
-            [
-                Line::Month("new".into(), 7),
-                Line::Tiles(0..4),
-                Line::Tiles(4..7),
-                Line::Month("old".into(), 3),
-                Line::Tiles(7..10),
-            ]
-        );
-        let mut library = Library::new();
-        (library.photos, library.lines, library.cursor) = (photos, lines, 3);
-        // Down from the fourth column lands on the short row's end, then on the next month.
-        library.cursor = library.vertical(true);
-        assert_eq!(library.cursor, 6);
-        library.cursor = library.vertical(true);
-        assert_eq!(library.cursor, 9);
-        assert_eq!(library.vertical(true), 9);
-        assert_eq!(library.vertical(false), 6);
     }
 
     #[test]

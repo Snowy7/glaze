@@ -68,6 +68,13 @@ fn in_picture(image: &Image) -> Result<String> {
     if image.width.min(image.height) < 16 { Ok(String::new()) } else { Ok(ocr::text(&ocr::quick(image)?)) }
 }
 
+/// A picture's words the way they are written on it, for a person to read.
+pub fn written(path: &Path) -> Result<String> {
+    step_back();
+    let _apartment = ocr::Apartment::enter();
+    in_picture(&picture::open_within(path, PIXELS)?.image)
+}
+
 fn step_back() {
     // SAFETY: this thread's own priority, for its short life.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };

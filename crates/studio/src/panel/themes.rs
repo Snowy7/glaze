@@ -45,7 +45,7 @@ fn from_wallpaper(app: &App) -> Option<[Theme; 2]> {
         let dir = &app.library.items[i].dir;
         if cache.as_ref().is_none_or(|(of, _)| of != dir) {
             let image = super::specimens::wallpaper_image(app, &app.library.items[i])?;
-            *cache = Some((dir.clone(), super::color_card::picture_colors(&image, 5)));
+            *cache = Some((dir.clone(), glaze_app::picture::colors(&image, 5)));
         }
         cache.as_ref()?.1.clone()
     };
