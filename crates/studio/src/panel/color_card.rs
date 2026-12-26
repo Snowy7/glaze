@@ -398,7 +398,7 @@ fn wallpaper_colors(app: &App, edit: &Edit) -> Vec<[u8; 3]> {
     let shown = || app.library.active().filter(|_| app.wallpaper_enabled() || app.fixture).map(|i| &app.library.items[i]);
     let place = match subject.or_else(shown) {
         Some(item) => item.dir.clone(),
-        None => match super::specimens::windows_background().filter(|_| !app.wallpaper_enabled()) {
+        None => match super::specimens::windows_background(app).filter(|_| !app.wallpaper_enabled()) {
             Some(picture) => picture,
             None => return Vec::new(),
         },

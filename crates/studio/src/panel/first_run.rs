@@ -757,7 +757,8 @@ pub fn fullscreen(app: &App, b: &mut B, full: Rect) {
     if !matches!(step, DONE | whats_new::LAST) && (!opening(step) || t >= 2.0) {
         let label = if step < whats_new::OPENING { "Skip setup" } else { "Skip" };
         let width = b.button_width(label, false, true);
-        let r = Rect::new(full.right - width - b.px(24.0), full.top + b.px(20.0), width, b.px(32.0));
+        // Below a top bar, which lies over this page.
+        let r = Rect::new(full.right - width - b.px(24.0), full.top + b.px(42.0), width, b.px(32.0));
         b.button(key("first-run-skip"), r, label, None, ButtonKind::Ghost, true, Action::FirstRunSkip);
     }
     if step == whats_new::OPENING {

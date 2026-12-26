@@ -179,6 +179,8 @@ pub struct App {
     pub monitors: Vec<glaze_desktop::Monitor>,
     /// What `config.display_themes` calls each of `monitors`.
     pub display_ids: Vec<String>,
+    /// Windows' own background on each display, by the name `display_ids` has for it.
+    pub backgrounds: Vec<(String, std::path::PathBuf)>,
     pub input: Input,
     pub frame: Frame,
     pub drag: Option<Drag>,
@@ -309,6 +311,7 @@ impl App {
             registry: glaze_widgets::registry::builtins(),
             monitors: Vec::new(),
             display_ids: Vec::new(),
+            backgrounds: Vec::new(),
             input: Input::default(),
             frame: Frame::default(),
             drag: None,
@@ -381,6 +384,19 @@ impl App {
         self.display_ids = self.monitors.iter()
             .map(|m| paths.iter().find(|(name, _)| *name == m.device).map_or(&m.device, |(_, path)| path).clone())
             .collect();
+    }
+
+    /// Asks Windows for each display's background. The shell answers this, and it can take a while.
+    pub fn read_backgrounds(&self) {
+        self.work(|| glaze_desktop::desktop_wallpaper::Wallpapers::native().and_then(|w| {
+            Ok(w.monitors()?.into_iter().filter_map(|slot| w.picture(&slot).map(|picture| (slot.id, picture))).collect())
+        }), |app, backgrounds| match backgrounds {
+            Ok(backgrounds) => {
+                app.backgrounds = backgrounds;
+                app.dirty = true;
+            }
+            Err(e) => log::info!("Windows does not tell the background of each display: {e:#}"),
+        });
     }
 
     /// The display the stages show.
@@ -490,6 +506,7 @@ impl App {
             Event::SettingChanged => {
                 self.retheme();
                 self.read_monitors();
+                self.read_backgrounds();
             }
             Event::Close => self.quit = true,
             _ => {}

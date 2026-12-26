@@ -587,6 +587,7 @@ fn run() -> Result<()> {
         }).inspect_err(|e| log::warn!("not following the wallpaper's colours: {e:#}")).ok()
     });
     studio.borrow_mut().app.read_autostart();
+    studio.borrow_mut().app.read_backgrounds();
     let _watch = watch::start(tx, thread).inspect_err(|e| log::warn!("not following outside edits: {e:#}"));
     // While Windows' size/move loop runs, the app's stops: render from inside it.
     let hook = Rc::downgrade(&studio);

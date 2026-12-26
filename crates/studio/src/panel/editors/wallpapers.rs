@@ -510,7 +510,7 @@ fn windows_card(app: &App, b: &mut B, r: Rect) {
 
 /// The picture set in Windows, or a plain mark when there is none to show.
 fn windows_picture(app: &App, b: &mut B, r: Rect) {
-    let image = (!app.fixture).then(crate::panel::specimens::windows_background).flatten()
+    let image = (!app.fixture).then(|| crate::panel::specimens::windows_background(app)).flatten()
         .and_then(|path| app.images.borrow_mut().get(&path, (r.width() as u32, r.height() as u32)));
     match image {
         Some(image) => crate::stage::image_round(b, r, &image, 1.0, b.px(8.0)),
