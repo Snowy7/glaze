@@ -20,7 +20,7 @@ use glaze_app::{
 };
 use glaze_index::words::{File, Known, plain};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -99,6 +99,10 @@ impl Place {
             everywhere: false,
             found: false,
         }
+    }
+    /// Whether a file is in this folder.
+    fn holds(&self, path: &Path) -> bool {
+        if self.deep { path.starts_with(&self.folder) } else { path.parent() == Some(&self.folder) }
     }
 }
 
@@ -566,7 +570,14 @@ impl Library {
         } else if self.everything().is_some() {
             return;
         }
-        let (whole, stars) = (self.source.clone(), self.favorites.clone());
+        self.count(handle);
+    }
+    /// Has the sidebar's entries counted again.
+    pub fn count(&self, handle: &Handle<Message>) {
+        if self.whole.is_none() && self.everything().is_some() {
+            return;
+        }
+        let (whole, stars) = (self.whole.as_ref().unwrap_or(&self.source).clone(), self.favorites.clone());
         // Those found the last time are looked for again.
         let usual: Vec<Place> = self.places.iter().filter(|place| !place.found).cloned().collect();
         handle.spawn("photo-places", move |handle| {
@@ -613,7 +624,8 @@ impl Library {
         self.fresh = true;
         self.sift(handle);
     }
-    fn sift(&mut self, handle: &Handle<Message>) {
+    /// Looks through what is known again, and stays where the grid is.
+    pub fn sift(&mut self, handle: &Handle<Message>) {
         self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.cancel = Arc::default();
         let cancel = self.cancel.clone();
@@ -739,11 +751,42 @@ impl Library {
     }
     /// These files are gone.
     pub fn forget(&mut self, gone: &[PathBuf]) {
-        let left = |photo: &Photo| !gone.contains(&photo.path);
-        Arc::make_mut(&mut self.source).retain(left);
+        let gone: HashSet<&Path> = gone.iter().map(PathBuf::as_path).collect();
+        let left = |photo: &Photo| !gone.contains(photo.path.as_path());
         self.photos.retain(left);
         self.measure();
         self.deselect();
+        self.known(|_, photos| photos.retain(left));
+    }
+    /// These files are there again. [`Self::sift`] shows them.
+    pub fn welcome(&mut self, back: &[Photo]) {
+        let left_out = self.left_out.clone();
+        self.known(|place, photos| {
+            photos.retain(|photo| back.iter().all(|new| new.path != photo.path));
+            photos.extend(back.iter().filter(|photo| match place {
+                Some(place) => place.holds(&photo.path),
+                None => !left_out.iter().any(|folder| photo.path.starts_with(folder)),
+            }).cloned());
+            newest_first(photos);
+        });
+    }
+    /// Changes what is known without asking the drive or the index again: the pictures of the
+    /// place that is open, and those of the whole PC, which have none.
+    fn known(&mut self, change: impl Fn(Option<&Place>, &mut Vec<Photo>)) {
+        let here = self.place().cloned();
+        let whole = self.whole.take();
+        // In "Everything" they are the same list.
+        if here.as_ref().is_some_and(|place| place.everywhere) {
+            drop(whole);
+            change(None, Arc::make_mut(&mut self.source));
+            self.whole = Some(self.source.clone());
+        } else {
+            change(here.as_ref(), Arc::make_mut(&mut self.source));
+            self.whole = whole.map(|mut whole| {
+                change(None, Arc::make_mut(&mut whole));
+                whole
+            });
+        }
     }
     pub fn deselect(&mut self) {
         self.selected.clear();
@@ -864,7 +907,9 @@ fn what_is_shown(library: &Library) -> String {
     }
     let videos = library.filter == Filter::Videos;
     let (one, several) = if videos { ("video", "videos") } else { ("picture", "pictures") };
-    match (library.photos.len(), library.loading) {
+    // A burst is one tile.
+    let stacked: usize = library.bursts.values().map(|burst| burst.len() - 1).sum();
+    match (library.photos.len() + stacked, library.loading) {
         (0, true) => "Looking…".into(),
         (0, false) => String::new(),
         // More come in below.
@@ -1238,6 +1283,39 @@ mod tests {
         library.fresh = true;
         library.set_results(vec![photo("z.jpg", 9)]);
         assert_eq!((library.cursor, library.top, library.selected.len()), (0, true, 0));
+    }
+
+    #[test]
+    fn deleted_pictures_leave_every_list_and_come_back_where_they_belong() {
+        let mut library = Library::new();
+        let everything = vec![photo(r"D:\a\3.jpg", 3), photo(r"D:\b\2.jpg", 2), photo(r"D:\a\1.jpg", 1)];
+        library.places = vec![
+            Place { everywhere: true, ..Place::chosen("".into()) },
+            Place::chosen(r"D:\a".into()),
+        ];
+        let gone = [everything[1].clone(), everything[2].clone()];
+        let paths = gone.clone().map(|photo| photo.path);
+        for here in [0, 1] {
+            library.here = here;
+            let shown = if here == 0 { everything.clone() } else { vec![everything[0].clone(), everything[2].clone()] };
+            library.source = Arc::new(shown.clone());
+            library.whole = Some(Arc::new(everything.clone()));
+            library.set_results(shown.clone());
+
+            library.forget(&paths);
+            assert_eq!(library.photos, everything[..1]);
+            assert_eq!(library.source[..], everything[..1]);
+            assert_eq!(library.whole.as_ref().unwrap()[..], everything[..1]);
+
+            library.welcome(&gone);
+            assert_eq!(*library.source, shown);
+            assert_eq!(**library.whole.as_ref().unwrap(), everything);
+        }
+        // What is left out of "Everything" stays out of it.
+        library.left_out.insert(r"D:\b".into());
+        library.forget(&paths);
+        library.welcome(&gone);
+        assert_eq!(library.whole.unwrap().len(), 2);
     }
 
     #[test]

@@ -188,6 +188,13 @@ pub fn restore(which: &Which, owner: HWND) -> Result<()> {
     undo(which, owner).map(|_| ())
 }
 
+/// Puts back what was moved to the bin from `paths` since `since`, a moment from [`now`]. The
+/// calling thread has joined COM in an apartment of its own.
+pub fn put_back(paths: &[std::path::PathBuf], since: u64, owner: HWND) -> Result<()> {
+    let paths = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+    restore(&Which::Undo { paths, since }, owner)
+}
+
 /// A name alone cannot identify a restored item. A replacement must never be recycled by redo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Original {

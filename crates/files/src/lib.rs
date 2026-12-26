@@ -28,6 +28,7 @@ mod undo;
 mod view;
 
 use app::picker::dialog;
+pub use trash::{now, put_back};
 
 pub fn main() -> std::process::ExitCode {
     if let Some(code) = glaze_agent::serve(agent::answer) {

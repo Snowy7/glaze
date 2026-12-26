@@ -14,7 +14,7 @@ use glaze_app::{
     Handle, Model, Pool, Window, files,
     glaze_ui::{
         Image, Rect, dialog,
-        el::{self, El, Handled, KeyCode, Tx},
+        el::{self, El, Handled, KeyCode, Tx, row},
         icons::Icon,
     },
     kit::{Menu, MenuItem, Toast, Toaster},
@@ -80,18 +80,31 @@ pub enum Message {
     Prepared(Option<PathBuf>, Result<Image>),
     Estimate(u64, bool, Result<String>),
     Exported(Result<Vec<PathBuf>>),
-    Gone(Vec<PathBuf>),
+    /// Files were moved to the Recycle Bin since a moment of its clock.
+    Gone(Vec<PathBuf>, u64),
+    /// They were put back.
+    Back(Removed, Result<Vec<Photo>>),
     /// Something worth a line, with a file to show when there is one.
     Say(Icon, String, Option<PathBuf>),
     /// The editor's work is over, and didn't lead to a file.
     Finished,
 }
 
-struct Note {
+pub struct Note {
     id: u64,
     icon: Icon,
     text: String,
     file: Option<PathBuf>,
+    /// The `Removed` it is about, which it offers to undo.
+    removed: Option<u64>,
+}
+
+/// Files that were moved to the Recycle Bin, for undoing that.
+pub struct Removed {
+    paths: Vec<PathBuf>,
+    since: u64,
+    /// Which one of the viewer's pictures it was, when that was open.
+    at: Option<usize>,
 }
 
 pub struct Photos {
@@ -118,8 +131,10 @@ pub struct Photos {
     pub narrowing: bool,
     /// The menu with the grid's layout is.
     pub laying_out: bool,
-    notes: Vec<Note>,
+    pub notes: Vec<Note>,
     next_note: u64,
+    /// The last is undone first.
+    removed: Vec<Removed>,
     export_id: u64,
     pub export: Option<Export>,
     pub estimates: Pool<Export>,
@@ -163,6 +178,7 @@ impl Photos {
             laying_out: false,
             notes: Vec::new(),
             next_note: 0,
+            removed: Vec::new(),
             export_id: 0,
             export: None,
             estimates: Pool::new(&handle, "export-preview", 1, |e: Export, h| {
@@ -548,10 +564,33 @@ impl Photos {
         self.window
             .modal(move |owner| {
                 let owner = owner.0 as isize;
-                glaze_app::aside("photos-delete", move || match files::recycle(windows::Win32::Foundation::HWND(owner as _), &paths) {
-                    Ok(true) => handle.send(Message::Gone(paths)),
-                    Ok(false) => {}
-                    Err(why) => handle.send(problem(&why)),
+                glaze_app::aside("photos-delete", move || {
+                    let since = glaze_files::now();
+                    if let Err(why) = files::recycle(windows::Win32::Foundation::HWND(owner as _), &paths) {
+                        handle.send(problem(&why));
+                    }
+                    // Some may be gone although Windows was told to stop.
+                    let gone: Vec<_> = paths.into_iter().filter(|path| !path.exists()).collect();
+                    if !gone.is_empty() {
+                        handle.send(Message::Gone(gone, since));
+                    }
+                });
+            });
+    }
+    /// Puts back what was deleted at `since`.
+    fn put_back(&mut self, since: u64) {
+        self.notes.retain(|note| note.removed != Some(since));
+        let Some(index) = self.removed.iter().position(|removed| removed.since == since) else { return };
+        let removed = self.removed.remove(index);
+        let handle = self.handle.clone();
+        self.window
+            .modal(move |owner| {
+                let owner = owner.0 as isize;
+                glaze_app::aside("photos-restore", move || {
+                    let owner = windows::Win32::Foundation::HWND(owner as _);
+                    let back = glaze_files::put_back(&removed.paths, since, owner)
+                        .map(|()| removed.paths.iter().filter_map(|path| Photo::read(path).ok()).collect());
+                    handle.send(Message::Back(removed, back));
                 });
             });
     }
@@ -666,12 +705,17 @@ impl Photos {
     }
 
     fn note(&mut self, icon: Icon, text: String, file: Option<PathBuf>) {
+        self.note_on(icon, text, file, None);
+    }
+    /// A note that offers to undo what was deleted at `removed`.
+    fn note_on(&mut self, icon: Icon, text: String, file: Option<PathBuf>, removed: Option<u64>) {
         self.next_note += 1;
         self.notes.push(Note {
             id: self.next_note,
             icon,
             text,
             file,
+            removed,
         });
         if self.notes.len() > 3 {
             self.notes.remove(0);
@@ -681,7 +725,7 @@ impl Photos {
         self.notes.retain(|n| n.id != id);
     }
     fn notes(&self) -> Toaster<Self> {
-        self.notes.iter().fold(Toaster::new(), |stack, note| {
+        let notes = self.notes.iter().fold(Toaster::new(), |stack, note| {
             let id = note.id;
             let mut toast = Toast::new(format!("note/{id}"), note.text.clone()).icon(note.icon);
             if let Some(file) = note.file.clone() {
@@ -690,8 +734,13 @@ impl Photos {
                     m.dismiss(id);
                 });
             }
+            if let Some(since) = note.removed {
+                toast = toast.action("Undo", move |m: &mut Self| m.put_back(since));
+            }
             stack.child(toast.timeout(Duration::from_secs(5), move |m: &mut Self| m.dismiss(id)))
-        })
+        });
+        // They stay clear of the viewer's row of pictures.
+        if self.viewer.is_some() && !self.notes.is_empty() { notes.child(row().h(viewer::FOOT)) } else { notes }
     }
     fn picture_menu(&self, path: &Path) -> Menu<Self> {
         let item = |label, icon, shortcut: &'static str, run: fn(&mut Self, PathBuf)| {
@@ -1167,8 +1216,10 @@ impl Model for Photos {
                     }
                 }
             },
-            Message::Gone(paths) => {
+            Message::Gone(paths, since) => {
+                let at = self.viewer.as_ref().and_then(|v| v.photos.iter().position(|photo| photo.path == paths[0]));
                 self.library.forget(&paths);
+                self.library.count(&self.handle);
                 self.library.arrange(&self.window);
                 for path in &paths {
                     self.thumbs.forget(path);
@@ -1182,8 +1233,26 @@ impl Model for Photos {
                     1 => "Moved to the Recycle Bin".into(),
                     n => format!("Moved {n} files to the Recycle Bin"),
                 };
-                self.note(Icon::Delete, said, None);
+                self.removed.push(Removed { paths, since, at });
+                self.note_on(Icon::Delete, said, None, Some(since));
             }
+            Message::Back(removed, Ok(photos)) => {
+                self.library.welcome(&photos);
+                self.library.count(&self.handle);
+                self.library.sift(&self.handle);
+                if let Some((viewer, at)) = self.viewer.as_mut().zip(removed.at)
+                    && let Some(photo) = photos.first()
+                {
+                    viewer.put(at, photo.clone());
+                    self.load_viewer();
+                }
+                let said = match photos.len() {
+                    1 => "Put back".into(),
+                    n => format!("Put {n} files back"),
+                };
+                self.note(Icon::Undo, said, None);
+            }
+            Message::Back(_, Err(why)) => self.note(Icon::Warning, glaze_app::explain(&why), None),
             Message::Say(icon, text, file) => self.note(icon, text, file),
             Message::Finished => {
                 if let Some(editor) = &mut self.editor {
@@ -1196,8 +1265,9 @@ impl Model for Photos {
 
 /// The keys that work wherever the focus is.
 fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
-    // Escape is the open filter's before it is the selection's.
-    if m.export.is_some() || m.review.is_some() || m.narrowing && key == KeyCode::ESCAPE {
+    // Escape is an open menu's before it is the picture's or the selection's.
+    let menu = m.narrowing || m.laying_out || m.menu.is_some();
+    if m.export.is_some() || m.review.is_some() || menu && key == KeyCode::ESCAPE {
         return Handled::No;
     }
     if m.editor.is_none() && (key == KeyCode(0x71) || tx.modifiers().ctrl && key == KeyCode::of('P')) {
@@ -1246,6 +1316,9 @@ fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
     let letter = |c| key == KeyCode::of(c);
     if ctrl && letter('O') {
         m.pick_file();
+    } else if ctrl && letter('Z') {
+        let Some(last) = m.removed.last() else { return Handled::No };
+        m.put_back(last.since);
     } else if key == F5 {
         m.reload();
     } else if m.viewer.is_none() {

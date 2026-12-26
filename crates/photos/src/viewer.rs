@@ -30,7 +30,7 @@ use std::{
 };
 
 /// The row at the bottom, and what the tools at each of its ends get.
-const FOOT: f32 = 68.0;
+pub const FOOT: f32 = 68.0;
 const ENDS: f32 = 156.0;
 const INFO: f32 = 264.0;
 /// In a window narrower than this the details lie over the picture instead of beside it.
@@ -315,6 +315,16 @@ impl Viewer {
         }
         !self.photos.is_empty()
     }
+    /// Puts a picture into the strip again, and shows it.
+    pub fn put(&mut self, at: usize, photo: Photo) {
+        let at = at.min(self.photos.len());
+        self.photos.insert(at, photo);
+        self.compare = false;
+        if at <= self.at {
+            self.at += 1;
+        }
+        self.go(at);
+    }
     fn size(&self) -> Option<(f32, f32)> {
         self.current().map(|o| (o.size.0 as f32, o.size.1 as f32))
     }
@@ -399,7 +409,8 @@ pub fn view(m: &Photos, viewer: &Viewer) -> El<Photos> {
         || m.menu.is_some()
         || viewer.words.is_some()
         || m.review.is_some()
-        || m.export.is_some();
+        || m.export.is_some()
+        || !m.notes.is_empty();
     if !viewer.awake && !hold {
         return root;
     }
