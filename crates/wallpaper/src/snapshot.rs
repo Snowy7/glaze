@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use glaze_desktop::Rect;
-use glaze_desktop::desktop_wallpaper::{self, Apartment, SNAPSHOT_DIR, Wallpapers};
+use glaze_desktop::desktop_wallpaper::{self, Apartment, FNV_OFFSET, SNAPSHOT_DIR, Wallpapers, fnv};
 use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, GENERIC_WRITE, LPARAM, WPARAM};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
@@ -760,17 +760,6 @@ fn walk(dir: &Path, depth: usize, seen: &mut usize, hash: &mut u64) {
             walk(&entry.path(), depth + 1, seen, hash);
         }
     }
-}
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// FNV-1a, folded over `bytes` from `hash`. Stable across Rust versions, unlike `DefaultHasher`,
-/// so a file keeps its name from one Glaze build to the next.
-fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &byte in bytes {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 #[cfg(test)]

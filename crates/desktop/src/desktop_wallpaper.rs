@@ -12,6 +12,10 @@
 //! wallpaper lives in our snapshot folder is ours. If it is anything else the user changed it
 //! since, so theirs becomes the new original and [`Wallpapers::restore`] leaves it alone.
 //!
+//! The file of an original can be gone, before Glaze came or while its stills are up; Windows then
+//! goes on showing its own copy of the picture. That copy is kept in `%LOCALAPPDATA%\glaze\`
+//! [`KEPT_DIR`] before the first change, so such a picture comes back too.
+//!
 //! Limits: a slideshow or Spotlight background cannot be put back from a path, so it is never
 //! replaced ([`Backend::replaceable`]). Windows' fit mode is global; `Span` would stretch one
 //! image over all monitors, so it is switched to `Fill` (and put back) while we have a snapshot.
@@ -26,7 +30,7 @@ use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::{
     DESKTOP_WALLPAPER_POSITION, DWPOS_FILL, DWPOS_SPAN, DesktopWallpaper, IDesktopWallpaper,
 };
@@ -37,6 +41,8 @@ use crate::Rect;
 pub const JOURNAL: &str = "wallpaper.json";
 /// Where our stills live, under `%LOCALAPPDATA%\glaze`.
 pub const SNAPSHOT_DIR: &str = "snapshot";
+/// Where Windows' copies of the originals are kept, under `%LOCALAPPDATA%\glaze`.
+const KEPT_DIR: &str = "backgrounds";
 
 /// `DESKTOP_WALLPAPER_POSITION` values we deal with.
 const FILL: i32 = DWPOS_FILL.0;
@@ -74,6 +80,8 @@ pub trait Backend {
     /// Is the background a picture or solid color, i.e. something a path can bring back?
     /// False for a slideshow or Spotlight.
     fn replaceable(&self) -> Result<bool>;
+    /// Windows' own copy of the picture on `slot`, which outlives the picture's file.
+    fn copy_of(&self, slot: &Slot) -> Option<PathBuf>;
 }
 
 /// The undo journal: what each thing was before we first changed it.
@@ -151,6 +159,7 @@ impl<B: Backend> Wallpapers<B> {
         let mut journal = self.load()?.unwrap_or_default();
         let before = journal.clone();
         if !in_dir(&self.dir, &slot.wallpaper) {
+            self.keep(&slot);
             journal.monitors.insert(id.to_owned(), slot.wallpaper);
         } else if !journal.monitors.contains_key(id) {
             log::warn!("{id}: our still is set but the original is lost; it can't be put back");
@@ -191,10 +200,17 @@ impl<B: Backend> Wallpapers<B> {
             }
             let mut restored = self.backend.set_wallpaper(id, original);
             if restored.is_err() && !original.is_empty() && !Path::new(original).exists() {
-                // The original file is gone (deleted, or a still from before the rename), so it
-                // can never come back; Windows' own default beats keeping the journal forever.
+                // The original file is gone (deleted, or a still from before the rename). Without
+                // a copy it can never come back; Windows' own default beats keeping the journal
+                // forever.
                 log::warn!("{id}: the original wallpaper {original} no longer exists");
-                restored = self.backend.set_wallpaper(id, &windows_default());
+                let kept = kept(&self.journal, original);
+                if kept.exists() {
+                    restored = self.backend.set_wallpaper(id, &kept.to_string_lossy());
+                }
+                if restored.is_err() {
+                    restored = self.backend.set_wallpaper(id, &windows_default());
+                }
             }
             if let Err(e) = &restored {
                 failures.push(format!("{id}: {e:#}"));
@@ -217,37 +233,53 @@ impl<B: Backend> Wallpapers<B> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).context("deleting the wallpaper journal"),
         }
-        self.remove_stills(|_| true);
+        remove_jpgs(&self.dir, |_| true);
+        if let Err(e) = self.sweep() {
+            log::warn!("kept copies of backgrounds stay behind: {e:#}");
+        }
         Ok(true)
     }
 
-    /// Deletes the stills in our folder that no monitor shows (older themes, leftovers).
+    /// Deletes the stills in our folder that no monitor shows (older themes, leftovers), and the
+    /// kept copies that neither a monitor shows nor the journal may need.
     pub fn sweep(&mut self) -> Result<()> {
-        let shown: Vec<String> = self
+        let mut used: Vec<String> = self
             .backend
             .monitors()?
             .iter()
             .map(|slot| normalize(&slot.wallpaper))
             .collect();
-        self.remove_stills(|path| !shown.contains(&normalize(&path.to_string_lossy())));
+        let journal = self.load()?.unwrap_or_default();
+        used.extend(journal.monitors.values().flat_map(|original| {
+            [original.as_str(), &kept(&self.journal, original).to_string_lossy()].map(normalize)
+        }));
+        let unused = |path: &Path| !used.contains(&normalize(&path.to_string_lossy()));
+        remove_jpgs(&self.dir, unused);
+        remove_jpgs(&self.journal.with_file_name(KEPT_DIR), unused);
         Ok(())
     }
 
-    /// Deletes our `.jpg` stills (and unfinished `.tmp` ones) that `doomed` selects, then the
-    /// folder if it is empty. Nothing else in the folder is touched.
-    fn remove_stills(&self, doomed: impl Fn(&Path) -> bool) {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+    /// The file with the picture `slot` shows: the wallpaper's own or, when that is gone, Windows'
+    /// copy of it. None for a solid color.
+    pub fn picture(&self, slot: &Slot) -> Option<PathBuf> {
+        let own = PathBuf::from(&slot.wallpaper);
+        if own.is_file() { Some(own) } else { self.backend.copy_of(slot) }
+    }
+
+    /// Sets the picture `slot` shows aside before ours replaces it. Without the copy only a
+    /// picture whose file is deleted cannot come back, so a failure stops nothing.
+    fn keep(&self, slot: &Slot) {
+        if in_dir(&self.journal.with_file_name(KEPT_DIR), &slot.wallpaper) {
+            return; // It came back from here the last time.
+        }
+        let Some(copy) = self.backend.copy_of(slot) else {
             return;
         };
-        for path in entries.flatten().map(|e| e.path()) {
-            let ours = path
-                .extension()
-                .is_some_and(|ext| ext == "jpg" || ext == "tmp");
-            if ours && doomed(&path) {
-                let _ = std::fs::remove_file(&path);
-            }
+        let kept = kept(&self.journal, &slot.wallpaper);
+        let copied = std::fs::read(copy).map_err(Into::into).and_then(|picture| write_atomic(&kept, &picture));
+        if let Err(e) = copied {
+            log::warn!("{}: cannot keep a copy of its background: {e:#}", slot.id);
         }
-        let _ = std::fs::remove_dir(&self.dir); // only succeeds when empty
     }
 
     /// `None` if there is no journal. An unreadable one is set aside as `wallpaper.json.bad`
@@ -334,6 +366,40 @@ fn normalize(path: &str) -> String {
         .replace('/', r"\")
         .trim_end_matches('\\')
         .to_ascii_lowercase()
+}
+
+/// Deletes the `.jpg` files in `dir` (and unfinished `.tmp` ones) that `doomed` selects, then the
+/// folder if it is empty. Nothing else in the folder is touched.
+fn remove_jpgs(dir: &Path, doomed: impl Fn(&Path) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        let ours = path
+            .extension()
+            .is_some_and(|ext| ext == "jpg" || ext == "tmp");
+        if ours && doomed(&path) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    let _ = std::fs::remove_dir(dir); // only succeeds when empty
+}
+
+/// Where the copy of `original` is kept, beside `journal`.
+fn kept(journal: &Path, original: &str) -> PathBuf {
+    let name = fnv(FNV_OFFSET, normalize(original).as_bytes());
+    journal.with_file_name(KEPT_DIR).join(format!("{name:016x}.jpg"))
+}
+
+pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a, folded over `bytes` from `hash`. Stable across Rust versions, unlike `DefaultHasher`,
+/// so a file keeps its name from one Glaze build to the next.
+pub fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 /// Is `wallpaper` a file in `dir`, i.e. one of our stills?
@@ -477,6 +543,50 @@ impl Backend for Native {
         // 0 picture, 1 solid color; anything else (slideshow, Spotlight) is not ours to replace.
         Ok(kind <= 1)
     }
+
+    fn copy_of(&self, slot: &Slot) -> Option<PathBuf> {
+        if slot.wallpaper.is_empty() {
+            return None;
+        }
+        let themes = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Themes");
+        // One copy per monitor, numbered from 0, and one for a picture they share.
+        (0..MAX_COPIES)
+            .map(|i| (format!("TranscodedImageCache_{i:03}"), format!("Transcoded_{i:03}")))
+            .chain([("TranscodedImageCache".into(), "TranscodedWallpaper".into())])
+            .find(|(value, _)| copied_from(value).is_some_and(|from| normalize(&from) == normalize(&slot.wallpaper)))
+            .map(|(_, file)| themes.join(file))
+            .filter(|copy| copy.is_file())
+    }
+}
+
+/// More monitors than anyone's Windows keeps copies for.
+const MAX_COPIES: u32 = 16;
+
+/// The picture Windows made the copy named by `value` from: a path of up to 260 characters,
+/// after 24 bytes about its size and age.
+fn copied_from(value: &str) -> Option<String> {
+    let mut data = [0u8; 1024];
+    let mut bytes = data.len() as u32;
+    // SAFETY: `data` and `bytes` outlive the call, and `bytes` says how much room there is.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Control Panel\Desktop"),
+            &HSTRING::from(value),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    status.ok().ok()?;
+    let path: Vec<u16> = data[..bytes as usize]
+        .get(24..)?
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&c| c != 0)
+        .collect();
+    Some(String::from_utf16_lossy(&path))
 }
 
 #[cfg(test)]
@@ -492,6 +602,8 @@ mod tests {
         broken: Vec<String>,
         /// Files `SetWallpaper` can't find.
         missing: Vec<String>,
+        /// Windows' copy of the picture on every monitor.
+        copy: Option<PathBuf>,
         sets: usize,
     }
 
@@ -523,6 +635,9 @@ mod tests {
         }
         fn replaceable(&self) -> Result<bool> {
             Ok(self.replaceable)
+        }
+        fn copy_of(&self, _: &Slot) -> Option<PathBuf> {
+            self.copy.clone()
         }
     }
 
@@ -556,6 +671,7 @@ mod tests {
             replaceable: true,
             broken: Vec::new(),
             missing: Vec::new(),
+            copy: None,
             sets: 0,
         };
         Wallpapers::new(fake, base.join(JOURNAL), base.join(SNAPSHOT_DIR))
@@ -564,6 +680,7 @@ mod tests {
     /// Creates a still in the snapshot folder.
     fn still(w: &Wallpapers<Fake>, name: &str) -> PathBuf {
         let path = w.dir().join(name);
+        std::fs::create_dir_all(w.dir()).unwrap(); // A restore takes it away.
         std::fs::write(&path, b"jpg").unwrap();
         path
     }
@@ -674,6 +791,38 @@ mod tests {
         assert!(w.restore().unwrap());
         assert_eq!(shown(&w, FIRST), windows_default());
         assert!(!w.pending(), "an original that can't come back isn't kept");
+    }
+
+    #[test]
+    fn a_picture_whose_file_is_gone_comes_back_from_windows_copy() {
+        let mut w = wallpapers("kept-copy");
+        let gone = r"C:\Glaze-test-nowhere\mine.jpg";
+        w.backend.slots[0].wallpaper = gone.into();
+        w.backend.missing.push(gone.into());
+        let copy = w.journal.with_file_name("Transcoded_000");
+        std::fs::write(&copy, b"their picture").unwrap();
+        w.backend.copy = Some(copy.clone());
+        assert_eq!(w.picture(&w.backend.slots[0]), Some(copy.clone()));
+
+        let one = still(&w, "1.jpg");
+        w.apply(FIRST, &one).unwrap();
+        std::fs::write(&copy, b"our still").unwrap(); // Windows copies what it shows now.
+        w.apply(FIRST, &one).unwrap();
+        w.sweep().unwrap();
+        w.restore().unwrap();
+        let back = PathBuf::from(shown(&w, FIRST));
+        assert_eq!(std::fs::read(&back).unwrap(), b"their picture");
+
+        // Once more: the copy is the original now, and stays as it is.
+        let two = still(&w, "2.jpg");
+        w.apply(FIRST, &two).unwrap();
+        w.restore().unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), b"their picture");
+
+        // Another picture since: the copy has served.
+        w.backend.slots[0].wallpaper = THEIRS.into();
+        w.sweep().unwrap();
+        assert!(!back.exists());
     }
 
     #[test]
