@@ -874,6 +874,9 @@ pub(crate) fn face(
         }
     }
     let appearance = glaze_widgets::look::json_of(&resolved_appearance);
+    // Without Glaze's wallpaper there is nothing to make glass of: the desktop's widgets have a
+    // plain plate of their own then.
+    let local_plate = !app.fixture && !app.wallpaper_enabled();
     if !standalone {
         // Show the desktop around each face so its shape and transparency are visible.
         if let Some(image) = crate::panel::specimens::wallpaper(app) {
@@ -947,7 +950,7 @@ pub(crate) fn face(
     .then(|| crate::panel::specimens::wallpaper(app))
     .flatten();
     let cache_key = format!(
-        "face:{}:{setting}:{value}:{width}:{height}:{corner_override:?}:{:.0}x{:.0}:{}:{}:{}:{:p}:{:p}:{}",
+        "face:{}:{setting}:{value}:{width}:{height}:{corner_override:?}:{local_plate}:{:.0}x{:.0}:{}:{}:{}:{:p}:{:p}:{}",
         instance.widget,
         pic.width(),
         pic.height(),
@@ -994,6 +997,7 @@ pub(crate) fn face(
         return None;
     };
     model.corner_override = corner_override;
+    model.local_plate = local_plate;
     if instance.widget.contains("--") {
         model.kind = glaze_shell::preview::widgets::Widget::Plugin;
         model.placed.widget = instance.widget.clone();
@@ -1048,6 +1052,7 @@ pub(crate) fn face(
         drop(storage);
         b.text.clear_cache();
         if !standalone
+            && !local_plate
             && instance.widget != "photo"
             && resolved_appearance.surface != Some(glaze_theme::Surface::None)
             && let Some(image) = crate::panel::specimens::frosted_wallpaper(
@@ -1070,7 +1075,7 @@ pub(crate) fn face(
         let plate_index = usize::from(
             !standalone && matches!(list.ops.first(), Some(glaze_ui::Op::RoundedImage { .. })),
         );
-        if instance.widget != "photo" && resolved_appearance.surface != Some(glaze_theme::Surface::None) {
+        if !local_plate && instance.widget != "photo" && resolved_appearance.surface != Some(glaze_theme::Surface::None) {
             list.ops.insert(
                 plate_index,
                 glaze_ui::Op::Fill {

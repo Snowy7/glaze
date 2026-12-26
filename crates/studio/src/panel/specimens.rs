@@ -1076,7 +1076,11 @@ pub fn desktop_dark(app: &App) -> bool {
     match look.scheme_over(None, wallpaper_color(app).map(config_color)) {
         Some(Scheme::Light) => false,
         Some(Scheme::Dark) => true,
-        _ => windows_dark(app),
+        Some(Scheme::Auto) => windows_dark(app),
+        // Nothing chosen: dark, unless the wallpaper's own look asks for dark text.
+        None => app.library.active()
+            .and_then(|i| app.library.items[i].manifest.pointer("/widgets/appearance/text"))
+            .is_none_or(|text| text != "dark"),
     }
 }
 
