@@ -20,7 +20,7 @@ unknown fields (including `token`, `password`, and `key`) are rejected. File lim
 ```json
 {
   "notifications": {
-    "enabled": false,
+    "enabled": true,
     "showText": true,
     "liveVerified": false,
     "appIds": {}
@@ -55,7 +55,7 @@ apply). Put these names in a top zone or taskbar dock side. No custom command mo
 |---|---|
 | Every `enabled` | Integration toggle. Turning off cancels current consumers. |
 | `notifications.showText` | Show notification titles and messages by default once notification access is enabled. Turn off to show only the app and a generic card. |
-| `notifications.liveVerified` | Qualification switch, default false. Enable only after packaged listener event delivery is proved with another app foreground. Otherwise the center reads on open/Refresh; no persistent live badge is displayed. |
+| `notifications.liveVerified` | Qualification switch, default false. Enable only after packaged listener event delivery is proved with another app foreground. Otherwise the center reads on open/Refresh, and the bell in a bar counts them when the file Windows keeps them in changes (`arrivals::Count`); dock tiles have no badge then. |
 | `notifications.appIds` | Exact dock group key or lowercase launch path → Windows AUMID. Used only when the dock item has no AUMID; no name/pixel inference. |
 | `t3.endpoint` | Explicit local `/ws` endpoint; no port scan. Runtime discovery on this machine found 3773, but other installations may differ. |
 | `t3.protocolVersion` | Only 2 supported, pinned to researched source `a21d788752695764028e6d26ba924f3963e05806`. Incompatible servers fail visibly. |

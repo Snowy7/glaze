@@ -12,8 +12,9 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use windows::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
-use super::notifications::{Notification, NotificationList, NotificationsLane};
+use super::notifications::{self, Notification, NotificationList, NotificationsLane};
 use super::toast;
 use super::toggles::dnd;
 use crate::flyouts::Done;
@@ -21,6 +22,8 @@ use crate::wake::{Msg, Waker};
 
 /// Between two looks at the file, which take some 40 µs each.
 const LOOK: Duration = Duration::from_millis(500);
+/// The same for a number in a bar, which can wait a little longer.
+const LOOK_COUNT: Duration = Duration::from_secs(2);
 /// Between two of the whole list, where there is no such file.
 const POLL: Duration = Duration::from_secs(3);
 /// An app often sends a few at once.
@@ -76,6 +79,40 @@ impl Arrivals {
 impl Drop for Arrivals {
     fn drop(&mut self) {
         let _ = self.0.send(Wake::Stop);
+    }
+}
+
+/// Keeps a bar's bell up to date while it lives.
+pub struct Count {
+    /// The thread ends when this goes.
+    _alive: Sender<()>,
+}
+
+impl Count {
+    /// How many there are comes as [`Done::NotificationCount`], now and whenever it changed.
+    pub fn watch(waker: Waker) -> std::io::Result<Self> {
+        let (alive, gone) = mpsc::channel::<()>();
+        std::thread::Builder::new().name("notification-count".into()).spawn(move || {
+            // SAFETY: COM for this thread, kept for its life.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let mut book = Book::windows();
+            let mut told = None;
+            loop {
+                if book.changed() {
+                    std::thread::sleep(SETTLE);
+                    let count = notifications::count();
+                    if told != Some(count) {
+                        told = Some(count);
+                        waker.send(Msg::Flyout(Done::NotificationCount(count)));
+                    }
+                }
+                let pause = if book.state.is_some() { LOOK_COUNT } else { POLL };
+                if gone.recv_timeout(pause) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        })?;
+        Ok(Self { _alive: alive })
     }
 }
 

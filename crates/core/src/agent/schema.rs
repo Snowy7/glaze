@@ -511,7 +511,7 @@ fn doc_schema(doc: DocId) -> Value {
             "unknown_fields": "rejected_by_owner_parser",
             "mutation_policy": "Only safe boolean preference toggles are writable; credentials, webhooks, named pipes, endpoints, OAuth client IDs, appIds, and retired /t3 are protected (and preserved if already present).",
             "writable_paths": {
-                "/notifications/enabled": { "type": "boolean", "default": false },
+                "/notifications/enabled": { "type": "boolean", "default": true },
                 "/notifications/showText": { "type": "boolean", "default": true },
                 "/notifications/discordPreviews": { "type": "boolean", "default": false },
                 "/media/enabled": { "type": "boolean", "default": true },

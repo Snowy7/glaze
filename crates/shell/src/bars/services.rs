@@ -10,9 +10,8 @@ use glaze_bars::{
     custom::{Custom, Spec},
     desktops::{Desktops, Workspaces},
     flyouts::{
-        self, Done, Watched,
+        Done, Watched, arrivals,
         language::{self, LanguageWatch},
-        notifications::NotificationsLane,
     },
     hooks::{self, Hooks},
     icons::{Icons, Source},
@@ -173,12 +172,11 @@ pub struct Services {
     sampler: Option<Sampler>,
     net_sampler: Option<Latest<NetworkSpeed>>,
     topics: BTreeSet<Topic>,
-    notification_lane: Option<flyouts::Lane<NotificationsLane>>,
-    notification_pending: bool,
+    /// How many notifications there are, for a bell in a bar.
+    notification_count: Option<arrivals::Count>,
     pub clock_due: Option<Instant>,
     stats_due: Option<Instant>,
     net_speed_due: Option<Instant>,
-    notifications_due: Option<Instant>,
     custom_due: Option<Instant>,
     windows_due: Option<Instant>,
     seconds: bool,
@@ -253,14 +251,12 @@ impl Services {
             sampler: None,
             net_sampler: None,
             topics: BTreeSet::new(),
-            notification_lane: None,
-            notification_pending: false,
+            notification_count: None,
             attention: HashSet::new(),
             recent: Vec::new(),
             clock_due: None,
             stats_due: None,
             net_speed_due: None,
-            notifications_due: None,
             custom_due: None,
             live: false,
             plans: Default::default(),
@@ -332,9 +328,10 @@ impl Services {
                     self.model.network_speed = None;
                 }
             }
-            self.notifications_due = None;
-            if !on(Topic::Notifications) {
-                self.notification_lane = None;
+            if on(Topic::Notifications) != self.notification_count.is_some() {
+                self.notification_count = on(Topic::Notifications)
+                    .then(|| arrivals::Count::watch(self.waker.clone()))
+                    .and_then(|watch| watch.inspect_err(|e| log::warn!("notifications aren't counted: {e}")).ok());
             }
             self.clock_due = on(Topic::Clock).then_some(now);
             self.topics = topics;
@@ -375,7 +372,6 @@ impl Services {
             self.clock_due,
             self.stats_due,
             self.net_speed_due,
-            self.notifications_due,
             self.custom_due,
             self.windows_due,
             self.model.more.heard,
@@ -437,7 +433,6 @@ impl Services {
                         topics.insert(Topic::Notifications);
                     }
                     self.model.notifications = count;
-                    self.notification_pending = false;
                 }
                 Msg::WatchError(path, error) => log::warn!("{}: {error}", path.display()),
                 _ => {}

@@ -904,7 +904,7 @@ fn contents(
     }
     // The bell and its tooltip should describe the same snapshot.
     let notif_count = match builtin {
-        Module::Notifications => crate::integrations::notification_count().or(model.notifications),
+        Module::Notifications => crate::integrations::notification_count(model.notifications),
         Module::Shelf => Some(model.more.shelf),
         _ => None,
     };

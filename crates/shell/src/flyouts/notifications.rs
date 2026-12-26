@@ -39,7 +39,7 @@ const DND: HitId = 11;
 const SETTINGS: HitId = 12;
 const REFRESH: HitId = 13;
 const GRANT: HitId = 14;
-const STUDIO: HitId = 15;
+const TURN_ON: HitId = 15;
 const MUTED_MENU: HitId = 16;
 /// A group's clear button: `GROUP + index`.
 const GROUP: HitId = 500;
@@ -453,13 +453,13 @@ impl Panel for Center {
             }
         };
         if self.lease.is_none() && self.error.is_some() {
-            notice(
-                &mut f,
-                &mut column,
-                "Notifications are off",
-                Some("Enable Windows notifications in Studio to show retained toasts here."),
-            );
-            buttons(&mut f, &mut column, &[(STUDIO, "Open Studio")]);
+            if crate::integrations::config().notifications.enabled {
+                notice(&mut f, &mut column, "Paused while a game runs", None);
+            } else {
+                let what = "They are read on this PC only, to show them here.";
+                notice(&mut f, &mut column, "Notifications are off", Some(what));
+                buttons(&mut f, &mut column, &[(TURN_ON, "Turn on")]);
+            }
         } else if let Some(error) = &self.error {
             notice(&mut f, &mut column, "Notifications can't be read", Some(error));
             buttons(
@@ -551,9 +551,13 @@ impl Panel for Center {
             return Effect::Redraw;
         }
         match id {
-            STUDIO => {
-                crate::apps::open_studio();
-                Effect::Close
+            TURN_ON => {
+                if let Err(e) = crate::integrations::turn_on_notifications() {
+                    log::warn!("switching notifications on: {e:#}");
+                    crate::apps::open_studio();
+                    return Effect::Close;
+                }
+                Effect::Redraw
             }
             REFRESH => {
                 if let Some(lease) = &self.lease {

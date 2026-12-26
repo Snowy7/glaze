@@ -226,7 +226,7 @@ pub fn facts(module: Module, model: &Model, options: Option<&ModuleOptions>) -> 
             Facts::default()
         }
         Module::Notifications => {
-            let count = crate::integrations::notification_count().or(model.notifications).unwrap_or(0);
+            let count = crate::integrations::notification_count(model.notifications).unwrap_or(0);
             Facts { values: vec![("count", count.to_string())], quiet: count == 0, ..Facts::default() }
         }
         Module::App | Module::Window => Facts {

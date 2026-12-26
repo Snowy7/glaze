@@ -334,8 +334,28 @@ pub fn app_title(name: &str) -> String {
     }
 }
 
-pub fn notification_count() -> Option<usize> {
-    STATE.with_borrow(|s| s.live_notifications(|n| n.cards.len()))
+/// How many a bell shows: `counted` ones where Windows' events don't arrive, and none at all when
+/// notifications are switched off.
+pub fn notification_count(counted: Option<usize>) -> Option<usize> {
+    STATE.with_borrow(|s| {
+        let live = s.live_notifications(|n| n.cards.len());
+        live.or(counted.filter(|_| s.config.notifications.enabled))
+    })
+}
+
+/// Switches notifications on, as Studio does. The watcher on the file brings it in.
+pub fn turn_on_notifications() -> anyhow::Result<()> {
+    let path = config_path();
+    let mut file = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            Config::parse(&text)?;
+            serde_json::from_str(&text)?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.into()),
+    };
+    file["notifications"]["enabled"] = true.into();
+    glaze_bars::files::write_atomic(&path, &serde_json::to_vec_pretty(&file)?)
 }
 
 pub fn module_click(module: &ModuleRef, anchor: Rect, monitor: &glaze_desktop::Monitor) -> bool {

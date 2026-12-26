@@ -85,7 +85,7 @@ pub struct Notifications {
 impl Default for Notifications {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             show_text: true,
             discord_previews: false,
             live_verified: false,
@@ -211,12 +211,11 @@ mod tests {
     use super::Config;
 
     #[test]
-    fn notification_text_defaults_on_and_respects_an_explicit_opt_out() {
-        let defaults = Config::default().notifications;
-        assert!(!defaults.enabled);
-        assert!(defaults.show_text);
-        let enabled = Config::parse(r#"{"notifications":{"enabled":true}}"#).unwrap();
-        assert!(enabled.notifications.show_text);
+    fn notifications_are_on_with_their_text_and_respect_an_explicit_opt_out() {
+        let defaults = Config::parse("{}").unwrap().notifications;
+        assert!(defaults.enabled && defaults.show_text);
+        let off = Config::parse(r#"{"notifications":{"enabled":false}}"#).unwrap();
+        assert!(!off.notifications.enabled && off.notifications.show_text);
         let private =
             Config::parse(r#"{"notifications":{"enabled":true,"showText":false}}"#).unwrap();
         assert!(!private.notifications.show_text);

@@ -67,6 +67,29 @@ pub fn order(list: &mut [Notification]) {
     list.sort_by(|a, b| b.at.cmp(&a.at).then(b.id.cmp(&a.id)));
 }
 
+fn allowed(listener: &UserNotificationListener) -> bool {
+    let status = match listener.GetAccessStatus() {
+        Ok(UserNotificationListenerAccessStatus::Unspecified) => {
+            listener.RequestAccessAsync().and_then(|op| op.join())
+        }
+        other => other,
+    };
+    status.is_ok_and(|status| status == UserNotificationListenerAccessStatus::Allowed)
+}
+
+fn toasts(listener: &UserNotificationListener) -> Option<Vec<UserNotification>> {
+    if !allowed(listener) {
+        return None;
+    }
+    let list = listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op| op.join()).ok()?;
+    Some(list.into_iter().collect())
+}
+
+/// How many there are, if Windows tells.
+pub(super) fn count() -> Option<usize> {
+    UserNotificationListener::Current().ok().as_ref().and_then(toasts).map(|toasts| toasts.len())
+}
+
 pub struct NotificationsLane {
     listener: Option<UserNotificationListener>,
     /// App → its logo's URL in the icon cache.
@@ -91,27 +114,7 @@ impl NotificationsLane {
     }
 
     fn allowed(&self) -> Option<&UserNotificationListener> {
-        let listener = self.listener.as_ref()?;
-        let status = match listener.GetAccessStatus() {
-            Ok(UserNotificationListenerAccessStatus::Allowed) => return Some(listener),
-            Ok(UserNotificationListenerAccessStatus::Unspecified) => {
-                listener.RequestAccessAsync().and_then(|op| op.join()).ok()
-            }
-            other => other.ok(),
-        };
-        (status == Some(UserNotificationListenerAccessStatus::Allowed)).then_some(listener)
-    }
-
-    fn toasts(&self) -> Option<Vec<UserNotification>> {
-        self.allowed()?
-            .GetNotificationsAsync(NotificationKinds::Toast)
-            .and_then(|op| op.join())
-            .ok()
-            .map(|list| list.into_iter().collect())
-    }
-
-    pub fn count(&self) -> Option<usize> {
-        self.toasts().map(|t| t.len())
+        self.listener.as_ref().filter(|listener| allowed(listener))
     }
 
     pub fn list(&mut self) -> NotificationList {
@@ -121,7 +124,7 @@ impl NotificationsLane {
                 error: Some("denied"),
             };
         }
-        let Some(toasts) = self.toasts() else {
+        let Some(toasts) = self.listener.as_ref().and_then(toasts) else {
             return NotificationList {
                 notifications: Vec::new(),
                 error: Some("unavailable"),
@@ -227,7 +230,7 @@ impl NotificationsLane {
         if listener.ClearNotifications().is_ok() {
             return Ok(());
         }
-        for toast in self.toasts().unwrap_or_default() {
+        for toast in toasts(listener).unwrap_or_default() {
             if let Ok(id) = toast.Id() {
                 listener.RemoveNotification(id).map_err(|e| e.to_string())?;
             }

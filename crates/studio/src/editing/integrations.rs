@@ -49,7 +49,7 @@ pub static LIST: &[Integration] = &[
     },
     Integration {
         name: "Notifications",
-        adds: "Badges for Discord, Grok and chat apps",
+        adds: "What your apps tell you, in one panel",
         glyph: glyph::BELL,
         section: Some("notifications"),
         builtin: true,
@@ -101,7 +101,7 @@ pub(crate) fn enabled(app: &App, i: &Integration) -> bool {
         Some(s) => app
             .get(DocId::Integrations, &format!("/{s}/enabled"))
             .and_then(Value::as_bool)
-            .unwrap_or(i.builtin && s != "notifications"),
+            .unwrap_or(i.builtin),
         None => true,
     }
 }
