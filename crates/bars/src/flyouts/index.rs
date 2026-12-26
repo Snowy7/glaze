@@ -360,10 +360,10 @@ impl Builder {
                 let keep = recent_document(&target)
                     && !noise.iter().any(|dir| lower.starts_with(dir.as_str()))
                     && seen.insert(lower.clone());
-                keep.then_some((modified, link, target, lower))
+                keep.then_some((modified, target, lower))
             })
             .take(limit)
-            .map(|(modified, link, target, lower)| {
+            .map(|(modified, target, lower)| {
                 let shown = target.display().to_string();
                 let icon = self.wic.as_ref().and_then(|wic| {
                     let item = crate::icons::shell_item(&shown)?;
@@ -377,7 +377,7 @@ impl Builder {
                         .duration_since(UNIX_EPOCH)
                         .map_or(0, |d| d.as_millis() as u64),
                     icon,
-                    path: link.display().to_string(),
+                    path: shown,
                 }
             })
             .collect()
@@ -424,7 +424,7 @@ fn link_target(link: &Path) -> Option<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecentFile {
     pub name: String,
-    /// The shortcut in Recent, which opens the file.
+    /// The file itself, not Windows' shortcut to it.
     pub path: String,
     /// Last used, ms since the epoch.
     pub at: u64,
