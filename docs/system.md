@@ -242,7 +242,8 @@ video, editors and presentations can match. Windowed games may not match. Notifi
 no fullscreen start/stop notification of its own; foreground/geometry events are the trigger, so
 idle-to-active internal changes without one can remain unseen until the next relevant event.
 An existing pause is rechecked once a second so missed exit events cannot strand it. The foreground
-geometry check excludes Explorer's desktop/taskbars and the publishing process. It uses a scoped
+geometry check excludes Explorer's desktop/taskbars and the publishing process, and one of Glaze's
+own overlays in front (Capture's covers the screen) leaves the hint as it was. It uses a scoped
 per-monitor-DPI-aware thread context for physical coordinates. The observer retains memory while
 enabled: zero rendering/jobs and literal zero product footprint are different policies.
 

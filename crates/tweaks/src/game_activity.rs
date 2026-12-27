@@ -233,7 +233,7 @@ impl GameWatcher {
         let snapshot = Snapshot {
             publisher_pid: std::process::id(),
             publisher_started: started(owner.0)?,
-            activity: sample(None),
+            activity: sample(None).unwrap_or(classify(None, false, 0)),
         };
         let file = path()?;
         publish(&file, &snapshot)?;
@@ -345,7 +345,7 @@ fn publish(path: &std::path::Path, snapshot: &Snapshot) -> Result<()> {
 }
 
 fn refresh(foreground: Option<HWND>) {
-    let activity = sample(foreground);
+    let Some(activity) = sample(foreground) else { return };
     STATE.with(|state| {
         // Win32 calls can reenter; the outer callback publishes the current observation.
         let Ok(mut state) = state.try_borrow_mut() else {
@@ -382,7 +382,9 @@ fn refresh(foreground: Option<HWND>) {
     });
 }
 
-fn sample(foreground: Option<HWND>) -> Activity {
+/// What the window in front says; `None` under one of Glaze's own overlays (Capture's covers the
+/// screen), which changes nothing about the program below it.
+fn sample(foreground: Option<HWND>) -> Option<Activity> {
     // SAFETY: query APIs only, all out buffers valid locals.
     unsafe {
         // Core also hosts legacy windows; scope physical-coordinate queries to this sample.
@@ -429,7 +431,7 @@ fn sample(foreground: Option<HWND>) -> Activity {
         if !previous_dpi.is_invalid() {
             SetThreadDpiAwarenessContext(previous_dpi);
         }
-        activity
+        (class != "glaze.ui").then_some(activity)
     }
 }
 
