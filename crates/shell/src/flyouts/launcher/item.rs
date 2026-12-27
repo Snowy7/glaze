@@ -12,6 +12,7 @@ use glaze_ui::icons::{Icon, IconPath};
 
 use super::command::{self, Command};
 use super::plan::Plan;
+use super::sound;
 use super::rank::Key;
 use super::when;
 use crate::flyouts::settings_pages;
@@ -47,6 +48,8 @@ pub enum Run {
     Address(String),
     Ask,
     Do(Command),
+    /// The sound of a program, by the name the mixer has for it.
+    Sound(String, sound::To),
     Window(isize),
     /// A saved window layout, by its name.
     Layout(String),
@@ -83,12 +86,12 @@ pub struct Item {
 }
 
 impl Item {
-    fn new(id: impl Into<String>, name: impl Into<String>, art: Art, run: Run) -> Self {
+    pub(super) fn new(id: impl Into<String>, name: impl Into<String>, art: Art, run: Run) -> Self {
         let name = name.into();
         Self { id: id.into(), key: Key::new(&name, &[]), name, detail: String::new(), art, run }
     }
 
-    fn detail(mut self, detail: impl Into<String>) -> Self {
+    pub(super) fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self
     }
@@ -119,7 +122,7 @@ impl Item {
             Run::File { .. } => "File",
             Run::Address(_) => "Web",
             Run::Ask => "Question",
-            Run::Clock(_) | Run::Do(_) | Run::Terminal(_) => "Command",
+            Run::Clock(_) | Run::Do(_) | Run::Sound(..) | Run::Terminal(_) => "Command",
             Run::Plan(Plan::Event { .. }) => "Calendar",
             Run::Plan(Plan::Todo(_)) => "To do",
             Run::Plan(Plan::Note(_)) => "Note",
@@ -144,7 +147,7 @@ impl Item {
             Run::Address(_) => "Open browser",
             Run::Ask => "Ask",
             Run::Do(command) => command.verb(),
-            Run::Clock(_) | Run::Terminal(_) => "Run",
+            Run::Clock(_) | Run::Sound(..) | Run::Terminal(_) => "Run",
             Run::Plan(Plan::Timer { .. }) => "Start",
             Run::Plan(_) => "Add",
             Run::Window(_) => "Switch to window",
@@ -184,7 +187,7 @@ impl Item {
 
     /// Whether choosing it is learned: it will be there again under the same id.
     pub fn remembered(&self) -> bool {
-        !matches!(self.run, Run::Window(_) | Run::Clip(_) | Run::Copy(_) | Run::Ask | Run::Clock(_) | Run::Plan(_) | Run::Terminal(_))
+        !matches!(self.run, Run::Window(_) | Run::Clip(_) | Run::Copy(_) | Run::Ask | Run::Clock(_) | Run::Sound(..) | Run::Plan(_) | Run::Terminal(_))
             && ![ELSEWHERE, "find:", "path:", "level:"].iter().any(|start| self.id.starts_with(start))
     }
 

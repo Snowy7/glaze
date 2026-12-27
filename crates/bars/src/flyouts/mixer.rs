@@ -374,29 +374,51 @@ impl MixerLane {
         }
     }
 
+    fn listed(&mut self) -> Vec<(IAudioSessionControl, Session)> {
+        // SAFETY: COM calls on live session objects.
+        let Some(list) = self.manager().and_then(|m| unsafe { m.GetSessionEnumerator() }.ok()) else {
+            return Vec::new();
+        };
+        // SAFETY: as above.
+        unsafe {
+            (0..list.GetCount().unwrap_or(0))
+                .filter_map(|i| {
+                    let control = list.GetSession(i).ok()?;
+                    let session = self.session(&control)?;
+                    Some((control, session))
+                })
+                .collect()
+        }
+    }
+
+    /// The programs with sound as they are now, without following them.
+    pub fn programs(&mut self) -> Vec<Session> {
+        let mut sessions: Vec<Session> = self.listed().into_iter().map(|(_, session)| session).collect();
+        dedupe(&mut sessions);
+        order(&mut sessions);
+        sessions
+    }
+
+    /// Changes everything `program` plays.
+    pub fn set_program(&mut self, program: &str, level: Option<f32>, mute: Option<bool>) -> Result<(), String> {
+        let of: Vec<Session> = self.programs().into_iter().filter(|s| s.name == program).collect();
+        if of.is_empty() {
+            return Err(format!("{program} has no sound now"));
+        }
+        of.iter().try_for_each(|s| self.set_session(&s.id, level, mute))
+    }
+
     pub fn read(&mut self) -> MixerState {
         let (devices, inputs) = (self.devices(), self.devices_of(Side::Microphone));
         self.drop_sinks();
         let mut sessions = Vec::new();
-        if let Some(manager) = self.manager() {
-            // SAFETY: COM calls on live session objects.
-            unsafe {
-                if let Ok(list) = manager.GetSessionEnumerator() {
-                    for i in 0..list.GetCount().unwrap_or(0) {
-                        let Ok(control) = list.GetSession(i) else {
-                            continue;
-                        };
-                        if let Some(session) = self.session(&control) {
-                            let sink: IAudioSessionEvents =
-                                SessionChanged(self.waker.clone()).into();
-                            if control.RegisterAudioSessionNotification(&sink).is_ok() {
-                                self.sinks.push((control, sink));
-                            }
-                            sessions.push(session);
-                        }
-                    }
-                }
+        for (control, session) in self.listed() {
+            let sink: IAudioSessionEvents = SessionChanged(self.waker.clone()).into();
+            // SAFETY: a live session; the sink is unregistered in `drop_sinks`.
+            if unsafe { control.RegisterAudioSessionNotification(&sink) }.is_ok() {
+                self.sinks.push((control, sink));
             }
+            sessions.push(session);
         }
         dedupe(&mut sessions);
         order(&mut sessions);

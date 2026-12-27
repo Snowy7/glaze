@@ -231,6 +231,8 @@ pub enum Reply {
     Dnd(Option<bool>, Option<String>),
     Mixer(u64, glaze_bars::flyouts::mixer::MixerState),
     Outputs(Vec<glaze_bars::flyouts::mixer::Device>),
+    /// The programs with sound.
+    Sounds(Vec<glaze_bars::flyouts::mixer::Session>),
     Wifi(glaze_bars::flyouts::wifi::WifiState),
     /// The paired devices, or why they can't be listed.
     Bluetooth(Result<Vec<glaze_bars::flyouts::bluetooth::Device>, String>),

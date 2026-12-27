@@ -87,7 +87,8 @@ With an [assistant](assistant.md) on, a question that ends in **?** offers to as
 - **Themes** shows Studio's ready-made themes in their colors; Enter puts one on the whole PC.
 - **Commands** runs power, sound, screenshot, recording, Recycle Bin and window commands: halves,
   thirds, quarters, maximize, center and the next display, for the window you came from. `volume 40`
-  and `brightness 60` take a number.
+  and `brightness 60` take a number. `mute spotify`, `unmute discord` and `volume chrome 40` are for
+  one program; `mute` alone also lists the ones that are playing.
 
 ## Links and snippets
 

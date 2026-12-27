@@ -21,6 +21,7 @@ mod link;
 pub(crate) mod paste;
 pub(crate) mod plan;
 mod rank;
+mod sound;
 mod view;
 pub(crate) mod when;
 
@@ -34,6 +35,7 @@ use std::time::{Duration, Instant, SystemTime};
 use glaze_bars::config::{LauncherConfig, LauncherLayout, Link, Pinned};
 use glaze_bars::files;
 use glaze_bars::flyouts::index::{self, App, History};
+use glaze_bars::flyouts::mixer::Session;
 use glaze_bars::flyouts::{Lane, clipboard};
 use glaze_bars::{layouts, system};
 use glaze_ui::{HitId, Image, Rect, Scroll, TextField};
@@ -228,6 +230,9 @@ pub struct Launcher {
     answer: Option<Answer>,
     rates: Option<Rates>,
     rates_asked: bool,
+    /// The programs with sound, once a query is about them.
+    sounds: Vec<Session>,
+    sounds_asked: bool,
     list: List,
     chosen: usize,
     scroll: Scroll,
@@ -297,6 +302,8 @@ impl Launcher {
             answer: None,
             rates: None,
             rates_asked: false,
+            sounds: Vec::new(),
+            sounds_asked: false,
             list: List::default(),
             chosen: 0,
             scroll: Scroll::default(),
@@ -587,6 +594,9 @@ impl Launcher {
             .or(planned)
             .or_else(|| item::typed(query, &links))
             .or_else(|| command::with_number(query).map(|(command, name)| item::level(command, name)));
+        let sounds = sound::rows(query, &self.sounds);
+        let named = sound::asked(query).is_some_and(|(_, part)| !part.is_empty());
+        let (sounds, playing) = if named { (sounds, Vec::new()) } else { (Vec::new(), sounds) };
         let everywhere = self.apps.iter().chain(self.own(|_| true)).chain(&self.windows);
         let mut found = self.ranked(everywhere, query);
         found.truncate(RESULTS);
@@ -594,7 +604,8 @@ impl Launcher {
         let guessed = found.first().is_some_and(|best| self.is_guess(best, query))
             && self.files.iter().flatten().any(|file| !self.is_guess(file, query));
         let similar = if guessed { std::mem::take(&mut found) } else { Vec::new() };
-        list.add("Results", Cells::Rows, ask.into_iter().chain(direct).map(Rc::new).chain(found).chain(maybe.map(Rc::new)));
+        list.add("Results", Cells::Rows, ask.into_iter().chain(direct).chain(sounds).map(Rc::new).chain(found).chain(maybe.map(Rc::new)));
+        list.add("Programs with sound", Cells::Rows, playing.into_iter().map(Rc::new));
         match &self.files {
             Some(files) => {
                 let files = &files[..files.len().min(FILES)];
@@ -645,6 +656,10 @@ impl Launcher {
             self.fill_emoji();
         }
         self.follow_rates(cx);
+        if self.scope == Scope::All && !self.sounds_asked && sound::asked(&self.query).is_some() {
+            self.sounds_asked = true;
+            cx.lanes.mixer(|lane| Reply::Sounds(lane.programs()));
+        }
         self.answer = (self.scope == Scope::All).then(|| answer::evaluate(&self.query, self.rates.as_ref())).flatten();
         self.search_files(cx);
         self.list = self.listed();
@@ -945,6 +960,25 @@ impl Launcher {
                 return Effect::Redraw;
             }
             Run::Do(command) => return self.carry_out(*command, false, cx),
+            Run::Sound(program, to) => {
+                let (program, to) = (program.clone(), *to);
+                self.notice = Some(match to {
+                    sound::To::Muted(true) => format!("{program} is muted"),
+                    sound::To::Muted(false) => format!("{program} has its sound back"),
+                    sound::To::Level(level) => format!("{program} is at {level}%"),
+                });
+                cx.lanes.mixer(move |lane| {
+                    let (level, mute) = match to {
+                        sound::To::Muted(muted) => (None, Some(muted)),
+                        sound::To::Level(level) => (Some(f32::from(level) / 100.0), Some(false)),
+                    };
+                    match lane.set_program(&program, level, mute) {
+                        Ok(()) => Reply::Sounds(lane.programs()),
+                        Err(why) => Reply::Failed(why),
+                    }
+                });
+                return Effect::Redraw;
+            }
             Run::Window(window) => {
                 system::activate(system::hwnd(*window));
             }
@@ -1466,6 +1500,7 @@ impl Panel for Launcher {
                 }
                 self.answer = (self.scope == Scope::All).then(|| answer::evaluate(self.asked_for().1, self.rates.as_ref())).flatten();
             }
+            Reply::Sounds(sounds) => self.sounds.clone_from(sounds),
             Reply::TypedPath { query, generation, path, directory } => {
                 if !self.probing || *generation != self.generation.load(Ordering::Relaxed)
                     || self.asked_for() != (Scope::All, query.as_str()) {
