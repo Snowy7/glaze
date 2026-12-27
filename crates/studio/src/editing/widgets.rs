@@ -800,16 +800,12 @@ fn spot_free(
     })
 }
 
-/// The first free cell for `size` on this display, row by row.
+/// The first free cell for `size` on this display.
 fn first_free(app: &App, layout: &Layout, size: [u32; 2]) -> Option<[u32; 2]> {
     let grid = display_grid(app, layout);
     let (cols, rows) = grid.as_ref().map_or((24, 12), |g| (g.cols, g.rows));
-    if size[0] == 0 || size[1] == 0 || size[0] > cols || size[1] > rows {
-        return None;
-    }
     let occupied = here(app, layout);
-    (0..=rows - size[1])
-        .flat_map(|r| (0..=cols - size[0]).map(move |c| [c, r]))
+    glaze_widgets::layout::spots([cols, rows], size)
         .find(|&cell| spot_free(grid.as_ref(), &occupied, cell, size, ""))
 }
 
@@ -1170,8 +1166,10 @@ mod duplication_tests {
         assert_eq!(edited.get(&added).unwrap().settings["format24"], json!(true));
         assert_eq!(
             edited.get(&added).unwrap().size[0],
-            l.instances[0].size[0] + 1
+            l.instances[0].size[0] + 1,
+            "from the right edge, where new ones go, it grows to the left"
         );
+        assert_eq!(edited.get(&added).unwrap().cell[0], l.instances[0].cell[0] - 1);
         // Undo resize, undo setting, undo add -> cleanly back to `{}`.
         app.run(Action::Undo);
         assert_eq!(layout(&app).get(&added).unwrap().size, l.instances[0].size);
@@ -1384,12 +1382,15 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
         base_size[0].saturating_add_signed(dw).max(1),
         base_size[1].saturating_add_signed(dh).max(1),
     ]);
-    let grid = display_grid(app, &l);
-    if (cell, size) == (base_cell, base_size)
-        || !spot_free(grid.as_ref(), &occupied, cell, size, &id)
-    {
+    if (cell, size) == (base_cell, base_size) {
         return;
     }
+    let grid = display_grid(app, &l);
+    // At the display's edge or beside another widget it grows the other way.
+    let back = [0, 1].map(|i| cell[i].saturating_sub(size[i].saturating_sub(base_size[i])));
+    let Some(cell) = [cell, back].into_iter().find(|&cell| spot_free(grid.as_ref(), &occupied, cell, size, &id)) else {
+        return;
+    };
     let label = if dw != 0 || dh != 0 {
         "Resize widget"
     } else {

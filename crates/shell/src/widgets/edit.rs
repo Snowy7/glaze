@@ -232,8 +232,7 @@ pub fn vacancy(
     instances: &[Instance],
     monitor: &str,
 ) -> Option<[u32; 2]> {
-    (0..grid.rows)
-        .flat_map(|row| (0..grid.cols).map(move |col| [col, row]))
+    glaze_widgets::layout::spots([grid.cols, grid.rows], size)
         .find(|&cell| free(grid, cell, size, instances, monitor, None))
 }
 
@@ -1233,7 +1232,8 @@ mod tests {
         ));
         assert_eq!(
             vacancy(&grid, [2, 2], &layout.instances, "D1"),
-            Some([2, 0])
+            Some([grid.cols - 2, 0]),
+            "from the right, away from the desktop's icons"
         );
         assert!(!free(
             &grid,

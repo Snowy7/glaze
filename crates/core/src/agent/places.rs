@@ -50,6 +50,8 @@ pub fn settle(ops: &mut [Value], screens: &[Screen], layout: &Layout, usual: imp
         let device = op["monitor"].as_str().map(str::to_owned).or(before.as_ref().map(|p| p.device.clone())).or(main.map(|s| s.device.clone()));
         // What is missing or wrong here is the patch's to say.
         let (Some(size), Some(device)) = (size, device) else { continue };
+        // Away from the desktop's icons, which come from the left.
+        let at = at.or_else(|| (adds && op["cell"].is_null()).then(|| json!("top right")));
         if let Some(at) = at {
             ensure!(op["cell"].is_null(), "Give `at` or `cell`, not both.");
             let screen = screens.iter().find(|s| s.device == device).context("That display is not connected.")?;
@@ -111,7 +113,7 @@ mod tests {
         };
         // Below what is there, then below each other; the other display is empty.
         let ops = go(json!([
-            {"op": "widget_add", "widget": "clock", "at": "top right"},
+            {"op": "widget_add", "widget": "clock"},
             {"op": "widget_add", "widget": "weather", "monitor": "main", "at": "top right"},
             {"op": "widget_add", "widget": "clock", "monitor": "2", "at": "bottom left"},
             {"op": "widget_move", "instance": "todo-1", "monitor": "DISPLAY2", "at": "top right"},

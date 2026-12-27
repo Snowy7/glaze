@@ -554,6 +554,14 @@ pub fn overlaps(a: [u32; 2], size: [u32; 2], b: [u32; 2], other: [u32; 2]) -> bo
     })
 }
 
+/// The cells a widget of `size` fits at, in the order to look for a free one: down the right edge
+/// of the display first, then further left, because the desktop's icons fill it from the left.
+pub fn spots([cols, rows]: [u32; 2], size: [u32; 2]) -> impl Iterator<Item = [u32; 2]> {
+    let across = (cols + 1).saturating_sub(size[0]);
+    let down = (rows + 1).saturating_sub(size[1]);
+    (0..across).rev().flat_map(move |col| (0..down).map(move |row| [col, row]))
+}
+
 /// The icon spacing from `WindowMetrics` (`IconSpacing` or
 /// `IconVerticalSpacing`) as DIPs. Negative values are twips
 /// (`px = -value / 1440 × DPI`, so `-value / 15` at 96 DPI), positive ones
