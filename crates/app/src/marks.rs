@@ -336,8 +336,8 @@ impl Mark {
             Shape::Highlight(points) => around(points).inflate(self.width * HIGHLIGHT / 2.0),
             Shape::Step(at, _) => Rect::new(at.x, at.y, 0., 0.).inflate(self.text_size() * 0.9),
             Shape::Text(at, text) => {
-                let size = self.text_size();
-                Rect::new(at.x - size * 0.28, at.y, size * (text_width(text) + 0.56), size * 1.5)
+                let (size, (wide, high)) = (self.text_size(), plate_size(text));
+                Rect::new(at.x - size * 0.28, at.y, size * wide, size * high)
             }
             Shape::Form(_, a, b) => between(*a, *b).inflate(self.width),
         }
@@ -527,19 +527,22 @@ impl Mark {
                 let at = to(*at);
                 let mut style = TextStyle::new(VARIABLE, size);
                 style.weight = 600;
-                let wide = size * (text_width(text) + 0.56);
+                let (wide, high) = plate_size(text);
                 ops.push(Op::Fill {
-                    rect: Rect::new(at.x - size * 0.28, at.y, wide, size * 1.5),
+                    rect: Rect::new(at.x - size * 0.28, at.y, size * wide, size * high),
                     color: plate(color),
                     radius: size * 0.25,
                 });
-                ops.push(Op::Text {
-                    // Never cut, should the font's letters be wider than thought.
-                    rect: Rect::new(at.x, at.y, wide * 1.5 + size, size * 1.5),
-                    text: text.clone(),
-                    style,
-                    color,
-                });
+                for (i, line) in text.split('\n').enumerate() {
+                    let y = at.y + size * LEADING * i as f32;
+                    ops.push(Op::Text {
+                        // Never cut, should the font's letters be wider than thought.
+                        rect: Rect::new(at.x, y, size * (wide * 1.5 + 1.0), size * 1.5),
+                        text: line.into(),
+                        style: style.clone(),
+                        color,
+                    });
+                }
             }
             Shape::Step(at, n) => {
                 let size = self.text_size() * paper.k;
@@ -633,6 +636,15 @@ pub fn draw_choosing(a: Point, b: Point, paper: &Paper, ui: f32) -> [Op; 2] {
 pub fn plate(ink: Rgba) -> Rgba {
     let edge = if luma(ink) > 0.5 { 0.07 } else { 1.0 };
     Rgba::new(edge, edge, edge, 0.93)
+}
+
+/// How far apart lines of words are, in text sizes.
+pub const LEADING: f32 = 1.3;
+
+/// How wide and high the plate under words is, in text sizes.
+fn plate_size(text: &str) -> (f32, f32) {
+    let wide = text.split('\n').map(text_width).fold(0.0, f32::max);
+    (wide + 0.56, 1.5 + LEADING * text.matches('\n').count() as f32)
 }
 
 /// A line through `points`, solid or in pieces, with round ends.
@@ -1047,6 +1059,9 @@ mod tests {
             let thought = text_width(words);
             assert!(thought > real * 0.98 && thought < real * 1.3 + 0.1, "{words}: {thought} for {real}");
         }
+        let [one, two] = ["Hello", "Hi\nHello"].map(|words| mark(Shape::Text(p(0.0, 0.0), words.into())));
+        assert!((two.bounds().width() - one.bounds().width()).abs() < 0.01);
+        assert!((two.bounds().height() - one.bounds().height() - LEADING * one.text_size()).abs() < 0.01);
     }
 
     #[test]

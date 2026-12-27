@@ -8,7 +8,7 @@ use crate::{
 };
 use glaze_ui::{
     Button, Cursor, Image, Op, Point, Rect, Rgba, Role, TextRole,
-    el::{self, Align, El, Justify, KeyCode, Modifiers, Paint, PointerEvent, PointerPhase, Tx, col, el, row, text, text_input, token},
+    el::{self, Align, El, Justify, KeyCode, Modifiers, Paint, PointerEvent, PointerPhase, Tx, col, el, row, text, text_area, token},
     icons::Icon,
 };
 use std::{
@@ -853,8 +853,11 @@ impl Pad {
         let shown = Mark { shape: Shape::Text(at, format!("{text}mm").into()), ..mark.clone() };
         let wide = (shown.bounds().width() * k).max(size * 4.0);
         let (x, y) = (origin.0 + at.x * k, origin.1 + at.y * k);
-        let plate = el().absolute(x - size * 0.28, y).w(wide).h(size * 1.5).radius(size * 0.25).fill(marks::plate(mark.colour));
-        let field = text_input(FIELD)
+        let lines = text.matches('\n').count() as f32 + 1.0;
+        let high = size * (1.5 + marks::LEADING * (lines - 1.0));
+        let plate = el().absolute(x - size * 0.28, y).w(wide).h(high).radius(size * 0.25).fill(marks::plate(mark.colour));
+        // Enter begins another line, as in other whiteboards. Escape, Ctrl+Enter or a press beside it ends.
+        let field = text_area(FIELD)
             .value(text.as_str())
             .label("Text")
             .placeholder("Text")
@@ -862,8 +865,12 @@ impl Pad {
             .text_size(size)
             .focus_ring(false)
             .color(mark.colour)
-            .absolute(x, y)
+            .leading(marks::LEADING)
+            .pad(0.0)
+            .absolute(x, y + size * (1.5 - marks::LEADING) / 2.0)
             .w(wide)
+            // With room for the next line, so that beginning it scrolls nothing away.
+            .h(size * marks::LEADING * (lines + 1.0))
             .on_input(move |m, typed| {
                 with(m, &mut |pad, _| {
                     if let Some(typing) = &mut pad.typing {
