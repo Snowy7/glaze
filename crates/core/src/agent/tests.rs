@@ -807,10 +807,14 @@ fn widget_placement_is_checked_after_all_moves_on_each_display() {
     let preview = |ops: &[Value]| dir.run(&["patch", "--json", &json!({"ops":ops}).to_string()]);
     let (code, report) = preview(&ops);
     assert_eq!(code, EXIT_OK, "{report}");
-    ops.push(json!({"op":"widget_move","instance":"other","monitor":"one"}));
+    ops.push(json!({"op":"widget_move","instance":"other","monitor":"one","cell":[1, 0]}));
     let (code, report) = preview(&ops);
     assert_eq!(code, EXIT_VALIDATION, "{report}");
     assert_eq!(report["error"]["code"], "widget_overlap");
+    ops[2]["cell"] = json!([0, 0]);
+    let (code, report) = preview(&ops);
+    assert_eq!(code, EXIT_OK, "the very same place is a stack: {report}");
+    ops[2]["cell"] = json!([1, 0]);
     ops.push(json!({"op":"widget_move","instance":"first","monitor":"two"}));
     let (code, report) = preview(&ops);
     assert_eq!(code, EXIT_OK, "{report}");

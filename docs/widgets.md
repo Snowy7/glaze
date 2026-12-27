@@ -96,6 +96,18 @@ Instance limits apply. The display-frame ticker is armed only during dragging/re
 crossfades, flip transitions or finite launch feedback. Ctrl+Alt+Shift+O and the legacy overlay
 message remain accepted by the native host.
 
+**Stacks.** Widgets with the very same display, cell and size are a stack
+(`Instance::stacked_with`; both on the desktop or both above the windows): one shows at a time. Drag
+a widget onto another with Ctrl held, or choose "Stack on" in its menu, or "Stack" on its page in
+Studio; it takes the other's size, so only those that can have it are offered. The wheel turns a
+stack, over the dots at its bottom edge or, where the widget has nothing to scroll, anywhere on it; a
+click on a dot and the menu's "Stack" go straight to one. The dots show under the pointer and while
+arranging. The one that came last to a place, or was turned to last, is in front (`front` in its
+storage, `Storage::to_front`). The others rest as hidden widgets do and keep what they hold. A stack moves, changes size
+and goes to another display as one; "Take out" in the menu gives a widget its own place again. The
+layout file needs nothing new for this; an older Glaze shows such widgets moved apart, without
+saving that.
+
 **Writing in a widget.** Everything typed on the desktop goes into one kind of field, a windowless
 RichEdit whose caret the renderer draws (a layered window never shows the system's).
 

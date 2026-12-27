@@ -321,6 +321,14 @@ impl Lift {
     }
 }
 
+/// The widgets that share one place (`super::stacks`), by id and name in their order, and which of
+/// them shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stack {
+    pub front: usize,
+    pub members: Vec<(String, String)>,
+}
+
 pub struct Model {
     pub integration: crate::integrations::widgets::Model,
     pub scroll: f32,
@@ -396,6 +404,9 @@ pub struct Model {
     /// The plate the widget draws itself, where it gets no glass (`own_body`).
     pub body: Option<glaze_ui::Rgba>,
     pub lift: Option<Lift>,
+    pub stack: Option<Stack>,
+    /// When its stack brought it to the front, and whether as the next one or the one before.
+    pub turned: Option<(Instant, bool)>,
     pub visible: bool,
     pub dirty: bool,
     pub next: Option<Instant>,
@@ -522,6 +533,8 @@ impl Model {
             local_plate: false,
             body: None,
             lift: None,
+            stack: None,
+            turned: None,
             visible: false,
             dirty: true,
             next: None,

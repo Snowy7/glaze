@@ -20,6 +20,12 @@ pub(super) enum Command {
     /// Enters edit mode with this widget selected.
     Arrange,
     Duplicate,
+    /// Shows another widget of its stack.
+    Front(usize),
+    /// Goes onto that widget's place, in front of it.
+    Stack(String),
+    /// Leaves its stack.
+    Unstack,
     Remove,
     /// Opens Studio at this widget's settings.
     Studio,
@@ -34,13 +40,14 @@ pub(super) enum Command {
 }
 
 /// The menu's rows: the widget's name, what can be done to its text now (`first`), its quick sizes (when it has more than one), its options,
-/// then the actions. Edit widgets is offered only outside edit mode.
+/// then the actions, the stack's (`stack`) among them. Edit widgets is offered only outside edit mode.
 pub(super) fn items(
     name: &str,
     first: Vec<Entry<Command>>,
     sizes: &[(&'static str, [u32; 2])],
     current: [u32; 2],
     options: Vec<Entry<Command>>,
+    stack: Option<Entry<Command>>,
     editing: bool,
 ) -> Vec<Entry<Command>> {
     let mut rows = vec![Entry::Header(name.to_owned())];
@@ -60,6 +67,7 @@ pub(super) fn items(
         rows.push(Entry::action("Edit widgets", Command::Arrange));
     }
     rows.push(Entry::action("Duplicate", Command::Duplicate));
+    rows.extend(stack);
     rows.push(Entry::action("Remove widget", Command::Remove));
     rows.push(Entry::Separator);
     rows.push(Entry::action("More settings…", Command::Studio));
@@ -76,7 +84,8 @@ impl Widgets {
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
         let [col, row] = entry.model.placed.cell;
         let limits = [grid.cols.saturating_sub(col), grid.rows.saturating_sub(row)];
-        let sizes = edit::size_presets(manifest, limits);
+        let mut sizes = edit::size_presets(manifest, limits);
+        sizes.retain(|&(_, size)| self.stack_refuses(id, size).is_none());
         let values = manifest.resolve_settings(&instance.settings);
         // A plugin's options apply to its faces, which the plugin itself filters.
         let plugin = entry.model.kind == Widget::Plugin;
@@ -112,7 +121,25 @@ impl Widgets {
         } else if entry.model.photo.current.is_some() {
             first.push(Entry::action("Open photo", Command::Photo));
         }
-        let rows = items(&manifest.name, first, &sizes, entry.model.placed.size, options, self.editing)
+        let stack = match &entry.model.stack {
+            Some(stack) => {
+                let mut items: Vec<_> = stack
+                    .members
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (_, name))| Entry::radio(name, Command::Front(at), at == stack.front))
+                    .collect();
+                items.extend([Entry::Separator, Entry::action(&format!("Take {} out", manifest.name), Command::Unstack)]);
+                Some(("Stack", items))
+            }
+            None => {
+                let on = self.stack_targets(id);
+                let items = on.into_iter().map(|(other, name)| Entry::action(&name, Command::Stack(other))).collect::<Vec<_>>();
+                (!items.is_empty()).then_some(("Stack on", items))
+            }
+        };
+        let stack = stack.map(|(label, items)| Entry::Submenu { label: label.into(), items });
+        let rows = items(&manifest.name, first, &sizes, entry.model.placed.size, options, stack, self.editing)
             .into_iter()
             .map(|row| tag(row, id))
             .collect();
@@ -140,6 +167,12 @@ impl Widgets {
                 self.select(Some(id.to_owned()));
             }
             Command::Duplicate => self.duplicate(ui, id),
+            Command::Front(to) => {
+                let front = self.entries.get(id).and_then(|entry| entry.model.stack.as_ref()).map_or(0, |stack| stack.front);
+                self.turn_stack(ui, id, to, to > front);
+            }
+            Command::Stack(target) => self.stack_onto(id, &target),
+            Command::Unstack => self.unstack(id),
             Command::Remove => self.remove_widget(ui, id),
             Command::Studio => crate::apps::open_studio_widget(id),
             Command::Edit(what) => {
@@ -180,11 +213,16 @@ impl Widgets {
             (Widget::Media, "tint", Some(true)) => Some("Artwork colors on"),
             _ => None,
         };
-        let Ok(checked) = installed.manifest.check_settings(serde_json::Map::from_iter([(key, value)])) else {
+        let Ok(checked) = installed.manifest.check_settings(serde_json::Map::from_iter([(key.clone(), value)])) else {
             return self.edit_feedback(id, "This option is unavailable");
         };
+        // A stack stands in front of the windows, or behind them, as one.
+        let ids = match key.as_str() {
+            glaze_widgets::registry::ON_TOP => self.stack_ids(id),
+            _ => vec![id.to_owned()],
+        };
         let mut next = self.layout.clone();
-        if next.set_settings(id, checked).is_err() || !self.commit_edit(next) {
+        if ids.iter().any(|id| next.set_settings(id, checked.clone()).is_err()) || !self.commit_edit(next) {
             return self.edit_feedback(id, "Couldn't save the widget option");
         }
         // Reconciliation updates both native models and the plugin face sync,
@@ -224,7 +262,7 @@ mod tests {
     fn the_menu_offers_sizes_options_and_actions_in_that_order() {
         let options = vec![Entry::check("Show seconds", Command::Set("showSeconds".into(), true.into()), false)];
         let sizes = [("Small", [4, 3]), ("Medium", [6, 4]), ("Large", [8, 5])];
-        let rows = items("Clock", Vec::new(), &sizes, [6, 4], options, false);
+        let rows = items("Clock", Vec::new(), &sizes, [6, 4], options, None, false);
         let labels: Vec<_> = rows.iter().map(Entry::label).collect();
         assert_eq!(
             labels,
@@ -232,7 +270,7 @@ mod tests {
         );
         let Entry::Action { checked, .. } = rows[2].plain() else { panic!("a size row") };
         assert_eq!(*checked, Some(true), "the current size is checked");
-        let editing = items("Clock", Vec::new(), &sizes[..1], [6, 4], Vec::new(), true);
+        let editing = items("Clock", Vec::new(), &sizes[..1], [6, 4], Vec::new(), None, true);
         let labels: Vec<_> = editing.iter().map(Entry::label).collect();
         assert_eq!(labels, ["Clock", "Duplicate", "Remove widget", "", "More settings…"], "one size is no choice");
     }

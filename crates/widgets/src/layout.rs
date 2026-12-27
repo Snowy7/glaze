@@ -116,6 +116,36 @@ impl Instance {
     pub fn on_top(&self) -> bool {
         self.settings.get(crate::registry::ON_TOP).and_then(Value::as_bool).unwrap_or(false)
     }
+
+    /// Whether both have the very same place. Such widgets are a stack: one of them shows, and
+    /// they move and change size together.
+    pub fn stacked_with(&self, other: &Self) -> bool {
+        self.monitor == other.monitor && self.cell == other.cell && self.size == other.size && self.on_top() == other.on_top()
+    }
+}
+
+/// Has `arrange` place widgets that must not lie over one another. It gets one for each stack
+/// ([`Instance::stacked_with`]), its first, and the others go where that one went.
+pub fn by_stack(instances: &[Instance], arrange: impl FnOnce(&[Instance]) -> Vec<Instance>) -> Vec<Instance> {
+    let mut firsts: Vec<Instance> = Vec::new();
+    let first_of: Vec<usize> = instances
+        .iter()
+        .map(|instance| {
+            firsts.iter().position(|first| first.stacked_with(instance)).unwrap_or_else(|| {
+                firsts.push(instance.clone());
+                firsts.len() - 1
+            })
+        })
+        .collect();
+    let placed = arrange(&firsts);
+    if firsts.len() == instances.len() {
+        return placed;
+    }
+    let place = |(instance, first): (&Instance, usize)| {
+        let first = placed.iter().find(|placed| placed.instance == firsts[first].instance)?;
+        Some(Instance { monitor: first.monitor.clone(), cell: first.cell, size: first.size, ..instance.clone() })
+    };
+    instances.iter().zip(first_of).filter_map(place).collect()
 }
 
 impl Layout {
@@ -708,9 +738,19 @@ pub fn show_on<'a>(monitor: &str, devices: &'a [String], primary: usize) -> Opti
 /// connected move to the primary (`devices[primary]`, laid out on `grid`): at
 /// their saved cell when it's free, else the first free cell, else they're left
 /// out. Nothing they land on moves, so they never overlap another widget of
-/// their layer ([`Instance::on_top`]). The layout itself keeps their display and cell, so they go back when it returns.
+/// their layer ([`Instance::on_top`]), and stacks stay together. The layout itself keeps their display and cell, so they go back when it returns.
 /// `fit` is an instance's size as its manifest allows on `grid`.
 pub fn as_shown(
+    instances: &[Instance],
+    devices: &[String],
+    primary: usize,
+    grid: &Grid,
+    fit: impl Fn(&Instance) -> [u32; 2],
+) -> Vec<Instance> {
+    by_stack(instances, |firsts| firsts_as_shown(firsts, devices, primary, grid, fit))
+}
+
+fn firsts_as_shown(
     instances: &[Instance],
     devices: &[String],
     primary: usize,
@@ -1282,7 +1322,7 @@ mod tests {
             at("home", "main", [0, 0], [4, 2]),
             at("free-spot", "gone", [4, 0], [4, 2]),
             at("collides", "gone", [0, 0], [4, 2]),
-            at("last-gap", "gone", [0, 0], [4, 2]),
+            at("last-gap", "away", [0, 0], [4, 2]),
             at("other", "side", [0, 0], [8, 4]),
         ];
         let shown = as_shown(&instances, &devices, 0, &grid, |i| i.size);
@@ -1291,8 +1331,23 @@ mod tests {
             cells,
             [("home", "main", [0, 0]), ("free-spot", "main", [4, 0]), ("collides", "main", [0, 2]), ("last-gap", "main", [4, 2]), ("other", "side", [0, 0])],
         );
-        let full = as_shown(&[instances[0].clone(), instances[1].clone(), instances[2].clone(), instances[3].clone(), at("fifth", "gone", [0, 0], [4, 2])], &devices, 0, &grid, |i| i.size);
+        let full = as_shown(&[instances[0].clone(), instances[1].clone(), instances[2].clone(), instances[3].clone(), at("fifth", "lost", [0, 0], [4, 2])], &devices, 0, &grid, |i| i.size);
         assert!(!full.iter().any(|i| i.instance == "fifth"), "no room left: hidden, not stacked");
+    }
+
+    #[test]
+    fn a_stack_goes_to_another_display_together() {
+        let grid = Grid::new(&GridSpec::default(), icon_cell(), RectF { x: 0.0, y: 0.0, width: 1920.0, height: 1032.0 });
+        let instances = [
+            at("home", "A", [0, 0], [4, 4]),
+            at("clock", "B", [0, 0], [4, 4]),
+            at("weather", "B", [0, 0], [4, 4]),
+            at("notes", "B", [0, 0], [4, 2]),
+        ];
+        let shown = as_shown(&instances, &["A".into()], 0, &grid, |i| i.size);
+        assert!(shown[1].stacked_with(&shown[2]) && !shown[1].stacked_with(&shown[0]) && !shown[1].stacked_with(&shown[3]));
+        assert!(!overlaps(shown[1].cell, shown[1].size, shown[3].cell, shown[3].size));
+        assert!(!overlaps(shown[1].cell, shown[1].size, shown[0].cell, shown[0].size));
     }
 
     #[test]

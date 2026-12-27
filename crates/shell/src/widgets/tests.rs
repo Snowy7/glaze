@@ -1141,6 +1141,38 @@ fn edit_mode_chrome_goldens() {
     check_golden(&mut ui, list, size, "edit-grid");
 }
 
+/// A stack's dots say how many share the place and which one shows, under the pointer only.
+#[test]
+fn a_stack_shows_its_dots_under_the_pointer() {
+    let mut ui = Ui::new().unwrap();
+    let start = Instant::now();
+    for (id, dark, size) in [("weather", true, (364, 260)), ("photo", true, (260, 204)), ("notes", false, (260, 260))] {
+        let mut m = fixture(id, temp("stack"));
+        if !dark {
+            m.placed.appearance.insert("text".into(), "dark".into());
+        }
+        let plain = view::Frame { size, scale: 1.0, now: now(), instant: start, editing: false };
+        let fills = |list: &DisplayList| list.ops.iter().filter(|op| matches!(op, Op::Fill { .. })).count();
+        let alone = view::view(&m, &tokens(&m.placed.appearance), plain, &mut ui.text);
+        m.stack = Some(model::Stack { front: 1, members: ["Clock", "This one", "Tasks"].map(|name| (name.to_lowercase(), name.into())).into() });
+        let mut draw = |m: &Model, instant| view::view(m, &tokens(&m.placed.appearance), view::Frame { size, scale: 1.0, now: now(), instant, editing: false }, &mut ui.text);
+        let resting = draw(&m, start);
+        assert_eq!(fills(&resting), fills(&alone));
+        let dots: Vec<_> = resting.hits.iter().filter_map(|hit| Some((view::stack_at(hit.id)?, &*hit.label, hit.checked))).collect();
+        assert_eq!(dots, [(0, "Clock", Some(false)), (1, "This one", Some(true)), (2, "Tasks", Some(false))]);
+        m.turned = Some((start, true));
+        let coming = draw(&m, start + Duration::from_millis(60));
+        assert!(coming.ops.iter().any(|op| matches!(op, Op::Clipped { ops, .. } if matches!(ops[..], [Op::Transformed { .. }]))));
+        m.turned = None;
+        m.hover = Some(view::BODY);
+        let mut list = draw(&m, start);
+        assert_eq!(fills(&list), fills(&alone) + 4, "a plate and three dots");
+        let rect = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        list.ops.insert(0, Op::Fill { rect, radius: 22.0, color: if dark { Rgba::rgb8([28, 28, 30], 0.62) } else { Rgba::rgb8([244, 244, 246], 0.8) } });
+        check_golden(&mut ui, list, size, &format!("stack-{id}"));
+    }
+}
+
 /// A held widget that has no data yet says it is paused, never "Locating…" or "Reading your PC".
 #[test]
 fn held_widgets_without_data_say_they_are_paused() {

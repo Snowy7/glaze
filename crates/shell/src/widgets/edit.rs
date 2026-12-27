@@ -6,7 +6,7 @@ use glaze_ui::{
     Accessory, Align, ButtonKind, DisplayList, Frame, HitId, Interaction, Lead, ListRow, Op, Rect,
     Rgba, Scheme, Scroll, Text, TextField, TextRole, Theme,
 };
-use glaze_widgets::layout::{Grid, Instance};
+use glaze_widgets::layout::{Grid, Instance, by_stack};
 use glaze_widgets::{layout::RectF, manifest::WidgetManifest};
 
 /// Intersect the OS work area with bands derived from config, even if appbar registration
@@ -240,7 +240,17 @@ pub fn vacancy(
 /// Reflows only instances on `monitor` affected by a bounds/size change into non-overlapping
 /// cells on `grid`. Valid neighbors keep their cells; widgets that no longer fit anywhere on
 /// `grid` are omitted from the shown result without mutating the saved layout.
+/// Stacks stay together.
 pub fn constrain(
+    grid: &Grid,
+    instances: &[Instance],
+    monitor: &str,
+    registry: &glaze_widgets::registry::Registry,
+) -> Vec<Instance> {
+    by_stack(instances, |firsts| constrain_firsts(grid, firsts, monitor, registry))
+}
+
+fn constrain_firsts(
     grid: &Grid,
     instances: &[Instance],
     monitor: &str,
@@ -355,8 +365,29 @@ pub fn snapped(grid: &Grid, rect: Rect, scale: f64) -> ([u32; 2], [u32; 2]) {
 
 /// Old arranging policy: one neighbor swaps into the original cell on a move; otherwise
 /// overlapped neighbors shift down, then right. Failure leaves the entire layout unchanged.
-/// Only widgets of its own layer ([`Instance::on_top`]) are neighbors.
+/// Only widgets of its own layer ([`Instance::on_top`]) are neighbors. A stack moves as one.
 pub fn resolve(
+    grid: &Grid,
+    instances: &[Instance],
+    id: &str,
+    monitor: &str,
+    cell: [u32; 2],
+    size: [u32; 2],
+    resize: bool,
+) -> Option<Vec<Instance>> {
+    let moved = instances.iter().find(|i| i.instance == id)?;
+    let mut fits = true;
+    let resolved = by_stack(instances, |firsts| {
+        let first = firsts.iter().find(|first| first.stacked_with(moved)).map_or(id, |first| &first.instance);
+        resolve_firsts(grid, firsts, first, monitor, cell, size, resize).unwrap_or_else(|| {
+            fits = false;
+            Vec::new()
+        })
+    });
+    fits.then_some(resolved)
+}
+
+fn resolve_firsts(
     grid: &Grid,
     instances: &[Instance],
     id: &str,
@@ -442,12 +473,13 @@ pub fn resolve_preserving(
     if saved.len() != shown.len() || saved.len() != resolved.len() {
         return Some(resolved);
     }
+    let edited = shown.iter().find(|i| i.instance == id)?;
     Some(
         saved
             .iter()
             .zip(shown.iter().zip(resolved.iter()))
             .map(|(saved_inst, (shown_inst, resolved_inst))| {
-                if saved_inst.instance == id {
+                if shown_inst.stacked_with(edited) {
                     resolved_inst.clone()
                 } else if saved_inst.monitor != monitor {
                     saved_inst.clone()
@@ -1200,6 +1232,28 @@ mod tests {
         layout.add("notes", "m", [8, 0], [4, 4]);
         assert_eq!(beside(&grid, [8, 0], [4, 4], &layout.instances, "m", false), Some([8, 4]), "below when the right is full");
     }
+    #[test]
+    fn a_stack_moves_swaps_and_makes_room_as_one() {
+        let grid = Grid::new(&GridSpec::default(), glaze_widgets::layout::icon_cell(), RectF { x: 0.0, y: 0.0, width: 1920.0, height: 1032.0 });
+        let at = |id: &str, monitor: &str, cell| Instance {
+            instance: id.into(),
+            widget: "notes".into(),
+            monitor: monitor.into(),
+            cell,
+            size: [4, 4],
+            settings: Default::default(),
+            appearance: Default::default(),
+        };
+        let all = [at("a", "ONE", [0, 0]), at("b", "ONE", [0, 0]), at("c", "ONE", [4, 0]), at("d", "ONE", [4, 0])];
+        let places = |instances: Vec<Instance>| instances.into_iter().map(|i| (i.monitor, i.cell)).collect::<Vec<_>>();
+        // The second of a stack is the one that is held: both go, and change places with the other two.
+        let swapped = resolve_preserving(&grid, &all, &all, "b", "ONE", [4, 0], [4, 4], false).unwrap();
+        assert_eq!(places(swapped), [("ONE".into(), [4, 0]), ("ONE".into(), [4, 0]), ("ONE".into(), [0, 0]), ("ONE".into(), [0, 0])]);
+        let away = resolve_preserving(&grid, &all, &all, "d", "TWO", [2, 2], [4, 4], false).unwrap();
+        assert_eq!(places(away), [("ONE".into(), [0, 0]), ("ONE".into(), [0, 0]), ("TWO".into(), [2, 2]), ("TWO".into(), [2, 2])]);
+        assert!(resolve(&grid, &all, "a", "ONE", [grid.cols, 0], [4, 4], false).is_none());
+    }
+
     #[test]
     fn arranging_swaps_shifts_and_refuses_atomically() {
         let grid = Grid {

@@ -17,6 +17,8 @@ pub fn shared(namespace: &str) -> String {
     format!("_shared/{namespace}")
 }
 
+const FRONT: &str = "front";
+
 pub struct Storage {
     dir: PathBuf,
     cache: HashMap<String, Map<String, Value>>,
@@ -56,6 +58,21 @@ impl Storage {
             dir,
             cache: HashMap::new(),
         }
+    }
+
+    /// How late widget `instance` came to the front of its stack: the highest one of a stack shows
+    /// (docs/widgets.md, "Stacks"), of equals the first.
+    pub fn front(&mut self, instance: &str) -> i64 {
+        self.get(instance, FRONT).ok().and_then(|at| at.as_i64()).unwrap_or(0)
+    }
+
+    /// Has widget `id` be the one that shows of a stack of `members`.
+    pub fn to_front(&mut self, id: &str, members: &[&str]) -> Result<()> {
+        let latest = members.iter().filter(|other| **other != id).map(|other| self.front(other)).max().unwrap_or(0);
+        if self.front(id) > latest {
+            return Ok(());
+        }
+        self.set(id, FRONT, Some((latest + 1).into()))
     }
 
     /// `instance` is a valid id (the layout guarantees it) or a [`shared`] id built from a valid

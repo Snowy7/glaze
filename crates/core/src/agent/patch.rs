@@ -1455,7 +1455,8 @@ fn widget_device(name: &str) -> String {
     }
 }
 
-/// Check the final arrangement so a two-widget swap can be one patch. Leave
+/// Check the final arrangement so a two-widget swap can be one patch. Widgets with the very same
+/// place are a stack, which is allowed. Leave
 /// untouched layouts alone, including placements saved for disconnected displays.
 fn check_placements(before: &Value, after: &Value) -> Result<(), AgentError> {
     let before = parse_layout_from_value(before, 0)?;
@@ -1490,6 +1491,7 @@ fn check_placements(before: &Value, after: &Value) -> Result<(), AgentError> {
         }
         if let Some(blocker) = after.instances.iter().find(|other| {
             item.instance != other.instance
+                && !item.stacked_with(other)
                 && item.on_top() == other.on_top()
                 && same_monitor_name(&item.monitor, &other.monitor)
                 && glaze_widgets::layout::overlaps(item.cell, item.size, other.cell, other.size)
@@ -1497,8 +1499,8 @@ fn check_placements(before: &Value, after: &Value) -> Result<(), AgentError> {
             return Err(AgentError::validation(
                 "widget_overlap",
                 format!(
-                    "{} would overlap {} on {}",
-                    item.instance, blocker.instance, item.monitor
+                    "{} would overlap {} on {}; with its very cell {:?} and size {:?} the two would be a stack",
+                    item.instance, blocker.instance, item.monitor, blocker.cell, blocker.size
                 ),
                 Some(serde_json::json!({"instance":item.instance, "occupied_by":blocker.instance})),
             ));

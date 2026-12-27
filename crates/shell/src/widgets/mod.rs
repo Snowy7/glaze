@@ -15,6 +15,7 @@ mod plugin_options;
 pub(crate) mod plugin_events;
 mod plugin_notifications;
 mod shared;
+mod stacks;
 mod switches;
 mod discord_migration;
 #[cfg(test)]
@@ -112,10 +113,12 @@ struct Entry {
 }
 
 impl Entry {
-    /// The pill over every window, while nothing plays: it has nothing to say there.
+    /// The pill over every window, while nothing plays: it has nothing to say there. In a stack
+    /// it stays, for the way to the others.
     fn silent(&self) -> bool {
         self.topmost
             && self.model.kind == Widget::Media
+            && self.model.stack.is_none()
             && self.model.data["title"].as_str().is_none_or(str::is_empty)
     }
     /// Picks the widget up: from here it draws its own plate ([`model::Lift`]). Returns whether
@@ -230,6 +233,8 @@ struct Drag {
     cell: [u32; 2],
     size: [u32; 2],
     target: Option<(usize, [u32; 2], [u32; 2])>,
+    /// The widget it goes onto, or would with Ctrl held (`false`).
+    onto: Option<(String, bool)>,
     ghost_state: Option<(usize, [u32; 2], [u32; 2], bool)>,
 }
 struct Settle {
@@ -305,6 +310,7 @@ pub struct Widgets {
     studio_active: bool,
     studio_faces: Option<(Instant, u64)>,
     studio_lift: BTreeSet<String>,
+    stack_wheel: stacks::Wheel,
     studio_layout: Option<Layout>,
     studio_skin: Option<look::Skin>,
     studio_bars: Option<BarsConfig>,
@@ -437,6 +443,7 @@ impl Widgets {
             studio_active: false,
             studio_faces: None,
             studio_lift: BTreeSet::new(),
+            stack_wheel: Default::default(),
             studio_layout: None,
             studio_skin: None,
             studio_bars: None,
@@ -1257,6 +1264,7 @@ impl Widgets {
                                 || m.action_at.is_some()
                                 || m.flip_at.is_some()
                                 || m.lift.is_some_and(|lift| lift.landed.is_some())
+                                || m.turned.is_some()
                                 || entry.jiggle.is_some())))
                 {
                     m.glide_on(instant);
@@ -1284,6 +1292,9 @@ impl Widgets {
                     }
                     if m.lift.is_some_and(|lift| lift.opacity(instant) == 0.0) {
                         m.lift = None;
+                    }
+                    if m.turned.is_some_and(|(at, _)| view::turned(at, instant) == 1.0) {
+                        m.turned = None;
                     }
                     m.next = None;
                     m.dirty = true;
@@ -1412,6 +1423,7 @@ impl Widgets {
                                 || e.model.action_at.is_some()
                                 || e.model.flip_at.is_some()
                                 || e.model.lift.is_some_and(|lift| lift.landed.is_some())
+                                || e.model.turned.is_some()
                                 || e.jiggle.is_some())
                     })),
         );
@@ -1520,6 +1532,7 @@ impl Widgets {
             self.entries.remove(&id);
         }
         let system = glaze_bars::accent::read();
+        let stacks = self.stacks(&shown);
         for instance in &shown {
             let Some(installed) = self.registry.get(&instance.widget) else {
                 continue;
@@ -1550,7 +1563,9 @@ impl Widgets {
             let overlay = installed.floats(instance);
             let lifted = self.studio_active && self.studio_lift.contains(&instance.instance);
             let topmost = (overlay && !self.editing) || lifted;
-            let wanted = manifest
+            let stack = stacks.get(&instance.instance);
+            let behind = stack.is_some_and(|stack| stack.members[stack.front].0 != instance.instance);
+            let wanted = !behind && manifest
                 .fit_size(instance.size.map(f64::from), [grid.cols, grid.rows])
                 .is_some()
                 && (self.editing || effective.overlay || !overlay);
@@ -1693,6 +1708,10 @@ impl Widgets {
             }
             entry.model.visible = visible;
             entry.presence = presence;
+            if entry.model.stack.as_ref() != stack {
+                entry.model.stack = stack.cloned();
+                entry.model.dirty = true;
+            }
             let selected = self.editing && self.selected.as_deref() == Some(instance.instance.as_str());
             if entry.model.edit_selected != selected {
                 entry.model.edit_selected = selected;
@@ -2379,6 +2398,8 @@ impl Widgets {
         if self.editing {
             match event {
                 Event::Key(27) if self.drag.is_some() => self.cancel_drag(),
+                // Ctrl while it is carried: the next frame says what it does now.
+                Event::Key(17) if self.drag.is_some() => self.motion_frame = true,
                 Event::Key(key) => {
                     if self.selected.is_none() {
                         self.select(Some(id));
@@ -2399,7 +2420,7 @@ impl Widgets {
                     }
                     let entry = &self.entries[&id];
                     let hit = entry.surface.shown().hit_at(p.at).map(|h| h.id);
-                    if matches!(hit, Some(view::REMOVE | view::MORE)) {
+                    if hit.is_some_and(view::is_chip) {
                         let m = &mut self.entries.get_mut(&id).unwrap().model;
                         m.pressed = hit;
                         m.dirty = true;
@@ -2420,7 +2441,7 @@ impl Widgets {
                     } else if self.selected.as_ref() == Some(&id) {
                         let entry = self.entries.get_mut(&id).unwrap();
                         let hover = entry.surface.shown().hit_at(p.at).map(|h| h.id)
-                            .filter(|&hit| matches!(hit, view::REMOVE | view::MORE));
+                            .filter(|&hit| view::is_chip(hit));
                         entry.model.dirty |= entry.model.hover != hover;
                         entry.model.hover = hover;
                     }
@@ -2445,6 +2466,9 @@ impl Widgets {
                     }
                 }
                 Event::Invoke(hit) => self.edit_action(ui, &id, *hit),
+                Event::Wheel(p, delta) => {
+                    self.wheel_stack(ui, &id, p.at, *delta);
+                }
                 _ => {}
             }
             return;
@@ -2490,6 +2514,7 @@ impl Widgets {
                 m.focus = Some(*hit);
                 m.dirty = true;
             }
+            Event::Wheel(p, delta) if self.wheel_stack(ui, &id, p.at, *delta) => {}
             // A plugin face's `scroll` panes move locally; the plugin never sees the wheel.
             Event::Wheel(p, delta) if self.entries[&id].model.kind == Widget::Plugin => {
                 self.plugin_wheel(&id, p.at, *delta)
@@ -2730,6 +2755,9 @@ impl Widgets {
         true
     }
     fn action(&mut self, ui: &mut Ui, id: &str, hit: HitId) {
+        if self.stack_dot(ui, id, hit) {
+            return;
+        }
         let now = Stamp::now();
         let entry = self.entries.get_mut(id).unwrap();
         // A length being typed counts for whatever the timer does next.
@@ -3888,9 +3916,10 @@ impl Widgets {
             }
         }
     }
-    /// The selected widget's chips: remove, and "…" (its menu, under the chip).
+    /// The selected widget's chips: remove, and "…" (its menu, under the chip); and a stack's dots.
     fn edit_action(&mut self, ui: &mut Ui, id: &str, hit: HitId) {
-        if hit == view::REMOVE {
+        if self.stack_dot(ui, id, hit) {
+        } else if hit == view::REMOVE {
             self.remove_widget(ui, id);
         } else if hit == view::MORE
             && let Some(entry) = self.entries.get(id)
@@ -3935,7 +3964,7 @@ impl Widgets {
         for (index, saved) in self.layout.instances.iter().enumerate() {
             if let Some(entry) = self.entries.get(&saved.instance)
                 && entry.monitor == monitor
-                && entry.model.visible
+                && (entry.model.visible || entry.model.stack.is_some())
                 && (saved.monitor != device
                     || saved.cell != entry.model.placed.cell
                     || saved.size != entry.model.placed.size)
@@ -4074,6 +4103,9 @@ impl Widgets {
         let Some(screen) = self.monitors.get(monitor) else { return };
         let device = screen.device.clone();
         let grid = grid_for_bars(&self.layout, screen, &self.bars);
+        if let Some(name) = self.stack_refuses(id, size) {
+            return self.edit_feedback(id, &format!("{name}, in the same stack, can't have this size"));
+        }
         let instances = {
             let occupied = self.occupied_on(monitor, &device);
             edit::resolve_preserving(
@@ -4124,7 +4156,8 @@ impl Widgets {
                 continue;
             };
             let target = screen_rect(&grids[monitor], instance.cell, instance.size, &self.monitors[monitor]);
-            if entry.rect != target {
+            // Those behind another in a stack go there unseen.
+            if entry.rect != target && entry.model.visible {
                 self.settling.insert(
                     instance.instance.clone(),
                     Settle {
@@ -4201,6 +4234,7 @@ impl Widgets {
             cell: entry.model.placed.cell,
             size: entry.model.placed.size,
             target: None,
+            onto: None,
             ghost_state: None,
         });
     }
@@ -4243,6 +4277,10 @@ impl Widgets {
     }
     fn cancel_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
+            if drag.onto.is_some() {
+                self.edit_status = None;
+                self.pill_dirty = true;
+            }
             if let Some(entry) = self.entries.get_mut(&drag.id) {
                 let monitor_changed = entry.monitor != drag.monitor || entry.dpi_scale != drag.dpi_scale;
                 entry.monitor = drag.monitor;
@@ -4374,6 +4412,18 @@ impl Widgets {
                     (cell, size, target_rect, live)
                 })
         };
+        // Over another widget it can share the place of: with Ctrl it goes onto that one.
+        let onto = if resize { None } else { self.stack_target(&id, pointer).map(|over| (over, ctrl_down())) };
+        let place = onto.as_ref().filter(|(_, held)| *held).and_then(|(over, _)| self.entries.get(over)).map(|over| {
+            let placed = &over.model.placed;
+            (placed.cell, placed.size, screen_rect(&grid, placed.cell, placed.size, screen))
+        });
+        let stacking = place.is_some();
+        let target_and_live = target_and_live.map(|(cell, size, rect, live)| match place {
+            Some((cell, size, rect)) => (cell, size, rect, live),
+            None => (cell, size, rect, live),
+        });
+        self.say_onto(ui, onto);
         let Some((cell, size, target_rect, live)) = target_and_live else {
             if let Some(ghost) = &self.ghost {
                 ghost.surface.hide();
@@ -4383,7 +4433,7 @@ impl Widgets {
             }
             return;
         };
-        let valid = {
+        let valid = stacking || self.stack_refuses(&id, size).is_none() && {
             let occupied = self.occupied_on(monitor, &screen_device);
             edit::resolve_preserving(
                 &grid,
@@ -4556,7 +4606,13 @@ impl Widgets {
             let _ = palette.surface.raise_in_desktop_band();
         }
         let before = self.layout.clone();
-        if let Some((monitor, cell, size)) = drag.target {
+        if drag.onto.is_some() {
+            self.edit_status = None;
+            self.pill_dirty = true;
+        }
+        if let Some((onto, true)) = &drag.onto {
+            self.stack_onto(&drag.id, onto);
+        } else if let Some((monitor, cell, size)) = drag.target {
             self.place_edit(&drag.id, monitor, cell, size, drag.resize);
         }
         if let Some(entry) = self.entries.get_mut(&drag.id) {
@@ -4684,8 +4740,10 @@ impl Widgets {
                         })
                     } else { None });
                     let material = material?;
+                    // A stack's glass stays the same one when another of its widgets comes to the front.
+                    let first = e.model.stack.as_ref().filter(|_| !e.topmost).and_then(|stack| self.entries.get(&stack.members[0].0));
                     Some(Plate {
-                        id: e.surface.hwnd().0 as usize as u64,
+                        id: first.unwrap_or(e).surface.hwnd().0 as usize as u64,
                         rect: e
                             .rect
                             .offset(-monitor.rect.x as f32, -monitor.rect.y as f32),

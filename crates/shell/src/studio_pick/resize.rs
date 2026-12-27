@@ -19,15 +19,13 @@ impl Preview {
     }
 
     pub fn apply(&self, layout: &mut glaze_widgets::layout::Layout) -> bool {
-        let Some(instance) = layout.instances.iter_mut().find(|i| {
-            i.instance == self.selection.id
-                && i.cell == self.before_cell
-                && i.size == self.before_size
-        }) else {
+        let Some(moved) = layout.get(&self.selection.id).filter(|i| i.cell == self.before_cell && i.size == self.before_size).cloned() else {
             return false;
         };
-        instance.cell = self.cell;
-        instance.size = self.size;
+        for instance in layout.instances.iter_mut().filter(|i| i.stacked_with(&moved)) {
+            instance.cell = self.cell;
+            instance.size = self.size;
+        }
         true
     }
 }

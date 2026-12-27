@@ -332,6 +332,9 @@ pub enum Command {
     Chooser(u64, usize),
     /// Nudges the selected widget by `(dx, dy)` grid cells from the Widgets stage toolbar.
     MoveWidget(i32, i32),
+    /// The selected widget goes onto another one's place, or leaves its stack.
+    StackOn(String),
+    Unstack,
     /// Switches Bars between All displays (`None`) and a specific display override (`Some(i)`).
     BarScope(Option<usize>),
 }
@@ -682,6 +685,8 @@ pub fn run(app: &mut App, command: Command) {
         Command::PickModule(id) => app.panel.as_mut().unwrap().add_module = Some(id),
         Command::AddModule => editors::insert_module(app),
         Command::MoveWidget(dx, dy) => crate::editing::widgets::nudge(app, dx, dy, 0, 0),
+        Command::StackOn(target) => crate::editing::widgets::stack_onto(app, &target),
+        Command::Unstack => crate::editing::widgets::unstack(app),
         Command::BarScope(display) => {
             if display.is_some_and(|index| index >= app.monitors.len()) {
                 return;

@@ -117,7 +117,7 @@ pub fn intercept_page_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
         );
         return true;
     }
-    snippets::intercept_set(app, edit, value) || bars::intercept_set(app, edit, value) || settings::intercept_set(app, edit, value)
+    widgets::intercept_set(app, edit, value) || snippets::intercept_set(app, edit, value) || bars::intercept_set(app, edit, value) || settings::intercept_set(app, edit, value)
 }
 
 pub fn field_initial(app: &App, id: &FieldId) -> Option<String> {

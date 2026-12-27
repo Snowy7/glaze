@@ -86,6 +86,18 @@ pub const DAY_CLOSE: HitId = 34;
 pub const EVENT_DELETE: HitId = 35;
 /// A new task, while another is being written.
 pub const ADD_TASK: HitId = 36;
+/// The dots of a stack, one for each of its widgets.
+const STACK: HitId = 60;
+
+/// Which widget of the stack a hit's dot stands for.
+pub fn stack_at(hit: HitId) -> Option<usize> {
+    hit.checked_sub(STACK).filter(|&at| at < ITEM - STACK).map(|at| at as usize)
+}
+
+/// Edit mode's own buttons on a widget; a press anywhere else carries or resizes it.
+pub fn is_chip(hit: HitId) -> bool {
+    matches!(hit, REMOVE | MORE) || stack_at(hit).is_some()
+}
 
 /// The widgets' default family: Segoe UI Variable through its axes (the kit's ramp).
 pub const DEFAULT_FAMILY: &str = glaze_ui::VARIABLE;
@@ -294,7 +306,16 @@ pub fn view(model: &Model, tokens: &Tokens, frame: Frame, text: &mut Text) -> Di
     c.f.hit(BODY, rect, Role::Pane, &model.placed.widget, true, None);
     let body = c.body();
     model.places.borrow_mut().clear();
+    let plate = c.f.list.ops.len();
     content(&mut c, body);
+    if let Some((at, forward)) = model.turned {
+        let left = 1.0 - turned(at, instant);
+        let mut ops = c.f.list.ops.split_off(plate);
+        glaze_ui::el::fade(&mut ops, 1.0 - left);
+        let by = c.px(28.0) * left * if forward { 1.0 } else { -1.0 };
+        let transform = glaze_ui::Transform::new(rect.center(), 0.0, (1.0, 1.0), (by, 0.0));
+        c.f.push(Op::Clipped { rect, ops: vec![Op::Transformed { transform, ops: ops.into() }].into() });
+    }
     if let Some(message) = &model.notice {
         notice(&mut c, message);
     } else if !editing && let Some((message, until)) = model.option_feedback && until > instant {
@@ -302,6 +323,9 @@ pub fn view(model: &Model, tokens: &Tokens, frame: Frame, text: &mut Text) -> Di
     }
     if editing {
         edit_chrome(&mut c, radius);
+    }
+    if let Some(stack) = &model.stack {
+        stack_dots(&mut c, stack, editing);
     }
     let mut list = c.f.list;
     list.focus = model.focus;
@@ -727,6 +751,45 @@ fn edit_chrome(c: &mut Ctx, radius: f32) {
     c.hit(RESIZE, Rect::new(rect.right - grip, rect.bottom - grip, grip, grip), Role::Button, "Resize widget");
 }
 
+/// How far a widget its stack brought to the front has come in, 0 to 1.
+pub fn turned(at: Instant, now: Instant) -> f32 {
+    let left = 1.0 - (now.saturating_duration_since(at).as_secs_f32() / 0.22).min(1.0);
+    1.0 - left * left * left
+}
+
+/// A stack's dots, one for each of its widgets, along the bottom edge. They show under the pointer,
+/// for the keyboard and while arranging.
+fn stack_dots(c: &mut Ctx, stack: &super::model::Stack, editing: bool) {
+    let (dot, gap, long) = (c.px(5.0), c.px(6.0), c.px(14.0));
+    let count = stack.members.len().min((ITEM - STACK) as usize);
+    let width = (count - 1) as f32 * (dot + gap) + long;
+    let strip = c.px(18.0);
+    if width + 2.0 * strip > c.rect.width() || c.rect.height() < 3.0 * strip {
+        return;
+    }
+    let middle = c.rect.bottom - c.px(9.0);
+    let mut x = (c.rect.center().x - width / 2.0).round();
+    let shown = editing || c.m.hover.is_some() || c.m.focus.is_some_and(|hit| stack_at(hit).is_some());
+    let color = c.color();
+    if shown {
+        // Over anything the widget shows down there: a picture, a plugin's own face.
+        let pill = Rect::new(x - c.px(6.0), (middle - c.px(6.0)).round(), width + 2.0 * c.px(6.0), c.px(12.0));
+        c.f.fill(pill, pill.height() / 2.0, color.elevated.with_alpha(0.9));
+    }
+    for (at, (_, name)) in stack.members.iter().take(count).enumerate() {
+        let front = at == stack.front;
+        let wide = if front { long } else { dot };
+        if shown {
+            let over = c.m.hover == Some(STACK + at as u32);
+            let ink = if front || over { color.label } else { color.label.with_alpha(color.label.a * 0.4) };
+            c.f.fill(Rect::new(x, (middle - dot / 2.0).round(), wide, dot), dot / 2.0, ink);
+        }
+        let rect = Rect::new(x - gap / 2.0, c.rect.bottom - strip, wide + gap, strip);
+        c.f.hit(STACK + at as u32, rect, Role::RadioButton, name, true, Some(front));
+        x += wide + gap;
+    }
+}
+
 /// Every text op again under itself, one pixel down in translucent black.
 fn text_shadows(ops: Vec<Op>, scale: f32) -> Vec<Op> {
     let mut out = Vec::with_capacity(ops.len() * 2);
@@ -761,6 +824,13 @@ fn text_shadows(ops: Vec<Op>, scale: f32) -> Vec<Op> {
             Op::Clipped { rect, ops } => {
                 out.push(Op::Clipped {
                     rect: *rect,
+                    ops: text_shadows(ops.to_vec(), scale).into(),
+                });
+                continue;
+            }
+            Op::Transformed { transform, ops } => {
+                out.push(Op::Transformed {
+                    transform: *transform,
                     ops: text_shadows(ops.to_vec(), scale).into(),
                 });
                 continue;

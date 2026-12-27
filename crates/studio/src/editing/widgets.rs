@@ -5,6 +5,7 @@ use glaze_ui::controls::{Align, ButtonKind, Font, key};
 use glaze_ui::{Point, Rect};
 use glaze_widgets::layout::{Instance, Layout};
 use glaze_widgets::manifest::{SelectOption, Setting as WidgetSetting, WidgetManifest};
+use glaze_widgets::storage::Storage;
 use serde_json::{Map, Value, json};
 
 use crate::actions::{Action, Choices, Edit, FieldId, Page};
@@ -57,6 +58,88 @@ pub(crate) fn here(app: &App, layout: &Layout) -> Vec<Instance> {
             i
         })
         .collect()
+}
+
+/// The widgets [`here`] that are to be seen: of a stack only the selected one, else the one that
+/// the desktop shows.
+pub(crate) fn showing(app: &App, layout: &Layout) -> Vec<Instance> {
+    let mut storage = (!app.fixture).then(|| glaze_widgets::files::user("widget-data").ok().map(Storage::new)).flatten();
+    let mut rank = |id: &str| (app.nav.widget.as_deref() == Some(id), storage.as_mut().map_or(0, |storage| storage.front(id)));
+    let mut shown: Vec<Instance> = Vec::new();
+    for instance in here(app, layout) {
+        match shown.iter_mut().find(|other| other.stacked_with(&instance)) {
+            None => shown.push(instance),
+            Some(other) if rank(&instance.instance) > rank(&other.instance) => *other = instance,
+            Some(_) => {}
+        }
+    }
+    shown
+}
+
+/// The widgets that share the place of widget `id`, itself among them.
+pub(crate) fn stack<'a>(layout: &'a Layout, id: &str) -> Vec<&'a Instance> {
+    let Some(own) = layout.get(id) else { return Vec::new() };
+    layout.instances.iter().filter(|other| other.stacked_with(own)).collect()
+}
+
+/// The first of `widgets` that can't have `size`, by name.
+pub(crate) fn refuses(app: &App, widgets: &[&Instance], size: [u32; 2]) -> Option<String> {
+    let manifests = widgets.iter().filter(|i| i.size != size).filter_map(|i| Some(&app.registry.get(&i.widget)?.manifest));
+    manifests.into_iter().find(|m| m.fit_size(size.map(f64::from), [u32::MAX; 2]) != Some(size)).map(|m| m.name.clone())
+}
+
+/// What the selected widget, with its stack, can be stacked on: the widgets that show on this
+/// display, have a size it can have and are in front of the windows or behind them as it is.
+pub(crate) fn stack_targets(app: &App, layout: &Layout, id: &str) -> Vec<Instance> {
+    let own = stack(layout, id);
+    let Some(floats) = own.first().map(|i| app.registry.floats(i)) else { return Vec::new() };
+    showing(app, layout)
+        .into_iter()
+        .filter(|target| {
+            !own.iter().any(|i| i.instance == target.instance)
+                && app.registry.floats(target) == floats
+                && refuses(app, &own, target.size).is_none()
+        })
+        .collect()
+}
+
+/// The edits that take `widgets` to a place on display `monitor` (none: where they are).
+pub(crate) fn place_ops(app: &App, widgets: &[&Instance], monitor: Option<&str>, cell: [u32; 2], size: [u32; 2]) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for (n, instance) in widgets.iter().filter_map(|i| Some((raw_index_of(app, &i.instance)?, i))) {
+        let mut set = |field: &str, value: Value| {
+            ops.push(Op { doc: DocId::Widgets, path: format!("/instances/{n}/{field}"), value: Some(value) });
+        };
+        set("cell", json!(cell));
+        set("size", json!(size));
+        if let Some(monitor) = monitor.filter(|monitor| !monitor.is_empty() && *monitor != instance.monitor) {
+            set("monitor", json!(monitor));
+        }
+    }
+    ops
+}
+
+/// Puts the selected widget, with its stack, onto `target`'s place.
+pub(crate) fn stack_onto(app: &mut App, target: &str) {
+    let l = layout(app);
+    let (Some(id), Some(place)) = (app.nav.widget.clone(), l.get(target)) else { return };
+    let ops = place_ops(app, &stack(&l, &id), Some(&place.monitor), place.cell, place.size);
+    let name = app.registry.get(&place.widget).map_or_else(|| place.widget.clone(), |w| w.manifest.name.clone());
+    app.apply("Stack widget", ops);
+    app.toast_undo(format!("Stacked on {name}"));
+}
+
+/// Takes the selected widget out of its stack, to the first free place on this display.
+pub(crate) fn unstack(app: &mut App) {
+    let l = layout(app);
+    let Some(own) = app.nav.widget.as_deref().and_then(|id| l.get(id)) else { return };
+    match first_free(app, &l, own.size, own.on_top()) {
+        Some(cell) => {
+            let ops = place_ops(app, &[own], Some(&device(app)), cell, own.size);
+            app.apply("Take out of the stack", ops);
+        }
+        None => app.alert("No room for it beside the others. Move or remove a widget first."),
+    }
 }
 
 pub fn count_here(app: &App) -> usize {
@@ -1245,6 +1328,35 @@ mod duplication_tests {
     }
 
     #[test]
+    fn a_stack_shows_one_widget_and_moves_as_one() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        app.monitors.truncate(1);
+        let at = |id: &str, widget: &str, cell: [u32; 2]| json!({ "instance": id, "widget": widget, "monitor": r"\\.\DISPLAY1", "cell": cell, "size": [6, 4] });
+        let raw = json!({ "version": 2, "instances": [at("clock-1", "clock", [0, 0]), at("weather-1", "weather", [0, 0]), at("notes-1", "notes", [8, 0])] });
+        app.docs = crate::docs::Docs::fixture(["{}", "{\"version\":1}", &raw.to_string(), "{}"]);
+        let shown = |app: &App| showing(app, &layout(app)).into_iter().map(|i| i.instance).collect::<Vec<_>>();
+        let cells = |app: &App| layout(app).instances.iter().map(|i| i.cell).collect::<Vec<_>>();
+        assert_eq!(shown(&app), ["clock-1", "notes-1"]);
+        app.nav.widget = Some("weather-1".into());
+        assert_eq!(shown(&app), ["weather-1", "notes-1"], "the selected one of a stack is seen");
+        nudge(&mut app, 1, 1, 0, 0);
+        assert_eq!(cells(&app), [[1, 1], [1, 1], [8, 0]]);
+        nudge(&mut app, 5, 0, 0, 0);
+        assert_eq!(cells(&app), [[1, 1], [1, 1], [8, 0]], "another widget is in the way of both");
+        stack_onto(&mut app, "notes-1");
+        assert_eq!(cells(&app), [[8, 0]; 3]);
+        assert_eq!(stack(&layout(&app), "clock-1").len(), 3);
+        let on_top = Edit::new(DocId::Widgets, "/instances/1/settings/on_top", "Stay on top");
+        app.panel.get_or_insert_default();
+        app.run(Action::Set(on_top, json!(true)));
+        assert_eq!(stack(&layout(&app), "clock-1").len(), 3, "in front of the windows together");
+        unstack(&mut app);
+        assert_eq!(stack(&layout(&app), "clock-1").len(), 2);
+        assert_eq!(stack(&layout(&app), "weather-1").len(), 1);
+    }
+
+    #[test]
     fn failed_add_or_remove_on_invalid_widgets_doc_preserves_selection() {
         let ui = glaze_ui::Ui::new().unwrap();
         let mut app = crate::goldens::app(true, &ui);
@@ -1361,12 +1473,10 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
         return;
     };
     let l = layout(app);
-    let Some(n) = raw_index_of(app, &id) else {
-        return;
-    };
     let Some(saved) = l.get(&id) else {
         return;
     };
+    let own = stack(&l, &id);
     let Some(manifest) = app.registry.get(&saved.widget).map(|m| m.manifest.clone()) else {
         return;
     };
@@ -1375,6 +1485,7 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
         .iter()
         .find(|i| i.instance == id)
         .map_or((saved.cell, saved.size), |shown| (shown.cell, shown.size));
+    let occupied: Vec<_> = occupied.into_iter().filter(|i| !own.iter().any(|own| own.instance == i.instance)).collect();
     let cell = [
         base_cell[0].saturating_add_signed(dx),
         base_cell[1].saturating_add_signed(dy),
@@ -1384,6 +1495,10 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
         base_size[1].saturating_add_signed(dh).max(1),
     ]);
     if (cell, size) == (base_cell, base_size) {
+        return;
+    }
+    if let Some(name) = refuses(app, &own, size) {
+        app.alert(format!("{name}, in the same stack, can't have this size"));
         return;
     }
     let grid = display_grid(app, &l);
@@ -1397,27 +1512,7 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
     } else {
         "Move widget"
     };
-    let mut ops = vec![
-        Op {
-            doc: DocId::Widgets,
-            path: format!("/instances/{n}/cell"),
-            value: Some(json!(cell)),
-        },
-        Op {
-            doc: DocId::Widgets,
-            path: format!("/instances/{n}/size"),
-            value: Some(json!(size)),
-        },
-    ];
-    let current_device = device(app);
-    if !current_device.is_empty() && saved.monitor != current_device {
-        ops.push(Op {
-            doc: DocId::Widgets,
-            path: format!("/instances/{n}/monitor"),
-            value: Some(json!(current_device)),
-        });
-    }
-    app.apply(label, ops);
+    app.apply(label, place_ops(app, &own, Some(&device(app)), cell, size));
 }
 
 /// Arrows move the selected widget a cell, Shift+arrows resize it; Delete removes it.

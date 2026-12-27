@@ -281,7 +281,8 @@ Choose one input source. In Windows PowerShell 5.1, prefer `--stdin` or `--file`
   It leaves any concurrent human edit untouched and reports incomplete rollback. The files
   are individually atomic. A watcher may briefly see part of a multi-file change.
 - Widget placement checks the final layout, allowing swaps in a single patch. Moving a widget
-  onto another one on the same monitor returns `widget_overlap`. New placements on connected
+  onto another one on the same monitor returns `widget_overlap`, unless both have the very same cell
+  and size: those are a stack (docs/widgets.md). New placements on connected
   displays must fit within the reported grid. Placements saved for disconnected displays stay intact.
   New widgets skip instance IDs with retained data. An explicit ID with retained data is rejected.
 - Undo history contains the original file contents, including private settings. Keep the

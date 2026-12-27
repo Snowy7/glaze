@@ -1053,14 +1053,7 @@ fn resize_widget(
         return None;
     }
     let layout = crate::editing::widgets::layout(app);
-    let Some((index, instance)) = layout
-        .instances
-        .iter()
-        .enumerate()
-        .find(|(_, i)| i.instance == selection.id)
-    else {
-        return None;
-    };
+    let instance = layout.get(&selection.id)?;
     if instance.cell != before_cell || instance.size != before_size || instance.monitor != selection.display {
         app.alert("This widget changed while moving or resizing. Try again.");
         return None;
@@ -1071,6 +1064,11 @@ fn resize_widget(
     if size != before_size && (!widget.manifest.resizable
         || widget.manifest.fit_size(size.map(f64::from), [u32::MAX; 2]) != Some(size))
     {
+        return None;
+    }
+    let stack = crate::editing::widgets::stack(&layout, &selection.id);
+    if let Some(name) = crate::editing::widgets::refuses(app, &stack, size) {
+        app.alert(format!("{name}, in the same stack, can't have this size"));
         return None;
     }
     let verb = if size == before_size { "Move" } else { "Resize" };
@@ -1093,18 +1091,7 @@ fn resize_widget(
             }
         }
     }
-    ops.extend([
-        Op {
-            doc: DocId::Widgets,
-            path: format!("/instances/{index}/cell"),
-            value: Some(serde_json::json!(cell)),
-        },
-        Op {
-            doc: DocId::Widgets,
-            path: format!("/instances/{index}/size"),
-            value: Some(serde_json::json!(size)),
-        },
-    ]);
+    ops.extend(crate::editing::widgets::place_ops(app, &stack, None, cell, size));
     let checkpoint = app.docs.undo_count();
     app.apply(&label, ops);
     if app.docs.undo_count() <= checkpoint { return None; }

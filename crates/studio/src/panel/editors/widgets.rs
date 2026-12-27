@@ -131,6 +131,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
             let edit = Edit::new(DocId::Widgets, format!("{base}/settings/{}", glaze_widgets::registry::ON_TOP), "Stay on top");
             toggle(b, c, "Stay on top", "Above your windows, except in full screen", on, Action::Toggle(edit, on));
         }
+        stack_row(app, b, c, &layout, instance);
         if !app.panel.as_ref().unwrap().windowed {
             notice(b, c, "On the desktop, drag it to move it and its corner brackets to resize it.");
         }
@@ -318,6 +319,45 @@ fn widget_radius(app: &App, instance: &Instance, shared: &glaze_theme::Appearanc
     instance.appearance.radius
         .or_else(|| app.get(DocId::Config, "/look/shape/corners").and_then(Value::as_f64).map(|r| r as f32))
         .or(shared.radius)
+}
+
+/// A stack stands in front of the windows, or behind them, as one.
+pub fn intercept_set(app: &mut App, edit: &Edit, value: &Value) -> bool {
+    let on_top = |path: &str| {
+        let index = path.strip_prefix("/instances/")?.strip_suffix(glaze_widgets::registry::ON_TOP)?.strip_suffix("/settings/")?;
+        index.parse::<usize>().ok()
+    };
+    let Some(index) = (edit.doc == DocId::Widgets).then(|| on_top(&edit.path)).flatten() else { return false };
+    let layout = legacy::layout(app);
+    let Some(own) = layout.instances.get(index) else { return false };
+    let stack = legacy::stack(&layout, &own.instance);
+    let ops = layout.instances.iter().enumerate().filter(|(_, i)| stack.iter().any(|other| other.instance == i.instance)).map(|(at, _)| {
+        let path = format!("/instances/{at}/settings/{}", glaze_widgets::registry::ON_TOP);
+        crate::docs::Op { doc: DocId::Widgets, path, value: Some(value.clone()) }
+    });
+    let ops: Vec<_> = ops.collect();
+    app.apply(&edit.label, ops);
+    true
+}
+
+/// Which widgets share its place (docs/widgets.md, "Stacks"): opens them, or puts it onto another.
+fn stack_row(app: &App, b: &mut B, c: &mut Col, layout: &Layout, instance: &Instance) {
+    use crate::actions::MenuItem;
+    let name = |i: &Instance| app.registry.get(&i.widget).map_or_else(|| i.widget.clone(), |w| w.manifest.name.clone());
+    let others: Vec<_> = legacy::stack(layout, &instance.instance).into_iter().filter(|i| i.instance != instance.instance).collect();
+    let (value, menu) = if others.is_empty() {
+        let on = legacy::stack_targets(app, layout, &instance.instance);
+        let menu = on.iter().map(|i| MenuItem::new(format!("On {}", name(i)), Action::Panel(Command::StackOn(i.instance.clone())))).collect::<Vec<_>>();
+        ("None".to_owned(), menu)
+    } else {
+        let names = others.iter().map(|i| name(i)).collect::<Vec<_>>().join(", ");
+        let mut menu: Vec<_> = others.iter().map(|i| MenuItem::new(format!("Open {}", name(i)), Action::SelectWidget(Some(i.instance.clone())))).collect();
+        menu.extend([MenuItem::Separator, MenuItem::new("Take it out", Action::Panel(Command::Unstack))]);
+        (format!("With {names}"), menu)
+    };
+    if !menu.is_empty() {
+        crate::panel::controls::row(b, c, None, "Stack", &value, "", None, Action::Menu(menu));
+    }
 }
 
 /// Width and Height in grid cells: one row each, the value between its − and + buttons.

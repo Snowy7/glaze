@@ -529,7 +529,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "widgets_change",
         title: "Change widgets",
-        about: "Adds, moves, resizes, restyles and removes desktop widgets, as one step that undo_change takes back. `widget_add` takes widget and maybe monitor, `at` or cell, size and settings; the others the instance from `widgets`. `at` is a corner (top right unless told): the free place nearest to it. Cells and sizes are [across, down]; widgets may not overlap. The setting `on_top` keeps any widget above the windows.",
+        about: "Adds, moves, resizes, restyles and removes desktop widgets, as one step that undo_change takes back. `widget_add` takes widget and maybe monitor, `at` or cell, size and settings; the others the instance from `widgets`. `at` is a corner (top right unless told): the free place nearest to it. Cells and sizes are [across, down]; widgets may not overlap, but with the very same cell and size they are a stack, which shows one of them. The setting `on_top` keeps any widget above the windows.",
         program: Ctl,
         effect: Changes,
         first: "",

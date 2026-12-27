@@ -205,7 +205,7 @@ pub(crate) fn desktop(
         (frame.width() - b.px(12.0)).max(0.0),
         (max_y - min_y).max(0.0),
     );
-    for instance in &crate::editing::widgets::here(app, &layout) {
+    for instance in &crate::editing::widgets::showing(app, &layout) {
         let Some(installed) = app.registry.get(&instance.widget) else {
             continue;
         };
@@ -772,7 +772,7 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     let rad = b.px(radius::CARD);
 
     let layout = crate::editing::widgets::layout(app);
-    let items = crate::editing::widgets::here(app, &layout);
+    let items = crate::editing::widgets::showing(app, &layout);
     let selected_id = app.nav.widget.as_deref();
 
     let start_ops = b.list.ops.len();
