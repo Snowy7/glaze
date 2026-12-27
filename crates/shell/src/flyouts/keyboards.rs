@@ -18,16 +18,18 @@ pub(super) struct Keys {
     pub at: usize,
     /// Where the accent is, on its way to `at`.
     pub spot: f32,
+    /// Says how to have what was typed in the language just left typed again.
+    typed: bool,
 }
 
 impl Keys {
     /// `at` was chosen after `before`.
-    pub fn new(layouts: &[Layout], before: usize, at: usize) -> Self {
+    pub fn new(layouts: &[Layout], before: usize, at: usize, typed: bool) -> Self {
         let row = at / MOST;
         let all: Vec<_> = keys(layouts).into_iter().skip(row * MOST).take(MOST).collect();
         let at = at % MOST;
         let before = if before / MOST == row { before % MOST } else { at };
-        Self { all, at, spot: before as f32 }
+        Self { all, at, spot: before as f32, typed }
     }
 
     pub fn same_row(&self, other: &Self) -> bool {
@@ -48,7 +50,17 @@ impl Keys {
 
 pub(super) fn size(f: &mut Frame, keys: &Keys) -> (f32, f32) {
     let below = f.line(TextRole::Subheadline);
-    (f.px(PAD) * 2.0 + wide(f, keys) * keys.all.len() as f32, f.px(PAD * 2.0 + CAP + 6.0) + below)
+    let hint = if keys.typed { hint(f) } else { (0.0, 0.0) };
+    let width = (wide(f, keys) * keys.all.len() as f32).max(hint.0);
+    (f.px(PAD) * 2.0 + width, f.px(PAD * 2.0 + CAP + 6.0) + below + hint.1)
+}
+
+const HINT: &str = "Win+Backspace retypes your words";
+
+/// The size of the line below the keys, with the room above it.
+fn hint(f: &mut Frame) -> (f32, f32) {
+    let style = f.font(TextRole::Footnote);
+    (f.text.measure(HINT, &style).0.ceil() + 1.0, f.px(8.0) + f.line(TextRole::Footnote))
 }
 
 /// One key's room, the same for all: the longest name's.
@@ -61,7 +73,9 @@ fn wide(f: &mut Frame, keys: &Keys) -> f32 {
 pub(super) fn view(f: &mut Frame, keys: &Keys, hover: Option<HitId>) {
     let c = f.theme.color;
     let (wide, cap, top) = (wide(f, keys), f.px(CAP), f.px(PAD));
-    let left = f.px(PAD);
+    let row = wide * keys.all.len() as f32;
+    let hint = if keys.typed { hint(f) } else { (0.0, 0.0) };
+    let left = f.px(PAD) + ((hint.0 - row) / 2.0).max(0.0).round();
     let radius = f.control_radius(cap);
     let below = f.line(TextRole::Subheadline);
     let cap_at = |place: f32| Rect::new((left + wide * place + (wide - cap) / 2.0).round(), top, cap, cap);
@@ -86,5 +100,11 @@ pub(super) fn view(f: &mut Frame, keys: &Keys, hover: Option<HitId>) {
         let chosen = index == keys.at;
         f.text_in(name, &key.name, TextRole::Subheadline, if chosen { c.label } else { c.secondary }, Align::Center);
         f.hit(FIRST + index as HitId, room, Role::RadioButton, &key.name, true, Some(chosen));
+    }
+    if keys.typed {
+        let line = f.line(TextRole::Footnote);
+        let top = top + cap + f.px(6.0) + below + hint.1 - line;
+        let at = Rect::new(f.px(PAD), top, row.max(hint.0), line);
+        f.text_in(at, HINT, TextRole::Footnote, c.secondary, Align::Center);
     }
 }

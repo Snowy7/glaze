@@ -734,7 +734,15 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   a browser inside it plays (Teams, Steam) included.
 - **Win+Space** (with Shift backwards) shows a key per keyboard language while `replace.volume` is on, each
   with a letter of its script and its own name, and the accent slides to the chosen one; a click on a key
-  chooses it (`flyouts/keyboards.rs`).
+  chooses it (`flyouts/keyboards.rs`). It stays for as long as the Windows key is held.
+- **Win+Backspace** types what was just typed again in the other keyboard language, for whoever forgot
+  to switch: `lvpfh` becomes `مرحبا`. After Win+Space it takes the language chosen there; alone it goes
+  to the next one itself, and pressed again it goes on, or back. The last word changes in any case and
+  those before it up to one that is right as it is, as Windows' own spelling dictionaries of both
+  languages say. The keyboard hook keeps the last 120 keys for it, in memory only and only while there
+  is more than one language, and forgets them with a click, Enter, an arrow, a shortcut or another
+  window; it keeps none in a full-screen program. Chinese, Japanese and Korean are left alone, and so
+  are password fields and administrators' windows (`glaze_bars::flyouts::retype`).
 - **Batteries.** Connected Bluetooth devices are looked at every ten minutes and said once below 20 % and
   once below 10 %, in the live pill or as a card (`flyouts/batteries.rs`); without Explorer the PC's own too.
 - **Without Explorer** ([no-explorer.md](no-explorer.md)) the shortcuts that were the taskbar's are Glaze's too: Win+D,

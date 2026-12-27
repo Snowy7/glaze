@@ -190,7 +190,7 @@ fn locale_info(locale: &str, kind: u32) -> Option<String> {
     (len > 1).then(|| String::from_utf16_lossy(&buffer[..len as usize - 1]))
 }
 
-fn locale_name(language: u32) -> Option<String> {
+pub(super) fn locale_name(language: u32) -> Option<String> {
     let mut buffer = [0u16; 85];
     // SAFETY: the buffer outlives the call.
     let len = unsafe { LCIDToLocaleName(language, Some(&mut buffer), 0) };

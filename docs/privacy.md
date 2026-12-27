@@ -26,6 +26,8 @@ Each display contains `width`, `height`, `x`, `y` in desktop pixels, `scale_perc
 
 Reports exclude personal filenames and paths, account and computer names, network names, titles, other running apps, calendar and notification content, Discord, Steam and T3 content, wallpaper contents, keyboard input and the clipboard. Quotes and unknown words are removed from diagnostic text. Local application logs are separate and are never uploaded.
 
+What you type in other programs is never written down or sent. Two things look at it, on your PC and in memory only: the short texts of your [snippets](launcher.md), and Win+Backspace, which types the last words again in your other keyboard language and exists only while you have more than one.
+
 With or without consent, Glaze asks GitHub for new releases, and for the files of a wallpaper you use for the first time. Those are plain downloads: nothing about you or the PC goes with them.
 
 [Dictation](dictation.md) writes and tidies on the PC what you say. The sound and the words go nowhere, are never saved, and never reach a log or a report. Its files are downloaded once, after you press Download, from GitHub, the Python package index and Hugging Face; as with any website, these see your network address.

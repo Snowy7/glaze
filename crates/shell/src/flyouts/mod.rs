@@ -63,7 +63,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use glaze_bars::actions::Topic;
+use glaze_bars::actions::{Direction, Topic};
 use glaze_bars::audio::Audio;
 use glaze_bars::flyouts::controls;
 use glaze_bars::flyouts::index::Builder;
@@ -71,7 +71,7 @@ use glaze_bars::flyouts::mixer::MixerLane;
 use glaze_bars::flyouts::quick::QuickLane;
 use glaze_bars::flyouts::wifi::WifiLane;
 use glaze_bars::flyouts::winkey::{self, Wants, WinKey};
-use glaze_bars::flyouts::{self as providers, Done, Lane, Watched};
+use glaze_bars::flyouts::{self as providers, Done, Lane, Watched, retype};
 use glaze_bars::flyouts::notifications::Notification;
 use glaze_bars::wake::{Msg, Waker};
 use glaze_desktop::Monitor;
@@ -1515,16 +1515,34 @@ impl Flyouts {
             Target::Desk(what) => glaze_bars::system::desk(what),
             Target::Dictate(key) => self.dictate(key),
             Target::Layout(side) => {
+                self.next_language(ui, bars, side);
+            }
+            Target::Retype => {
                 // SAFETY: no preconditions.
                 let front = unsafe { GetForegroundWindow() }.0 as isize;
-                let step = language::step(front, side, self.level.layout_now());
-                if let (Some(step), Some(place)) = (step, panel_place(bars)) {
-                    self.level.layout(ui, &self.look, &step, place);
+                let mut now = self.level.layout_now().or_else(|| language::current(Some(front)));
+                // Without Win+Space before it, the language that is on is the wrong one.
+                if now == retype::typed_in() {
+                    now = self.next_language(ui, bars, Direction::Right);
+                }
+                if let Some(id) = now {
+                    let _ = std::thread::Builder::new().name("retype".into()).spawn(move || retype::again(&id));
                 }
             }
             _ => return false,
         }
         true
+    }
+
+    /// Gives the program in front the next keyboard language, and says which: its id.
+    fn next_language(&mut self, ui: &mut Ui, bars: &Bars, side: Direction) -> Option<String> {
+        // SAFETY: no preconditions.
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        let step = providers::language::step(front, side, self.level.layout_now())?;
+        if let Some(place) = panel_place(bars) {
+            self.level.layout(ui, &self.look, &step, retype::ready(), place);
+        }
+        Some(step.all[step.to].id.clone())
     }
 
     /// A shortcut of the Windows key. An app opens as itself; the launcher, notifications and

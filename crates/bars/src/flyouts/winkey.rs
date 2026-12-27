@@ -9,7 +9,8 @@
 //! held) replace the action center and the taskbar's icons, all while `launcher.winKey` is on and the native taskbar is
 //! hidden. The shortcuts of Windows' own tools are each a choice of the person (`config.json`,
 //! `replace`): Win+E, Win+I, Win+R, Win+S, Win+Q, Win+V and Win+. for the launcher, Ctrl+Shift+Esc,
-//! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys with Win+Space. Win and a number are the dock's
+//! Win+Shift+S and Print Screen, Alt+Tab, and the volume keys with Win+Space and Win+Backspace
+//! ([`super::retype`]). Win and a number are the dock's
 //! where it replaces the taskbar. Where Explorer doesn't run at all (docs/no-explorer.md), Win+Tab,
 //! the media keys and the shortcuts that were the taskbar's (Win+D, Win+M, Win+Home, Win+X,
 //! Win+Pause) are Glaze's too; the virtual desktops still are Windows' own, and so are Win
@@ -63,11 +64,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput,
     UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
     VK_LBUTTON, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT,
-    VK_BACK, VK_DELETE, VK_DOWN, VK_HOME, VK_LEFT, VK_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
+    VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_HOME, VK_LEFT, VK_PAUSE, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_OEM_1,
     VK_OEM_PERIOD, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT, KillTimer,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, HC_ACTION, IsHungAppWindow, KBDLLHOOKSTRUCT, KillTimer,
     LLKHF_EXTENDED, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_SYSKEYDOWN, WM_TIMER,
 };
@@ -75,7 +76,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::actions::{Direction, MediaAction};
 use crate::arrange::Arrow;
 use crate::drag;
-use crate::flyouts::{Done, unfold};
+use crate::flyouts::{Done, retype, unfold};
 use crate::system::Desk;
 use crate::wake::{Msg, Waker};
 
@@ -124,6 +125,8 @@ pub enum Target {
     Desk(Desk),
     /// Win+Space: the next keyboard layout, with Shift the one before.
     Layout(Direction),
+    /// Win+Backspace: the last words again, in the other language ([`retype`]).
+    Retype,
     /// Win and an arrow, and what comes of it.
     Arrange(Step),
     /// Win+X.
@@ -258,6 +261,26 @@ pub struct Held {
 }
 
 const CTRL: Held = Held { shift: false, ctrl: true, alt: false, win: false };
+
+/// Where a key goes, for those who remember what is typed.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Front {
+    pub window: HWND,
+    /// The mouse was pressed since the key before: the cursor may be elsewhere.
+    pub clicked: bool,
+    /// The key is Shift or the like, and types nothing by itself.
+    pub modifier: bool,
+}
+
+impl Front {
+    fn of(vk: u16) -> Self {
+        // SAFETY: read-only queries; the low bit says whether it was pressed since the last one.
+        let (window, clicked) = unsafe {
+            (GetForegroundWindow(), [VK_LBUTTON, VK_RBUTTON].iter().any(|key| GetAsyncKeyState(i32::from(key.0)) & 1 != 0))
+        };
+        Self { window, clicked, modifier: is_shift_or_ctrl(vk) || is_alt(vk) || is_win(vk) || vk == VK_CAPITAL.0 }
+    }
+}
 
 impl Held {
     fn any(self) -> bool {
@@ -446,7 +469,7 @@ fn by_place(vk: u16, scan: u32) -> u16 {
 }
 
 /// A key that types a character: a letter, a digit or one of the layout's own.
-fn is_letter(vk: u16) -> bool {
+pub(super) fn is_letter(vk: u16) -> bool {
     matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
 }
 
@@ -605,6 +628,14 @@ impl Machine {
                     }
                     self.going = matches!(target, Target::Tile(Command::Focus(_))).then_some(target);
                     return Action::Now(target);
+                }
+                if vk == VK_BACK.0 && !modifiers_down && wants.has(Wants::SOUND) {
+                    // Often after Win+Space, so not only as the first key. The words are typed
+                    // once the Windows key is up: with it they would be shortcuts.
+                    self.combo = true;
+                    self.swallowing = Some(vk);
+                    self.panel = Some(Target::Retype);
+                    return Action::Panel(Target::Retype);
                 }
                 // The first key after the Windows key, if it's a wanted one: only when no modifier
                 // was held before or during the Windows key press.
@@ -896,6 +927,7 @@ fn can_open(target: Target) -> bool {
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut c_void);
     let over_fullscreen = match target {
         Target::Tasks | Target::Capture => true,
+        Target::Retype if !retype::ready() => return false,
         Target::Sound(_)
         | Target::Media(_)
         | Target::App(_)
@@ -951,7 +983,9 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         if is_win(vk) && !ours {
             follow_mouse(down);
         }
-        if down && !ours && action == Action::Pass {
+        if down && ours {
+            retype::on_our_key(vk);
+        } else if down && action == Action::Pass {
             type_on(key, mods);
         }
         if action != Action::Pass || is_win(vk) {
@@ -1024,12 +1058,20 @@ fn held_long(timer: usize) {
 }
 
 /// A key goes through to the program in front: with it, what was typed may be what a snippet
-/// unfolds from.
+/// unfolds from, or in the wrong language.
 fn type_on(key: &KBDLLHOOKSTRUCT, held: Held) {
-    if !Wants(WANTS.load(Ordering::Relaxed)).has(Wants::TYPING) || FULLSCREEN.load(Ordering::Relaxed) {
+    let wants = Wants(WANTS.load(Ordering::Relaxed));
+    if !(wants.has(Wants::TYPING) || wants.has(Wants::SOUND)) || FULLSCREEN.load(Ordering::Relaxed) {
         return;
     }
-    if let Some(hit) = unfold::on_key(key.vkCode as u16, key.scanCode, held) {
+    let front = Front::of(key.vkCode as u16);
+    if wants.has(Wants::SOUND) {
+        retype::on_key(key.vkCode as u16, key.scanCode, held, front);
+    }
+    if !wants.has(Wants::TYPING) {
+        return;
+    }
+    if let Some(hit) = unfold::on_key(key.vkCode as u16, key.scanCode, held, front) {
         HOOK.with(|hook| {
             if let Ok(hook) = hook.try_borrow()
                 && let Some(waker) = &hook.1
@@ -1209,6 +1251,26 @@ mod tests {
         for (vk, down) in [(LWIN, true), (E, true), (E, false), (LWIN, false)] {
             assert_eq!(machine.on_key(vk, down, false, PANELS, NONE), Action::Pass);
         }
+    }
+
+    #[test]
+    fn what_was_typed_changes_its_language_once_the_windows_key_is_up() {
+        const SPACE: u16 = VK_SPACE.0;
+        const BACK: u16 = VK_BACK.0;
+        let wants = PANELS.with(Wants::SOUND, true);
+        let mut machine = Machine::default();
+        for after_space in [true, false] {
+            machine.on_key(LWIN, true, false, wants, NONE);
+            if after_space {
+                assert_eq!(machine.on_key(SPACE, true, false, wants, NONE), Action::Now(Target::Layout(Direction::Right)));
+                assert_eq!(machine.on_key(SPACE, false, false, wants, NONE), Action::Swallow);
+            }
+            assert_eq!(machine.on_key(BACK, true, false, wants, NONE), Action::Panel(Target::Retype));
+            assert_eq!(machine.on_key(BACK, false, false, wants, NONE), Action::Swallow);
+            assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Open(Target::Retype));
+        }
+        machine.on_key(LWIN, true, false, PANELS, NONE);
+        assert_eq!(machine.on_key(BACK, true, false, PANELS, NONE), Action::Pass, "the language keys are Windows' own");
     }
 
     fn run(events: &[(u16, bool, bool)]) -> Vec<Action> {

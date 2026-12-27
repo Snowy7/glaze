@@ -9,12 +9,11 @@ use std::sync::RwLock;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_LBUTTON,
-    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
 
-use super::winkey::Held;
+use super::winkey::{Front, Held};
 
 /// The longest short, in characters.
 pub const LONGEST: usize = 32;
@@ -86,22 +85,18 @@ impl Typed {
 }
 
 /// A key goes down in the program in front. On the hook's thread, which must not wait.
-pub(super) fn on_key(vk: u16, scan: u32, held: Held) -> Option<Hit> {
+pub(super) fn on_key(vk: u16, scan: u32, held: Held, front: Front) -> Option<Hit> {
     thread_local! {
         static TYPED: RefCell<Typed> = RefCell::default();
     }
     TYPED.with(|typed| {
         let mut typed = typed.try_borrow_mut().ok()?;
-        // SAFETY: read-only queries; the low bit says whether it was pressed since the last one.
-        let (window, clicked) = unsafe {
-            (GetForegroundWindow(), [VK_LBUTTON, VK_RBUTTON].iter().any(|key| GetAsyncKeyState(i32::from(key.0)) & 1 != 0))
-        };
-        if clicked || typed.window != window.0 as isize {
+        let window = front.window;
+        if front.clicked || typed.window != window.0 as isize {
             typed.tail.clear();
             typed.window = window.0 as isize;
         }
-        let alone = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_CAPITAL];
-        if alone.iter().any(|key| key.0 == vk) {
+        if front.modifier {
             return None;
         }
         // Ctrl and Alt together are AltGr, which types.

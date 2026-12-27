@@ -7,7 +7,7 @@ use anyhow::Result;
 use glaze_bars::actions::MediaAction;
 use glaze_bars::audio::{Audio, Program, Volume};
 use glaze_bars::flyouts::language::{self, Step};
-use glaze_bars::flyouts::winkey::Sound;
+use glaze_bars::flyouts::winkey::{Sound, WinKey};
 use glaze_bars::media::{Media, MediaInfo};
 use glaze_bars::wake::{Msg, Waker};
 use glaze_ui::icons::Icon;
@@ -24,6 +24,8 @@ use super::look::Look;
 use super::slider::{Drag, level};
 
 const STAYS: Duration = Duration::from_millis(1600);
+/// How often the languages look whether the Windows key is still held, which keeps them open.
+const HELD: Duration = Duration::from_millis(150);
 const FADES: Duration = Duration::from_millis(160);
 const FRAME: Duration = Duration::from_millis(15);
 /// Windows' own step.
@@ -170,9 +172,10 @@ impl Level {
         }
     }
 
-    /// Another keyboard layout was chosen.
-    pub fn layout(&mut self, ui: &mut Ui, look: &Look, step: &Step, place: Place) {
-        let mut keys = Keys::new(&step.all, step.from, step.to);
+    /// Another keyboard layout was chosen; `typed`: something was just typed, which can be typed
+    /// again in it.
+    pub fn layout(&mut self, ui: &mut Ui, look: &Look, step: &Step, typed: bool, place: Place) {
+        let mut keys = Keys::new(&step.all, step.from, step.to, typed);
         if let Some(What::Layouts(old)) = self.shown.as_ref().map(|shown| &shown.what)
             && old.same_row(&keys)
         {
@@ -257,6 +260,11 @@ impl Level {
             let _ = shown.paint(ui, look);
         }
         let Some(shown) = self.shown.as_mut().filter(|s| !s.over && now >= s.until) else { return };
+        if matches!(shown.what, What::Layouts(_)) && WinKey::held() {
+            shown.until = now + HELD;
+            let _ = shown.surface.set_alpha(255);
+            return;
+        }
         let left = 1.0 - (now - shown.until).as_secs_f32() / FADES.as_secs_f32();
         if left <= 0.0 || shown.surface.set_alpha((left * 255.0) as u8).is_err() {
             self.leave();
@@ -454,7 +462,7 @@ pub(super) fn samples(text: &mut Text, look: &Look) -> Vec<(&'static str, Displa
         layout("04190419", "Russian"),
         layout("e0010411", "Microsoft IME"),
     ];
-    let chosen = |layouts: &[language::Layout], at| What::Layouts(Keys::new(layouts, at, at));
+    let chosen = |layouts: &[language::Layout], at| What::Layouts(Keys::new(layouts, at, at, at == 1));
     [
         ("volume", What::Volume(Volume { level: 0.64, muted: false })),
         ("muted", What::Volume(Volume { level: 0.64, muted: true })),
