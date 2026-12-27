@@ -196,6 +196,16 @@ impl Client {
         found
     }
 
+    /// Leaves what `plate` wants in its mailbox and wakes the engine. While none runs (it starts,
+    /// or starts again), the next one finds it there.
+    fn publish(&self, plate: &mut Plate, request: &Request) -> bool {
+        if let Some(engine) = self.engine() {
+            return plate.channel.publish(engine, request);
+        }
+        plate.channel.write(request);
+        true
+    }
+
     /// Sends `request`; whether the engine took it.
     fn send(&self, request: &Request) -> bool {
         let Some(engine) = self.engine() else {
@@ -252,7 +262,7 @@ impl Backdrop for Client {
         plate.channel.write(&request);
         // An engine that is loading a wallpaper takes no message in time. It finds the glass in
         // the channel when it gets to it; without that, the surface stayed bare until reopened.
-        if !self.send(&request) && !self.engine().is_some_and(|engine| plate.channel.publish(engine, &request)) {
+        if !self.send(&request) && !self.publish(&mut plate, &request) {
             return false;
         }
         stack::open(client);
@@ -263,10 +273,14 @@ impl Backdrop for Client {
     }
 
     fn style(&self, client: HWND, style: &GlassStyle) {
-        self.send(&Request::Style {
-            client,
-            style: style_wire(style),
-        });
+        let style = style_wire(style);
+        // For an engine that starts later: it only knows the mailbox.
+        if let Some(plate) = self.plates.borrow_mut().iter_mut().find(|p| p.client == client) {
+            plate.channel.style = style;
+            let request = plate.request();
+            plate.channel.write(&request);
+        }
+        self.send(&Request::Style { client, style });
     }
 
     fn place(&self, client: HWND, shape: Shape, radius: f32) {
@@ -277,14 +291,11 @@ impl Backdrop for Client {
         if plate.shape == shape && plate.radius == radius {
             return;
         }
-        let Some(engine) = self.engine() else {
-            return;
-        };
         let previous = (plate.shape, plate.radius);
         plate.shape = shape;
         plate.radius = radius;
         let request = plate.request();
-        if !plate.channel.publish(engine, &request) {
+        if !self.publish(plate, &request) {
             (plate.shape, plate.radius) = previous;
         }
     }
@@ -298,13 +309,10 @@ impl Backdrop for Client {
         if plate.material == material {
             return;
         }
-        let Some(engine) = self.engine() else {
-            return;
-        };
         let previous = plate.material;
         plate.material = material;
         let request = plate.request();
-        if !plate.channel.publish(engine, &request) {
+        if !self.publish(plate, &request) {
             plate.material = previous;
         }
     }

@@ -234,6 +234,9 @@ fn run(args: Args, config: Config, theme: LoadedTheme, gpu: gpu::Opening) -> Res
         .inspect_err(|e| log::error!("glass overlays unavailable: {e:#}"))
         .ok()
         .flatten();
+    if let Some(overlays) = &overlays {
+        overlays.adopt();
+    }
 
     let mut trimmer = Trimmer::new(engine.theme_dir());
     startup::ready("wallpaper", "loop_ms");

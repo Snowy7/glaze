@@ -23,6 +23,8 @@
 //! posts one wake. The engine takes at most one snapshot per display frame; repeated geometry
 //! costs nothing and a busy/cold engine never blocks an animating shell. Open and close stay
 //! ordered in the request queue, including requests received while a cold open is being built.
+//! The mailbox outlives an engine: one that starts (again) takes over the glass of every window
+//! on screen from there ([`Overlays::adopt`]).
 //!
 //! **Memory and warmth.** Nothing exists until the first overlay opens. WGC's first frame takes
 //! ~100-250 ms after a session starts, so the capture device, sessions and DirectComposition
@@ -71,13 +73,13 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_DESTROY, GWL_EXSTYLE,
-    GWLP_USERDATA, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsWindow, MSG,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_DESTROY, EnumWindows, GWL_EXSTYLE,
+    GWLP_USERDATA, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsWindow, IsWindowVisible, MSG,
     OBJID_WINDOW, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW, PostMessageW, RegisterClassExW,
     RegisterWindowMessageW, SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE,
     WINEVENT_OUTOFCONTEXT, WM_APP, WM_COPYDATA, WNDCLASSEXW, WS_EX_TOPMOST,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 pub use self::capture::Counts;
 use self::capture::{CaptureDevice, CopyTimer, Session};
@@ -592,6 +594,24 @@ impl Overlays {
             gpu_lost: false,
             failure: None,
         })
+    }
+
+    /// Takes over the glass of the windows on screen that had it from an engine before this one,
+    /// or asked while none ran: what each wants is still in its mailbox. For the engine's start.
+    pub fn adopt(&self) {
+        unsafe extern "system" fn inspect(client: HWND, inbox: LPARAM) -> BOOL {
+            // SAFETY: `adopt` passes its own inbox, alive for the whole enumeration.
+            let inbox = unsafe { &*(inbox.0 as *const Inbox) };
+            // SAFETY: a read-only query. A hidden window wants its glass when it shows.
+            if unsafe { IsWindowVisible(client) }.as_bool() {
+                inbox.woken(client);
+            }
+            true.into()
+        }
+        // SAFETY: the callback runs only during this call.
+        if let Err(e) = unsafe { EnumWindows(Some(inspect), LPARAM(Rc::as_ptr(&self.inbox) as isize)) } {
+            log::warn!("glass overlays: windows with glass not found: {e:#}");
+        }
     }
 
     /// Caps captured frames at the theme's frame rate (`engine.fps`) when that is below the
