@@ -46,14 +46,9 @@ pub struct Look {
 }
 
 impl Look {
-    /// White pages behind the tray can wash out white icons even with a large
-    /// blur radius. Back the panel with its own surface while preserving tint.
+    /// The glass of a panel, which lies over windows ([`backed`]).
     pub(super) fn panel_material(&self, mut material: GlassMaterial, scale: f32) -> GlassMaterial {
-        let tint = material.tint;
-        let backing = (1.0 - tint.a) * if self.resolved.dark() { 0.56 } else { 0.40 };
-        let alpha = tint.a + backing;
-        let surface = self.resolved.color.surface.with_alpha(backing / alpha);
-        material.tint = glaze_ui::theme::over(surface, tint).with_alpha(alpha);
+        material.tint = backed(material.tint, self.resolved.color.surface, self.resolved.dark());
         material.blur *= scale;
         material
     }
@@ -411,8 +406,16 @@ impl Look {
     }
 }
 
+/// The tint of glass over windows: white pages behind it can wash out white text even with a
+/// large blur radius, so `surface` backs it, in the tint's own tone.
+pub(crate) fn backed(tint: Rgba, surface: Rgba, dark: bool) -> Rgba {
+    let backing = (1.0 - tint.a) * if dark { 0.56 } else { 0.40 };
+    let alpha = tint.a + backing;
+    glaze_ui::theme::over(surface.with_alpha(backing / alpha), tint).with_alpha(alpha)
+}
+
 /// How opaque a panel is with nothing blurring what is behind it.
-const COVERING: f32 = 0.97;
+pub(crate) const COVERING: f32 = 0.97;
 
 /// The rounded styles' panels are islands of their own; the others keep to Windows' corners.
 fn panel_radius(style: glaze_ui::Style) -> f32 {

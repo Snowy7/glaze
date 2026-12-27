@@ -1779,7 +1779,7 @@ fn a_wallpapers_glass_counts_once() {
         let mut placed = placed.clone();
         placed.appearance.insert("opacity".into(), json!(opacity));
         placed.appearance.insert("blur".into(), json!(blur));
-        plate_material(&placed, skin, &Knobs::default(), 1.0).unwrap()
+        plate_material(&placed, skin, &Knobs::default(), 1.0, false).unwrap()
     };
     let plain = material(&look::Skin::default(), 0.46, 12.0);
     assert!((plain.clarity - 0.94).abs() < 0.001 && (plain.blur - 12.0).abs() < 0.001);
@@ -1790,6 +1790,24 @@ fn a_wallpapers_glass_counts_once() {
     };
     let design = material(&skin, 0.25, 18.0);
     assert!((design.clarity - 0.75).abs() < 0.001 && (design.blur - 18.0).abs() < 0.001, "{design:?}");
+}
+
+/// One above the windows has to stay readable over a white page and over a dark one.
+#[test]
+fn a_floating_widget_reads_over_any_window() {
+    let rect = Rect::new(0.0, 0.0, 300.0, 220.0);
+    for (text, tint) in [("light", "#1c2230"), ("dark", "#f2f3f7")] {
+        let mut placed = fixture("clock", temp("floating-ink")).placed;
+        placed.appearance.insert("text".into(), json!(text));
+        placed.appearance.insert("tint".into(), json!(tint));
+        let (tokens, _) = surface_tokens(&placed, &look::Skin::default(), &Knobs::default(), 1.0, rect, false, true);
+        for window in [Rgba::rgb8([255; 3], 1.0), Rgba::rgb8([16; 3], 1.0)] {
+            let face = crate::glass::tone::face(&tokens.glass.unwrap(), window, 220.0);
+            let contrast = |ink: Rgba| glaze_ui::theme::contrast(glaze_ui::theme::over(ink, face), face);
+            assert!(contrast(tokens.colors.text) >= 4.5, "{text}: {:.2} on {face:?}", contrast(tokens.colors.text));
+            assert!(contrast(tokens.colors.text_dim) >= 3.0, "{text}: dim {:.2} on {face:?}", contrast(tokens.colors.text_dim));
+        }
+    }
 }
 
 /// A second display that drops out while it wakes must not send its widgets across and back.

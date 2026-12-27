@@ -3375,6 +3375,10 @@ impl Bars {
         self.subscribe();
         self.dirty();
     }
+    /// The displays a film or a game fills right now, whether it has the focus or not.
+    pub fn full_displays(&self) -> &[String] {
+        &self.full_displays
+    }
     /// Freeze background providers on every screen during core's conservative game hint.
     pub fn set_game_activity(&mut self, active: bool) {
         if self.game_active == active { return; }

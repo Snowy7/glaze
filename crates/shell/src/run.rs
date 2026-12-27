@@ -290,6 +290,9 @@ fn run() -> Result<()> {
         at = shell.drain(&mut ui, &mut wakes, at, poll_widgets);
         shell.studio_tick(&mut ui);
         shell.bars.tick(&mut ui);
+        if let Some(widgets) = &mut shell.widgets {
+            widgets.set_full_displays(&mut ui, shell.bars.full_displays());
+        }
         wakes.spent("bars.tick", at);
         if widgets_pending {
             widgets_pending = false;

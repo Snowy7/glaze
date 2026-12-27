@@ -87,10 +87,13 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
     // Choosers' open catalogues, drawn over the page once everything else is.
     let mut later = crate::panel::choosers::Later::new();
     let mut groups = Vec::new();
-    for setting in manifest.settings.iter().filter(|s| {
+    // Where it stands goes with its size.
+    let shown = |s: &&Setting| {
         !matches!(s, Setting::Font { .. })
+            && s.key() != glaze_widgets::registry::ON_TOP
             && crate::panel::options::visible(&instance.widget, s, &resolved)
-    }) {
+    };
+    for setting in manifest.settings.iter().filter(shown) {
         let group = control_group(setting);
         if !groups.contains(&group) {
             groups.push(group);
@@ -100,11 +103,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
         let repeated_heading = manifest
             .settings
             .iter()
-            .filter(|setting| {
-                control_group(setting) == heading
-                    && !matches!(setting, Setting::Font { .. })
-                    && crate::panel::options::visible(&instance.widget, setting, &resolved)
-            })
+            .filter(|setting| control_group(setting) == heading && shown(setting))
             .all(|setting| matches!(crate::panel::options::presentation(setting), Setting::Select { label, .. } if label == heading));
         group(
             b,
@@ -119,11 +118,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                     photos(app, b, c, instance, &resolved, &base);
                     return;
                 }
-                for setting in manifest.settings.iter().filter(|s| {
-                    control_group(s) == heading
-                        && !matches!(s, Setting::Font { .. })
-                        && crate::panel::options::visible(&instance.widget, s, &resolved)
-                }) {
+                for setting in manifest.settings.iter().filter(|s| control_group(s) == heading && shown(s)) {
                     manifest_control(app, b, c, &mut later, &base, &resolved, setting, instance, manifest);
                 }
             },
@@ -131,6 +126,11 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
     }
     group(b, c, "Size", |b, c| {
         size_controls(b, c, instance);
+        if manifest.setting(glaze_widgets::registry::ON_TOP).is_some() {
+            let on = app.registry.floats(instance);
+            let edit = Edit::new(DocId::Widgets, format!("{base}/settings/{}", glaze_widgets::registry::ON_TOP), "Stay on top");
+            toggle(b, c, "Stay on top", "Above your windows, except in full screen", on, Action::Toggle(edit, on));
+        }
         if !app.panel.as_ref().unwrap().windowed {
             notice(b, c, "On the desktop, drag it to move it and its corner brackets to resize it.");
         }

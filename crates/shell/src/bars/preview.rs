@@ -149,9 +149,17 @@ fn plain(tokens: &Tokens) -> Rgba {
     }
 }
 
-/// A popup's tokens: it stands over windows, so without glass that shows it covers them.
-pub(super) fn covering(tokens: Tokens) -> Tokens {
-    if tokens.material.is_some() && glaze_ui::glass::available() { tokens } else { without_glass(tokens) }
+/// A popup's tokens: it stands over windows, so its glass is backed as a panel's is, and
+/// without glass that shows it covers them.
+pub(super) fn covering(mut tokens: Tokens) -> Tokens {
+    match &mut tokens.material {
+        Some(m) if glaze_ui::glass::available() => {
+            let dark = tokens.theme.scheme == glaze_ui::Scheme::Dark;
+            m.tint = crate::flyouts::look::backed(m.tint, tokens.theme.color.surface, dark);
+            tokens
+        }
+        _ => without_glass(tokens),
+    }
 }
 
 /// Without glass, which would have to follow every move for a card this small. A thin edge parts

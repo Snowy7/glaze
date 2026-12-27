@@ -1101,9 +1101,11 @@ fn widgets(app: &App, b: &mut B, c: &mut Col) {
             }
         }
     });
-    group(b, c, "", |b, c| {
-        setting(app, b, c, "always_on_top", "Floating widgets", "They stay above your windows")
-    });
+    if crate::editing::widgets::any_floats(app) {
+        group(b, c, "", |b, c| {
+            setting(app, b, c, "always_on_top", "Floating widgets", "Show those that stay on top")
+        });
+    }
     {
         group(b, c, "Look", |b, c| {
             row(

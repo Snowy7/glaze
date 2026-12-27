@@ -6,7 +6,12 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value};
 
-use crate::manifest::{PLUGIN_MANIFEST, PluginManifest, WidgetManifest};
+use crate::layout::Instance;
+use crate::manifest::{PLUGIN_MANIFEST, PluginManifest, Preset, Setting, WidgetManifest};
+
+/// The setting that keeps a widget above the windows. Every widget has it but those made to be
+/// there. It lives among an instance's settings, where an older Glaze passes over it.
+pub const ON_TOP: &str = "on_top";
 
 pub struct Installed {
     pub manifest: WidgetManifest,
@@ -33,9 +38,22 @@ fn roots(user: Option<PathBuf>, bundled: Option<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
+impl Installed {
+    /// Whether this widget stands above the windows: made for it, or told to.
+    pub fn floats(&self, instance: &Instance) -> bool {
+        self.manifest.preset == Preset::Overlay
+            || instance.settings.get(ON_TOP).and_then(Value::as_bool).unwrap_or(false)
+    }
+}
+
 impl Registry {
     pub fn get(&self, id: &str) -> Option<&Installed> {
         self.widgets.get(id)
+    }
+
+    /// Whether this one stands above the windows ([`Installed::floats`]).
+    pub fn floats(&self, instance: &Instance) -> bool {
+        self.get(&instance.widget).is_some_and(|installed| installed.floats(instance))
     }
 
     /// The installed widget that replaced `old` (its manifest's `replaces`), with the settings
@@ -138,6 +156,18 @@ pub fn builtins() -> Registry {
     for (id, manifest) in component_faces() {
         widgets.entry(id).or_insert(Installed { manifest });
     }
+    for Installed { manifest } in widgets.values_mut() {
+        if manifest.preset == Preset::Desktop && manifest.setting(ON_TOP).is_none() {
+            manifest.settings.push(Setting::Boolean {
+                key: ON_TOP.into(),
+                label: "Stay on top".into(),
+                group: None,
+                faces: None,
+                when: BTreeMap::new(),
+                default: false,
+            });
+        }
+    }
     Registry { widgets }
 }
 
@@ -181,6 +211,20 @@ fn component_faces() -> Vec<(String, WidgetManifest)> {
 mod tests {
     /// A face's `options` become its widget's settings: they parse as the settings schema, fill
     /// their defaults, refuse bad values and persist in the instance's `settings`.
+    #[test]
+    fn every_widget_can_stay_on_top() {
+        use serde_json::json;
+        let registry = builtins();
+        assert_eq!(registry.get("media-pill").unwrap().manifest.setting(ON_TOP), None, "it always is");
+        let mut instance: Instance = serde_json::from_value(json!({
+            "instance": "clock-1", "widget": "clock", "monitor": "", "cell": [0, 0], "size": [6, 4],
+        })).unwrap();
+        assert!(!registry.floats(&instance));
+        instance.settings = registry.get("clock").unwrap().manifest
+            .check_settings(Map::from_iter([(ON_TOP.to_owned(), json!(true))])).unwrap();
+        assert!(registry.floats(&instance));
+    }
+
     #[test]
     fn face_options_parse_default_and_persist_as_widget_settings() {
         use crate::layout::Layout;

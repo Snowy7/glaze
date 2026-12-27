@@ -349,6 +349,7 @@ pub struct Widgets {
     holds: Holds,
     held: bool,
     game_active: bool,
+    full_displays: Vec<String>,
     hidden: bool,
     reconcile_needed: bool,
     order_due: Option<Instant>,
@@ -494,6 +495,7 @@ impl Widgets {
             holds,
             held: false,
             game_active: false,
+            full_displays: Vec::new(),
             hidden: false,
             reconcile_needed: true,
             order_due: None,
@@ -915,6 +917,17 @@ impl Widgets {
         }
     }
 
+    /// The displays a film or a game fills, as the bars know them: nothing floats above those.
+    pub fn set_full_displays(&mut self, ui: &mut Ui, displays: &[String]) {
+        if self.full_displays != displays {
+            self.full_displays = displays.to_vec();
+            if self.entries.values().any(|entry| entry.topmost) {
+                self.reconcile_needed = true;
+                self.poll(ui);
+            }
+        }
+    }
+
     pub fn set_game_activity(&mut self, active: bool) {
         self.game_active = active;
         if !active {
@@ -985,13 +998,7 @@ impl Widgets {
                 .entries
                 .values()
                 .find(|entry| {
-                    entry.model.visible
-                        && self
-                            .registry
-                            .get(&entry.model.placed.widget)
-                            .is_some_and(|widget| {
-                                widget.manifest.preset != glaze_widgets::manifest::Preset::Overlay
-                            })
+                    entry.model.visible && !entry.topmost
                 })
                 .is_some_and(|entry| !entry.surface.desktop_order_valid())
             {
@@ -1512,9 +1519,10 @@ impl Widgets {
         }
         let system = glaze_bars::accent::read();
         for instance in &shown {
-            let Some(manifest) = self.registry.get(&instance.widget).map(|i| &i.manifest) else {
+            let Some(installed) = self.registry.get(&instance.widget) else {
                 continue;
             };
+            let manifest = &installed.manifest;
             let Some(device) = layout::show_on(&instance.monitor, &devices, primary) else {
                 continue;
             };
@@ -1537,15 +1545,20 @@ impl Widgets {
             );
             let placed = layout::place(instance, manifest, &grid, &appearance);
             let rect = screen_rect(&grid, placed.cell, placed.size, screen);
-            let overlay = manifest.preset == glaze_widgets::manifest::Preset::Overlay;
+            let overlay = installed.floats(instance);
             let lifted = self.studio_active && self.studio_lift.contains(&instance.instance);
             let topmost = (overlay && !self.editing) || lifted;
             let wanted = manifest
                 .fit_size(instance.size.map(f64::from), [grid.cols, grid.rows])
                 .is_some()
                 && (self.editing || effective.overlay || !overlay);
-            let covered = !(self.editing || lifted || overlay)
-                && self.covered.get(monitor).copied().unwrap_or(false);
+            let covered = !(self.editing || lifted)
+                && if overlay {
+                    // Above the windows, but never above a film or a game.
+                    self.game_active || self.full_displays.iter().any(|full| full == device)
+                } else {
+                    self.covered.get(monitor).copied().unwrap_or(false)
+                };
             let presence = Presence::of(wanted, self.hidden || covered);
             let visible = presence == Presence::Shown;
             let fresh = !self.entries.contains_key(&instance.instance);
@@ -1611,6 +1624,7 @@ impl Widgets {
                 screen.dpi as f32 / 96.0,
                 rect,
                 local_plate,
+                topmost,
             );
             next_tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
             let corner_override = instance
@@ -2430,6 +2444,33 @@ impl Widgets {
             }
             return;
         }
+        // One in front of the windows is carried by whatever part of it is held; a press that
+        // goes nowhere is still a click.
+        if self.drag.as_ref().is_some_and(|drag| drag.id == id) {
+            match event {
+                Event::Move(p) => {
+                    self.update_drag_pointer(p.screen);
+                    self.motion_frame = true;
+                    return;
+                }
+                Event::Release(p, Button::Left) => {
+                    self.update_drag_pointer(p.screen);
+                    self.drag_frame(ui, Stamp::now(), Instant::now());
+                    if self.drag.as_ref().is_some_and(|drag| drag.target.is_some()) {
+                        self.drop_drag(ui);
+                        let m = &mut self.entries.get_mut(&id).unwrap().model;
+                        m.dirty |= m.pressed.take().is_some();
+                        return;
+                    }
+                    self.cancel_drag();
+                }
+                Event::Key(27) => {
+                    self.cancel_drag();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Event::Key(key) = event
             && self.widget_key(ui, &id, *key)
         {
@@ -2464,6 +2505,11 @@ impl Widgets {
                 entry.model.focus = entry.model.pressed.filter(|&h| h == view::FIELD);
                 entry.model.notice = None;
                 entry.model.dirty = true;
+                if entry.topmost && over != Some(view::FIELD) && !self.studio_active && self.layout_error.is_none() {
+                    // SAFETY: capture is paired with release/cancel/drop on our own surface.
+                    unsafe { SetCapture(entry.surface.hwnd()) };
+                    self.begin_drag(&id, None, p.screen);
+                }
             }
             Event::Move(p) => {
                 let entry = self.entries.get_mut(&id).unwrap();
@@ -4354,8 +4400,10 @@ impl Widgets {
         entry.rect = live;
         entry.monitor = monitor;
         entry.dpi_scale = scale;
+        // Its landing place would lie behind the windows.
+        let floating = entry.topmost;
         if redraw {
-            if let Err(e) = paint(entry, ui, now, instant, true, self.host) {
+            if let Err(e) = paint(entry, ui, now, instant, self.editing, self.host) {
                 log::warn!("widget resize: {e:#}");
             }
         } else {
@@ -4368,8 +4416,9 @@ impl Widgets {
         }
         let ghost_radius = view::plate_radius(&entry.model, target_rect, scale);
         let ghost_key = (monitor, cell, size, valid);
-        let need_ghost = self.ghost.is_none() || prev_ghost != Some(ghost_key);
-        if self.ghost.is_none()
+        let need_ghost = !floating && (self.ghost.is_none() || prev_ghost != Some(ghost_key));
+        if !floating
+            && self.ghost.is_none()
             && let Some(host) = self.host
         {
             match Surface::new(
@@ -4611,6 +4660,7 @@ impl Widgets {
                         self.studio_skin.as_ref().unwrap_or(&self.skin),
                         &self.knobs,
                         monitor.dpi as f32 / 96.0,
+                        e.topmost && !self.studio_active,
                     );
                     // Lifted widgets use the same popup backdrop channel as bars and flyouts.
                     // The desktop publisher keeps the HWND id, so the engine excludes doubles.
@@ -5048,11 +5098,13 @@ fn studio_raw(path: &std::path::Path) -> Value {
 /// from the wallpaper's skin), under the user's controls (`config.json` › `look.widgets`, else
 /// `look`) by the kit's one rule (`GlassMaterial::tuned`), as the bars and flyouts. A widget's
 /// own `blur` or `opacity` (its `appearance` in `widgets.json`) overrides the look for it alone.
+/// One `floating` above the windows is backed as a panel is.
 fn plate_material(
     placed: &glaze_widgets::layout::Placed,
     skin: &look::Skin,
     knobs: &Knobs,
     scale: f32,
+    floating: bool,
 ) -> Option<Material> {
     let number = |map: &serde_json::Map<String, Value>, key| {
         map.get(key).and_then(Value::as_f64).map(|v| v as f32)
@@ -5090,7 +5142,11 @@ fn plate_material(
         blur: number(&placed.own, "blur"),
         ..Knobs::default()
     };
-    let m = base.tuned(style, &own.over(*knobs));
+    let mut m = base.tuned(style, &own.over(*knobs));
+    if floating && let Some(body) = own_body(placed, &Knobs::default(), style) {
+        let dark = a.get("text").and_then(Value::as_str) != Some("dark");
+        m.tint = crate::flyouts::look::backed(m.tint, body, dark);
+    }
     Some(Material {
         blur: m.blur * scale,
         ..m
@@ -5173,13 +5229,24 @@ fn own_body(placed: &glaze_widgets::layout::Placed, knobs: &Knobs, style: glaze_
 }
 
 /// A widget's tokens, and the plate it draws itself where it gets no glass. Resolves ink from the
-/// same material sent to the wallpaper engine, over this widget's backdrop.
-fn surface_tokens(placed: &glaze_widgets::layout::Placed, skin: &look::Skin, knobs: &Knobs, scale: f32, rect: Rect, local_plate: bool) -> (Tokens, Option<Rgba>) {
+/// same material sent to the wallpaper engine, over this widget's backdrop. One that is `floating`
+/// above windows covers them as a panel does: nothing blurs their text behind it.
+#[allow(clippy::too_many_arguments)]
+fn surface_tokens(placed: &glaze_widgets::layout::Placed, skin: &look::Skin, knobs: &Knobs, scale: f32, rect: Rect, local_plate: bool, floating: bool) -> (Tokens, Option<Rgba>) {
     let mut tokens = tokens(&placed.appearance);
-    let Some(body) = own_body(placed, knobs, glaze_ui::theme::active()) else { return (tokens, None) };
-    let under = crate::glass::tone::backdrop(Some(rect), tokens.colors.text.r > 0.5);
+    let Some(mut body) = own_body(placed, knobs, glaze_ui::theme::active()) else { return (tokens, None) };
+    if floating {
+        body.a = body.a.max(crate::flyouts::look::COVERING);
+    }
+    let light_text = tokens.colors.text.r > 0.5;
+    let under = if floating {
+        // Any window can lie behind it: the ink holds over the one that is hardest on it.
+        Rgba::rgb8(if light_text { [255; 3] } else { [16; 3] }, 1.0)
+    } else {
+        crate::glass::tone::backdrop(Some(rect), light_text)
+    };
     let material = (!local_plate && placed.appearance.get("surface").and_then(Value::as_str) != Some("solid"))
-        .then(|| plate_material(placed, skin, knobs, scale)).flatten();
+        .then(|| plate_material(placed, skin, knobs, scale, floating)).flatten();
     let surface = material.map_or_else(|| glaze_ui::theme::over(body, under), |m| crate::glass::tone::face(&m, under, rect.width().min(rect.height()) / scale));
     tokens.colors.text = crate::glass::tone::ink(surface, 4.5, 0.88);
     tokens.colors.text_dim = crate::glass::tone::ink(surface, 3.0, 0.72);

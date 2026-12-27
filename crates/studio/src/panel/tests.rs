@@ -1309,6 +1309,10 @@ fn every_setting_has_a_place_to_scroll_to() {
     use crate::settings::{SETTINGS, Setting};
     let mut ui = Ui::new().unwrap();
     let mut app = crate::goldens::window_app(true, &ui, (1000, 700));
+    // The switch for floating widgets is there with the first of them.
+    assert!(!crate::search::ids(&app).contains(&"setting:always_on_top".to_owned()));
+    app.run(Action::Set(crate::actions::Edit::new(DocId::Widgets, "/instances/0/settings/on_top", "Stay on top"), json!(true)));
+    assert!(crate::search::ids(&app).contains(&"setting:always_on_top".to_owned()));
     let mut missing = Vec::new();
     for (i, first) in SETTINGS.iter().enumerate() {
         if SETTINGS[..i].iter().any(|s| s.place == first.place) {

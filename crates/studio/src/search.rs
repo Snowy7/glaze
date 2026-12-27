@@ -40,12 +40,18 @@ const GROUPS: [&str; 8] = [
 ];
 const MAX: usize = 9;
 
+#[cfg(test)]
+pub(crate) fn ids(app: &App) -> Vec<String> {
+    all(app).into_iter().map(|entry| entry.id).collect()
+}
+
 fn all(app: &App) -> Vec<Entry> {
     let mut out = Vec::new();
     for s in SETTINGS {
         if matches!(s.id, "reports" | "forget") && !glaze_telemetry::available() { continue; }
         if matches!(s.id, "top_displays" | "dock_displays")
             && (app.monitors.len() < 2 || app.docs.split_bars()) { continue; }
+        if s.id == "always_on_top" && !crate::editing::widgets::any_floats(app) { continue; }
         out.push(Entry {
             title: s.label.into(),
             section: s.place.crumb().into(),

@@ -34,8 +34,14 @@ publishes each active frame. Widgets never capture the desktop. Frosted glass ov
 rain-city engine was inspected live; the final README screenshot is pending the next desktop window.
 
 The overlay preset (including media-pill) uses an activating topmost `Kind::Popup` surface and follows `overlay`. While arranging it moves into the desktop band, then returns to its configured layer on exit.
-Desktop presets stay in the desktop band below ordinary apps. Live glass over an app behind a topmost
-widget still needs the engine's overlay consumer; the wallpaper plate seam does not capture apps.
+Desktop presets stay in the desktop band below ordinary apps, until **Stay on top** is on in the
+widget's menu or in Studio: the setting `on_top`, which every such widget has
+(`registry::ON_TOP`, `Registry::floats`). It then lives above the windows as the overlay preset
+does, with glass over the apps behind it. A drag from anywhere but a text field moves it, without
+the edit mode; a press that does not move stays a click. All of these hide while a full-screen
+program or a game is in front on their display, and Ctrl+Alt+Shift+O, the tray and Studio's
+"Floating widgets" hide and show them together (`overlay`). Without glass, their plate is at least as
+opaque as a panel's (`flyouts::look::COVERING`), so the text of a window never runs into theirs.
 
 ## Edit mode
 
