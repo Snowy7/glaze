@@ -26,6 +26,9 @@ pub struct SystemConfig {
     /// program's priority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreground_first: Option<bool>,
+    /// Windows Terminal in the theme's colors (default off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_colors: Option<bool>,
     /// Program names (`handbrake.exe`) that never wait for the app in front, with everything
     /// they start.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -71,7 +74,7 @@ mod tests {
                 .unwrap()
                 .contains("\"system\"")
         );
-        let config = Config::parse(r#"{"system":{"game_mode":false,"show_hidden":true,"power_mode":"efficiency","game_activity":true,"foreground_first":false,"foreground_first_exempt":["a.exe"]}}"#).unwrap();
+        let config = Config::parse(r#"{"system":{"game_mode":false,"show_hidden":true,"power_mode":"efficiency","game_activity":true,"foreground_first":false,"terminal_colors":true,"foreground_first_exempt":["a.exe"]}}"#).unwrap();
         assert_eq!(
             Config::parse(&serde_json::to_string(&config).unwrap()).unwrap(),
             config

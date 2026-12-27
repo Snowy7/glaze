@@ -19,7 +19,7 @@ pub struct Theme {
     pub line: u32,
     pub text: u32,
     pub accent: u32,
-    /// Other colors of the palette, for the card's picture.
+    /// Other colors of the palette, for the card's picture and Windows Terminal.
     pub more: [u32; 4],
     pub clarity: f32,
     pub corners: f32,

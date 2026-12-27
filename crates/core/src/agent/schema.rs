@@ -278,6 +278,7 @@ fn doc_schema(doc: DocId) -> Value {
                 "/system/power_mode": { "type": "enum", "values": ["efficiency", "balanced", "performance"] },
                 "/system/game_activity": { "type": "boolean", "default": true },
                 "/system/foreground_first": { "type": "boolean", "default": true, "description": "While the processor is full, the app in front goes first and busy background programs wait. Games and Windows' own programs are never touched." },
+                "/system/terminal_colors": { "type": "boolean", "default": false, "description": "Windows Terminal shows the theme's colors. A color scheme chosen in Terminal itself still counts, and its settings are not changed." },
                 "/system/foreground_first_exempt": { "type": "array", "items": "program name, e.g. 'handbrake.exe'", "description": "Programs that never wait, with everything they start." },
                 "/engine/gpu": { "type": "enum", "values": ["auto", "integrated", "high-performance"] },
                 "/engine/idle_fps": { "type": "integer|null", "range": [5, 60], "note": "Additional limit after 60 seconds without input." },

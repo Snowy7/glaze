@@ -102,6 +102,7 @@ windows_apps	Apps	Windows	apps light dark mode
 windows_corners	Corners	Windows	window corners rounded square
 windows_material	Window material	Windows	mica acrylic backdrop
 pointer	Pointer	Windows	cursor mouse pointer dark light
+terminal_colors	Windows Terminal in the theme's colors	Windows	terminal console powershell command prompt cmd color scheme
 window_edge	Window edge	Windows	border edge
 title_bar	Title bar	Windows	caption
 title_text	Title text	Windows	caption text

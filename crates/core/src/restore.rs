@@ -219,9 +219,11 @@ fn restore_all(report: &mut Report, keep_desktop: bool) {
 
 /// The theme's Windows styling (accent, dark mode, cursors, DWM frames on allowlisted windows):
 /// creating the controller undoes a crashed run's journal; dropping it waits for the worker.
+/// Windows Terminal's colors go with it.
 fn restore_styling() -> Result<bool> {
+    let terminal = glaze_tweaks::terminal::set(None)?;
     let journal = glaze_tweaks::palette::local_dir()?.join("undo.json");
-    let pending = journal.exists();
+    let pending = journal.exists() || terminal;
     let mut tweaks = glaze_tweaks::Tweaks::new()?;
     tweaks.deactivate();
     drop(tweaks);

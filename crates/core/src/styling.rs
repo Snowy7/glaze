@@ -11,11 +11,11 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use glaze_config::Config;
+use glaze_config::{Color, Config, Paint, themes};
 use glaze_desktop::{ConfigWatcher, watch_config};
-use glaze_theme::{LoadedTheme, WindowsStyle};
-use glaze_tweaks::Tweaks;
+use glaze_theme::{LoadedTheme, WindowsStyle, windows::Resolved};
 use glaze_tweaks::palette::{self, PaletteWatcher};
+use glaze_tweaks::{Tweaks, terminal};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
@@ -32,6 +32,8 @@ pub struct Styling {
     theme: Option<(PathBuf, Option<WindowsStyle>)>,
     /// The user's look, as last read from `config.json`.
     look: glaze_config::Look,
+    /// Whether Windows Terminal follows (`system.terminal_colors`).
+    terminal: bool,
     /// The config's theme the last time we looked. Like the wallpaper, we
     /// only switch when this changes, so a `THEME` override on the command
     /// line stays in effect through unrelated config edits.
@@ -64,10 +66,12 @@ impl Styling {
     /// [`WM_STYLE_PALETTE`], and call [`Self::follow_config`] on [`WM_STYLE_CONFIG`].
     pub fn new(config_theme: &str) -> Result<Self> {
         let tweaks = Tweaks::new().context("undo journal")?;
+        let config = Config::load().unwrap_or_default();
         Ok(Self {
             tweaks,
             theme: None,
-            look: Config::load().map(|c| c.look).unwrap_or_default(),
+            look: config.look,
+            terminal: config.system.terminal_colors == Some(true),
             config_theme: config_theme.to_owned(),
             _palette: palette::watch(post_here(WM_STYLE_PALETTE))
                 .inspect_err(|e| log::warn!("\"auto\" colors will not follow the wallpaper: {e:#}"))
@@ -87,13 +91,16 @@ impl Styling {
 
     /// `config.json` changed: switch if its theme did.
     pub fn follow_config(&mut self) {
-        match Config::load() {
+        let config = Config::load();
+        let terminal = config.as_ref().map_or(self.terminal, |config| config.system.terminal_colors == Some(true));
+        let switched = std::mem::replace(&mut self.terminal, terminal) != terminal;
+        match config {
             Ok(config) if config.theme != self.config_theme => {
                 self.look = config.look;
                 self.set_theme(&config.theme);
                 self.config_theme = config.theme;
             }
-            Ok(config) if config.look != self.look => {
+            Ok(config) if config.look != self.look || switched => {
                 // The user's own Windows styling changed (D2): re-layer it over the theme's.
                 self.look = config.look;
                 self.palette_changed();
@@ -119,18 +126,16 @@ impl Styling {
     pub fn stop(&mut self) {
         self.theme = None;
         self.tweaks.deactivate();
+        show_terminal(None);
     }
 
     fn use_theme(&mut self, loaded: LoadedTheme) {
         let palette = palette::read()
             .filter(|snapshot| snapshot.is_for(&loaded.dir))
             .map(|snapshot| snapshot.palette);
-        let resolved = glaze_theme::windows::resolve(
-            &self.look,
-            Some(&loaded.theme),
-            palette,
-            self.tweaks.unmanaged_dark_mode(),
-        );
+        let dark = self.tweaks.unmanaged_dark_mode();
+        let resolved = glaze_theme::windows::resolve(&self.look, Some(&loaded.theme), palette, dark);
+        show_terminal(self.terminal.then(|| terminal_colors(&self.look, &resolved, dark)).as_ref());
         self.theme = Some((loaded.dir, resolved.windows));
         self.apply();
     }
@@ -146,5 +151,31 @@ impl Styling {
             }
             _ => self.tweaks.deactivate(),
         }
+    }
+}
+
+fn show_terminal(colors: Option<&terminal::Colors>) {
+    match terminal::set(colors) {
+        Ok(true) => log::info!("Windows Terminal: {}", if colors.is_some() { "in the theme's colors" } else { "in its own colors" }),
+        Ok(false) => {}
+        Err(e) => log::warn!("Windows Terminal keeps its colors: {e:#}"),
+    }
+}
+
+/// One of the ready-made themes has all it takes. For any other look it is how Windows draws its
+/// title bars, a little toward the wallpaper.
+fn terminal_colors(look: &glaze_config::Look, resolved: &Resolved, system_dark: bool) -> terminal::Colors {
+    if let Some(theme) = themes::THEMES.iter().find(|theme| theme.on(look)) {
+        let [background, text, accent] = [theme.surface, theme.text, theme.accent].map(themes::color);
+        return terminal::Colors { background, text, accent, more: theme.more.map(themes::color).into() };
+    }
+    let style = resolved.windows.clone().unwrap_or_default();
+    let dark = style.caption.map_or(style.dark_mode.unwrap_or(system_dark), |caption| caption.luminance() < 0.179);
+    let background = style.caption.unwrap_or(Color(if dark { [28, 28, 30] } else { [245, 245, 247] }));
+    terminal::Colors {
+        background: resolved.dominant.map_or(background, |color| color.over(background, 0.06)),
+        text: style.caption_text.unwrap_or(Color(if dark { [235, 235, 240] } else { [29, 29, 31] })),
+        accent: resolved.accent.unwrap_or(Color([10, 132, 255])),
+        more: Vec::new(),
     }
 }

@@ -912,6 +912,16 @@ pub static SETTINGS: &[Setting] = &[
     )
     .words("mica acrylic backdrop"),
     custom("pointer", "Pointer", "", WIN).words("cursor mouse pointer dark light"),
+    sw(
+        "terminal_colors",
+        "Windows Terminal in the theme's colors",
+        "A color scheme chosen in Terminal itself still counts.",
+        C,
+        "/system/terminal_colors",
+        false,
+        WIN,
+    )
+    .words("terminal console powershell command prompt cmd color scheme"),
     custom("window_edge", "Window edge", "", WIN)
         .more("Edges and title bars")
         .words("border edge"),

@@ -35,6 +35,7 @@ pub mod plan;
 pub mod registry;
 pub mod sign_in;
 pub mod system;
+pub mod terminal;
 pub mod undo;
 pub mod windows_apps;
 #[doc(hidden)]

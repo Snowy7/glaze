@@ -181,6 +181,26 @@ restored when their fields are released, styling stops, or core recovers after a
 4. Core watches the file and applies the colors when it changes. Until the first palette arrives,
    `"auto"` fields are skipped; both `accent` and `border` use the palette's accent.
 
+## Windows Terminal
+
+`config.json` › `system.terminal_colors` (off by default; Studio › Look › Windows › Programs) shows
+Windows Terminal in the theme's colors. Glaze writes a
+[fragment](https://learn.microsoft.com/en-us/windows/terminal/json-fragment-extensions), the file
+Terminal has for what other programs add:
+`%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Glaze\glaze.json`, with one color scheme
+and the profiles it is for ([`terminal.rs`](../crates/tweaks/src/terminal.rs)).
+
+- Terminal's own `settings.json` is only read, for the ids of its profiles. A color scheme chosen
+  there for a profile or for all of them comes before the theme's.
+- The ready-made themes bring background, text, accent and more colors of their palette. The six
+  colors programs print in are the theme's own where it has one of about that hue; the others are
+  made as strong and as bright as those. Any other look uses Windows' title bar colors and the
+  accent. Every color is moved until it can be read on the background (4:1; text 7:1).
+- An open Terminal takes new colors at once: Glaze sets the time of its `settings.json`, whose
+  contents stay as they are. Terminals before 1.23 can crash if they read their settings while one
+  of their windows opens or closes, so those show the colors when they start next.
+- The file goes away when the switch does, when Glaze stops and when Windows' desktop is restored.
+
 ## Undo
 
 Nothing is changed without a way back.

@@ -554,6 +554,10 @@ pub fn windows(app: &App, b: &mut B, c: &mut Col) {
             Action::PickFile("cursors".into(), "/look/windows/cursors".into()),
         );
     });
+    group(b, c, "Programs", |b, c| {
+        let s = crate::settings::Setting::get("terminal_colors").unwrap();
+        setting(app, b, c, s.id, s.label, s.hint);
+    });
     {
         group(b, c, "Edges and title bars", |b, c| {
             for (id, key, label) in [
