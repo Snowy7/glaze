@@ -50,6 +50,8 @@ struct MenuData {
     themes: Vec<String>,
     studio: Option<PathBuf>,
     desktop: Option<(IconSize, bool)>,
+    /// Whether the widgets that stay on top show; `None` while no widget does.
+    floating: Option<bool>,
     at: (i32, i32),
 }
 
@@ -415,11 +417,20 @@ fn menu_data(at: (i32, i32)) -> MenuData {
             BarsConfig::default()
         });
 
-    MenuData { at, config, bars, themes, studio, desktop: desktop_extras::desktop_state() }
+    MenuData { at, config, bars, themes, studio, desktop: desktop_extras::desktop_state(), floating: floating_widgets() }
+}
+
+fn floating_widgets() -> Option<bool> {
+    let layout = glaze_widgets::files::layout()
+        .and_then(|path| glaze_widgets::layout::Layout::load(&path))
+        .inspect_err(|e| log::warn!("{e:#}"))
+        .ok()?;
+    let built_in = glaze_widgets::registry::builtins();
+    layout.instances.iter().any(|widget| widget.on_top() || built_in.floats(widget)).then_some(layout.overlay)
 }
 
 fn show_menu(hwnd: HWND, data: MenuData) {
-    let MenuData { at: (x, y), config, bars, themes, studio, desktop } = data;
+    let MenuData { at: (x, y), config, bars, themes, studio, desktop, floating } = data;
     // SAFETY: menus are created, shown and destroyed within this call, on our thread.
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -481,7 +492,9 @@ fn show_menu(hwnd: HWND, data: MenuData) {
             MF_GRAYED
         };
         append(menu, MF_STRING, ID_EDIT_WIDGETS, "Edit widgets");
-        append(menu, MF_STRING, ID_OVERLAY_WIDGETS, "Show floating widgets");
+        if let Some(shown) = floating {
+            append(menu, MF_STRING | check(shown), ID_OVERLAY_WIDGETS, "Floating widgets");
+        }
         append(menu, MF_POPUP, bars_menu.0 as usize, "Bars");
         // Desktop: what Explorer's own View menu offers, and Glaze's menu switches. The state
         // comes from Explorer over COM (with a timeout); without it the marks are left off.
