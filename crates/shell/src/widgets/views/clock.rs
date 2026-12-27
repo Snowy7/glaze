@@ -63,7 +63,7 @@ fn digital(c: &mut Ctx, r: Rect, flip: bool) {
         _ => 1.62,
     };
     let weight = if flip { 600 } else { 500 };
-    // Width at 100 px of "00:00" (digits are tabular) and the small stack after it.
+    // Width at 100 px of "00:00", so every time has the same size, and the small stack after it.
     let template: String = digits
         .chars()
         .map(|ch| if ch.is_ascii_digit() { '0' } else { ch })
@@ -112,7 +112,8 @@ fn digital(c: &mut Ctx, r: Rect, flip: bool) {
     } else {
         0.0
     };
-    let main_w = digits_w * size / 100.0;
+    // A "1" is narrower than the rest: what is centred is the time itself.
+    let main_w = if flip { digits_w * size / 100.0 } else { c.f.text.measure(&digits, &style).0 };
     let time_w = main_w + side_gap + side_w;
     let date_h = if show_date && !wide {
         (size * if short || narrow { 0.3 } else { 0.62 } * s).min(date_room)
