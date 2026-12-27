@@ -93,7 +93,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1800);
 struct Entry {
     stats_listening: bool,
     surface: Surface,
+    /// Above the windows now; one that is `floating` is on the desktop while arranging.
     topmost: bool,
+    floating: bool,
     model: Model,
     monitor: usize,
     rect: Rect,
@@ -1575,6 +1577,7 @@ impl Widgets {
                                 stats_listening: false,
                                 surface,
                                 topmost,
+                                floating: overlay,
                                 model,
                                 monitor,
                                 rect,
@@ -1606,9 +1609,11 @@ impl Widgets {
             }
             entry.surface.set_no_activate(self.studio_active);
             let was_visible = entry.model.visible;
+            entry.floating = overlay;
             // Desktop child windows have no compositor backdrop of their own.
-            // With no Glaze background, supply a readable fill in the widget.
-            let local_plate = !self.wallpaper_enabled && !entry.topmost;
+            // With no Glaze background, supply a readable fill in the widget. One that floats
+            // is on the desktop only while arranging, and covers the widgets it lies over there.
+            let local_plate = !entry.topmost && (!self.wallpaper_enabled || overlay);
             if entry.model.local_plate != local_plate {
                 // Its glass now comes from another place: the engine's plate or its own fill.
                 if !fresh {
@@ -1624,7 +1629,7 @@ impl Widgets {
                 screen.dpi as f32 / 96.0,
                 rect,
                 local_plate,
-                topmost,
+                overlay,
             );
             next_tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
             let corner_override = instance
@@ -4660,7 +4665,7 @@ impl Widgets {
                         self.studio_skin.as_ref().unwrap_or(&self.skin),
                         &self.knobs,
                         monitor.dpi as f32 / 96.0,
-                        e.topmost && !self.studio_active,
+                        e.floating,
                     );
                     // Lifted widgets use the same popup backdrop channel as bars and flyouts.
                     // The desktop publisher keeps the HWND id, so the engine excludes doubles.
