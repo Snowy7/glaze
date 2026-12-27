@@ -762,9 +762,10 @@ by the shell's loop after each pass over the input) opens it in the same pass. E
   own popup (a new caption-less tool/topmost window of the icon's process or of the process in
   front: WinForms, WPF, Qt, Chromium), waited for up to 5 s. While it holds, deactivation does
   not close the overflow; low-level hooks only observe (never consume) a click outside the
-  overflow and the menu, or Escape, which close it, as does a window the menu opened. When the
-  menu ends the overflow takes the foreground back. The hooks and a 50 ms check exist only
-  while the hold does.
+  overflow and the menu, or Escape, which close it, as does a window the menu opened, something
+  chosen in the menu, or a popup that comes up under the overflow (OneDrive's panel). When the
+  menu ends without a choice the overflow takes the foreground back. The hooks and a 50 ms check
+  exist only while the hold does.
 - **Placement:** centred under (or over) the clicked module, a gap from the bar's band, inside the
   work area; the launcher centred high on the monitor. Win+N, Win+A and Win+B anchor at the work area's
   top right corner.

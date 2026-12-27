@@ -1,4 +1,5 @@
-//! A tray menu borrows the foreground without dismissing the overflow behind it.
+//! A tray menu borrows the foreground without dismissing the overflow behind it, until something
+//! in the menu is chosen.
 //! Hooks only observe clicks/Escape while this interaction exists; they never consume input.
 //!
 //! An icon's menu is whatever its app shows for the right click: a Win32 menu (menu mode on the
@@ -6,19 +7,23 @@
 //! a caption-less tool or topmost popup that appeared after the click), from the icon's
 //! process or from the process it handed the foreground to (a helper). Such a popup is part of
 //! the menu, never "a window the menu opened", and a click in it is not a click elsewhere.
+//! One that comes up under the overflow (OneDrive's panel) takes its place instead.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-    UI::{Input::KeyboardAndMouse::VK_ESCAPE, WindowsAndMessaging::*},
+    Graphics::{Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Gdi::IntersectRect},
+    UI::{Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN}, WindowsAndMessaging::*},
 };
 use windows::core::BOOL;
 
 const POLL: Duration = Duration::from_millis(50);
 /// How long a right click waits for its menu: a busy app answers late.
 const STARTUP: Duration = Duration::from_secs(5);
+/// A menu may be raised just after it is shown: only under the overflow for this many polls
+/// is it one the overflow is in the way of.
+const COVERED: u32 = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Decision {
@@ -37,6 +42,8 @@ struct Input {
     /// The windows visible before the right click: none of them is its menu.
     before: Vec<isize>,
     close: bool,
+    /// The last press was in the menu: when it goes, something was chosen.
+    chosen: bool,
 }
 thread_local! { static INPUT: RefCell<Input> = RefCell::new(Input::default()); }
 
@@ -46,6 +53,8 @@ pub(super) struct Hold {
     return_to: isize,
     menu_front: Option<isize>,
     resumed: bool,
+    /// For how many polls the menu has been under the overflow.
+    covered: u32,
     mouse: Option<HHOOK>,
     keyboard: Option<HHOOK>,
 }
@@ -70,6 +79,7 @@ impl Hold {
                 owner,
                 before,
                 close: false,
+                chosen: false,
             }
         });
         Self {
@@ -78,6 +88,7 @@ impl Hold {
             return_to,
             menu_front: None,
             resumed: false,
+            covered: 0,
             mouse,
             keyboard,
         }
@@ -88,7 +99,7 @@ impl Hold {
     }
 
     pub fn follow(&mut self) -> Decision {
-        let (cancelled, flyout) = INPUT.with_borrow(|i| (i.close, i.flyout));
+        let (cancelled, chosen, flyout) = INPUT.with_borrow(|i| (i.close, i.chosen, i.flyout));
         // SAFETY: read-only window and GUI-thread queries, stale handles simply fail.
         let (front, native, visible) = unsafe {
             let front = GetForegroundWindow();
@@ -101,20 +112,17 @@ impl Hold {
                 && (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)).0 != 0;
             (front, native, IsWindowVisible(front).as_bool())
         };
-        let menu = native || popup_menu_shown();
+        let popup = popup_menu_shown(HWND(flyout as *mut _));
+        let menu = native || popup.is_some();
+        self.covered = if popup == Some(Place::Under) { self.covered + 1 } else { 0 };
         let front_menu = is_menu(front);
         let front = front.0 as isize;
         let activated = self.seen && self.menu_front != Some(front) && front != self.return_to;
         let new = INPUT.with_borrow(|i| !i.before.contains(&front));
         // A window the menu opened (its app's settings, say) takes the overflow's place.
-        let newly_shown = visible && front != flyout && !front_menu && (activated || new);
-        let mut decision = decide(
-            cancelled,
-            menu,
-            self.seen,
-            self.started.elapsed() < STARTUP,
-            newly_shown,
-        );
+        let opened = visible && front != flyout && !front_menu && (activated || new);
+        let done = opened || (self.seen && chosen);
+        let mut decision = decide(cancelled || self.covered >= COVERED, menu, self.seen, self.started.elapsed() < STARTUP, done);
         self.seen |= menu;
         if menu {
             self.menu_front = Some(front);
@@ -139,12 +147,13 @@ fn handback(attempted: &mut bool, focused: bool) -> Decision {
     }
 }
 
-fn decide(cancelled: bool, menu: bool, seen: bool, starting: bool, newly_shown: bool) -> Decision {
+/// `done`: the menu did something, so the overflow isn't needed any more.
+fn decide(cancelled: bool, menu: bool, seen: bool, starting: bool, done: bool) -> Decision {
     if cancelled {
         Decision::Close
     } else if menu {
         Decision::Wait
-    } else if newly_shown {
+    } else if done {
         Decision::Close
     } else if seen || !starting {
         Decision::Resume
@@ -231,23 +240,47 @@ fn is_menu(window: HWND) -> bool {
     owner.is_none_or(|owner| owner == pid || front == pid) && menu_like(class, style, ex)
 }
 
-/// Whether a menu window is on screen now (one taking the foreground or not: WinForms keeps
-/// its app's hidden window in front).
-fn popup_menu_shown() -> bool {
-    unsafe extern "system" fn shown(window: HWND, found: LPARAM) -> BOOL {
-        // SAFETY: read-only queries; `found` is the caller's live bool for this enumeration.
-        unsafe {
-            if IsWindowVisible(window).as_bool() && is_menu(window) && on_screen(window) {
-                *(found.0 as *mut bool) = true;
-                return BOOL(0);
-            }
+/// Where a menu is: `Under` is behind the overflow and partly covered by it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Free,
+    Under,
+}
+
+/// The topmost menu window on screen now, if any (one taking the foreground or not: WinForms
+/// keeps its app's hidden window in front).
+fn popup_menu_shown(flyout: HWND) -> Option<Place> {
+    struct Look {
+        flyout: HWND,
+        passed: bool,
+        menu: Option<HWND>,
+    }
+    // Windows come from the top down.
+    unsafe extern "system" fn shown(window: HWND, look: LPARAM) -> BOOL {
+        // SAFETY: `look` is the caller's live struct for this synchronous enumeration.
+        let look = unsafe { &mut *(look.0 as *mut Look) };
+        if window == look.flyout {
+            look.passed = true;
+        } else if on_screen(window) && is_menu(window) {
+            look.menu = Some(window);
+            return BOOL(0);
         }
         BOOL(1)
     }
-    let mut found = false;
-    // SAFETY: the callback writes only to `found`, which outlives the synchronous enumeration.
-    let _ = unsafe { EnumWindows(Some(shown), LPARAM((&raw mut found) as isize)) };
-    found
+    let mut look = Look { flyout, passed: false, menu: None };
+    // SAFETY: the callback writes only to `look`, which outlives the synchronous enumeration.
+    let _ = unsafe { EnumWindows(Some(shown), LPARAM((&raw mut look) as isize)) };
+    look.menu.map(|menu| if look.passed && overlap(menu, flyout) { Place::Under } else { Place::Free })
+}
+
+fn overlap(a: HWND, b: HWND) -> bool {
+    let (mut ra, mut rb, mut both) = (RECT::default(), RECT::default(), RECT::default());
+    // SAFETY: read-only queries into locals; a stale handle fails them.
+    unsafe {
+        GetWindowRect(a, &mut ra).is_ok()
+            && GetWindowRect(b, &mut rb).is_ok()
+            && IntersectRect(&mut both, &ra, &rb).as_bool()
+    }
 }
 
 /// Visible, uncloaked and of some size.
@@ -298,7 +331,10 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let ours = INPUT.with_borrow(|input| window.0 as isize == input.flyout);
         // A Win32 menu shown before the click (a submenu, its owner's) is still the menu.
         let inside = ours || class_is(window, "#32768") || is_menu(window);
-        INPUT.with_borrow_mut(|input| input.close |= !inside);
+        INPUT.with_borrow_mut(|input| {
+            input.close |= !inside;
+            input.chosen = inside && !ours;
+        });
     }
     // SAFETY: observation only; preserve the original hook chain and every input event.
     unsafe { CallNextHookEx(None, code, wp, lp) }
@@ -308,9 +344,10 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     if code >= 0 && matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
         // SAFETY: a nonnegative low-level keyboard callback carries a live KBDLLHOOKSTRUCT.
         let key = unsafe { (*(lp.0 as *const KBDLLHOOKSTRUCT)).vkCode };
-        if key == u32::from(VK_ESCAPE.0) {
-            INPUT.with_borrow_mut(|i| i.close = true);
-        }
+        INPUT.with_borrow_mut(|i| {
+            i.close |= key == u32::from(VK_ESCAPE.0);
+            i.chosen = key == u32::from(VK_RETURN.0);
+        });
     }
     // SAFETY: observation only; Escape still reaches the app's menu.
     unsafe { CallNextHookEx(None, code, wp, lp) }
