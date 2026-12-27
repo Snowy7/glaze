@@ -446,17 +446,15 @@ fn agenda(c: &mut Ctx, r: Rect) {
         for (index, e) in &events {
             let d = e["date"].as_str().unwrap_or("");
             if d != last {
-                let label = match Date::parse(d).map(|d| d.ordinal() - now.date.ordinal()) {
-                    Some(0) => "TODAY".to_owned(),
-                    Some(1) => "TOMORROW".to_owned(),
-                    _ => Date::parse(d)
-                        .map(|d| if clock::preferences().hijri == Hijri::Off {
-                            time::date_label(d, false).to_uppercase()
-                        } else {
-                            let style = c.f.font(TextRole::Caption);
-                            dual_label(c, d, rest.width() - c.px(6.0), &style)
-                        })
-                        .unwrap_or_default(),
+                let label = match Date::parse(d) {
+                    Some(d) if clock::preferences().hijri == Hijri::Off || d.ordinal() - now.date.ordinal() < 2 => {
+                        time::day_name(d, now.date).to_uppercase()
+                    }
+                    Some(d) => {
+                        let style = c.f.font(TextRole::Caption);
+                        dual_label(c, d, rest.width() - c.px(6.0), &style)
+                    }
+                    None => String::new(),
                 };
                 c.text(
                     Rect::new(rest.left + c.px(6.0), y + c.px(4.0), rest.width(), heading - c.px(4.0)),

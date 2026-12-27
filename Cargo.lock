@@ -1676,6 +1676,7 @@ dependencies = [
  "glaze-agent",
  "glaze-app",
  "glaze-config",
+ "glaze-integrations",
  "serde",
  "serde_json",
  "windows",

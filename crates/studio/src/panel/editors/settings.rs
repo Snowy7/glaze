@@ -550,6 +550,7 @@ pub fn time(app: &App, b: &mut B, c: &mut Col) {
             notice(b, c, &format!("Automatic uses the previous calendar setting ({day})."));
         }
     });
+    crate::calendars::group(app, b, c);
     group(b, c, "Islamic calendar", |b, c| {
         rows(app, b, c, &["hijri"]);
         if app.get(DocId::Config, "/time/hijri").is_some_and(|v| v != "off") {

@@ -41,7 +41,7 @@ Any other MCP client takes this:
 | Windows | `windows_settings`, `windows_setting_change`, `windows_apps`, `windows_app_change`, `windows_network_usage`, `system_list`, `system_change`, `registry_read`, `events_find`, `devices`, `disks` |
 | Open windows | `windows`, `window_move`, `window_layouts` |
 | Clock | `clock_read`, `clock_set` (for example `timer tea 4 min`, `alarm 7:30`, `focus`, `stop <id>`, `stopwatch` or `pause`) |
-| Plans and to-dos | `agenda_read`, `agenda_change` |
+| Plans, to-dos and followed calendars | `agenda_read`, `agenda_change` |
 | The shelf | `shelf_read`, `shelf_change` |
 | Volume of the PC and of each program, and the output | `sound` |
 | Brightness of all screens or of one | `brightness` |

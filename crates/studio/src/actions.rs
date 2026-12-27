@@ -345,6 +345,8 @@ pub enum FieldId {
     WidgetSearch,
     IntegrationSearch,
     PlaceSearch,
+    /// The link of a calendar to follow (`calendars.rs`).
+    CalendarLink,
     /// What the assistant should make (`describe.rs`).
     Describe(crate::describe::Target),
     /// A hex colour for this setting path.

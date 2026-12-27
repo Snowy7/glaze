@@ -111,6 +111,26 @@ Grok routine actions run **only on a click**. A 200 is “accepted”, not “fi
 disabled so an authorization header cannot be forwarded to another endpoint. Completion and
 needs-input notices come through Grok's Windows toasts, when enabled in that application.
 
+## Calendars by their link
+
+Google, Outlook, iCloud and most schools and clubs give a calendar a private address for other programs
+(iCal, `.ics` or `webcal:`). **Studio → Settings → General → Time & calendar → Calendars** follows one:
+no account, no sign-in, nothing to register. In Google Calendar it is the **Secret address in iCal
+format** in a calendar's own settings. The link that shows a public Google calendar and the page Outlook
+publishes work too. With Glaze Clock in Windows' place and no other program for them, `webcal:` links
+(a page's **Subscribe**) lead here as well, after a question.
+
+Its plans join yours in the calendar, the home panel and the calendar widget, and are reminded of ten
+minutes before. They can only be changed where they are from. They are read when the shell starts, every
+half hour, and sooner again (15 seconds, twice as long each time) after one couldn't be reached; what was
+read last stays until then.
+
+Such a link opens the calendar for anyone who has it, so it goes into Windows' Credential Manager
+(`glaze/integrations/calendar-link/<id>`) and never into a log. `calendars.json` keeps only the names.
+`crates/integrations/src/ics.rs` reads the files: repeats (daily to yearly, with their exceptions and moved
+times), whole days, and the time zones a file describes or Windows knows. A plan that repeats by the hour
+or by the number of a week counts once.
+
 ## Notifications: package identity and live delivery
 
 Live delivery uses a sparse MSIX named `glaze.Desktop`, with external location pointing at the

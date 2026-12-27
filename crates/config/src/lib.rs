@@ -17,7 +17,7 @@ mod system;
 pub mod limits;
 pub mod look;
 pub mod programs;
-mod shared;
+pub mod shared;
 pub mod shelf;
 pub mod themes;
 pub mod time;

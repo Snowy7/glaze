@@ -12,7 +12,7 @@ mod panels;
 mod tests;
 
 use glaze_bars::{Module, ModuleRef};
-use glaze_integrations::{Availability, Data, Hub, Lease, Provider, Snapshot, config::Config};
+use glaze_integrations::{Availability, Data, Hub, Lease, Provider, Snapshot, calendar_links, config::Config};
 use glaze_ui::{FileWatch, Rect};
 use std::{
     cell::RefCell,
@@ -33,6 +33,8 @@ const WAKE: u32 = WM_APP + 146;
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::new()); }
 struct State {
     config: Config,
+    /// The calendars followed by their link.
+    calendars: Vec<calendar_links::Linked>,
     hub: Hub,
     bars: BTreeMap<Provider, Lease>,
     dirty: Arc<AtomicBool>,
@@ -41,7 +43,7 @@ struct State {
     notifications: Arc<AtomicBool>,
     reload: Arc<AtomicBool>,
     consent_complete: Arc<AtomicBool>,
-    _watcher: Option<FileWatch>,
+    _watchers: [Option<FileWatch>; 2],
     app: Option<(String, String)>,
     generation: u64,
     locked: bool,
@@ -84,13 +86,15 @@ impl State {
             }
         });
         let reload = Arc::new(AtomicBool::new(false));
-        let reload_flag = reload.clone();
-        let watcher = FileWatch::new(&config_path(), move || {
-            reload_flag.store(true, Ordering::Release);
-            wake(thread);
-        })
-        .inspect_err(|e| log::warn!("integration config watcher: {e:#}"))
-        .ok();
+        let watchers = [config_path(), calendar_links::path()].map(|path| {
+            let reload_flag = reload.clone();
+            FileWatch::new(&path, move || {
+                reload_flag.store(true, Ordering::Release);
+                wake(thread);
+            })
+            .inspect_err(|e| log::warn!("integration config watcher: {e:#}"))
+            .ok()
+        });
         let config = load()
             .inspect_err(|e| log::warn!("integrations.json: {e:#}"))
             .unwrap_or_default();
@@ -100,13 +104,14 @@ impl State {
         }
         Self {
             config,
+            calendars: calendar_links::list(),
             hub,
             bars: BTreeMap::new(),
             dirty,
             notifications,
             reload,
             consent_complete,
-            _watcher: watcher,
+            _watchers: watchers,
             app: None,
             generation: 0,
             locked: false,
@@ -230,6 +235,14 @@ pub fn process() -> bool {
         let reload_requested = state.reload.swap(false, Ordering::AcqRel);
         let mut reload = false;
         if reload_requested {
+            let calendars = calendar_links::list();
+            if state.calendars != calendars {
+                state.calendars = calendars;
+                state.hub.stop_all();
+                state.bars.clear();
+                state.generation += 1;
+                reload = true;
+            }
             match load() {
                 Ok(config) if state.config != config => {
                     if config.notifications.enabled && !state.config.notifications.enabled {

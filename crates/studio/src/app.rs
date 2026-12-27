@@ -1268,6 +1268,7 @@ impl App {
                 }
             }
             FieldId::AddUrl => self.run(Action::AddCommit(true)),
+            FieldId::CalendarLink => self.run(Action::Panel(crate::panel::Command::Calendars(crate::calendars::Command::Add))),
             FieldId::Describe(target) => {
                 self.blur_field();
                 self.run(Action::Panel(crate::panel::Command::Describe(crate::describe::Command::Ask(target))));

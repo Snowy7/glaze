@@ -13,6 +13,7 @@ pub const REFRESH: HitId = 7103;
 pub const WINDOWS: HitId = 7104;
 pub const DISCONNECT_GOOGLE: HitId = 7105;
 pub const DISCONNECT_MICROSOFT: HitId = 7106;
+pub const ADD: HitId = 7107;
 
 #[derive(Default)]
 pub struct Model {
@@ -89,7 +90,7 @@ pub fn events(widget: &WidgetModel) -> impl Iterator<Item = (usize, &serde_json:
 /// Keep ordinary month/day/editor actions with the calendar; consume imported edit attempts.
 pub fn action(widget: &mut WidgetModel, hit: HitId) -> bool {
     use crate::widgets::views::{DELETE_TASK, EDIT_TASK};
-    if !(SOURCES..=DISCONNECT_MICROSOFT).contains(&hit) {
+    if !(SOURCES..=ADD).contains(&hit) {
         let index = if (EDIT_TASK..EDIT_TASK + 2000).contains(&hit) {
             Some((hit - EDIT_TASK) as usize)
         } else if (DELETE_TASK..EDIT_TASK).contains(&hit) {
@@ -111,6 +112,7 @@ pub fn action(widget: &mut WidgetModel, hit: HitId) -> bool {
     state.calendar.notice = None;
     match hit {
         SOURCES => state.calendar.show_sources = !state.calendar.show_sources,
+        ADD => crate::apps::open_studio_setting("calendars"),
         REFRESH => {
             if let Some(lease) = &state.lease {
                 lease.retry();

@@ -84,6 +84,11 @@ fn planned(event: &serde_json::Value) -> Event {
     Event { id, title, date: text("date"), time: text("time"), link: text("link"), color: 0 }
 }
 
+/// Whether a calendar elsewhere is read all the time, for its reminders.
+pub fn follows() -> bool {
+    CONNECTED.with_borrow(|c| c.lease.is_some())
+}
+
 /// Gives the connected calendar back, before the integrations end.
 pub fn let_go() {
     CONNECTED.take();

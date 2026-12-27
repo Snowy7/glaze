@@ -111,6 +111,15 @@ fn new_calendar() -> Option<windows::Globalization::Calendar> {
     inspectable.cast().ok()
 }
 
+/// `Today`, `Tomorrow`, else as [`day_label`] says it.
+pub fn day_name(date: Date, today: Date) -> String {
+    match date.ordinal() - today.ordinal() {
+        0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        _ => day_label_from(date, today),
+    }
+}
+
 /// A day by its weekday, day and month, as the region writes them; its year only when it isn't this one.
 pub fn day_label(date: Date) -> String {
     day_label_from(date, Stamp::now().date)

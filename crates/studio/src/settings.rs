@@ -514,6 +514,8 @@ pub static SETTINGS: &[Setting] = &[
         &[(r#""auto""#, "Automatic"), (r#""saturday""#, "Saturday"), (r#""sunday""#, "Sunday"), (r#""monday""#, "Monday")],
         r#""auto""#, TIME).words("calendar week first day weekday"),
     sw("week_numbers", "Week numbers", "", C, "/time/week_numbers", false, TIME),
+    custom("calendars", "Calendars", "Follow a calendar by its link", TIME)
+        .words("google outlook icloud ical ics webcal subscribe connect link plans school club"),
     // Capture
     sw("capture_shortcuts", "Use Glaze for screenshots", "Print Screen and Win+Shift+S", C, "/capture/shortcuts", false, CAPTURE)
         .words("print screen snipping tool prtsc win shift s hotkeys"),

@@ -34,6 +34,7 @@ hijri_method	Hijri method	Time & calendar	islamic calendar umm al qura civil cal
 hijri_offset	Hijri day offset	Time & calendar	islamic calendar moon sighting adjustment
 calendar_first_day	Week starts on	Time & calendar	calendar week first day weekday
 week_numbers	Week numbers	Time & calendar	
+calendars	Calendars	Time & calendar	google outlook icloud ical ics webcal subscribe connect link plans school club
 capture_shortcuts	Use Glaze for screenshots	Capture	print screen snipping tool prtsc win shift s hotkeys
 capture_markup	Mark up before copying	Capture	screenshot annotate edit draw blur
 capture_reader	Read words in pictures better	Capture	text recognition ocr copy text from picture screenshot photo pdf scan arabic

@@ -48,40 +48,38 @@ pub(crate) fn controls(c: &mut Ctx, r: Rect) -> Rect {
     }
     let busy = c.m.integration.calendar.busy();
     let notice = c.m.integration.calendar.notice.clone();
-    let sources = match &c.m.integration.snapshot.data {
-        Some(Data::Calendar(s)) => s.sources.clone(),
+    let (sources, linked) = match &c.m.integration.snapshot.data {
+        Some(Data::Calendar(s)) => (s.sources.clone(), s.linked.clone()),
         _ => Default::default(),
     };
+    // The calendar, how it is, its button and the one that ends it.
+    let mut rows = Vec::new();
+    let windows = sources.get("Windows").map_or("Off", String::as_str);
+    rows.push(("On this PC", windows, (!windows.ends_with("events")).then_some((WINDOWS, "Read")), None));
+    rows.extend(linked.iter().map(|(name, state)| (name.as_str(), state.as_str(), None, None)));
+    for (name, key, id, disconnect) in [
+        ("Google Calendar", "Google", GOOGLE, DISCONNECT_GOOGLE),
+        ("Microsoft / Outlook", "Microsoft", MICROSOFT, DISCONNECT_MICROSOFT),
+    ] {
+        if let Some(state) = sources.get(key) {
+            rows.push((name, state.as_str(), Some((id, "Connect")), (state != "Not connected").then_some((disconnect, key))));
+        }
+    }
     let color = c.color();
     let row = c.px(48.0);
-    let height = (row + c.px(5.0)) * 3.0 + c.px(if notice.is_some() { 62.0 } else { 44.0 });
+    let height = (row + c.px(5.0)) * rows.len() as f32 + c.px(if notice.is_some() { 98.0 } else { 80.0 });
     c.scroll(body, height, |c, origin| {
         let mut y = origin;
-        for (name, key, id, disconnect) in [
-            ("On this PC", "Windows", WINDOWS, None),
-            ("Google Calendar", "Google", GOOGLE, Some(DISCONNECT_GOOGLE)),
-            (
-                "Microsoft / Outlook",
-                "Microsoft",
-                MICROSOFT,
-                Some(DISCONNECT_MICROSOFT),
-            ),
-        ] {
+        for (name, status, button, end) in rows {
             let at = Rect::new(body.left, y, body.width(), row);
-            let (action, title) = at.take_right(
-                c.px(if class == SizeClass::Large {
-                    100.0
-                } else {
-                    78.0
-                }),
-                c.px(4.0),
-            );
+            let wide = match button {
+                Some(_) if class == SizeClass::Large => 100.0,
+                Some(_) => 78.0,
+                None => 0.0,
+            };
+            let (action, title) = at.take_right(c.px(wide), c.px(4.0));
             let (title, detail) = title.take_top(c.px(20.0), 0.0);
             c.f.text_in(title, name, TextRole::Callout, color.label, Align::Start);
-            let status = sources
-                .get(key)
-                .map(String::as_str)
-                .unwrap_or("Not connected");
             c.f.text_in(
                 detail,
                 status,
@@ -89,39 +87,24 @@ pub(crate) fn controls(c: &mut Ctx, r: Rect) -> Rect {
                 color.tertiary,
                 Align::Start,
             );
-            let button = action.place(action.width(), c.px(28.0), Align::Center, Align::Center);
-            let button = if status != "Not connected"
-                && let Some(disconnect) = disconnect
-            {
-                let (remove, button) = button.take_right(c.px(22.0), c.px(3.0));
-                c.f.icon_button(
-                    disconnect,
-                    remove,
-                    Icon::Close,
-                    18.0,
-                    &format!("Disconnect {key}"),
-                    false,
-                );
-                button
-            } else {
-                button
-            };
-            c.f.button(
-                id,
-                button,
-                if id == WINDOWS { "Read" } else { "Connect" },
-                None,
-                ButtonKind::Tinted,
-                !busy,
-            );
             y += row + c.px(5.0);
+            let Some((id, label)) = button else { continue };
+            let mut at = action.place(action.width(), c.px(28.0), Align::Center, Align::Center);
+            if let Some((disconnect, key)) = end {
+                let (remove, rest) = at.take_right(c.px(22.0), c.px(3.0));
+                c.f.icon_button(disconnect, remove, Icon::Close, 18.0, &format!("Disconnect {key}"), false);
+                at = rest;
+            }
+            c.f.button(id, at, label, None, ButtonKind::Tinted, !busy);
         }
+        c.f.button(ADD, Rect::new(body.left, y, body.width(), c.px(28.0)), "Add a calendar…", None, ButtonKind::Tinted, true);
+        y += c.px(36.0);
         c.f.paragraph(
             body.left,
             y,
             body.width(),
             notice.as_deref().unwrap_or(
-                "Read-only · merged with your local events. Cloud events update when you refresh.",
+                "Shown beside your own plans. They can only be changed where they are from.",
             ),
             TextRole::Caption,
             if notice.is_some() {

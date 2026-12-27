@@ -1,6 +1,8 @@
-//! Read-only calendars: Windows' local AppointmentStore plus Google Calendar and Microsoft Graph.
+//! Read-only calendars: Windows' local AppointmentStore, those followed by their link, and Google
+//! Calendar and Microsoft Graph for who registered a client of their own.
 use super::{
     Action, Availability, Data, Publish, calendar_http as http,
+    calendar_links as links,
     calendar_oauth::{self as oauth, Service},
 };
 use anyhow::{Result, ensure};
@@ -31,6 +33,8 @@ pub struct Event {
 pub struct Snapshot {
     pub events: Vec<Event>,
     pub sources: BTreeMap<String, String>,
+    /// The calendars followed by their link, each with how that goes.
+    pub linked: Vec<(String, String)>,
 }
 const COLORS: [[u8; 3]; 6] = [
     [10, 132, 255],
@@ -74,7 +78,7 @@ fn midnight(date: &str) -> Result<i64> {
 }
 /// Where an event takes place, if that is a call: the link its calendar names for that (`own`),
 /// else one of a known service's in the place or the words written into it.
-fn call(own: &str, written: [&str; 2]) -> String {
+pub(crate) fn call(own: &str, written: [&str; 2]) -> String {
     let own = Some(own).filter(|link| calls::host(link).is_some());
     let link = own.or_else(|| written.into_iter().find_map(calls::call));
     link.filter(|link| link.len() <= 2048).unwrap_or_default().to_owned()
@@ -422,7 +426,8 @@ async fn cloud(
     snapshot: &mut Snapshot,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) {
+) -> bool {
+    let mut all = followed(snapshot, start, end).await;
     for (service, name, fetch) in [
         (
             Service::Google,
@@ -442,7 +447,13 @@ async fn cloud(
                         "microsoft:"
                     })
             });
-            snapshot.sources.insert(name.into(), "Not connected".into());
+            // Without a client of one's own there is nothing to connect with.
+            let client = if service == Service::Google { &config.google_client_id } else { &config.microsoft_client_id };
+            if client.is_empty() {
+                snapshot.sources.remove(name);
+            } else {
+                snapshot.sources.insert(name.into(), "Not connected".into());
+            }
             continue;
         }
         let config = config.clone();
@@ -463,23 +474,65 @@ async fn cloud(
                 snapshot.events.extend(events);
             }
             Ok(Err(e)) => {
+                all = false;
                 snapshot.sources.insert(name.into(), e.to_string());
             }
             Err(_) => {
+                all = false;
                 snapshot
                     .sources
                     .insert(name.into(), "Calendar worker stopped".into());
             }
         }
     }
+    all
+}
+
+/// The calendars followed by their link. What was read of one stays while it can't be reached.
+async fn followed(snapshot: &mut Snapshot, start: DateTime<Utc>, end: DateTime<Utc>) -> bool {
+    let list = links::list();
+    let of = |event: &Event, id: &str| event.calendar_id.strip_prefix(links::PREFIX) == Some(id);
+    snapshot.events.retain(|e| !e.calendar_id.starts_with(links::PREFIX) || list.iter().any(|l| of(e, &l.id)));
+    snapshot.linked.clear();
+    let asked: Vec<_> = list
+        .into_iter()
+        .enumerate()
+        .map(|(index, linked)| (linked.clone(), tokio::task::spawn_blocking(move || links::events(&linked, index, start, end))))
+        .collect();
+    let mut all = true;
+    for (linked, events) in asked {
+        let events = events.await.unwrap_or_else(|_| Err(anyhow::anyhow!("It couldn't be read.")));
+        let state = match events {
+            Ok(events) => {
+                let now = Utc::now().timestamp_millis();
+                let ahead = events.iter().filter(|e| e.end_ms > now).count();
+                snapshot.events.retain(|e| !of(e, &linked.id));
+                snapshot.events.extend(events);
+                match ahead {
+                    0 => "Nothing ahead".into(),
+                    1 => "1 plan ahead".into(),
+                    n => format!("{n} plans ahead"),
+                }
+            }
+            Err(e) => {
+                all = false;
+                e.to_string()
+            }
+        };
+        snapshot.linked.push((linked.name, state));
+    }
+    all
 }
 
 /// How often calendars that can't tell of a change are read again.
 const AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// How soon after one couldn't be read, as when signing in was quicker than the network; twice as
+/// long each time.
+const SOON: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Whether a calendar elsewhere is connected, whose plans nothing on this PC reminds of.
 pub fn connected() -> bool {
-    [Service::Google, Service::Microsoft].into_iter().any(oauth::connected)
+    !links::list().is_empty() || [Service::Google, Service::Microsoft].into_iter().any(oauth::connected)
 }
 
 /// Loads on demand and on Windows StoreChanged; connected calendars also every half hour.
@@ -541,7 +594,8 @@ pub(crate) async fn run(
         }
     }
     let guard = Guard(store, registration);
-    cloud(config, &mut snapshot, start, end).await;
+    let mut soon = SOON;
+    let mut wait = if cloud(config, &mut snapshot, start, end).await { AGAIN } else { SOON };
     loop {
         if let Some(store) = &guard.0 {
             match windows_events(store, start, end).await {
@@ -565,9 +619,10 @@ pub(crate) async fn run(
         publish.set(Availability::Cached, Some(Data::Calendar(snapshot.clone())));
         tokio::select! {
             () = changed.notified() => {}
-            () = tokio::time::sleep(AGAIN), if connected() => {
+            () = tokio::time::sleep(wait), if connected() => {
                 (start, end) = span();
-                cloud(config, &mut snapshot, start, end).await;
+                soon = if cloud(config, &mut snapshot, start, end).await { SOON } else { (soon * 2).min(AGAIN) };
+                wait = if soon == SOON { AGAIN } else { soon };
             }
         }
     }

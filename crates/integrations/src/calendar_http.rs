@@ -1,5 +1,5 @@
-//! Bounded native HTTPS for calendar OAuth and Discord bots. No redirects or hidden retries.
-use anyhow::{Result, ensure};
+//! Bounded native HTTPS for calendars, their OAuth and Discord bots. No hidden retries.
+use anyhow::{Context, Result, ensure};
 use windows::{
     Win32::Networking::WinHttp::*,
     core::{PCWSTR, w},
@@ -23,6 +23,7 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 /// Call on a worker. HTTP errors expose only the status, never a token response or request URL.
+/// No redirects.
 pub fn request(
     method: &str,
     url: &str,
@@ -30,6 +31,36 @@ pub fn request(
     body: &[u8],
     limit: usize,
 ) -> Result<Vec<u8>> {
+    let (status, bytes) = send(method, url, headers, body, limit, false)?;
+    ensure!(
+        (200..300).contains(&status),
+        "Service returned HTTP {status}; reconnect or check permissions (429 means rate limited)"
+    );
+    Ok(bytes)
+}
+
+/// What a link anyone may open leads to, also when it moved; errors are for the person who gave it.
+/// Call on a worker.
+pub fn get(url: &str, limit: usize) -> Result<Vec<u8>> {
+    let (status, bytes) = send("GET", url, &[], &[], limit, true).context("The link couldn't be opened. Is this PC online?")?;
+    match status {
+        200..300 => Ok(bytes),
+        404 | 410 => anyhow::bail!("There is nothing at this link, or it isn't public."),
+        401 | 403 => anyhow::bail!("This link needs a sign-in. Use the private link for other programs."),
+        _ => anyhow::bail!("The other side has a problem right now (HTTP {status})."),
+    }
+}
+
+/// The status, and the answer if that is a good one. `open`: moved pages are followed and the
+/// answer may come compressed.
+fn send(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    limit: usize,
+    open: bool,
+) -> Result<(u32, Vec<u8>)> {
     let uri: hyper::Uri = url.parse()?;
     ensure!(
         uri.scheme_str() == Some("https") && uri.host().is_some(),
@@ -54,7 +85,7 @@ pub fn request(
     let mut header = wide(&header);
     // SAFETY: all UTF-16 and byte buffers remain live for these synchronous WinHTTP calls.
     let result = unsafe {
-        (|| -> Result<Vec<u8>> {
+        (|| -> Result<(u32, Vec<u8>)> {
             let session = Handle::new(WinHttpOpen(
                 w!("glaze/1"),
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -78,11 +109,12 @@ pub fn request(
                 std::ptr::null(),
                 WINHTTP_FLAG_SECURE,
             ))?;
-            WinHttpSetOption(
-                Some(request.0),
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
-            )?;
+            let (option, value) = if open {
+                (WINHTTP_OPTION_DECOMPRESSION, WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE)
+            } else {
+                (WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS)
+            };
+            WinHttpSetOption(Some(request.0), option, Some(&value.to_ne_bytes()))?;
             WinHttpSendRequest(
                 request.0,
                 Some(&header[..header.len() - 1]),
@@ -105,11 +137,10 @@ pub fn request(
                 &mut size,
                 std::ptr::null_mut(),
             )?;
-            ensure!(
-                (200..300).contains(&status),
-                "Service returned HTTP {status}; reconnect or check permissions (429 means rate limited)"
-            );
             let mut bytes = Vec::new();
+            if !(200..300).contains(&status) {
+                return Ok((status, bytes));
+            }
             let mut buffer = [0_u8; 8192];
             loop {
                 let mut read = 0;
@@ -128,7 +159,7 @@ pub fn request(
                 );
                 bytes.extend_from_slice(&buffer[..read as usize]);
             }
-            Ok(bytes)
+            Ok((status, bytes))
         })()
     };
     header.fill(0);

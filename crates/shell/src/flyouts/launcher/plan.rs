@@ -10,7 +10,7 @@ use glaze_ui::calendar::Date;
 use super::super::Cx;
 use super::{item, when};
 use crate::agenda;
-use crate::widgets::time::{Stamp, day_label_from, parse_day, parse_length};
+use crate::widgets::time::{Stamp, day_name, parse_day, parse_length};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -120,11 +120,7 @@ pub const QUICK: &str = "Quick notes";
 
 /// `Tomorrow at 13:00`.
 pub fn at(date: Date, time: Option<(u32, u32)>, today: Date) -> String {
-    let day = match date.ordinal() - today.ordinal() {
-        0 => "Today".into(),
-        1 => "Tomorrow".into(),
-        _ => day_label_from(date, today),
-    };
+    let day = day_name(date, today);
     match time {
         Some((hour, minute)) => format!("{day} at {}", clock::time_text(&clock::preferences(), hour, minute, None)),
         None => day,

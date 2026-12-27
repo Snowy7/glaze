@@ -206,6 +206,7 @@ pub struct State {
     pub agents: agents::State,
     pub assistant: assistant::State,
     pub describe: crate::describe::State,
+    pub calendars: crate::calendars::State,
     pub next_minute: std::cell::Cell<Option<std::time::Instant>>,
     pub first_run: std::cell::RefCell<Option<first_run::Baseline>>,
     /// When the full-screen onboarding opened: its intro animates from here. None shows it
@@ -282,6 +283,7 @@ pub enum Command {
     Assistant(assistant::Command),
     Agents(agents::Command),
     Describe(crate::describe::Command),
+    Calendars(crate::calendars::Command),
     CaptureFolder,
     /// Gets the speech files, or removes them.
     Dictation(bool),
@@ -413,6 +415,9 @@ pub fn run(app: &mut App, command: Command) {
                 app.nav.scroll.remove(&key("window-stage"));
             }
             app.panel.as_mut().unwrap().page = page;
+            if page == Page::Time {
+                app.panel.as_mut().unwrap().calendars.read_again();
+            }
             if page == Page::General {
                 app.read_autostart();
             }
@@ -653,6 +658,7 @@ pub fn run(app: &mut App, command: Command) {
         Command::Assistant(command) => assistant::run(app, command),
         Command::Agents(command) => agents::run(app, command),
         Command::Describe(command) => crate::describe::run(app, command),
+        Command::Calendars(command) => crate::calendars::run(app, command),
         Command::ReplaceAll(on) => editors::replace_all(app, on),
         Command::CaptureFolder => {
             if !app.fixture && let Some(folder) = crate::dialogs::pick(app.window, "Save screenshots in", true, &[]) {

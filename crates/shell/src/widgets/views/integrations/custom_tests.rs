@@ -38,9 +38,9 @@ fn fixture(id: &str) -> Model {
             data: Some(Data::Calendar(calendar::Snapshot {
                 sources: std::collections::BTreeMap::from([
                     ("Windows".into(), "2 events".into()),
-                    ("Google".into(), "4 events · snapshot".into()),
                     ("Microsoft".into(), "Not connected".into()),
                 ]),
+                linked: vec![("Family".into(), "4 plans ahead".into())],
                 ..Default::default()
             })),
             ..Default::default()

@@ -11,6 +11,7 @@ mod actions;
 mod agent;
 mod app;
 mod builder;
+mod calendars;
 mod describe;
 mod dialogs;
 mod docs;

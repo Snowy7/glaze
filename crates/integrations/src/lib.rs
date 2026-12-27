@@ -4,10 +4,12 @@
 pub mod config;
 pub mod calendar;
 pub mod calendar_http;
+pub mod calendar_links;
 pub mod calendar_oauth;
 pub mod calendar_setup;
 pub mod credentials;
 pub mod games;
+pub mod ics;
 pub mod launcher;
 pub mod media;
 pub mod notifications;

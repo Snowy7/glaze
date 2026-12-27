@@ -25,7 +25,9 @@ const PREVIOUS: HitId = 1;
 const NEXT: HitId = 2;
 const TODAY: HitId = 3;
 const SETTINGS: HitId = 4;
-const OUTLOOK: HitId = 5;
+/// A calendar app, or the calendars Glaze follows where there is none.
+const CALENDARS: HitId = 5;
+const CALENDAR_APP: &str = "outlookcal";
 const EARLIER: HitId = 6;
 const LATER: HitId = 7;
 /// Plans listed at a time, and the height of one.
@@ -48,6 +50,8 @@ pub struct Calendar {
     event_page: usize,
     zones: Vec<glaze_bars::config::Zone>,
     utc_ms: i64,
+    /// Whether a calendar app is installed.
+    app: bool,
 }
 
 impl Calendar {
@@ -55,6 +59,7 @@ impl Calendar {
         // SAFETY: a read-only clock query.
         let mut calendar = Self::at(unsafe { GetLocalTime() }, cx.look.first_day);
         calendar.zones = cx.bars.config().calendar.zones.clone();
+        calendar.app = glaze_desktop::opening::has_program(CALENDAR_APP);
         calendar
     }
 
@@ -71,6 +76,7 @@ impl Calendar {
             event_page: 0,
             zones: vec![],
             utc_ms: glaze_bars::flyouts::index::epoch_ms() as i64,
+            app: false,
         }
     }
 
@@ -82,13 +88,14 @@ impl Calendar {
         calendar
     }
 
-    /// A connected calendar is only asked while a day is selected.
+    /// Windows' own calendars are only asked while a day is selected; those that are followed
+    /// anyway show their dots at once.
     pub fn refresh_calendar(&mut self, first_day: Option<u32>) -> bool {
         let prefs = clock::preferences();
         let mut changed = prefs != self.prefs || first_day != self.first_day;
         self.prefs = prefs;
         self.first_day = first_day;
-        changed |= self.plans.sync(self.selected.is_some());
+        changed |= self.plans.sync(self.selected.is_some() || crate::agenda::follows());
         changed
     }
 
@@ -116,7 +123,7 @@ impl Calendar {
                 title = rest;
             }
         }
-        let mut label = time::date_label(date, false);
+        let mut label = time::day_name(date, today(&self.now));
         if let Some(h) = clock::hijri_text(&self.prefs, date.year, date.month, date.day) {
             label.push_str(&format!(" · {h}"));
         }
@@ -516,7 +523,7 @@ impl Panel for Calendar {
                     );
                 }
             }
-            footer(f, &mut column, OUTLOOK, "Calendar");
+            footer(f, &mut column, CALENDARS, if self.app { "Calendar" } else { "Calendars" });
             link(f, &mut column, SETTINGS, "Date & time settings");
             area.top + column.used()
         });
@@ -530,8 +537,12 @@ impl Panel for Calendar {
             system::open("ms-settings:dateandtime".into());
             return Effect::Close;
         }
-        if id == OUTLOOK {
-            system::open("outlookcal:".into());
+        if id == CALENDARS {
+            if self.app {
+                system::open(format!("{CALENDAR_APP}:"));
+            } else {
+                crate::apps::open_studio_setting("calendars");
+            }
             return Effect::Close;
         }
         Effect::None

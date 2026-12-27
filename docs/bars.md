@@ -543,7 +543,9 @@ literals stay intact. Use `iD`, `iM`, `iMMMM` and `iYYYY` for the Hijri day, mon
 month name and year, even with the second calendar hidden.
 
 Set `time.hijri` to `"beside"` or `"primary"` for both dates in the calendar and notification
-center. The default is `"off"`. Select a date to see events from connected calendars.
+center. The default is `"off"`. Select a date to see its plans; the days of followed calendars have
+their dots at once. **Calendars** below adds one by its link ([integrations](integrations.md#calendars-by-their-link));
+with a calendar app installed the row opens that instead.
 `time.first_day` sets the first day of every week. Left at `"auto"`, the calendar flyout still
 follows an older `calendar.firstDay` in `bars.json`. See [widget calendar settings](widgets.md#hours-and-calendars)
 for month calculations and week numbers.

@@ -21,7 +21,7 @@ tokio = { version = "1", features = ["rt", "net", "sync", "time", "io-util", "ma
 hyper = { version = "1", features = ["client", "http1"] }
 windows-future = "0.3"
 windows = { workspace = true, features = [
-  "ApplicationModel", "ApplicationModel_Appointments", "Foundation", "Foundation_Collections", "Media_Control",
+  "ApplicationModel", "ApplicationModel_Appointments", "Foundation", "Foundation_Collections", "Globalization", "Media_Control",
   "Win32_Security_Cryptography",
   "UI_Notifications", "UI_Notifications_Management", "Storage_Streams", "Win32_Foundation",
   "Win32_Security_Credentials", "Win32_Security", "Win32_Storage_FileSystem",

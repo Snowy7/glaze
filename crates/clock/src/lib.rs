@@ -8,6 +8,33 @@ mod view;
 
 use std::process::ExitCode;
 
+use glaze_integrations::calendar_links as links;
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDOK, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW,
+};
+use windows::core::{HSTRING, w};
+
+fn say(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    // SAFETY: a dialog of its own; the text outlives it.
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Glaze"), style | MB_SETFOREGROUND) }
+}
+
+/// A page's button to follow a calendar led here. Any page can open such a link, so the person is
+/// asked.
+fn follow(link: &str) -> ExitCode {
+    let from = link.split(['/', '?', '#']).nth(2).unwrap_or("this page");
+    let question = format!("Follow this calendar from {from}? Its plans will show beside yours.");
+    if say(&question, MB_OKCANCEL) != IDOK {
+        return ExitCode::SUCCESS;
+    }
+    let said = match links::add(link) {
+        Ok(calendar) => format!("{} is in your calendar now.", calendar.name),
+        Err(e) => e.to_string(),
+    };
+    say(&said, MB_OK | MB_ICONINFORMATION);
+    ExitCode::SUCCESS
+}
+
 /// What the bar's buttons ask for: `stop`, `toggle`, or minutes to add. Without a window.
 fn change_timer(id: &str, change: &str) -> anyhow::Result<()> {
     let (id, now) = (id.parse()?, time::now());
@@ -31,6 +58,11 @@ pub fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };
+    }
+    if let [link] = &args[..]
+        && ["webcal:", "webcals:"].iter().any(|s| link.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)))
+    {
+        return follow(link);
     }
     let fixture = args
         .iter()

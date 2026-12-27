@@ -198,6 +198,10 @@ fn writes(app: Program, executable: &Path, free: impl Fn(&str) -> bool) -> Resul
     if clock {
         writes.push(text(app.class_key, "URL Protocol", String::new()));
         writes.push(text(app.associations, "ms-clock", app.class.to_owned()));
+        // A page's button to follow a calendar.
+        for scheme in ["webcal", "webcals"].into_iter().filter(|scheme| free(scheme)) {
+            writes.push(text(app.associations, scheme, app.class.to_owned()));
+        }
     }
     for &(extension, openers) in app.types.iter().filter(|(extension, _)| free(extension)) {
         writes.push(text(app.associations, extension, app.class.into()));
