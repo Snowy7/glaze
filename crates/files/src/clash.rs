@@ -628,6 +628,9 @@ pub mod tests {
         let _sta = shell::Apartment::new()?;
         let folders = Folders::new("bin")?;
         folders.fill()?;
+        let empty = folders.at(r"from\Plans\Empty");
+        fs::create_dir_all(&empty)?;
+        fs::create_dir_all(folders.at(r"to\Plans\Empty"))?;
         let run = |operation| {
             let (result, back) = undo::perform(operation, HWND::default(), None);
             result.map(|()| back.expect("a way back"))
@@ -641,8 +644,10 @@ pub mod tests {
             let after = state();
             assert_eq!(after[..4], ["my newer", "their older", "new", "my deep"]);
             assert_eq!(after[4].is_empty(), moving);
+            assert_ne!(Path::new(&empty).is_dir(), moving);
             let again = run(back)?;
             assert_eq!(state(), before);
+            assert!(Path::new(&empty).is_dir());
             let back = run(again)?;
             assert_eq!(state(), after);
             run(back)?;

@@ -134,6 +134,7 @@ fn place(mut operation: Operation, owner: HWND, dialog: Option<IOperationsProgre
     let Operation::Place { items, bin, emptied, .. } = &mut operation else { return (Ok(()), None) };
     crate::clash::still_free(items);
     let emptied = std::mem::take(emptied);
+    let left: Vec<_> = items.iter().map(|item| item.from.clone()).collect();
     let replaced = items.iter().filter(|item| *bin && item.replaces && there(&item.to)).map(|item| item.to.clone());
     let (mut replaced, since): (Vec<_>, _) = (replaced.collect(), trash::now());
     let nothing = items.is_empty();
@@ -149,12 +150,19 @@ fn place(mut operation: Operation, owner: HWND, dialog: Option<IOperationsProgre
         let back = trash::restore(&Which::Undo { paths: lost, since }, owner);
         result = result.and(back);
     }
+    let mut backs = Vec::new();
     if result.is_ok() {
-        // Those that still hold something stay.
-        emptied.iter().rev().for_each(|folder| drop(std::fs::remove_dir(folder)));
+        // Those that still hold something stay. What goes back makes the folders it was in again,
+        // the ones without anything are made at the end.
+        for folder in emptied.iter().rev().filter(|folder| std::fs::remove_dir(folder).is_ok()) {
+            if !left.iter().any(|from| Path::new(from).starts_with(folder)) && let Some((place, name)) = folder.rsplit_once('\\') {
+                backs.push(Operation::New { destination: place.into(), name: name.into(), folder: true });
+            }
+        }
     }
     let replaced = (placed.is_some() && !replaced.is_empty()).then_some(Operation::Restore(Which::Undo { paths: replaced, since }));
-    (result, all_back(replaced.into_iter().chain(placed).collect()))
+    backs.extend(replaced.into_iter().chain(placed));
+    (result, all_back(backs))
 }
 
 /// Does it, and says what takes back what was done of it, also where that isn't all.
