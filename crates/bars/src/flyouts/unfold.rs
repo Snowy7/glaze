@@ -65,7 +65,9 @@ impl Typed {
             .filter_map(|(at, short)| {
                 // One that starts with a mark can't be the beginning of a word: it unfolds at once.
                 // The others wait for what ends the word.
-                let after = short.first()?.is_alphanumeric();
+                // Under a longer one that begins with it (`;b` and `;bye`), a mark's waits too.
+                let longer = |other: &Vec<char>| other.len() > short.len() && other.starts_with(short);
+                let after = short.first()?.is_alphanumeric() || shorts.iter().any(longer);
                 let tail = if after && !c.is_alphanumeric() { &self.tail[..self.tail.len() - 1] } else { &self.tail };
                 (after != c.is_alphanumeric() || !after).then_some(())?;
                 ends(tail, short).then(|| Hit {
@@ -75,7 +77,7 @@ impl Typed {
                     capital: tail[tail.len() - short.len()].is_uppercase(),
                 })
             })
-            .max_by_key(|hit| hit.erase);
+            .max_by_key(|hit| (hit.erase, hit.then.is_none()));
         if hit.is_some() {
             self.tail.clear();
         }
@@ -176,6 +178,9 @@ mod tests {
     #[test]
     fn the_longest_counts_and_a_capital_is_noticed() {
         assert_eq!(typed("x :hi", &["hi", ":hi"]), [(1, 3, None)]);
+        let shorts = [";b", ";bye"];
+        assert_eq!(typed("so ;bye", &shorts), [(1, 4, None)], "the short one leaves room for it");
+        assert_eq!(typed("so ;b, then", &shorts), [(0, 3, Some(','))]);
         let mut state = Typed::default();
         let shorts = vec![vec!['o', 'k']];
         assert!("Ok ".chars().filter_map(|c| state.push(c, &shorts)).all(|hit| hit.capital));

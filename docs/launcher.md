@@ -100,7 +100,7 @@ and the cursor goes to `{cursor}`.
 A snippet with a `short` unfolds while you type, in any program (*Unfold it while typing* in its
 actions, or *Unfolds from* in Studio). A short that begins with a mark, such as `;addr`, unfolds as
 soon as it is typed; one that begins with a letter or a digit, such as `omw`, waits for the space or
-mark after it. Neither unfolds within a word, and `Omw` gives the text a capital too. A short text is
+mark after it, and so does `;b` while there is a `;bye`. Neither unfolds within a word, and `Omw` gives the text a capital too. A short text is
 typed; a long one, or one with several lines, is pasted, and the clipboard gets back what it held.
 
 For this the shell looks at the keys typed, only while a snippet has a short and never in a
