@@ -14,7 +14,8 @@ use glaze_app::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// The card's window: the card, and room around it for its shadow and its way in.
-pub const SIZE: (f32, f32) = (348.0, 360.0);
+/// The window around a card: its longest menu has room above the card's buttons.
+pub const SIZE: (f32, f32) = (348.0, 500.0);
 const MARGIN: f32 = 24.0;
 const LOOK: (f32, f32) = (276.0, 172.0);
 const STAYS: Duration = Duration::from_secs(6);
@@ -46,6 +47,14 @@ pub enum Act {
     CloseAll,
 }
 
+/// What opened the card's menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Opened {
+    More,
+    /// A right click there.
+    At(f32, f32),
+}
+
 pub struct Card {
     window: Window,
     /// The capture at the card's size.
@@ -61,7 +70,7 @@ pub struct Card {
     pub codes: Vec<String>,
     pub show_codes: bool,
     pub dropped: Vec<PathBuf>,
-    menu: bool,
+    menu: Option<Opened>,
     /// What happened to it, in a few words.
     line: Arc<str>,
     pub saved: Option<PathBuf>,
@@ -83,7 +92,7 @@ impl Card {
             snippets: vec![],
             stacked: false,
             compact: false,
-            menu: false,
+            menu: None,
             limit: None,
             live: false,
             codes: vec![],
@@ -167,7 +176,7 @@ impl Model for Card {
             return root;
         }
         let tool = |glyph, label, act: Act| parts::tool(glyph, label, move |m: &mut Self| m.act = Some(act));
-        let mut menu = Menu::new().on_dismiss(|m: &mut Self| m.menu = false);
+        let mut menu = Menu::new().on_dismiss(|m: &mut Self| m.menu = None);
         let item = |label, glyph, act| {
             MenuItem::new(label)
                 .icon(glyph)
@@ -220,10 +229,6 @@ impl Model for Card {
                 .tooltip("Double-click to edit or drag to share")
                 .on_pointer(|m: &mut Self, e, _| {
                     use el::PointerPhase::*;
-                    if e.button == glaze_app::glaze_ui::Button::Right && e.phase == Down {
-                        m.menu = true;
-                        return true;
-                    }
                     if e.button != glaze_app::glaze_ui::Button::Left {
                         return false;
                     }
@@ -253,8 +258,13 @@ impl Model for Card {
             .shadow_level(ShadowLevel::Popover)
             .transition(Transition::slide(40.0, 0.0))
             .on_drop_files(|m: &mut Self, paths| m.dropped = paths.to_vec())
-            .on_context_menu(|m, _, _| m.menu = true)
-            .overlay(self.menu.then(|| menu.overlay().at(92., 96.)));
+            .on_context_menu(|m, x, y| m.menu = Some(Opened::At(x, y)));
+        let mut more = parts::tool(Icon::More, "More actions", |m: &mut Self| m.menu = Some(Opened::More));
+        match self.menu {
+            Some(Opened::More) => more = more.overlay(menu.overlay().align(Align::End)),
+            Some(Opened::At(x, y)) => card = card.overlay(menu.overlay().at(x, y)),
+            None => {}
+        }
         let has_codes = !self.codes.is_empty() && !self.compact;
         if let Some(height) = self.limit.filter(|_| !self.compact) {
             card = card.child(text(format!("Reached the {height} px limit")).h(20.).color(token::LABEL));
@@ -319,7 +329,7 @@ impl Model for Card {
             foot = foot.child(tool(Icon::Copy, "Copy", Act::Copy));
         }
         foot = foot
-            .child(parts::tool(Icon::More, "More actions", |m: &mut Self| m.menu = true))
+            .child(more)
             .child(parts::tool(Icon::Close, "Close", Self::leave));
         let height = if self.small.is_some() && !self.compact {
             240. + if has_codes { 42. } else { 0. } + if self.limit.is_some() { 28. } else { 0. }
@@ -327,7 +337,7 @@ impl Model for Card {
             60.
         };
         card = card.absolute(MARGIN, SIZE.1 - MARGIN - height).child(foot);
-        if !self.hover && !self.menu {
+        if !self.hover && self.menu.is_none() {
             card = card.child(el().key("stays").absolute(0.0, 0.0).on_timeout(STAYS, Self::leave));
         }
         root.child(card)
@@ -389,16 +399,18 @@ fn share_and_dismiss_are_distinct_gestures() -> anyhow::Result<()> {
     card.saved = Some("Lake.png".into());
     card.show();
     let theme = glaze_app::look::load(Some(Scheme::Dark));
-    let mut rt = Runtime::new(card, Card::view, theme, (348, 360), 1.)?;
+    let mut rt = Runtime::new(card, Card::view, theme, (SIZE.0 as u32, SIZE.1 as u32), 1.)?;
+    // On the picture.
+    let y = SIZE.1 - 171.;
     rt.set_reduced_motion(true);
     rt.frame(Duration::from_secs(1));
-    rt.pointer_down(145., 189.);
-    rt.pointer_move(100., 189.);
+    rt.pointer_down(145., y);
+    rt.pointer_move(100., y);
     rt.frame(Duration::ZERO);
     assert_eq!(rt.touch(|m| m.act.take()), Some(Act::Drag));
-    rt.pointer_up(100., 189.);
-    rt.pointer_down(145., 189.);
-    rt.pointer_move(220., 189.);
+    rt.pointer_up(100., y);
+    rt.pointer_down(145., y);
+    rt.pointer_move(220., y);
     rt.frame(Duration::ZERO);
     assert!(rt.state().left());
     Ok(())
