@@ -19,7 +19,7 @@ const STYLES: [(Style, &str); 5] = [
 ];
 
 /// The user's look style (or the default).
-fn style(app: &App) -> Style {
+pub fn style(app: &App) -> Style {
     app.get(DocId::Config, "/look/style")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default()

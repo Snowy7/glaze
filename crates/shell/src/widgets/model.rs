@@ -393,6 +393,8 @@ pub struct Model {
     pub task_edit: Option<usize>,
     pub quote_offset: usize,
     pub local_plate: bool,
+    /// The plate the widget draws itself, where it gets no glass (`own_body`).
+    pub body: Option<glaze_ui::Rgba>,
     pub lift: Option<Lift>,
     pub visible: bool,
     pub dirty: bool,
@@ -518,6 +520,7 @@ impl Model {
             task_edit: None,
             quote_offset: 0,
             local_plate: false,
+            body: None,
             lift: None,
             visible: false,
             dirty: true,

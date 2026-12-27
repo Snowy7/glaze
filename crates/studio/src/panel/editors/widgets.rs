@@ -1,3 +1,4 @@
+use crate::panel::specimens::MaterialSample;
 use crate::panel::tokens::radius;
 use glaze_ui::Rect;
 use glaze_ui::controls::{Align, key};
@@ -196,7 +197,7 @@ pub fn widget(app: &App, b: &mut B, c: &mut Col) {
                     }
                     let (setting, value) = crate::panel::options::face_choice(manifest, resolved)
                         .unwrap_or(("variant", ""));
-                    face(app, b, &preview, manifest, setting, value, rect);
+                    face(app, b, &preview, manifest, Some((setting, value)), Some(rect), rect);
                 },
             );
             let style = selected.unwrap_or(inherited);
@@ -413,8 +414,8 @@ fn manifest_control<'a>(
                     b,
                     instance,
                     manifest,
-                    &setting_name,
-                    index.map_or(shown.as_str(), |index| values[index].as_str()),
+                    Some((&setting_name, index.map_or(shown.as_str(), |index| values[index].as_str()))),
+                    Some(rect),
                     rect,
                 )
             };
@@ -823,14 +824,46 @@ pub(crate) fn plugin_data(app: &App, widget: &str) -> Option<Value> {
         .cloned()
 }
 
+/// What a widget's plate is made of on the desktop: the look's material, under the widget's own say.
+/// Nothing for one without a plate, or whose picture covers it.
+fn plate(app: &App, instance: &Instance, user: &glaze_theme::Appearance) -> Option<MaterialSample> {
+    use glaze_theme::Surface;
+    let own = instance.appearance.over(user);
+    if instance.widget == "photo" || own.surface == Some(Surface::None) {
+        return None;
+    }
+    let style = app.get(DocId::Config, "/look/widgets/style")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_else(|| crate::editing::look::style(app));
+    let mut sample = MaterialSample::look(app, style, true);
+    if let Some(tint) = own.tint {
+        sample.tint = glaze_ui::Rgba::rgb8(tint.0, 1.0);
+    }
+    if let Some(opacity) = own.opacity.filter(|_| style != glaze_config::look::Style::Solid) {
+        sample.clarity = 1.0 - opacity;
+    }
+    sample.blur = own.blur.unwrap_or(sample.blur);
+    sample.radius = widget_radius(app, instance, user).unwrap_or(sample.radius);
+    sample.edge = own.border.unwrap_or(sample.edge);
+    if own.surface == Some(Surface::Solid) {
+        sample.clarity = 0.0;
+    } else if !app.fixture && !app.wallpaper_enabled() {
+        // Without Glaze's wallpaper there is nothing to make glass of: a plain plate.
+        sample = MaterialSample { clarity: sample.clarity.min(0.08), blur: 0.0, refraction: 0.0, highlight: 0.0, ..sample };
+    }
+    Some(sample)
+}
+
 /// Face tiles use the actual shell view with an isolated sample model; no services or writes.
+/// `choice` is a setting's value to show it with, on a picture of the desktop of its own.
+/// `desktop` is where the desktop's picture lies behind it; without, it has no plate.
 pub(crate) fn face(
     app: &App,
     b: &mut B,
     instance: &Instance,
     manifest: &WidgetManifest,
-    setting: &str,
-    value: &str,
+    choice: Option<(&str, &str)>,
+    desktop: Option<Rect>,
     pic: Rect,
 ) {
     use glaze_shell::preview::widgets::{Frame, Model, Stamp, tokens, view};
@@ -842,12 +875,13 @@ pub(crate) fn face(
     }) {
         return;
     }
-    let standalone = setting.is_empty();
+    let standalone = choice.is_none();
+    let (setting, value) = choice.unwrap_or_default();
     let mut settings = instance.settings.clone();
     if !setting.is_empty() {
         settings.insert(setting.into(), json!(value));
     }
-    let user = serde_json::from_value(
+    let user: glaze_theme::Appearance = serde_json::from_value(
         app.docs
             .doc(DocId::Widgets)
             .raw
@@ -869,14 +903,8 @@ pub(crate) fn face(
         && user.text.is_none()
     {
         resolved_appearance.text = Some(glaze_theme::TextTone::Dark);
-        if instance.appearance.tint.is_none() && user.tint.is_none() {
-            resolved_appearance.tint = Some(glaze_config::Color([242, 242, 247]));
-        }
     }
     let appearance = glaze_widgets::look::json_of(&resolved_appearance);
-    // Without Glaze's wallpaper there is nothing to make glass of: the desktop's widgets have a
-    // plain plate of their own then.
-    let local_plate = !app.fixture && !app.wallpaper_enabled();
     if !standalone {
         // Show the desktop around each face so its shape and transparency are visible.
         if let Some(image) = crate::panel::specimens::wallpaper(app) {
@@ -935,13 +963,8 @@ pub(crate) fn face(
             _ => (360, 220),
         }
     };
-    let backdrop = (!standalone
-        && instance.widget != "photo"
-        && resolved_appearance.surface != Some(glaze_theme::Surface::None))
-    .then(|| crate::panel::specimens::wallpaper(app))
-    .flatten();
     let cache_key = format!(
-        "face:{}:{setting}:{value}:{width}:{height}:{corner_override:?}:{local_plate}:{no_photo}:{:.0}x{:.0}:{}:{}:{}:{:p}:{:p}:{}",
+        "face:{}:{setting}:{value}:{width}:{height}:{corner_override:?}:{no_photo}:{:.0}x{:.0}:{}:{}:{}:{:p}:{}",
         instance.widget,
         pic.width(),
         pic.height(),
@@ -951,9 +974,6 @@ pub(crate) fn face(
             .active()
             .map_or("", |i| app.library.items[i].id.as_str()),
         photo
-            .as_ref()
-            .map_or(std::ptr::null(), std::sync::Arc::as_ptr),
-        backdrop
             .as_ref()
             .map_or(std::ptr::null(), std::sync::Arc::as_ptr),
         plugin.as_ref().map_or(String::new(), Value::to_string)
@@ -988,7 +1008,6 @@ pub(crate) fn face(
         return None;
     };
     model.corner_override = corner_override;
-    model.local_plate = local_plate;
     if instance.widget.contains("--") {
         model.kind = glaze_shell::preview::widgets::Widget::Plugin;
         model.placed.widget = instance.widget.clone();
@@ -1043,45 +1062,6 @@ pub(crate) fn face(
         drop(model);
         drop(storage);
         b.text.clear_cache();
-        if !standalone
-            && !local_plate
-            && instance.widget != "photo"
-            && resolved_appearance.surface != Some(glaze_theme::Surface::None)
-            && let Some(image) = crate::panel::specimens::frosted_wallpaper(
-                app,
-                resolved_appearance.blur.unwrap_or(12.0),
-                pic.width().ceil().max(1.0) as u32,
-            )
-        {
-            list.ops.insert(
-                0,
-                glaze_ui::Op::RoundedImage {
-                    rect: Rect::new(0.0, 0.0, width as f32, height as f32),
-                    image,
-                    opacity: 1.0,
-                    source: None,
-                    radius: resolved_appearance.radius.unwrap_or(22.0),
-                },
-            );
-        }
-        let plate_index = usize::from(
-            !standalone && matches!(list.ops.first(), Some(glaze_ui::Op::RoundedImage { .. })),
-        );
-        if !local_plate && instance.widget != "photo" && resolved_appearance.surface != Some(glaze_theme::Surface::None) {
-            list.ops.insert(
-                plate_index,
-                glaze_ui::Op::Fill {
-                    rect: Rect::new(0.0, 0.0, width as f32, height as f32),
-                    radius: resolved_appearance.radius.unwrap_or(22.0),
-                    color: resolved_appearance
-                        .tint
-                        .map_or(crate::panel::tokens::hex(0x344052), |color| {
-                            glaze_ui::Rgba::rgb8(color.0, 1.0)
-                        })
-                        .with_alpha(resolved_appearance.opacity.unwrap_or(0.85)),
-                },
-            );
-        }
         let inset = if standalone { 0.0 } else { (pic.height() * 0.085).min(b.px(16.0)) };
         let scale = ((pic.width() - 2.0 * inset) / width as f32)
             .min((pic.height() - 2.0 * inset) / height as f32);
@@ -1113,7 +1093,15 @@ pub(crate) fn face(
             drawing.size.0,
             drawing.size.1,
         );
-        crate::panel::specimens::draw_picture(b, &drawing, target);
+        let sample = desktop.zip(plate(app, instance, &user));
+        if let Some((desktop, sample)) = sample {
+            let scale = target.width() / width as f32;
+            crate::panel::specimens::glass_plate(app, b, desktop, target, sample, None, scale, |b, target| {
+                crate::panel::specimens::draw_picture(b, &drawing, target);
+            });
+        } else {
+            crate::panel::specimens::draw_picture(b, &drawing, target);
+        }
     } else {
         unavailable_face(app, b, manifest, pic);
     }
@@ -1870,8 +1858,8 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
                         b,
                         &instance,
                         manifest,
-                        face_key,
-                        value,
+                        Some((face_key, value)),
+                        Some(pic),
                         pic,
                     ));
                     text(

@@ -74,8 +74,8 @@ pub fn sample(app: &App, theme: &Value) -> MaterialSample {
     sample.tint = effective
         .tint
         .map_or(sample.tint, |color| glaze_ui::Rgba::rgb8(color.0, 1.0));
-    sample.radius = effective.radius.unwrap();
-    sample.edge = effective.border.unwrap();
+    sample.radius = appearance.radius.unwrap_or(sample.radius);
+    sample.edge = appearance.border.unwrap_or(sample.edge);
     if appearance.surface == Some(glaze_theme::Surface::Solid) {
         sample.clarity = 0.0;
     }
@@ -112,6 +112,8 @@ pub fn sample(app: &App, theme: &Value) -> MaterialSample {
 /// Preserve CSS and unrelated per-family choices while changing the shared design defaults.
 pub fn with_style(app: &App, theme: &Value, style: Style) -> Value {
     let sample = MaterialSample::defaults(app, style);
+    // A design carries its corners; `widget_look::selected` knows the style by them.
+    let radius = super::specimens::style_theme(app, style).radius.surface;
     let mut next = theme.clone();
     for family in ["widgets", "bars"] {
         for (field, value) in [
@@ -140,7 +142,7 @@ pub fn with_style(app: &App, theme: &Value, style: Style) -> Value {
                 }),
             ),
             ("blur", json!(sample.blur)),
-            ("radius", json!(sample.radius)),
+            ("radius", json!(radius)),
             ("border", json!(sample.edge)),
         ] {
             next[family]["appearance"][field] = value;

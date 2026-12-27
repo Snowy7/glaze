@@ -814,7 +814,7 @@ pub static SETTINGS: &[Setting] = &[
         C,
         "/look/text/icons",
         &[(r#""lucide""#, "Lucide"), (r#""fluent""#, "Fluent")],
-        r#""fluent""#,
+        r#""lucide""#,
         LOOK,
     )
     .more("Text and icons")
@@ -830,7 +830,7 @@ pub static SETTINGS: &[Setting] = &[
         (0.0, 32.0, 1.0),
         "px",
         1.0,
-        16.0,
+        22.0,
         LOOK,
     )
     .more("Shape")
@@ -841,7 +841,7 @@ pub static SETTINGS: &[Setting] = &[
         "A hairline around every surface",
         C,
         "/look/shape/edge",
-        true,
+        false,
         LOOK,
     )
     .more("Shape")

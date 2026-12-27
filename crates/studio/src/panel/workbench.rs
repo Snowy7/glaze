@@ -220,7 +220,7 @@ pub(crate) fn desktop(
         if tile.width() <= 4.0 || tile.height() <= 4.0 {
             continue;
         }
-        super::editors::widgets::face(app, b, instance, &installed.manifest, "", "", tile);
+        super::editors::widgets::face(app, b, instance, &installed.manifest, None, Some(frame), tile);
         each(b, instance, &installed.manifest.name, tile);
     }
     (bars.top, bars.dock)
@@ -526,11 +526,7 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
         let theme = super::saving::theme_value(app, wallpaper);
         (super::wallpaper_look::sample(app, &theme), Some(wallpaper))
     } else {
-        let style: Style = app
-            .get(DocId::Config, "/look/style")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        (MaterialSample::look(app, style, true), None)
+        (MaterialSample::look(app, crate::editing::look::style(app), true), None)
     };
 
     let start_ops = b.list.ops.len();
@@ -563,7 +559,8 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
 
     // Card 1: Live Weather widget on the active material.
     let card1 = Rect::new(cards_x, cards_y, card_w, card_h);
-    specimens::glass_plate(app, b, board, card1, sample, wp_override, |b, plate| {
+    let scale = b.s;
+    specimens::glass_plate(app, b, board, card1, sample, wp_override, scale, |b, plate| {
         if let Some(widget) = app.registry.get("weather") {
             let instance = glaze_widgets::layout::Instance {
                 instance: "look-stage-weather".into(),
@@ -587,8 +584,8 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
                 b,
                 &instance,
                 &widget.manifest,
-                "",
-                "",
+                None,
+                None,
                 plate.inflate(-b.px(6.0)),
             );
         }
@@ -615,7 +612,7 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
         } else {
             Rgba::new(0.0, 0.0, 0.0, 0.12)
         };
-        specimens::glass_plate(app, b, board, card2, sample, wp_override, |b, plate| {
+        specimens::glass_plate(app, b, board, card2, sample, wp_override, scale, |b, plate| {
             let inset = b.px(16.0);
             let x = plate.left + inset;
             let w = plate.width() - inset * 2.0;
@@ -845,7 +842,7 @@ fn widgets_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
             }
             let is_selected = selected_id == Some(instance.instance.as_str());
             let k = key(("widgets-stage-item", instance.instance.as_str()));
-            super::editors::widgets::face(app, b, instance, &installed.manifest, "", "", tile);
+            super::editors::widgets::face(app, b, instance, &installed.manifest, None, Some(frame), tile);
             if is_selected {
                 b.stroke(
                     tile.inflate(b.px(2.0)),

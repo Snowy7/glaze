@@ -1752,6 +1752,25 @@ fn dual_calendar_widget_goldens() {
     clock::set_preferences(original);
 }
 
+/// Without glass a widget takes the look's color, else its style's own, and the user's clarity;
+/// the built-in slate is only for glass.
+#[test]
+fn a_widget_without_glass_draws_the_looks_own_plate() {
+    let mut placed = fixture("clock", temp("own-body")).placed;
+    let kit = glaze_ui::Theme::new(glaze_ui::Style::Mono, glaze_ui::Scheme::Dark, glaze_ui::theme::SYSTEM_BLUE).color.surface;
+    let body = |placed: &_, clarity, style| own_body(placed, &Knobs { clarity, ..Default::default() }, style);
+    assert_eq!(body(&placed, None, glaze_ui::Style::Mono), Some(kit));
+    assert_eq!(body(&placed, Some(0.75), glaze_ui::Style::Mono), Some(kit.with_alpha(0.25)));
+    placed.appearance.insert("tint".into(), json!("#1c2230"));
+    let navy = Rgba::rgb8([0x1c, 0x22, 0x30], 1.0);
+    assert_eq!(body(&placed, None, glaze_ui::Style::Mono), Some(navy.with_alpha(kit.a)));
+    assert_eq!(body(&placed, Some(0.6), glaze_ui::Style::Solid), Some(navy), "Solid stays solid");
+    placed.own.insert("opacity".into(), json!(0.9));
+    assert_eq!(body(&placed, Some(0.6), glaze_ui::Style::Mono), Some(navy.with_alpha(0.9)), "its own goes first");
+    placed.appearance.insert("surface".into(), json!("none"));
+    assert_eq!(body(&placed, None, glaze_ui::Style::Mono), None);
+}
+
 /// A second display that drops out while it wakes must not send its widgets across and back.
 #[test]
 fn widgets_wait_a_moment_for_a_display_that_left() {

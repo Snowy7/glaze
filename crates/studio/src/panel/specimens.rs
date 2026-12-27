@@ -584,8 +584,8 @@ impl MaterialSample {
             refraction: material.map_or(0.0, |m| m.refraction),
             highlight: material.map_or(0.0, |m| m.highlight),
             tint: theme.color.surface,
-            radius: theme.radius.surface,
-            edge: matches!(style, Style::Solid | Style::Fluent | Style::Mono),
+            radius: glaze_shell::widgets::style_corners(theme.style, None),
+            edge: false,
         }
     }
 
@@ -597,13 +597,18 @@ impl MaterialSample {
             sample.blur = super::material::look_value(app, style, "blur") as f32;
             sample.refraction = super::material::look_value(app, style, "refraction") as f32;
             sample.highlight = super::material::look_value(app, style, "highlight") as f32;
-            sample.radius = app
-                .get(DocId::Config, "/look/shape/corners")
-                .and_then(serde_json::Value::as_f64)
+            // The user's shape, else the wallpaper's own, as the widgets take it.
+            let theme = app.library.active().and_then(|index| app.library.items.get(index))
+                .map(|wallpaper| super::saving::theme_value(app, wallpaper));
+            let shape = |own: &str, design: &str| {
+                let own = app.get(DocId::Config, own).filter(|value| !value.is_null());
+                own.or_else(|| theme.as_ref()?.pointer(design)).cloned()
+            };
+            sample.radius = shape("/look/shape/corners", "/widgets/appearance/radius")
+                .and_then(|value| value.as_f64())
                 .map_or(sample.radius, |v| v as f32);
-            sample.edge = app
-                .get(DocId::Config, "/look/shape/edge")
-                .and_then(serde_json::Value::as_bool)
+            sample.edge = shape("/look/shape/edge", "/widgets/appearance/border")
+                .and_then(|value| value.as_bool())
                 .unwrap_or(sample.edge);
         }
         if style == Style::Solid {
@@ -639,7 +644,7 @@ pub fn surface_color(app: &App, sample: MaterialSample) -> Rgba {
 }
 
 /// Optical details need pixel coverage even in a 130-pixel card. The material values
-/// still come from the kit; the lens and grain are drawn here rather than by the engine.
+/// still come from the kit; the lens is drawn here rather than by the engine.
 fn paint_material(
     background: &Image,
     sample: MaterialSample,
@@ -679,7 +684,7 @@ fn paint_material(
                 continue;
             }
             let coverage = (0.5 - distance).clamp(0.0, 1.0);
-            let rim = (1.0 + distance / (12.0 * scale).max(3.0)).clamp(0.0, 1.0);
+            let rim = (1.0 + distance / (12.0 * scale).max(1.0)).clamp(0.0, 1.0);
             let bend = if style == Style::Liquid {
                 rim * rim * sample.refraction * 26.0 * scale
             } else {
@@ -692,24 +697,11 @@ fn paint_material(
                 .round()
                 .clamp(0.0, height as f32 - 1.0) as usize;
             let from = (sy * width + sx) * 4;
-            let edge = if style == Style::Liquid {
+            let edge = if sample.edge && distance > -0.85 {
+                // The hairline lightens a dark plate and darkens a light one.
+                if sample.tint.g < 0.5 { 0.16 } else { -0.12 }
+            } else if style == Style::Liquid {
                 rim * rim * rim * sample.highlight * if dx + dy < 0.0 { 1.15 } else { 0.5 }
-            } else if sample.edge && style == Style::Solid {
-                // A narrow bevel reads as an opaque raised plate at actual card size.
-                let bevel = (1.0 + distance / (2.0 * scale).max(2.0)).clamp(0.0, 1.0);
-                bevel * if dy < 0.0 { 0.24 } else { -0.28 }
-            } else if sample.edge && distance > -0.85 {
-                match style {
-                    Style::Mono => 0.24,
-                    _ => 0.65,
-                }
-            } else {
-                0.0
-            };
-            let grain = if style == Style::Fluent {
-                // Stable, neutral acrylic grain; no random state or image allocation.
-                let hash = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263);
-                (((hash ^ (hash >> 13)).wrapping_mul(1274126177) >> 24) as f32 / 255.0 - 0.5) * 15.0
             } else {
                 0.0
             };
@@ -719,7 +711,7 @@ fn paint_material(
                 .enumerate()
             {
                 let body =
-                    frosted[from + channel] as f32 * (1.0 - alpha) + color * 255.0 * alpha + grain;
+                    frosted[from + channel] as f32 * (1.0 - alpha) + color * 255.0 * alpha;
                 let body = if edge < 0.0 {
                     body * (1.0 + edge)
                 } else {
@@ -775,7 +767,6 @@ pub fn material_sample(
             * scale
             * match sample.style {
                 Style::Oneui => 1.7,
-                Style::Solid => 0.55,
                 _ => 1.0,
             };
         let image = Arc::new(paint_material(&background, sample, surface, scale, radius));
@@ -798,7 +789,7 @@ pub fn material_sample(
     let content_start = b.list.ops.len();
     if let Some(widget) = app.registry.get("weather") {
         let instance = preview_widget(app, "weather", [3, 2]);
-        super::editors::widgets::face(app, b, &instance, &widget.manifest, "", "", surface);
+        super::editors::widgets::face(app, b, &instance, &widget.manifest, None, None, surface);
     }
     let content = b.list.ops.split_off(content_start);
     b.list.ops.push(glaze_ui::Op::Clipped {
@@ -1097,7 +1088,8 @@ fn windows_dark(app: &App) -> bool {
 }
 
 /// Paint a single glass/solid material plate over the active wallpaper crop, then run `content`
-/// clipped inside the plate. Used by Look's live 1:1 specimen board.
+/// clipped inside the plate. Used by Look's specimen board and by every pictured widget; `scale`
+/// is how many pixels one of the desktop's takes there.
 pub(crate) fn glass_plate(
     app: &App,
     b: &mut B,
@@ -1105,6 +1097,7 @@ pub(crate) fn glass_plate(
     plate: Rect,
     sample: MaterialSample,
     wallpaper_override: Option<&crate::library::Wallpaper>,
+    scale: f32,
     content: impl FnOnce(&mut B, Rect),
 ) {
     let size = (
@@ -1127,16 +1120,16 @@ pub(crate) fn glass_plate(
         plate.height().min(full.height as f32),
     );
     let cache_key = format!(
-        "glass-plate:{sample:?}:{}:{}:{:.0}x{:.0}@{:.0},{:.0}:{:p}",
+        "glass-plate:{sample:?}:{}:{:.2}:{:.0}x{:.0}@{:.0},{:.0}:{:p}",
         desktop_dark(app),
-        b.s,
+        scale,
         rel.width(),
         rel.height(),
         rel.left,
         rel.top,
         Arc::as_ptr(&full),
     );
-    let radius = (sample.radius * b.s)
+    let radius = (sample.radius * scale)
         .min(plate.width() / 2.0)
         .min(plate.height() / 2.0);
     let image = cached_image(app, &cache_key).unwrap_or_else(|| {
@@ -1148,7 +1141,7 @@ pub(crate) fn glass_plate(
             crop
         });
         let local = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
-        let painted = Arc::new(paint_material(&crop, sample, local, b.s, radius));
+        let painted = Arc::new(paint_material(&crop, sample, local, scale, radius));
         remember(app, cache_key, &painted);
         painted
     });
@@ -1567,7 +1560,7 @@ pub(super) fn desktop_card(
         b.fill(tile, (sample.radius * w / 300.0).min(h * 0.28),
             sample.tint.with_alpha((1.0 - sample.clarity).max(0.68)));
         let instance = preview_widget(app, name, size);
-        super::editors::widgets::face(app, b, &instance, &widget.manifest, "", "", tile);
+        super::editors::widgets::face(app, b, &instance, &widget.manifest, None, None, tile);
     }
 }
 
@@ -1983,44 +1976,26 @@ mod tests {
             &background.pixels[center..center + 3],
             "the clarity control still reaches clear"
         );
-        let uniform = Image {
-            width: 130,
-            height: 82,
-            pixels: vec![255; 130 * 82 * 4],
-        };
-        let acrylic = paint_material(
-            &uniform,
-            MaterialSample::defaults(&app, Style::Fluent),
-            surface,
-            0.46,
-            4.0,
-        );
-        let row = (30..100)
-            .map(|x| acrylic.pixels[(41 * 130 + x) * 4])
-            .collect::<std::collections::BTreeSet<_>>();
-        assert!(
-            row.len() > 5,
-            "Fluent retains grain even over a uniform backdrop"
-        );
     }
 
     #[test]
-    fn solid_has_a_raised_rim_while_mono_has_only_a_flat_hairline() {
+    fn plates_are_flat_to_their_rim_until_an_edge_line_is_chosen() {
         let ui = Ui::new().unwrap();
-        for dark in [true, false] {
-            let app = crate::goldens::app(dark, &ui);
+        let app = crate::goldens::app(true, &ui);
+        for (dark, tint) in [(true, hex(0x1c1c1e)), (false, hex(0xf2f2f7))] {
             let background = Image { width: 130, height: 82, pixels: [80, 80, 80, 255].repeat(130 * 82) };
             let surface = Rect::new(10.0, 8.0, 110.0, 66.0);
-            let draw = |style| paint_material(&background, MaterialSample::defaults(&app, style), surface, 0.46, 8.0);
+            let draw = |style, edge| paint_material(&background, MaterialSample { edge, tint, ..MaterialSample::defaults(&app, style) }, surface, 0.46, 8.0);
             let pixel = |image: &Image, y: usize| image.pixels[(y * 130 + 65) * 4] as i32;
-            let solid = draw(Style::Solid);
-            assert!(pixel(&solid, 9) > pixel(&solid, 41) + 8, "Solid needs a visible raised top edge");
-            assert!(pixel(&solid, 72) < pixel(&solid, 41), "Solid's lower rim gives the plate depth");
-            let mono = draw(Style::Mono);
+            for style in [Style::Solid, Style::Fluent, Style::Mono] {
+                let plain = draw(style, false);
+                assert_eq!([8, 73].map(|y| pixel(&plain, y)), [pixel(&plain, 41); 2], "{style:?}");
+                let lined = draw(style, true);
+                assert_eq!((pixel(&lined, 8) > pixel(&lined, 41), pixel(&lined, 8) < pixel(&lined, 41)), (dark, !dark), "{style:?}");
+                assert_eq!(pixel(&lined, 10), pixel(&lined, 41), "{style:?}: one line, no bevel");
+            }
             assert!(MaterialSample::defaults(&app, Style::Mono).clarity >= 0.2,
                 "Mono must transmit enough backdrop to read as a translucent tint at card size");
-            assert_eq!(pixel(&mono, 9), pixel(&mono, 41), "Mono has no inner bevel or shading");
-            assert_eq!(pixel(&mono, 72), pixel(&mono, 41));
         }
     }
 

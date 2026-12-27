@@ -9,8 +9,8 @@ use crate::panel::colors::HIGHLIGHTS as COLORS;
 pub(super) const STYLES: [(Style, &str, &str); 5] = [
     (Style::Liquid, "Liquid", "Clear glass, bent light"),
     (Style::Oneui, "One UI", "Soft plates, round corners"),
-    (Style::Solid, "Solid", "Opaque, quiet edges"),
-    (Style::Fluent, "Fluent", "Fine frost, crisp edges"),
+    (Style::Solid, "Solid", "Opaque, calm plates"),
+    (Style::Fluent, "Fluent", "Fine frost, small corners"),
     (Style::Mono, "Mono", "Flat tint, no blur"),
 ];
 
@@ -78,10 +78,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
         wallpaper_scope(app, b, c);
         return;
     }
-    let current: Style = app
-        .get(DocId::Config, "/look/style")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    let current = crate::editing::look::style(app);
     let mut shown = Some(current);
     crate::describe::field(app, b, c, crate::describe::Target::Look, "Describe a look", "Describe a look: warm, dark and easy to read", "Try it");
     crate::panel::controls::cards_section(b, c, "Style", |b, c| {
@@ -649,6 +646,19 @@ mod tests {
         assert_eq!(app.docs.undo_count(), checkpoint + 1);
         app.run(Action::Undo);
         assert_eq!(app.get(DocId::Config, "/look"), Some(&original));
+    }
+    /// Until someone chooses, a control says what the style does on the desktop.
+    #[test]
+    fn shape_and_icons_say_what_the_style_does_until_chosen() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = crate::goldens::app(true, &ui);
+        let shown = |app: &App| ["corners", "edge", "icon_style"].map(|id| app.value(crate::settings::Setting::get(id).unwrap()));
+        for (style, want) in [(Style::Mono, [json!(22.0), json!(false), json!("lucide")]), (Style::Fluent, [json!(8.0), json!(false), json!("fluent")])] {
+            app.run(Action::SetStyle(Some(style)));
+            assert_eq!(shown(&app), want, "{style:?}");
+        }
+        app.run(Action::Set(Edit::new(DocId::Config, "/look/shape/corners", "Corners"), json!(12.0)));
+        assert_eq!(shown(&app)[0], json!(12.0));
     }
     #[test]
     fn missing_native_fields_are_as_is_and_extra_changes_are_custom() {

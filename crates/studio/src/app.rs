@@ -365,6 +365,17 @@ impl App {
         {
             return v.clone();
         }
+        // The shape and the icons belong to the style until someone chooses.
+        if matches!(s.id, "corners" | "edge" | "icon_style") {
+            use crate::panel::specimens::{MaterialSample, style_theme};
+            let style = crate::editing::look::style(self);
+            return match s.id {
+                "corners" => json!(MaterialSample::look(self, style, true).radius),
+                "edge" => json!(MaterialSample::look(self, style, true).edge),
+                _ if matches!(style_theme(self, style).icons, glaze_ui::icons::IconSet::Font(_)) => json!("fluent"),
+                _ => json!("lucide"),
+            };
+        }
         match s.kind {
             Kind::Switch { default } => json!(default),
             Kind::Choice { default, .. } | Kind::Select { default, .. } => {

@@ -225,17 +225,19 @@ impl Tokens {
         let material = material(&glass_look, kit, tint, strength);
         let system_colors =
             std::array::from_fn(|i| hex(&system.accent[i]).unwrap_or(theme.color.accent));
+        let clear = look.glass.clarity.filter(|_| native == NativeStyle::Mono).map(|c| 1.0 - c);
         let fill = match painted {
             Some(color) => Some(color_with_system(color, &theme, &system_colors)),
             _ if appearance.surface == Some(glaze_theme::Surface::Solid)
                 || (material.is_none()
                     && (appearance.tint.is_some()
                         || appearance.opacity.is_some()
-                        || look.tint.is_some())) =>
+                        || look.tint.or(clear).is_some())) =>
             {
                 Some(
                     tint.with_alpha(
                         look.tint
+                            .or(clear)
                             .or(appearance.opacity)
                             .unwrap_or(theme.color.surface.a),
                     ),

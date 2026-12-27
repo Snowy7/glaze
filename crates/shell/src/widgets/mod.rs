@@ -23,6 +23,7 @@ pub(crate) mod time;
 pub(crate) mod views;
 mod writing;
 pub(crate) use views as view;
+pub use views::style_corners;
 
 use crate::glass::{self, Material, Plate};
 use glaze_ui::theme::Knobs;
@@ -1603,17 +1604,14 @@ impl Widgets {
                 entry.model.local_plate = local_plate;
                 entry.model.dirty = true;
             }
-            let mut next_tokens = if local_plate {
-                tokens(&placed.appearance)
-            } else {
-                surface_tokens(
-                    &placed,
-                    self.studio_skin.as_ref().unwrap_or(&self.skin),
-                    &self.knobs,
-                    screen.dpi as f32 / 96.0,
-                    rect,
-                )
-            };
+            let (mut next_tokens, body) = surface_tokens(
+                &placed,
+                self.studio_skin.as_ref().unwrap_or(&self.skin),
+                &self.knobs,
+                screen.dpi as f32 / 96.0,
+                rect,
+                local_plate,
+            );
             next_tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
             let corner_override = instance
                 .appearance
@@ -1640,6 +1638,7 @@ impl Widgets {
                 || entry.tokens.icon_set != next_tokens.icon_set
                 || entry.model.corner_override != corner_override
                 || entry.model.edge_override != edge_override
+                || entry.model.body != body
                 || (!dragging
                     && (entry.rect.width().round() != rect.width().round()
                         || entry.rect.height().round() != rect.height().round()
@@ -1664,6 +1663,7 @@ impl Widgets {
             entry.tokens = next_tokens;
             entry.model.corner_override = corner_override;
             entry.model.edge_override = edge_override;
+            entry.model.body = body;
             entry.model.placed = placed;
             if !dragging {
                 if !settling {
@@ -3621,6 +3621,7 @@ impl Widgets {
         let mut model = Model::new(placed, &mut self.storage, Stamp::now()).ok()?;
         model.corner_override = self.desktop_look.shape.corners;
         model.edge_override = self.desktop_look.shape.edge;
+        model.body = own_body(&model.placed, &self.knobs, glaze_ui::theme::active());
         model.visible = true;
         let mut tokens = tokens(&model.placed.appearance);
         tokens.icon_set = crate::look::settings::icons(&self.desktop_look, &ui.text);
@@ -5149,18 +5150,37 @@ pub(crate) fn tokens(appearance: &serde_json::Map<String, Value>) -> Tokens {
     }
 }
 
-/// Resolve ink from the same material sent to the wallpaper engine, over this widget's backdrop.
-fn surface_tokens(placed: &glaze_widgets::layout::Placed, skin: &look::Skin, knobs: &Knobs, scale: f32, rect: Rect) -> Tokens {
+/// The plate a widget draws itself: in a style without glass, or where there is no Glaze
+/// wallpaper to make glass of. The look's color, else the style's own, as clear as the user says.
+fn own_body(placed: &glaze_widgets::layout::Placed, knobs: &Knobs, style: glaze_ui::Style) -> Option<Rgba> {
+    let layer = serde_json::from_value::<glaze_theme::Appearance>(Value::Object(placed.appearance.clone())).unwrap_or_default();
+    let scheme = if layer.text == Some(TextTone::Dark) { glaze_ui::Scheme::Light } else { glaze_ui::Scheme::Dark };
+    let kit = glaze_ui::Theme::new(style, scheme, glaze_ui::theme::SYSTEM_BLUE).color.surface;
+    let tint = layer.tint.unwrap_or(look::DEFAULT_TINT);
+    Some(match layer.surface.unwrap_or(glaze_theme::Surface::Glass) {
+        glaze_theme::Surface::None => return None,
+        glaze_theme::Surface::Solid => Rgba::rgb8(tint.0, 1.0),
+        glaze_theme::Surface::Glass => {
+            let own = placed.own.get("opacity").and_then(Value::as_f64).map(|o| o as f32);
+            let chosen = own.or(knobs.clarity.map(|c| 1.0 - c)).filter(|_| style != glaze_ui::Style::Solid);
+            look::chosen_tint(tint).map_or(kit, |tint| Rgba::rgb8(tint.0, 1.0)).with_alpha(chosen.unwrap_or(kit.a))
+        }
+    })
+}
+
+/// A widget's tokens, and the plate it draws itself where it gets no glass. Resolves ink from the
+/// same material sent to the wallpaper engine, over this widget's backdrop.
+fn surface_tokens(placed: &glaze_widgets::layout::Placed, skin: &look::Skin, knobs: &Knobs, scale: f32, rect: Rect, local_plate: bool) -> (Tokens, Option<Rgba>) {
     let mut tokens = tokens(&placed.appearance);
-    if placed.appearance.get("surface").and_then(Value::as_str) == Some("none") { return tokens; }
+    let Some(body) = own_body(placed, knobs, glaze_ui::theme::active()) else { return (tokens, None) };
     let under = crate::glass::tone::backdrop(Some(rect), tokens.colors.text.r > 0.5);
-    let material = (placed.appearance.get("surface").and_then(Value::as_str) != Some("solid"))
+    let material = (!local_plate && placed.appearance.get("surface").and_then(Value::as_str) != Some("solid"))
         .then(|| plate_material(placed, skin, knobs, scale)).flatten();
-    let surface = material.map_or_else(|| glaze_ui::theme::over(tokens.material.tint, under), |m| crate::glass::tone::face(&m, under, rect.width().min(rect.height()) / scale));
+    let surface = material.map_or_else(|| glaze_ui::theme::over(body, under), |m| crate::glass::tone::face(&m, under, rect.width().min(rect.height()) / scale));
     tokens.colors.text = crate::glass::tone::ink(surface, 4.5, 0.88);
     tokens.colors.text_dim = crate::glass::tone::ink(surface, 3.0, 0.72);
     tokens.glass = material;
-    tokens
+    (tokens, material.is_none().then_some(body))
 }
 fn usable_for(monitor: &Monitor, bars: &BarsConfig) -> RectF {
     let scale = monitor.dpi as f64 / 96.0;

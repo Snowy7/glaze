@@ -103,6 +103,11 @@ const DARK_TEXT_TINT: Color = Color([0xf2, 0xf2, 0xf2]);
 /// What the default accent (white) becomes with dark text: the ink, since white would vanish.
 const DARK_TEXT_ACCENT: Color = Color([0x0a, 0x0a, 0x0c]);
 
+/// The tint someone chose; the built-in ones only give glass its shade.
+pub fn chosen_tint(tint: Color) -> Option<Color> {
+    (tint != DEFAULT_TINT && tint != DARK_TEXT_TINT).then_some(tint)
+}
+
 /// What a widget gets: `own` over `user` over `base`, every field set, `auto` replaced by
 /// `accent` (the palette's accent; [`accent`] picks it). With dark text, a tint or accent that is
 /// still the built-in default becomes the dark-text default (`#f2f2f2`, `#0a0a0c`): the host sends

@@ -256,11 +256,10 @@ impl Look {
         let accent = tokens.theme.color.accent;
         let on_accent = tokens.theme.color.on_accent;
         let kit = crate::bars::look::style(style);
-        let asked = bar.tint.or(appearance.opacity);
-        let mut fill = tokens.fill.unwrap_or_else(|| tint.with_alpha(asked.unwrap_or(COVERING)));
-        // A flat bar lets the wallpaper through; under a panel there are widgets and windows with
-        // text of their own, so only an opacity or a paint someone chose stays as clear.
-        if asked.is_none() && bar.background.is_none() {
+        let mut fill = tokens.fill.unwrap_or_else(|| tint.with_alpha(COVERING));
+        // How clear the look is goes for bars and widgets, over the wallpaper. Behind a panel there
+        // are widgets and windows with text of their own; only a painted one may let them through.
+        if bar.background.is_none() {
             fill.a = fill.a.max(if style == NativeStyle::Solid { 1.0 } else { COVERING });
         }
         let glass_tint = appearance.tint.unwrap_or(glaze_widgets::look::DEFAULT_TINT);
@@ -473,8 +472,8 @@ mod tests {
             };
             let look = Look::resolve(&bar, &Appearance::default(), &system);
             assert_eq!(look.glass, None, "{style:?} draws its own fill");
-            for tint in [None, Some(glaze_widgets::look::DEFAULT_TINT)] {
-                let look = Look::resolve(&bar, &Appearance { tint, ..Default::default() }, &system);
+            for (tint, opacity) in [(None, None), (Some(glaze_widgets::look::DEFAULT_TINT), None), (None, Some(0.2))] {
+                let look = Look::resolve(&bar, &Appearance { tint, opacity, ..Default::default() }, &system);
                 let theme = look.theme();
                 assert!(theme.color.surface.a >= COVERING, "{style:?}: covers the text behind it");
                 assert_eq!(theme.color.surface, look.fill, "{style:?}");

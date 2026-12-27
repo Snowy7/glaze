@@ -547,7 +547,7 @@ pub struct Look {
 
 const LOOK: &str = "You adjust the look of a desktop: its bars, widgets, menus and windows. The look as it is now is in `look`; turn the person's request into settings. Set only what the request calls for and use null for everything that should stay.
 
-- style: `liquid` (clear glass with bent light), `oneui` (soft plates, very round), `solid` (opaque and quiet), `fluent` (fine frost, crisp edges), `mono` (flat tint, no blur)
+- style: `liquid` (clear glass with bent light), `oneui` (soft plates, very round), `solid` (opaque and quiet), `fluent` (fine frost, small corners), `mono` (flat tint, no blur)
 - appearance: `light`, `dark`, or `auto` to follow Windows
 - accent: `#rrggbb`, or `auto` to take it from the wallpaper. Pick one that stays readable on both light and dark.
 - clarity: 0 tinted to 1 clear. Below 0.5 is easier to read.

@@ -152,13 +152,18 @@ pub fn plate_radius(model: &Model, rect: Rect, scale: f32) -> f32 {
             .appearance
             .get("radius")
             .and_then(Value::as_f64)
-            .unwrap_or(22.0) as f32;
-        let radius = match glaze_ui::theme::active() {
-            glaze_ui::Style::Fluent => radius.min(8.0),
-            glaze_ui::Style::OneUi => radius.max(26.0),
-            _ => radius,
-        };
-        radius * scale
+            .map(|radius| radius as f32);
+        style_corners(glaze_ui::theme::active(), radius) * scale
+    }
+}
+
+/// How round a widget is in `style` until someone gives it corners; `design` is its layout's own.
+pub fn style_corners(style: glaze_ui::Style, design: Option<f32>) -> f32 {
+    let radius = design.unwrap_or(22.0);
+    match style {
+        glaze_ui::Style::Fluent => radius.min(8.0),
+        glaze_ui::Style::OneUi => radius.max(26.0),
+        _ => radius,
     }
 }
 
@@ -224,10 +229,7 @@ pub fn theme(model: &Model, tokens: &Tokens) -> Theme {
     if let Some(set) = &tokens.icon_set { theme.icons = set.clone(); }
     if let Some(radius) = model.corner_override { theme = theme.with_surface_radius(radius); }
     if let Some(edge) = model.edge_override { theme.border = edge.then_some(theme.color.separator); }
-    // A style without glass keeps how much shows through and takes the look's color, as the bars do.
-    if theme.glass.is_none() && model.placed.appearance.get("tint").is_some_and(Value::is_string) {
-        theme.color.surface = tokens.material.tint.with_alpha(theme.color.surface.a);
-    }
+    if let Some(body) = model.body { theme.color.surface = body; }
     if !notch && model.placed.appearance.get("surface").and_then(Value::as_str) != Some("none") {
         theme.color.label = tokens.colors.text;
         theme.color.secondary = tokens.colors.text_dim;
