@@ -891,6 +891,8 @@ impl App {
         cmd("Copy", Some("Ctrl+C"), Icon::Copy, Command::Copy);
         cmd("Cut", Some("Ctrl+X"), Icon::Edit, Command::Cut);
         cmd("Paste", Some("Ctrl+V"), Icon::Clipboard, Command::Paste);
+        cmd("Paste as shortcuts", None, Icon::Clipboard, Command::PasteLinks);
+        cmd("Create shortcut", None, Icon::External, Command::Links);
         cmd(
             "Copy path",
             Some("Ctrl+Shift+C"),

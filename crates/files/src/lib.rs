@@ -6,6 +6,7 @@ mod batch_rename;
 mod columns;
 mod copy;
 mod document;
+mod links;
 mod listed;
 mod model;
 mod native;
@@ -222,12 +223,14 @@ fn run() -> anyhow::Result<()> {
                         return;
                     }
                 }
-                native::GeometryChange::DragOver(x, y, accepts) => {
+                native::GeometryChange::DragOver(x, y, accepts, words) => {
                     let (left, top) = native::origin(app.surface.hwnd());
                     let point = glaze_ui::Point::new((x - left) as f32, (y - top) as f32);
-                    match app.drag_over(point, accepts, std::time::Instant::now()) {
-                        Ok(true) => {}
-                        Ok(false) => return,
+                    let now = std::time::Instant::now();
+                    let said = app.say_drag(point, words, now);
+                    match app.drag_over(point, accepts, now) {
+                        Ok(changed) if changed || said => {}
+                        Ok(_) => return,
                         Err(error) => app.fail(format!("{error:#}")),
                     }
                 }
@@ -293,14 +296,13 @@ fn run() -> anyhow::Result<()> {
             if let Some(items) = app.pending_drag.take() {
                 // OLE may call our own drop target synchronously. Release the
                 // app first so the target can scroll and update its hit map.
-                let window = app.surface.hwnd();
                 app.carrying = true;
                 let picture = app.drag_picture(ui, items.len());
                 if let Err(error) = view::draw(app, ui) {
                     log::warn!("Files drag: {error:#}");
                 }
                 drop(borrowed);
-                let result = transfer::drag(window, &items, picture);
+                let result = transfer::drag(&items, picture);
                 let mut state = state.borrow_mut();
                 state.0.carrying = false;
                 match result {
@@ -336,6 +338,7 @@ fn run() -> anyhow::Result<()> {
             redraw = true;
         }
         redraw |= app.replies()?;
+        redraw |= app.ask_drop(ui)?;
         if let Some(listed) = &mut listed
             && let Some(location) = app.location.as_ref().filter(|_| app.carried_from.is_none())
         {

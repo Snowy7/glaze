@@ -3,7 +3,10 @@
 use crate::{app::App, backend::WAKE, native::Picked, shell::Operation};
 use anyhow::Result;
 pub use glaze_desktop::data_object::files;
-use glaze_desktop::data_object::{named, number, set};
+use glaze_desktop::{
+    data_object::{describe, named, number, set},
+    drag::Picture,
+};
 use glaze_ui::{Point, Rect};
 use std::{
     cell::{Cell, RefCell},
@@ -20,7 +23,7 @@ use windows::{
         System::{
             Com::*, Ole::*, SystemServices::*,
         },
-        UI::{Shell::*, WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW}},
+        UI::{Shell::*, WindowsAndMessaging::PostMessageW},
     },
     core::{Ref, implement},
 };
@@ -60,75 +63,31 @@ pub fn paste(destination: String) -> Result<Operation> {
     })
 }
 
+/// Pasting shortcuts to what was copied instead.
+pub fn paste_links(destination: String) -> Result<Operation> {
+    // SAFETY: as in `paste`.
+    let data = unsafe { OleGetClipboard() }?;
+    Ok(Operation::Link { paths: files(&data)?, destination })
+}
+
 pub fn flush() {
     // SAFETY: the OLE UI thread flushes the shell clipboard object before its process exits.
     let _ = unsafe { OleFlushClipboard() };
 }
 
-/// What is under the pointer during a drag, and where the pointer is in it.
-pub struct Picture {
-    pub image: glaze_ui::Image,
-    pub grab: (i32, i32),
-}
-
-thread_local! {
-    static PICTURE: RefCell<Option<Picture>> = const { RefCell::new(None) };
-}
-
-/// The shell asks the window for the drag's picture with this message.
-pub fn image_message() -> u32 {
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    // SAFETY: registers a constant name.
-    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(DI_GETDRAGIMAGE) })
-}
-
-/// Fills in our picture. Whether there was one.
-///
-/// # Safety
-/// `into` must be the parameter of an [`image_message`] that is being handled.
-pub unsafe fn give_image(into: LPARAM) -> bool {
-    use windows::Win32::Graphics::Gdi::CreateBitmap;
-    let into = into.0 as *mut SHDRAGIMAGE;
-    let Some(Picture { image, grab }) = PICTURE.take().filter(|_| !into.is_null()) else {
-        return false;
-    };
-    // SAFETY: the pixels are `width * height` BGRA; the shell owns the bitmap from here on.
-    unsafe {
-        let (width, height) = (image.width as i32, image.height as i32);
-        let bitmap = CreateBitmap(width, height, 1, 32, Some(image.pixels.as_ptr().cast()));
-        if bitmap.is_invalid() {
-            return false;
-        }
-        *into = SHDRAGIMAGE {
-            sizeDragImage: SIZE { cx: width, cy: height },
-            ptOffset: POINT { x: grab.0, y: grab.1 },
-            hbmpDragImage: bitmap,
-            crColorKey: COLORREF(u32::MAX),
-        };
-    }
-    true
-}
-
-/// Sets the picture of the drag that starts next.
-pub fn offer(picture: Option<Picture>) {
-    PICTURE.set(picture);
-}
-
-/// Drags items out of `window` until they are dropped. The shell moves `picture` along with
-/// the pointer, over every program, and says what a drop would do.
-pub fn drag(window: HWND, items: &[Picked], picture: Option<Picture>) -> Result<bool> {
+/// Drags items until they are dropped. The shell moves `picture` along with the pointer, over
+/// every program, and says what a drop would do.
+pub fn drag(items: &[Picked], picture: Option<Picture>) -> Result<bool> {
     let data = data_object(items)?;
-    offer(picture);
+    if let Some(picture) = picture
+        && let Err(error) = glaze_desktop::drag::show(&data, picture, true)
+    {
+        log::warn!("Files drags without a picture: {error:#}");
+    }
+    let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
     // SAFETY: the OLE UI thread retains the data object through the synchronous drag loop.
     // Canceling is not an error: it ends with no effect.
-    let effect = unsafe {
-        SHDoDragDrop(
-            Some(window),
-            &data,
-            None::<&IDropSource>,
-            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-        )
-    }?;
+    let effect = unsafe { SHDoDragDrop(None, &data, None::<&IDropSource>, allowed) }?;
     Ok(effect != DROPEFFECT_NONE)
 }
 
@@ -173,7 +132,7 @@ struct Target {
     enabled: Arc<AtomicBool>,
     destination: Arc<Mutex<Option<String>>>,
     regions: Arc<Mutex<Vec<DropRegion>>>,
-    sender: Sender<Operation>,
+    sender: Sender<Request>,
     hwnd: usize,
     allowed: Cell<DROPEFFECT>,
     /// Draws the shell's picture of the items over our window.
@@ -187,6 +146,32 @@ struct Dragged {
     paths: Vec<String>,
     /// The last answer, kept while the pointer stays over one folder.
     last: Option<(u32, String, DROPEFFECT)>,
+    /// With the right button, which asks what a drop does where there is a choice.
+    right: bool,
+    asks: bool,
+    /// What a drop would do. The window says it itself: Windows' own label beside the pointer
+    /// follows no theme.
+    words: Option<String>,
+}
+
+/// What a drop wants of the window.
+pub enum Request {
+    Do(Operation),
+    Ask(Dropped),
+}
+
+/// Dropped with the right button.
+pub struct Dropped {
+    pub paths: Vec<String>,
+    pub destination: String,
+    /// Where on the screen.
+    pub at: (i32, i32),
+}
+
+/// The Recycle Bin only takes things and gives them back, and nothing goes into itself.
+fn is_choice(paths: &[String], destination: &str) -> bool {
+    !crate::trash::is(destination)
+        && !paths.iter().any(|path| crate::trash::holds(path) || crate::shell::is_same_or_descendant(path, destination))
 }
 
 impl Target_Impl {
@@ -211,11 +196,13 @@ impl Target_Impl {
             .destination_at(point)
             .filter(|_| self.enabled.load(Ordering::Relaxed))
         else {
-            describe(&dragged.data, DROPEFFECT_NONE, "");
+            dragged.words = None;
             dragged.last = None;
             return DROPEFFECT_NONE;
         };
         if destination == crate::app::picker::RECENT {
+            dragged.asks = false;
+            dragged.words = None;
             return if self.allowed.get().contains(DROPEFFECT_COPY) {
                 DROPEFFECT_COPY
             } else {
@@ -229,27 +216,32 @@ impl Target_Impl {
         }
         let (control, shift) = (keys.contains(MK_CONTROL), keys.contains(MK_SHIFT));
         let wanted = wanted(control, shift, &dragged.paths, &destination);
-        let effect = if self.allowed.get().contains(wanted) {
+        dragged.asks = dragged.right && is_choice(&dragged.paths, &destination);
+        let effect = if dragged.asks {
+            let any = [DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_LINK];
+            any.into_iter().find(|effect| self.allowed.get().contains(*effect)).unwrap_or(DROPEFFECT_NONE)
+        } else if self.allowed.get().contains(wanted) {
             wanted
         } else if !shift && self.allowed.get().contains(DROPEFFECT_COPY) {
             DROPEFFECT_COPY
         } else {
             DROPEFFECT_NONE
         };
-        describe(&dragged.data, effect, &destination);
+        dragged.words = words(effect, dragged.asks, &destination);
         dragged.last = Some((keys.0, destination, effect));
         effect
     }
 }
 
-/// Says what a drop would do beside the shell's picture of the items.
-fn describe(data: &IDataObject, effect: DROPEFFECT, destination: &str) {
-    let (image, message) = match effect {
-        DROPEFFECT_MOVE => (DROPIMAGE_MOVE, "Move to %1"),
-        DROPEFFECT_COPY => (DROPIMAGE_COPY, "Copy to %1"),
-        _ => (DROPIMAGE_INVALID, ""),
-    };
-    glaze_desktop::data_object::describe(data, image, message, &crate::progress::folder_label(destination));
+/// What a drop would do, in words.
+fn words(effect: DROPEFFECT, asks: bool, destination: &str) -> Option<String> {
+    let place = crate::progress::folder_label(destination);
+    match effect {
+        DROPEFFECT_NONE => None,
+        _ if asks => Some(format!("Drop in {place}, then choose")),
+        DROPEFFECT_MOVE => Some(format!("Move to {place}")),
+        _ => Some(format!("Copy to {place}")),
+    }
 }
 
 impl IDropTarget_Impl for Target_Impl {
@@ -267,8 +259,14 @@ impl IDropTarget_Impl for Target_Impl {
                 paths: files(data).ok().filter(|paths| !paths.is_empty())?,
                 data: data.clone(),
                 last: None,
+                right: keys.contains(MK_RBUTTON),
+                asks: false,
+                words: None,
             })
         });
+        if let Some(dragged) = self.dragged.borrow().as_ref() {
+            describe(&dragged.data, DROPIMAGE_NOIMAGE, "", "");
+        }
         let chosen = self.effect(keys, point);
         // SAFETY: OLE supplies a non-null writable effect pointer for the lifetime of this callback.
         unsafe {
@@ -290,8 +288,9 @@ impl IDropTarget_Impl for Target_Impl {
         // under one of our own drags.
         if self.dragged.borrow().is_some() {
             let accepts = self.effect(keys, point) != DROPEFFECT_NONE;
+            let words = self.dragged.borrow().as_ref().and_then(|dragged| dragged.words.clone());
             crate::native::geometry_changed(crate::native::GeometryChange::DragOver(
-                point.x, point.y, accepts,
+                point.x, point.y, accepts, words,
             ));
         }
         // SAFETY: OLE supplies a non-null writable effect pointer for the lifetime of this callback.
@@ -306,7 +305,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
     fn DragLeave(&self) -> windows::core::Result<()> {
         if let Some(dragged) = self.dragged.take() {
-            describe(&dragged.data, DROPEFFECT_NONE, "");
+            describe(&dragged.data, DROPIMAGE_INVALID, "", "");
         }
         if let Some(helper) = &self.helper {
             // SAFETY: balances DragEnter on this thread.
@@ -337,18 +336,18 @@ impl IDropTarget_Impl for Target_Impl {
             return Ok(());
         }
         if let Some(destination) = self.destination_at(point)
-            && let Some(Dragged { paths, .. }) = dragged
+            && let Some(Dragged { paths, asks, .. }) = dragged
             && self
                 .sender
-                .send(Operation::Copy {
-                    paths,
-                    destination,
-                    moving: chosen == DROPEFFECT_MOVE,
+                .send(if asks {
+                    Request::Ask(Dropped { paths, destination, at: (point.x, point.y) })
+                } else {
+                    Request::Do(Operation::Copy { paths, destination, moving: chosen == DROPEFFECT_MOVE })
                 })
                 .is_ok()
         {
             // We move the files ourselves. Reporting a move would have the source delete them.
-            if chosen == DROPEFFECT_COPY {
+            if chosen == DROPEFFECT_COPY && !asks {
                 // SAFETY: OLE supplies a non-null writable effect pointer for the lifetime of this callback.
                 unsafe {
                     *effect = chosen;
@@ -498,8 +497,10 @@ impl App {
         let scale = self.surface.scale();
         let (list, size) = card(ui, &self.theme, scale, entry, image, count);
         match glaze_ui::render(ui, &list, size.0, size.1) {
-            Ok(image) => Some(Picture {
-                image,
+            Ok(glaze_ui::Image { width, height, pixels }) => Some(Picture {
+                width,
+                height,
+                pixels,
                 grab: ((28.0 * scale) as i32, (34.0 * scale) as i32),
             }),
             Err(error) => {
@@ -511,7 +512,23 @@ impl App {
 
     /// The drag left the window or was dropped.
     pub fn drag_end(&mut self) -> bool {
-        self.drag_hover.take().is_some()
+        self.drag_hover.take().is_some() | self.drag_says.take().is_some()
+    }
+
+    /// What a drop would do is written at the pointer. Whether to draw that again.
+    pub fn say_drag(&mut self, at: Point, words: Option<String>, now: Instant) -> bool {
+        let same = match (&self.drag_says, &words) {
+            (None, None) => true,
+            (Some((was, said, _)), Some(words)) if said == words => *was == at,
+            _ => false,
+        };
+        // The pointer may move a thousand times a second.
+        let soon = matches!(&self.drag_says, Some((_, said, drawn)) if Some(said) == words.as_ref() && now - *drawn < Duration::from_millis(8));
+        if same || soon {
+            return false;
+        }
+        self.drag_says = words.map(|words| (at, words, now));
+        true
     }
 }
 
@@ -589,7 +606,7 @@ pub struct DropTarget {
     pub destination: Arc<Mutex<Option<String>>>,
     pub enabled: Arc<AtomicBool>,
     pub regions: Arc<Mutex<Vec<DropRegion>>>,
-    pub requests: Receiver<Operation>,
+    pub requests: Receiver<Request>,
 }
 impl DropTarget {
     pub fn new(hwnd: HWND) -> Result<Self> {
@@ -664,7 +681,7 @@ mod tests {
             opens: Opens::Folder,
         });
         let data = data_object(&[Picked::read(&std::env::current_exe()?.to_string_lossy())])?;
-        for x in [-1100, 760] {
+        for (x, held) in [(-1100, MK_LBUTTON), (760, MK_LBUTTON), (760, MK_RBUTTON)] {
             // SAFETY: the window stays hidden. This target only queues operations
             // for our test receiver. No clipboard or file operation is invoked.
             unsafe {
@@ -677,16 +694,19 @@ mod tests {
                 let mut effect = DROPEFFECT_COPY;
                 target
                     ._target
-                    .DragEnter(&data, Default::default(), point, &mut effect)?;
+                    .DragEnter(&data, held, point, &mut effect)?;
                 target
                     ._target
-                    .DragOver(Default::default(), point, &mut effect)?;
+                    .DragOver(held, point, &mut effect)?;
                 target
                     ._target
                     .Drop(&data, Default::default(), point, &mut effect)?;
             }
-            let Operation::Copy { destination, .. } = target.requests.try_recv()? else {
-                panic!("expected a copy")
+            // The right button asks first.
+            let destination = match target.requests.try_recv()? {
+                Request::Do(Operation::Copy { destination, .. }) if held == MK_LBUTTON => destination,
+                Request::Ask(Dropped { destination, .. }) if held == MK_RBUTTON => destination,
+                _ => panic!("expected a copy or a question"),
             };
             assert_eq!(destination, "hovered folder");
         }

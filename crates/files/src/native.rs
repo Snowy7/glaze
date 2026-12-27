@@ -23,8 +23,9 @@ thread_local! {
 
 pub enum GeometryChange {
     Window,
-    /// A drag is over the window, at a screen position. Whether it could be dropped there.
-    DragOver(i32, i32, bool),
+    /// A drag is over the window, at a screen position. Whether it could be dropped there, and
+    /// what that would do.
+    DragOver(i32, i32, bool, Option<String>),
     /// It left, or was dropped.
     DragEnd,
     /// Another Files window has a tab for this one. Reply with [`answer`].
@@ -118,10 +119,6 @@ unsafe extern "system" fn subclass(
             geometry_changed(GeometryChange::Tab(message));
             return LRESULT(ANSWER.get() as isize);
         }
-    }
-    if msg == crate::transfer::image_message() {
-        // SAFETY: the shell passes a writable SHDRAGIMAGE with this message.
-        return LRESULT(unsafe { crate::transfer::give_image(l) } as isize);
     }
     if msg == crate::tab_drag::READY {
         INPUT.with_borrow_mut(|input| input.push_back(Input::Carried(HWND(w.0 as _))));

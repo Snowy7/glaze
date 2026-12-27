@@ -9,7 +9,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl, OleFlushClipboard, OleSetClipboard};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, CFSTR_LOGICALPERFORMEDDROPEFFECT, CLSID_DragDropHelper, IDragSourceHelper, SHCreateShellItemArrayFromIDLists, SHDRAGIMAGE, SHParseDisplayName,
+    BHID_DataObject, CFSTR_LOGICALPERFORMEDDROPEFFECT, CLSID_DragDropHelper, DSH_ALLOWDROPDESCRIPTIONTEXT, IDragSourceHelper2, SHCreateShellItemArrayFromIDLists, SHDRAGIMAGE, SHParseDisplayName,
 };
 use windows::core::{BOOL, HRESULT, HSTRING, implement};
 
@@ -49,7 +49,7 @@ pub fn files(files: &[PathBuf], picture: Option<Picture>, allowed: DROPEFFECT, k
     let data = carrying(files, known)?;
     if let Some(picture) = picture {
         // Without its picture a drag still works.
-        let _ = show(&data, picture);
+        let _ = show(&data, picture, false);
     }
     let mut effect = DROPEFFECT_NONE;
     let source: IDropSource = Source.into();
@@ -95,12 +95,17 @@ pub fn carrying(files: &[PathBuf], known: Option<&IBindCtx>) -> Result<IDataObje
 /// A copy is what a drag out of a gallery is.
 pub const COPY: DROPEFFECT = DROPEFFECT_COPY;
 
-fn show(data: &IDataObject, picture: Picture) -> Result<()> {
+/// Puts a picture under the pointer for the drag of `data` that starts next. With `words`, what a
+/// drop would do is said beside it (`data_object::describe`), not only shown as a sign.
+pub fn show(data: &IDataObject, picture: Picture, words: bool) -> Result<()> {
     let (width, height) = (picture.width as i32, picture.height as i32);
     ensure!(picture.pixels.len() == (width * height * 4) as usize, "Not a picture");
     // SAFETY: the pixels are `width * height` BGRA. When it succeeds the helper owns the bitmap.
     unsafe {
-        let helper: IDragSourceHelper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        let helper: IDragSourceHelper2 = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        if words {
+            helper.SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT.0 as u32)?;
+        }
         let bitmap = CreateBitmap(width, height, 1, 32, Some(picture.pixels.as_ptr().cast()));
         ensure!(!bitmap.is_invalid(), "Could not prepare a drag picture");
         let drag = SHDRAGIMAGE {

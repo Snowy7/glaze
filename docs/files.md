@@ -156,11 +156,11 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 
 `Ctrl+C/X/V`, `F2`, `Delete`, `Shift+Delete` and `Ctrl+Shift+N` use Windows' `IFileOperation`.
 Rename selects the filename stem and preserves its extension unless the user edits it.
-Windows owns conflicts, elevation, recycle behavior and undo records. `Ctrl+Z` puts back the last
-thing deleted in this window, until another operation starts. After that undo, `Ctrl+Y`
-or `Ctrl+Shift+Z` sends those items to the Recycle Bin again. Redo checks the restored
-items' volume, file ID, last write time and size. A changed or unidentifiable item stops
-redo. These shortcuts cover deletions in the file list. Storage has its own review and undo.
+Windows owns conflicts, elevation and recycle behavior. `Ctrl+Z` takes back what was done in this
+window, up to 50 steps: moves, new names, copies, new items, shortcuts, archives and deletions
+that went to the Recycle Bin. `Ctrl+Y` or `Ctrl+Shift+Z` does it again. What was there before is
+never touched, and deleting something again first checks that it is still the same item. Storage
+has its own review and undo.
 
 Copies and moves run side by side, each with a card in the corner that shows the current item,
 speed and time left, with Pause and Cancel. A copy that takes less than 0.4 seconds shows none.
@@ -176,11 +176,15 @@ effect.
 
 Dragging works like Explorer's. A drop moves within a drive and copies to another; Ctrl copies
 and Shift moves. Drop on a folder, a place in the sidebar, a breadcrumb, a tab or the other pane:
-the target lights up, and the words under the pointer say what will happen. Hold a drag over a
-tab to switch to it, or a little longer over a folder to open it. Hold it inside the top or
-bottom edge of the file list to scroll. Files drags with the shell's own picture of the items
-(`SHDoDragDrop`) and takes drops with an `IDropTarget`, whose places follow the window even when
-it moves between displays.
+the target lights up, and the words under the pointer say what will happen. Drag with the right
+button to choose at the end: copy, move or make a shortcut. Hold a drag over a tab to switch to
+it, or a little longer over a folder to open it. Hold it inside the top or bottom edge of the
+file list to scroll. What arrives in the open folder is selected. Files drags with its own small
+card in the shell's drag window (`SHDoDragDrop`) and takes drops with an `IDropTarget`, whose
+places follow the window even when it moves between displays.
+
+**Create shortcut** and **Paste as shortcuts** are in the command palette (`Ctrl+K`). A shortcut
+has a small arrow on its icon. Where only an administrator may write, Windows asks for one.
 
 The Menu key opens the Files menu near the focused item. Right-click a folder to pin it,
 open it in a tab or window, or start Terminal there. `Alt+Enter` opens Windows Properties.
@@ -189,8 +193,8 @@ Explorer** opens the current folder directly. **Compress to ZIP** accepts files 
 one parent. **Extract to new folder** writes to a fresh directory and preserves existing targets
 by adding a numeric suffix. Both operations run on the Files worker with a 50,000-entry and
 8 GiB expanded-data limit. Links, junctions and encrypted entries are unsupported. Extraction
-propagates the Windows zone marker when present. These operations create new output and
-do not add Windows undo entries.
+propagates the Windows zone marker when present. `Ctrl+Z` sends the new archive or folder to the
+Recycle Bin.
 
 Open ZIP, 7z, RAR, tar, tar.gz, tar.xz and tar.zst archives to browse their folders.
 For the non-ZIP formats, extract the archive to open its files. Files calls the copy

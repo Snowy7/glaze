@@ -7,7 +7,7 @@ use crate::{
     trash::{self, Which},
 };
 use anyhow::Result;
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, ffi::OsString, path::Path};
 use windows::Win32::{Foundation::HWND, UI::Shell::IOperationsProgressDialog};
 
 /// What may come of an operation, noted before it runs.
@@ -16,11 +16,17 @@ pub enum Plan {
     Moves(Vec<(String, String)>),
     /// Items there weren't before.
     Makes(Vec<String>),
+    /// Copies beside what they are copies of. Windows names them, from these names on.
+    Copies { folder: String, from: Vec<String>, before: HashSet<OsString> },
     Deletes { paths: Vec<String>, since: u64 },
 }
 
 fn there(path: &str) -> bool {
     Path::new(path).symlink_metadata().is_ok()
+}
+
+fn names(folder: &str) -> HashSet<OsString> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name()).collect()
 }
 
 impl Plan {
@@ -35,6 +41,10 @@ impl Plan {
         };
         let mut moves: Vec<_> = match operation {
             Operation::Copy { paths, .. } | Operation::Delete { paths, .. } if paths.iter().any(|p| trash::holds(p)) => return None,
+            Operation::Copy { paths, destination, moving: false } if paths.iter().any(|path| shell::same_parent(path, destination)) => {
+                let from = paths.iter().filter_map(|path| Some(Path::new(path).file_stem()?.to_string_lossy().to_lowercase()));
+                return Some(Self::Copies { folder: destination.clone(), from: from.collect(), before: names(destination) });
+            }
             Operation::Copy { paths, destination, moving } => {
                 let all = paths.iter().filter_map(|path| into(path, Path::new(destination)));
                 if !moving {
@@ -45,6 +55,10 @@ impl Plan {
             Operation::New { destination, name, .. } => {
                 let to = Path::new(destination).join(name).to_str()?.to_owned();
                 return (!there(&to)).then(|| Self::Makes(vec![to]));
+            }
+            Operation::Link { paths, destination } => {
+                let made = crate::links::planned(paths, Path::new(destination)).into_iter();
+                return Some(Self::Makes(made.filter_map(|(_, link)| Some(link.to_str()?.to_owned())).collect()));
             }
             Operation::Rename { path, name } => beside(path, name).into_iter().collect(),
             Operation::BatchRename(items) => items.iter().filter_map(|(path, name)| beside(path, name)).collect(),
@@ -83,6 +97,16 @@ impl Plan {
                 paths.retain(|path| there(path));
                 (!paths.is_empty()).then_some(Operation::Delete { paths, permanent: false })
             }
+            Self::Copies { folder, from, before } => {
+                let new = names(&folder).into_iter().filter(|name| !before.contains(name));
+                let new = new.filter(|name| {
+                    let name = name.to_string_lossy().to_lowercase();
+                    from.iter().any(|from| name.starts_with(from))
+                });
+                let mut paths: Vec<_> = new.filter_map(|name| Some(Path::new(&folder).join(name).to_str()?.to_owned())).collect();
+                paths.sort();
+                (!paths.is_empty()).then_some(Operation::Delete { paths, permanent: false })
+            }
             Self::Deletes { mut paths, since } => {
                 paths.retain(|path| !there(path));
                 (!paths.is_empty()).then_some(Operation::Restore(Which::Undo { paths, since }))
@@ -96,6 +120,12 @@ pub fn perform(operation: Operation, owner: HWND, dialog: Option<IOperationsProg
     if let Operation::Restore(which @ Which::Undo { .. }) = &operation {
         return match trash::undo(which, owner) {
             Ok(items) => (Ok(()), (!items.is_empty()).then_some(Operation::Redo(items))),
+            Err(error) => (Err(error), None),
+        };
+    }
+    if let Operation::Archive { paths, extract } = &operation {
+        return match crate::archive::run(paths, *extract) {
+            Ok(made) => (Ok(()), Some(Operation::Delete { paths: vec![made.to_string_lossy().into_owned()], permanent: false })),
             Err(error) => (Err(error), None),
         };
     }
@@ -151,6 +181,17 @@ mod tests {
         std::fs::write(root.join(r"in\a.txt"), "older")?;
         let copied = Operation::Copy { paths: vec![path("a.txt"), path("d.txt")], destination: path("in"), moving: false };
         assert!(matches!(Plan::before(&copied), Some(Plan::Makes(made)) if made == [path(r"in\d.txt")]));
+
+        // An archive, and what came out of it.
+        let zip = Operation::Archive { paths: vec![path("d.txt")], extract: false };
+        let Operation::Delete { paths: made, permanent: false } = run(zip)? else { panic!("the archive is taken away again") };
+        assert_eq!(made, [path("d.zip")]);
+
+        // Copies in the same folder get their names from Windows.
+        let doubled = Operation::Copy { paths: vec![path("a.txt"), path("d.txt")], destination: path(""), moving: false };
+        let Operation::Delete { paths: made, permanent: false } = run(doubled)? else { panic!("copies are taken away again") };
+        assert_eq!(made.len(), 2, "{made:?}");
+        assert!(made.iter().all(|made| there(made)) && !made.contains(&path("a.txt")));
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

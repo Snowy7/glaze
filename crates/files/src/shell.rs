@@ -669,6 +669,11 @@ pub enum Operation {
         destination: String,
         moving: bool,
     },
+    /// Shortcuts to the items.
+    Link {
+        paths: Vec<String>,
+        destination: String,
+    },
     Delete {
         paths: Vec<String>,
         permanent: bool,
@@ -703,7 +708,6 @@ impl Operation {
             Self::Restore(_) => "Put back where it was",
             Self::Redo(_) => "Moved to the Recycle Bin. Ctrl+Z puts it back",
             Self::EmptyBin => "The Recycle Bin is empty",
-            Self::Archive { .. } => "Operation complete",
             _ => "Done. Ctrl+Z takes it back",
         }
     }
@@ -781,6 +785,7 @@ pub fn operate_with_dialog(
             return crate::recycle::run(owner, crate::recycle::Work::Redo(items), Arc::default());
         }
         Operation::EmptyBin => return trash::empty(owner),
+        Operation::Link { paths, destination } => return crate::links::make(&paths, &destination, owner),
         Operation::Copy {
             paths,
             destination,
@@ -954,7 +959,9 @@ pub fn operate_with_dialog(
                     }
                 }
             }
-            Operation::Archive { .. } | Operation::Restore(_) | Operation::Redo(_) | Operation::EmptyBin => unreachable!(),
+            Operation::Archive { .. } | Operation::Link { .. } | Operation::Restore(_) | Operation::Redo(_) | Operation::EmptyBin => {
+                unreachable!()
+            }
             Operation::New {
                 destination,
                 name,

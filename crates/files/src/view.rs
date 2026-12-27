@@ -87,6 +87,21 @@ fn fit_columns(widths: [f32; 4], width: f32, scale: f32) -> [f32; 4] {
     })
 }
 
+const SHORTCUT: IconPath = IconPath { name: "arrow-up-right", d: "M7 7h10v10M7 17 17 7" };
+
+/// The small arrow at the corner of a shortcut's icon, which else looks like the thing itself.
+fn shortcut_mark(f: &mut Frame<'_>, path: &str, icon: Rect) {
+    if !std::path::Path::new(path).extension().is_some_and(|kind| kind.eq_ignore_ascii_case("lnk")) {
+        return;
+    }
+    let scale = f.s;
+    let icon = icon.place(icon.height(), icon.height(), Align::Center, Align::Center);
+    let side = (icon.height() * 0.36).clamp(9.0 * scale, 18.0 * scale).round();
+    let tile = Rect::new(icon.left - scale.round(), icon.bottom - side + scale.round(), side, side);
+    f.fill(tile, side * 0.25, f.theme.color.elevated.with_alpha(1.0));
+    f.icon(tile, Icon::Path(&SHORTCUT), side / scale - 1.0, f.theme.color.label);
+}
+
 pub(crate) fn fit_image(slot: Rect, width: u32, height: u32) -> Rect {
     let scale = slot.width().min(slot.height()) / width.max(height).max(1) as f32;
     slot.place(
@@ -1194,6 +1209,14 @@ pub(crate) fn compose_scaled(
             color: color.accent,
         });
     }
+    if let Some((at, words, _)) = &app.drag_says {
+        let style = f.font(TextRole::Footnote);
+        let words = f.text.fit(words, &style, px(320.0));
+        let wide = f.text.measure(&words, &style).0 + px(20.0);
+        // Under the picture at the pointer (`transfer::card`), from its left edge.
+        let card = Rect::new(at.x - px(14.0), at.y - px(20.0), wide, px(44.0));
+        f.tooltip(card, &words, bounds.inset(Insets::all(px(8.0))));
+    }
     let mut edit = Rect::default();
     if let Some(pal) = &mut app.palette {
         crate::palette::draw(&mut f, pal, &app.editor, bounds);
@@ -1920,6 +1943,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                     } else {
                         placeholder(f, icon_rect, detail_icon_dip - 2.0);
                     }
+                    shortcut_mark(f, &entry.path, icon_rect);
                     let name_rect = Rect::new(
                         rect.left + px(38.0),
                         rect.top,
@@ -2027,6 +2051,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                     } else {
                         placeholder(f, slot, (p.icon_dip * 0.66).clamp(24.0, 112.0));
                     }
+                    shortcut_mark(f, &entry.path, slot);
                     place = label.take_top(f.line(TextRole::Callout), 0.0).0;
                     caption(f, label, name, label_color);
                 }

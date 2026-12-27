@@ -74,6 +74,8 @@ pub enum Command {
     Windows,
     /// For the row at the side whose menu is open.
     Side(Side),
+    /// For what was dropped with the right button.
+    Dropped(DropAs),
     /// One of the buttons of the program that asked for a file.
     Extra(usize),
     Storage,
@@ -96,6 +98,9 @@ pub enum Command {
     Cut,
     Copy,
     Paste,
+    PasteLinks,
+    /// Shortcuts beside the chosen items.
+    Links,
     Rename,
     /// To the Recycle Bin, and from there for good.
     Delete,
@@ -127,6 +132,14 @@ pub enum Command {
     MoveOther,
     SortBy(Column),
     GroupBy(Option<Column>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DropAs {
+    Copy,
+    Move,
+    Links,
+    Nothing,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +190,11 @@ pub enum Drag {
         start: Point,
         /// The name of a file that was chosen already.
         again: bool,
+    },
+    /// With the right button, on the item with this hit id.
+    Right {
+        start: Point,
+        id: u32,
     },
     Column {
         index: usize,
@@ -305,6 +323,8 @@ pub struct App {
     box_scrolled: Instant,
     pub(crate) drag_scrolled: Instant,
     pub(crate) drag_hover: Option<transfer::Hover>,
+    /// What a drop at the pointer would do, and when that was drawn.
+    pub(crate) drag_says: Option<(Point, String, Instant)>,
     pub drag: Option<Drag>,
     pub tab_drag: crate::tab_drag::TabDrag,
     /// Started for a tab dragged out of this window; out of sight and without a session of its
@@ -313,6 +333,9 @@ pub struct App {
     /// Never comes to the front by itself (tests on a used desktop).
     pub no_activate: bool,
     pub pending_drag: Option<Vec<native::Picked>>,
+    /// Dropped with the right button, until its menu opens; then what the menu is for.
+    asking: Option<transfer::Dropped>,
+    dropped: Option<transfer::Dropped>,
     /// Windows' own menu was asked for and isn't closed yet.
     shell_menu: bool,
     /// The selected items are under the pointer, on their way somewhere.
@@ -482,11 +505,14 @@ impl App {
             box_scrolled: Instant::now(),
             drag_scrolled: Instant::now(),
             drag_hover: None,
+            drag_says: None,
             drag: None,
             tab_drag: Default::default(),
             carried_from: None,
             no_activate: false,
             pending_drag: None,
+            asking: None,
+            dropped: None,
             shell_menu: false,
             carrying: false,
             sizes: HashMap::new(),
@@ -645,6 +671,45 @@ impl App {
             action("Properties", Command::Side(Side::Properties), Icon::Info.glyph(), true),
         ]);
         items
+    }
+
+    /// The right button is on an item: it is chosen, unless it is one of several that are.
+    fn hold(&mut self, id: u32) -> Result<()> {
+        let index = match id.checked_sub(crate::pane::OTHER_ITEM) {
+            Some(index) => {
+                self.swap_active_pane()?;
+                index
+            }
+            None => id - ITEM,
+        } as usize;
+        if self.selection.items.contains(&index) {
+            self.selection.focus = Some(index);
+        } else {
+            self.selection.choose(index, false, false);
+        }
+        Ok(())
+    }
+
+    /// Opens the menu for what was just dropped with the right button.
+    pub fn ask_drop(&mut self, ui: &mut Ui) -> Result<bool> {
+        let Some(dropped) = self.asking.take() else { return Ok(false) };
+        if !self.no_activate {
+            // SAFETY: our own window, which was just dropped on.
+            let _ = unsafe { SetForegroundWindow(self.surface.hwnd()) };
+        }
+        let elsewhere = dropped.paths.iter().any(|path| !shell::same_parent(path, &dropped.destination));
+        let links = if dropped.paths.len() == 1 { "Create shortcut here" } else { "Create shortcuts here" };
+        let items = vec![
+            action("Copy here", Command::Dropped(DropAs::Copy), Icon::Copy.glyph(), true),
+            action("Move here", Command::Dropped(DropAs::Move), '\u{E8DE}', elsewhere),
+            action(links, Command::Dropped(DropAs::Links), '\u{E71B}', true),
+            Entry::Separator,
+            action("Cancel", Command::Dropped(DropAs::Nothing), Icon::Close.glyph(), true),
+        ];
+        let at = dropped.at;
+        self.dropped = Some(dropped);
+        self.menu.open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
+        Ok(true)
     }
 
     /// Whether the edge between the places and what a folder holds is there, to be dragged.
@@ -1523,8 +1588,8 @@ impl App {
         })
     }
 
-    /// Every row replacement reconciles all selection indexes and cancels gestures/menu hits
-    /// made against the previous layout. Rename and image work already carry paths, not indexes.
+    /// Every row replacement reconciles all selection indexes and cancels gestures made against
+    /// the previous layout. Rename and image work already carry paths, not indexes.
     fn replace_shown(&mut self, entries: Arc<Vec<FileEntry>>) -> Result<()> {
         let entries = if let Some(p) = &mut self.picker {
             if entries.first().is_some_and(|e| e.path == PICTURE) {
@@ -1538,9 +1603,10 @@ impl App {
         } else {
             entries
         };
+        let chosen = self.selection.items.len();
         self.selection.remap(&self.shown, &entries);
         self.shown = entries;
-        if matches!(self.drag, Some(Drag::Item { .. } | Drag::Rubber { .. })) {
+        if matches!(self.drag, Some(Drag::Item { .. } | Drag::Right { .. } | Drag::Rubber { .. })) {
             self.drag = None;
         }
         self.interaction.pressed = None;
@@ -1548,7 +1614,10 @@ impl App {
         if self.interaction.focus.is_some_and(|id| id >= ITEM) {
             self.interaction.focus = self.selection.focus.map(|i| ITEM + i as u32);
         }
-        self.menu.close();
+        // A menu is for what is chosen. A folder that fills up meanwhile changes nothing about that.
+        if self.selection.items.len() != chosen {
+            self.menu.close();
+        }
         if let Field::Rename(path) = &self.field {
             if self.shown.iter().any(|entry| &entry.path == path) {
                 self.bring_focus = true;
@@ -1675,6 +1744,29 @@ impl App {
                 }
             }
             Command::StorageAction(a) => self.storage_action(a)?,
+            Command::Dropped(what) => {
+                let Some(transfer::Dropped { paths, destination, .. }) = self.dropped.take() else { return Ok(()) };
+                self.operation(match what {
+                    DropAs::Copy => Operation::Copy { paths, destination, moving: false },
+                    DropAs::Move => Operation::Copy { paths, destination, moving: true },
+                    DropAs::Links => Operation::Link { paths, destination },
+                    DropAs::Nothing => return Ok(()),
+                })?;
+            }
+            Command::Links => {
+                let paths = self.picked().into_iter().map(|item| item.path).collect::<Vec<_>>();
+                if let Some(folder) = self.location.as_ref().filter(|here| here.filesystem && !paths.is_empty()) {
+                    let destination = folder.path.clone();
+                    self.operation(Operation::Link { paths, destination })?;
+                }
+            }
+            Command::PasteLinks => {
+                if let Some(folder) = self.location.as_ref().filter(|here| here.filesystem).map(|here| here.path.clone())
+                    && matches!(self.pasting(), Some(Clip::Files))
+                {
+                    self.backend.ask_shell(move |_| Ok(Some(Reply::Paste(transfer::paste_links(folder)?))));
+                }
+            }
             Command::Side(what) => {
                 let Some(target) = self.side_target.take() else { return Ok(()) };
                 let path = target.path.clone();
@@ -2024,6 +2116,7 @@ impl App {
                 }
                 dirs.push(destination.clone());
             }
+            Operation::Link { destination, .. } => dirs.push(destination.clone()),
             Operation::Restore(trash::Which::All | trash::Which::Items(_))
             | Operation::EmptyBin => {}
             Operation::Delete { paths, .. }
@@ -2230,6 +2323,18 @@ impl App {
         self.undoing = undo;
         self.operation_done = if undo { "Taken back. Ctrl+Y does it again" } else { "Done again. Ctrl+Z takes it back" };
         Ok(())
+    }
+
+    /// Selects what an operation just put into the open folder, known by what would take it back.
+    fn choose_new(&mut self, back: Option<&Operation>) {
+        let Some(here) = self.location.as_ref().filter(|_| self.asked.is_empty()) else { return };
+        let new: Vec<_> = match back {
+            Some(Operation::Delete { paths, .. }) => paths.iter().collect(),
+            Some(Operation::Return(items)) => items.iter().map(|(now, _)| now).collect(),
+            _ => return,
+        };
+        let new = new.into_iter().filter(|path| shell::same_parent(path, &here.path));
+        self.asked = new.enumerate().map(|(i, path)| (path.clone(), i > 0)).collect();
     }
 
     /// Remembers what takes back what was just done.
@@ -3552,6 +3657,18 @@ impl App {
                     self.focus(Field::None)?;
                 }
             }
+            Event::Press(pointer, Button::Right) => {
+                let covered = self.palette.is_some()
+                    || self.batch_rename.is_some()
+                    || self.quick_look
+                    || self.storage.active()
+                    || matches!(self.field, Field::Rename(_));
+                let item = hit(self, pointer.at).filter(|id| (ITEM..crate::columns::HIT_BASE).contains(id));
+                if let Some(id) = item.filter(|_| !covered && self.picker.is_none() && self.drag.is_none()) {
+                    self.drag = Some(Drag::Right { start: pointer.at, id });
+                }
+                return Ok(false);
+            }
             Event::Move(pointer) if self.tab_drag.carry.is_some() => {
                 return self.move_tab(ui, pointer.at, pointer.screen);
             }
@@ -3586,11 +3703,13 @@ impl App {
                         *now = pointer.at;
                         self.box_select();
                     }
-                    Some(Drag::Item { start, .. })
+                    Some(Drag::Item { start, .. } | Drag::Right { start, .. })
                         if (pointer.at.x - start.x).abs() + (pointer.at.y - start.y).abs()
                             > 6.0 * self.surface.scale() =>
                     {
-                        self.drag = None;
+                        if let Some(Drag::Right { id, .. }) = self.drag.take() {
+                            self.hold(id)?;
+                        }
                         self.interaction.pressed = None;
                         // SAFETY: the current UI thread releases the mouse capture taken by its own surface.
                         let _ = unsafe { ReleaseCapture() };
@@ -3650,6 +3769,7 @@ impl App {
                 self.interaction.pressed = None;
             }
             Event::Release(pointer, Button::Right) => {
+                self.drag.take_if(|drag| matches!(drag, Drag::Right { .. }));
                 if self.palette.is_some() || self.batch_rename.is_some() || self.quick_look {
                     return Ok(false);
                 }
@@ -3717,14 +3837,8 @@ impl App {
                         .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
                     return Ok(true);
                 }
-                if let Some(id) = target.filter(|id| *id >= crate::pane::OTHER_ITEM) {
-                    let index = (id - crate::pane::OTHER_ITEM) as usize;
-                    self.swap_active_pane()?;
-                    if !self.selection.items.contains(&index) {
-                        self.selection.choose(index, false, false);
-                    } else {
-                        self.selection.focus = Some(index);
-                    }
+                if let Some(id) = target.filter(|id| *id >= ITEM) {
+                    self.hold(id)?;
                 } else if self
                     .split
                     .as_ref()
@@ -3732,13 +3846,6 @@ impl App {
                 {
                     self.swap_active_pane()?;
                     self.selection.clear();
-                } else if let Some(id) = target.filter(|id| *id >= ITEM) {
-                    let index = (id - ITEM) as usize;
-                    if !self.selection.items.contains(&index) {
-                        self.selection.choose(index, false, false);
-                    } else {
-                        self.selection.focus = Some(index);
-                    }
                 } else if self.geometry.viewport.contains(pointer.at) {
                     self.selection.clear();
                 } else {
@@ -4162,9 +4269,12 @@ impl App {
                 Reply::TransferDone(id, result, back) => {
                     changed = true;
                     let undoable = back.is_some();
-                    self.done(back, false);
                     if let Some(pos) = self.transfers.iter().position(|c| c.id == id) {
                         let card = self.transfers.remove(pos);
+                        // Later than that the person is at something else.
+                        if card.started.elapsed() < Duration::from_secs(3) {
+                            self.choose_new(back.as_ref());
+                        }
                         for dir in card.dirs {
                             self.cache.invalidate(&dir);
                         }
@@ -4172,6 +4282,7 @@ impl App {
                     if let Some(location) = &self.location {
                         self.cache.invalidate(&location.path);
                     }
+                    self.done(back, false);
                     if self.loading {
                         self.directory_dirty = true;
                     } else {
@@ -4200,6 +4311,9 @@ impl App {
                 }
                 Reply::Operation(result, back) => {
                     changed = true;
+                    if !self.undoing {
+                        self.choose_new(back.as_ref());
+                    }
                     self.done(back, self.undoing);
                     self.complete_operation(result)?;
                 }
@@ -4281,16 +4395,17 @@ impl App {
             changed = true;
             self.decorations.receive(reply.key, reply.decoration);
         }
-        while let Ok(operation) = self.drop_target.requests.try_recv() {
-            if self.picker.is_some() {
-                if let Operation::Copy { paths, .. } = operation
-                    && let Some(path) = paths.into_iter().next()
-                {
-                    self.backend
-                        .ask_shell(move |_| Ok(Some(Reply::Picker(destination(path)))));
+        while let Ok(request) = self.drop_target.requests.try_recv() {
+            use transfer::{Dropped, Request};
+            match request {
+                Request::Do(Operation::Copy { paths, .. }) | Request::Ask(Dropped { paths, .. }) if self.picker.is_some() => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.backend
+                            .ask_shell(move |_| Ok(Some(Reply::Picker(destination(path)))));
+                    }
                 }
-            } else {
-                self.operation(operation)?;
+                Request::Do(operation) => self.operation(operation)?,
+                Request::Ask(dropped) => self.asking = Some(dropped),
             }
             changed = true;
         }
@@ -5910,35 +6025,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn windows_gets_our_picture_of_the_dragged_files() -> Result<()> {
-        use windows::Win32::UI::{Shell::SHDRAGIMAGE, WindowsAndMessaging::SendMessageW};
-        let _ole = OleGuard::init();
-        let mut ui = Ui::new()?;
-        let mut app = three_tabs(&mut ui)?;
-        app.selection.choose(2, false, false);
-        let picture = app.drag_picture(&mut ui, 3).unwrap();
-        let (size, grab) = ((picture.image.width as i32, picture.image.height as i32), picture.grab);
-        assert!(grab.0 < size.0 && grab.1 < size.1);
-        let ask = || {
-            let mut into = SHDRAGIMAGE::default();
-            // SAFETY: our own window and a writable structure for the synchronous call.
-            let given = unsafe {
-                SendMessageW(
-                    app.surface.hwnd(),
-                    transfer::image_message(),
-                    None,
-                    Some(windows::Win32::Foundation::LPARAM(&raw mut into as isize)),
-                )
-            };
-            (given.0, into.sizeDragImage.cx, into.sizeDragImage.cy)
-        };
-        assert_eq!(ask(), (0, 0, 0), "no drag, no picture");
-        transfer::offer(Some(picture));
-        assert_eq!(ask(), (1, size.0, size.1));
-        Ok(())
-    }
-
-    #[test]
     #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
     fn render_drags() -> Result<()> {
         use crate::tab_drag::{Message, picture};
@@ -5986,9 +6072,9 @@ pub(super) mod tests {
             glaze_ui::golden::write(&image, &output.join(format!("drag-ghost-{tone}.png")))?;
             for count in [1, 12] {
                 let started = Instant::now();
-                let picture = app.drag_picture(&mut ui, count).unwrap();
+                let glaze_desktop::drag::Picture { width, height, pixels, .. } = app.drag_picture(&mut ui, count).unwrap();
                 println!("picture of {count}: {:?}", started.elapsed());
-                glaze_ui::golden::write(&picture.image, &output.join(format!("drag-card{count}-{tone}.png")))?;
+                glaze_ui::golden::write(&Image { width, height, pixels }, &output.join(format!("drag-card{count}-{tone}.png")))?;
             }
         }
         Ok(())
