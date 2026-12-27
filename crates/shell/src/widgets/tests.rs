@@ -1272,10 +1272,10 @@ fn widget_actions_have_click_targets_and_edit_controls_cover_their_shapes() {
     let mut ui = Ui::new().unwrap();
     let instant = Instant::now();
     for (id, targets) in [
-        ("clock", vec![view::BODY]),
+        ("clock", vec![view::PRIMARY]),
         ("calendar", vec![view::PREVIOUS, view::NEXT, view::PRIMARY]),
         ("countdown", vec![view::PRIMARY]),
-        ("system-monitor", vec![view::BODY]),
+        ("system-monitor", vec![view::PRIMARY]),
         (
             "media-pill",
             vec![view::PRIMARY, view::PREVIOUS, view::NEXT],

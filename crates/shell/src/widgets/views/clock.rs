@@ -1,14 +1,15 @@
 //! The clock's faces: **digital** (`desk`), **flip**, **analog**, **words** (a greeting) and
 //! **world** (cities). Every face sizes itself from the box, as the web clock's container
 //! queries did: big numerals, a quiet date under them, nothing else.
-use super::Ctx;
+use super::{Ctx, PRIMARY};
 use glaze_bars::clock;
 use crate::widgets::time;
 use glaze_ui::calendar::{Date, MONTHS, WEEKDAYS};
-use glaze_ui::{Align, Op, Point, Rect, Rgba, TextRole};
+use glaze_ui::{Align, Op, Point, Rect, Rgba, Role, TextRole};
 use std::f32::consts::{PI, TAU};
 
 pub fn draw(c: &mut Ctx, body: Rect) {
+    c.hit(PRIMARY, c.rect, Role::Button, "Open Clock");
     match c.m.str("variant", "desk").as_str() {
         "analog" => analog(c, body),
         "world" => world(c, body),

@@ -2,12 +2,13 @@
 //! on the grid that makes them largest), **bars** (a row per metric: icon, name and detail,
 //! value, a track) and **graphs** (a tile per metric with its value and recent history).
 //! Rings, bars and graphs share the same colour for a metric. Warnings take priority.
-use super::Ctx;
+use super::{Ctx, PRIMARY};
 use crate::widgets::metrics::{self, Metric};
 use glaze_ui::icons::Icon;
-use glaze_ui::{Align, Insets, Op, Point, Rect, Rgba, TextRole};
+use glaze_ui::{Align, Insets, Op, Point, Rect, Rgba, Role, TextRole};
 
 pub fn draw(c: &mut Ctx, r: Rect) {
+    c.hit(PRIMARY, c.rect, Role::Button, "Open Tasks");
     if c.m.stats.is_none() {
         return c.waiting(r, Icon::Gauge, "Reading your PC", None);
     }

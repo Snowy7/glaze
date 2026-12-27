@@ -114,6 +114,9 @@ RichEdit whose caret the renderer draws (a layered window never shows the system
 - A timer's length is typed on the dial while it stands still: `25`, `1:30`, `90s`, `1h 20m`.
 - While something is typed, the widget's menu begins with Cut, Copy, Paste and Select all.
 
+A click on the clock opens Glaze Clock (on its cities for the world face), one on the system monitor
+Glaze Tasks.
+
 With the pointer on a day of Activity, the total's place says that day's count and date.
 
 **The widget menu.** Right-click any widget, in edit mode or not (or use "…", Enter or the menu

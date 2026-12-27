@@ -40,7 +40,7 @@ pub fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let options = glaze_app::Options {
-        single: None,
+        single: (!ring && !fixture).then_some("glaze.clock"),
         title: "Clock",
         size: if ring { (390., 245.) } else { (880., 620.) },
         min: (380, 240),

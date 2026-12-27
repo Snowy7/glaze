@@ -106,18 +106,9 @@ impl App {
             }
             return Ok(app);
         }
-        app.page = match cmd.split_whitespace().next().unwrap_or_default() {
-            "timers" | "timer" => Timers,
-            "stopwatch" => Stopwatch,
-            "world" => World,
-            _ => Alarms,
-        };
         if fixture {
             if args.iter().any(|s| s == "--fixture") {
                 app.sample()?
-            }
-            if cmd == "edit" {
-                app.editor(Item::alarm(450))
             }
         } else {
             app.handle.spawn("clock-watch", |h| {
@@ -127,24 +118,37 @@ impl App {
                 })));
             });
         }
-        if app.page == World {
-            app.load_cities()
-        }
-        if cmd.starts_with("timer ") || cmd.starts_with("alarm ") {
-            match Item::parse(&cmd) {
-                Ok(i) => app.add(i),
-                Err(e) => {
-                    if app.page == Alarms {
-                        app.editor(Item::alarm(420))
-                    }
-                    app.input = cmd.split_once(' ').map_or("", |(_, s)| s).to_owned();
-                    app.error = e.to_string();
-                }
-            }
-        } else if !fixture {
+        if !app.told(&cmd) && !fixture {
             app.refresh()
         }
+        if fixture && cmd == "edit" {
+            app.editor(Item::alarm(450))
+        }
         Ok(app)
+    }
+    /// What it was started with: a page's name, or a timer or an alarm to set. Whether it set one.
+    fn told(&mut self, cmd: &str) -> bool {
+        self.switch(match cmd.split_whitespace().next() {
+            Some("timers" | "timer") => Timers,
+            Some("stopwatch") => Stopwatch,
+            Some("world") => World,
+            Some(_) => Alarms,
+            None => return false,
+        });
+        if !cmd.starts_with("timer ") && !cmd.starts_with("alarm ") {
+            return false;
+        }
+        match Item::parse(cmd) {
+            Ok(item) => self.add(item),
+            Err(e) => {
+                if self.page == Alarms {
+                    self.editor(Item::alarm(420))
+                }
+                self.input = cmd.split_once(' ').map_or("", |(_, s)| s).to_owned();
+                self.error = e.to_string();
+            }
+        }
+        true
     }
     fn sample(&mut self) -> Result<()> {
         for (name, m, days, on) in [
@@ -433,6 +437,9 @@ impl Model for App {
                 .key(format!("tick/{}", self.now))
                 .on_timeout(Duration::from_millis(ms), |m: &mut App| m.now = time::now()),
         )
+    }
+    fn opened(&mut self, args: &[String]) {
+        self.told(&args.join(" "));
     }
     fn shown(&mut self, visible: bool) {
         self.visible = visible;

@@ -2884,6 +2884,13 @@ impl Widgets {
                 }
                 m.schedule(now, Instant::now());
             }
+            Widget::Clock if hit == view::PRIMARY => {
+                let page: &[&str] = if m.str("variant", "desk") == "world" { &["world"] } else { &[] };
+                glaze_bars::system::open_app(glaze_config::programs::Program::Clock, page);
+            }
+            Widget::System if hit == view::PRIMARY => {
+                glaze_bars::system::open_app(glaze_config::programs::Program::Tasks, &["--performance"]);
+            }
             Widget::Photo if hit == view::PRIMARY && m.photo.current.is_none() => crate::apps::open_studio_widget(id),
             Widget::Photo if hit == view::PRIMARY => self.load_photo(id, true),
             Widget::Countdown if hit == view::PRIMARY => crate::apps::open_studio_widget(id),
