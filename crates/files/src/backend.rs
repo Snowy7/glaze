@@ -91,6 +91,8 @@ pub enum Reply {
     },
     /// How it went, and what takes it back.
     Operation(Result<(), String>, Option<Operation>),
+    /// The transfer of that number waits for what to do about names already taken.
+    Clash(u64, Box<crate::clash::Question>),
     TransferProgress(crate::progress::Snapshot),
     TransferDone(u64, Result<(), String>, Option<Operation>),
     Error {
@@ -748,12 +750,27 @@ impl Backend {
         std::thread::Builder::new()
             .name("files-transfer".into())
             .spawn(move || {
+                let operation = match crate::clash::Question::about(&operation) {
+                    Some(question) if question.is_clear() => question.answer(),
+                    Some(question) => return send(&out, hwnd, Reply::Clash(id, Box::new(question))),
+                    None => operation,
+                };
                 let emit_out = out.clone();
-                let plan = crate::undo::Plan::before(&operation);
-                let result = crate::copy::run(operation, hwnd, id, (verb, from, to), state, move |snap| {
-                    send(&emit_out, hwnd, Reply::TransferProgress(snap))
-                }).map_err(|e| format!("{e:#}"));
-                send(&out, hwnd, Reply::TransferDone(id, result, plan.and_then(crate::undo::Plan::back)));
+                let emit = move |snap| send(&emit_out, hwnd, Reply::TransferProgress(snap));
+                let (result, back) = if matches!(operation, Operation::Place { .. }) {
+                    match shell::Apartment::new() {
+                        Ok(_apartment) => {
+                            let dialog = crate::progress::Dialog::new(id, verb, from, to, state, emit);
+                            crate::undo::perform(operation, HWND(hwnd as _), Some(dialog))
+                        }
+                        Err(error) => (Err(error), None),
+                    }
+                } else {
+                    let plan = crate::undo::Plan::before(&operation);
+                    let result = crate::copy::run(operation, hwnd, id, (verb, from, to), state, emit);
+                    (result, plan.and_then(crate::undo::Plan::back))
+                };
+                send(&out, hwnd, Reply::TransferDone(id, result.map_err(|e| format!("{e:#}")), back));
             })?;
         Ok(())
     }

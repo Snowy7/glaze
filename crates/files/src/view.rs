@@ -1159,6 +1159,7 @@ pub(crate) fn compose_scaled(
         && !app.quick_look
         && app.palette.is_none()
         && app.batch_rename.is_none()
+        && app.clashes.is_empty()
     {
         crate::progress::draw_cards(&mut f, &app.transfers, main, &mut app.transfer_actions);
     }
@@ -1237,7 +1238,9 @@ pub(crate) fn compose_scaled(
         f.tooltip(card, &words, bounds.inset(Insets::all(px(8.0))));
     }
     let mut edit = Rect::default();
-    if let Some(pal) = &mut app.palette {
+    if let Some(question) = app.clashes.front_mut() {
+        crate::clash::draw(&mut f, question, bounds);
+    } else if let Some(pal) = &mut app.palette {
         crate::palette::draw(&mut f, pal, &app.editor, bounds);
         edit = pal.input_rect;
     } else if let Some(br) = &mut app.batch_rename {
@@ -1317,7 +1320,7 @@ pub(crate) fn compose_scaled(
         crumbs,
         list,
     };
-    f.list.focus = if app.palette.is_some() || app.batch_rename.is_some() {
+    f.list.focus = if app.palette.is_some() || app.batch_rename.is_some() || !app.clashes.is_empty() {
         None
     } else {
         match app.field {

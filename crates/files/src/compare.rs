@@ -59,10 +59,20 @@ fn name(entry: &Entry) -> String {
     Path::new(&entry.path).file_name().map_or_else(|| entry.name.to_lowercase(), |name| name.to_string_lossy().to_lowercase())
 }
 
-/// Each of `shown`, compared with what the folder on the other side holds.
-pub fn marks(shown: &[Entry], sizes: &Sizes, there: &[Entry], there_sizes: &Sizes) -> Vec<Mark> {
+/// Two files of the same name, by the times they were changed at and their sizes.
+pub fn files(mine: (u64, Option<u64>), theirs: (u64, Option<u64>)) -> Mark {
     // Some file systems keep times by two seconds.
     const CLOSE: u64 = 2 * 10_000_000;
+    match mine.0.abs_diff(theirs.0) > CLOSE {
+        true if mine.0 > theirs.0 => Mark::Newer,
+        true => Mark::Older,
+        false if mine.1 == theirs.1 => Mark::Same,
+        false => Mark::Different,
+    }
+}
+
+/// Each of `shown`, compared with what the folder on the other side holds.
+pub fn marks(shown: &[Entry], sizes: &Sizes, there: &[Entry], there_sizes: &Sizes) -> Vec<Mark> {
     let there: HashMap<_, _> = there.iter().map(|entry| (name(entry), entry)).collect();
     let size = |entry: &Entry, sizes: &Sizes| entry.size.or_else(|| sizes.get(&entry.path).copied()).and_then(Size::exact);
     let mark = |entry: &Entry| {
@@ -78,12 +88,7 @@ pub fn marks(shown: &[Entry], sizes: &Sizes, there: &[Entry], there_sizes: &Size
                 _ => Mark::Folder,
             };
         }
-        match entry.modified.abs_diff(other.modified) > CLOSE {
-            true if entry.modified > other.modified => Mark::Newer,
-            true => Mark::Older,
-            false if mine == theirs => Mark::Same,
-            false => Mark::Different,
-        }
+        files((entry.modified, mine), (other.modified, theirs))
     };
     shown.iter().map(mark).collect()
 }

@@ -67,6 +67,13 @@ impl Plan {
                 groups.iter().flat_map(of).collect()
             }
             Operation::Return(items) => items.clone(),
+            Operation::Place { items, moving, .. } => {
+                let all = items.iter().map(|item| (item.from.clone(), item.to.clone()));
+                if !moving {
+                    return Some(Self::Makes(all.map(|(_, to)| to).filter(|to| !there(to)).collect()));
+                }
+                all.collect()
+            }
             Operation::Delete { paths, permanent: false } => {
                 return Some(Self::Deletes { paths: paths.clone(), since: trash::now() });
             }
@@ -115,8 +122,57 @@ impl Plan {
     }
 }
 
+/// What takes back what was done in this order.
+fn all_back(mut backs: Vec<Operation>) -> Option<Operation> {
+    backs.reverse();
+    if backs.len() > 1 { Some(Operation::Steps(backs)) } else { backs.pop() }
+}
+
+/// Puts items where it was decided they go. What they replace goes to the Recycle Bin first, and
+/// comes back from there where nothing took its place.
+fn place(mut operation: Operation, owner: HWND, dialog: Option<IOperationsProgressDialog>) -> (Result<()>, Option<Operation>) {
+    let Operation::Place { items, bin, emptied, .. } = &mut operation else { return (Ok(()), None) };
+    crate::clash::still_free(items);
+    let emptied = std::mem::take(emptied);
+    let replaced = items.iter().filter(|item| *bin && item.replaces && there(&item.to)).map(|item| item.to.clone());
+    let (mut replaced, since): (Vec<_>, _) = (replaced.collect(), trash::now());
+    let nothing = items.is_empty();
+    let mut result = if replaced.is_empty() { Ok(()) } else { shell::set_aside(&replaced, owner) };
+    let mut placed = None;
+    if result.is_ok() && !nothing {
+        let plan = Plan::before(&operation);
+        result = shell::operate_with_dialog(operation, owner, dialog);
+        placed = plan.and_then(Plan::back);
+    }
+    let lost: Vec<_> = replaced.extract_if(.., |path| !there(path)).collect();
+    if !lost.is_empty() {
+        let back = trash::restore(&Which::Undo { paths: lost, since }, owner);
+        result = result.and(back);
+    }
+    if result.is_ok() {
+        // Those that still hold something stay.
+        emptied.iter().rev().for_each(|folder| drop(std::fs::remove_dir(folder)));
+    }
+    let replaced = (placed.is_some() && !replaced.is_empty()).then(|| Operation::Restore(Which::Undo { paths: replaced, since }));
+    (result, all_back(replaced.into_iter().chain(placed).collect()))
+}
+
 /// Does it, and says what takes back what was done of it, also where that isn't all.
 pub fn perform(operation: Operation, owner: HWND, dialog: Option<IOperationsProgressDialog>) -> (Result<()>, Option<Operation>) {
+    if let Operation::Steps(steps) = operation {
+        let mut backs = Vec::new();
+        for step in steps {
+            let (result, back) = perform(step, owner, None);
+            backs.extend(back);
+            if result.is_err() {
+                return (result, all_back(backs));
+            }
+        }
+        return (Ok(()), all_back(backs));
+    }
+    if matches!(operation, Operation::Place { .. }) {
+        return place(operation, owner, dialog);
+    }
     if let Operation::Restore(which @ Which::Undo { .. }) = &operation {
         return match trash::undo(which, owner) {
             Ok(items) => (Ok(()), (!items.is_empty()).then_some(Operation::Redo(items))),

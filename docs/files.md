@@ -163,7 +163,7 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 
 `Ctrl+C/X/V`, `F2`, `Delete`, `Shift+Delete` and `Ctrl+Shift+N` use Windows' `IFileOperation`.
 Rename selects the filename stem and preserves its extension unless the user edits it.
-Windows owns conflicts, elevation and recycle behavior. `Ctrl+Z` takes back what was done in this
+Windows owns elevation and recycle behavior. `Ctrl+Z` takes back what was done in this
 window, up to 50 steps: moves, new names, copies, new items, shortcuts, archives and deletions
 that went to the Recycle Bin. `Ctrl+Y` or `Ctrl+Shift+Z` does it again. What was there before is
 never touched, and deleting something again first checks that it is still the same item. Storage
@@ -172,6 +172,14 @@ has its own review and undo.
 Copies and moves run side by side, each with a card in the corner that shows the current item,
 speed and time left, with Pause and Cancel. A copy that takes less than 0.4 seconds shows none.
 Windows still does the copying: the card is its progress dialog in our look.
+
+Where a name is taken already, Files asks before it starts, once for everything: both times and
+sizes, and *Replace*, *Keep both* or *Skip* for each item or for all (`R`, `K`, `S`; the arrow keys
+go through them one by one; `Enter`, `Esc`). It suggests replacing what is older and skipping the
+rest. Folders of the same name become one. What is replaced goes to the Recycle Bin, so `Ctrl+Z`
+brings it back, and so does a copy that fails or is stopped before its turn. Drives without a
+Recycle Bin say so. Phones, folders that can't be read and more than 20,000 items are left to
+Windows' own question ([`clash.rs`](../crates/files/src/clash.rs)).
 
 `F2` with several items selected opens **Rename**: find and replace (with regular expressions),
 text before or after, numbers, dates, letter case and a new extension. The list shows every new

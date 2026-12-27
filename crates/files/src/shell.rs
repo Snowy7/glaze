@@ -3,7 +3,7 @@
 use crate::{model::Entry, trash};
 use anyhow::{Context, Result, ensure};
 use glaze_ui::Image;
-use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::Arc};
 use windows::{
     Win32::{
         Foundation::*,
@@ -658,6 +658,15 @@ pub fn terminal(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// An item that goes to a path of its own.
+#[derive(Debug, Clone)]
+pub struct Placed {
+    pub from: String,
+    pub to: String,
+    /// It takes the place of the file that is there.
+    pub replaces: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Operation {
     Archive {
@@ -669,6 +678,18 @@ pub enum Operation {
         destination: String,
         moving: bool,
     },
+    /// Copying or moving after what to do about names already taken was asked ([`crate::clash`]).
+    Place {
+        items: Vec<Placed>,
+        destination: String,
+        moving: bool,
+        /// What is replaced goes to the Recycle Bin first.
+        bin: bool,
+        /// Folders that have become one with those at the destination, each before those inside it.
+        emptied: Vec<String>,
+    },
+    /// One after another, for taking back what took more than one step.
+    Steps(Vec<Operation>),
     /// Shortcuts to the items.
     Link {
         paths: Vec<String>,
@@ -763,6 +784,23 @@ pub fn same_parent(path: &str, destination: &str) -> bool {
     !parent.is_empty() && normalized_path(parent) == normalized_path(destination)
 }
 
+/// Makes room at these places: what is there goes to the Recycle Bin, without a window of its own.
+/// Windows still asks about what doesn't fit into it.
+pub fn set_aside(paths: &[String], owner: HWND) -> Result<()> {
+    // SAFETY: as in `operate_with_dialog`.
+    unsafe {
+        let file: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        file.SetOwnerWindow(owner)?;
+        file.SetOperationFlags(FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE)?;
+        for path in paths {
+            file.DeleteItem(&item(path)?, None)?;
+        }
+        file.PerformOperations()?;
+        ensure!(!file.GetAnyOperationsAborted()?.as_bool(), "Operation canceled");
+    }
+    Ok(())
+}
+
 /// [`operate_with_dialog`] with Windows' own progress window.
 #[cfg(test)]
 pub fn operate(operation: Operation, owner: HWND) -> Result<()> {
@@ -816,6 +854,7 @@ pub fn operate_with_dialog(
                 moving,
             }
         }
+        Operation::Place { .. } | Operation::Steps(_) => operation,
         Operation::Delete { paths, permanent } => {
             for path in &paths {
                 ensure!(!drive_root(path), "Cannot delete a drive");
@@ -900,6 +939,10 @@ pub fn operate_with_dialog(
         if rename_on_collision {
             flags |= FOF_RENAMEONCOLLISION;
         }
+        // Replacing files where there is no Recycle Bin was agreed to.
+        if matches!(&operation, Operation::Place { items, bin: false, .. } if items.iter().any(|item| item.replaces)) {
+            flags |= FOF_NOCONFIRMATION;
+        }
         file.SetOperationFlags(flags)
             .context("setting operation flags")?;
         if let Some(dialog) = &dialog {
@@ -920,6 +963,22 @@ pub fn operate_with_dialog(
                     } else {
                         file.CopyItem(&from, &to, PCWSTR::null(), None)
                             .context("queuing copy")?;
+                    }
+                }
+            }
+            Operation::Place { items, moving, .. } => {
+                let mut folders: HashMap<PathBuf, IShellItem> = HashMap::new();
+                for placed in items {
+                    let to = Path::new(&placed.to);
+                    let (folder, name) = to.parent().zip(to.file_name()).context("choosing a name")?;
+                    if !folders.contains_key(folder) {
+                        folders.insert(folder.to_owned(), item(folder.to_str().context("choosing a folder")?)?);
+                    }
+                    let (from, name) = (item(&placed.from)?, HSTRING::from(name));
+                    if moving {
+                        file.MoveItem(&from, &folders[folder], &name, None)?;
+                    } else {
+                        file.CopyItem(&from, &folders[folder], &name, None)?;
                     }
                 }
             }
@@ -959,7 +1018,7 @@ pub fn operate_with_dialog(
                     }
                 }
             }
-            Operation::Archive { .. } | Operation::Link { .. } | Operation::Restore(_) | Operation::Redo(_) | Operation::EmptyBin => {
+            Operation::Archive { .. } | Operation::Steps(_) | Operation::Link { .. } | Operation::Restore(_) | Operation::Redo(_) | Operation::EmptyBin => {
                 unreachable!()
             }
             Operation::New {

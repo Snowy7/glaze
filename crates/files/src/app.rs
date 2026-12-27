@@ -238,6 +238,8 @@ pub struct App {
     pub picker: Option<Picker>,
     pub storage: storage::Storage,
     pub batch_rename: Option<crate::batch_rename::BatchRename>,
+    /// What waits for what to do about names already taken; the first is asked about.
+    pub clashes: std::collections::VecDeque<crate::clash::Question>,
     pub palette: Option<crate::palette::Palette>,
     pub split: Option<crate::pane::Split>,
     pub columns: crate::columns::ColumnTrail,
@@ -434,6 +436,7 @@ impl App {
             picker,
             storage: Default::default(),
             batch_rename: None,
+            clashes: Default::default(),
             palette: None,
             split: None,
             columns: Default::default(),
@@ -718,8 +721,12 @@ impl App {
     /// Whether the edge between the places and what a folder holds is there, to be dragged.
     fn side_edge(&self, at: Point) -> bool {
         let (side, s) = (self.geometry.side, self.surface.scale());
-        let covered = self.palette.is_some() || self.batch_rename.is_some() || self.quick_look;
-        !covered && (-3.0 * s..5.0 * s).contains(&(at.x - side.right)) && at.y > side.top && at.y < side.bottom
+        !self.covered() && (-3.0 * s..5.0 * s).contains(&(at.x - side.right)) && at.y > side.top && at.y < side.bottom
+    }
+
+    /// Something lies over the whole window.
+    fn covered(&self) -> bool {
+        self.palette.is_some() || self.batch_rename.is_some() || self.quick_look || !self.clashes.is_empty()
     }
 
     /// The column whose right edge is there, in the heads above a list.
@@ -2122,6 +2129,14 @@ impl App {
                 }
                 dirs.push(destination.clone());
             }
+            Operation::Place { items, destination, moving, .. } => {
+                if *moving {
+                    items.iter().for_each(|item| push_parent(&item.from));
+                }
+                items.iter().for_each(|item| push_parent(&item.to));
+                dirs.push(destination.clone());
+            }
+            Operation::Steps(steps) => dirs.extend(steps.iter().flat_map(Self::operation_directories)),
             Operation::Link { destination, .. } => dirs.push(destination.clone()),
             Operation::Restore(trash::Which::All | trash::Which::Items(_))
             | Operation::EmptyBin => {}
@@ -2184,25 +2199,25 @@ impl App {
             self.undoing = false;
         }
         // Copy and move operations stack independently with live progress cards.
-        if let Operation::Copy {
-            ref paths,
-            ref destination,
-            moving,
-        } = operation
-        {
+        let transfer = match &operation {
+            Operation::Copy { paths, destination, moving } => Some((paths.first(), paths.len(), destination.as_str(), *moving)),
+            Operation::Place { items, destination, moving, .. } => {
+                Some((items.first().map(|item| &item.from), items.len(), destination.as_str(), *moving))
+            }
+            _ => None,
+        };
+        if let Some((first, count, destination, moving)) = transfer {
             let dirs = Self::operation_directories(&operation);
             let id = self.next_transfer_id;
             self.next_transfer_id += 1;
             let verb = if moving { "Moving" } else { "Copying" };
-            let deleted = paths.first().filter(|path| trash::holds(path));
-            let from = paths
-                .first()
+            let deleted = first.filter(|path| trash::holds(path));
+            let from = first
                 .and_then(|p| Path::new(p).parent().and_then(|d| d.to_str()))
                 .map(|folder| crate::progress::folder_label(deleted.map_or(folder, |_| trash::PATH)))
                 .unwrap_or_default();
             let to = crate::progress::folder_label(destination);
-            let first_item = paths
-                .first()
+            let first_item = first
                 .and_then(|p| match deleted {
                     Some(path) => {
                         let entry = self.shown.iter().find(|e| &e.path == path)?;
@@ -2212,7 +2227,7 @@ impl App {
                 })
                 .unwrap_or_default()
                 .to_owned();
-            let total_items = paths.len() as u64;
+            let total_items = count as u64;
             let state = Arc::new(std::sync::atomic::AtomicU8::new(
                 crate::progress::STATE_RUNNING,
             ));
@@ -2314,11 +2329,15 @@ impl App {
         };
         self.asked.clear();
         // What comes back here is selected.
-        let back = match &operation {
-            Operation::Return(items) => items.iter().map(|(_, was)| was).collect(),
-            Operation::Restore(trash::Which::Undo { paths, .. }) => paths.iter().collect(),
-            _ => Vec::new(),
-        };
+        fn returning(operation: &Operation) -> Vec<&String> {
+            match operation {
+                Operation::Return(items) => items.iter().map(|(_, was)| was).collect(),
+                Operation::Restore(trash::Which::Undo { paths, .. }) => paths.iter().collect(),
+                Operation::Steps(steps) => steps.iter().flat_map(returning).collect(),
+                _ => Vec::new(),
+            }
+        }
+        let back = returning(&operation);
         if let Some(here) = &self.location {
             let back = back.into_iter().filter(|was| shell::same_parent(was, &here.path));
             self.asked.extend(back.enumerate().map(|(i, was)| (was.clone(), i > 0)));
@@ -2334,11 +2353,15 @@ impl App {
     /// Selects what an operation just put into the open folder, known by what would take it back.
     fn choose_new(&mut self, back: Option<&Operation>) {
         let Some(here) = self.location.as_ref().filter(|_| self.asked.is_empty()) else { return };
-        let new: Vec<_> = match back {
-            Some(Operation::Delete { paths, .. }) => paths.iter().collect(),
-            Some(Operation::Return(items)) => items.iter().map(|(now, _)| now).collect(),
-            _ => return,
-        };
+        fn made(back: &Operation) -> Vec<&String> {
+            match back {
+                Operation::Delete { paths, .. } => paths.iter().collect(),
+                Operation::Return(items) => items.iter().map(|(now, _)| now).collect(),
+                Operation::Steps(steps) => steps.iter().flat_map(made).collect(),
+                _ => Vec::new(),
+            }
+        }
+        let Some(new) = back.map(made).filter(|new| !new.is_empty()) else { return };
         let new = new.into_iter().filter(|path| shell::same_parent(path, &here.path));
         self.asked = new.enumerate().map(|(i, path)| (path.clone(), i > 0)).collect();
     }
@@ -2851,6 +2874,9 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(action) = self.clashes.front().and_then(|question| question.action(id)) {
+            return self.clash_action(action);
+        }
         if let Some(action) = self.palette.as_ref().and_then(|p| p.action(id)) {
             return self.palette_action(action);
         }
@@ -3055,6 +3081,9 @@ impl App {
         self.name_at = None;
         if key == 0x7a && !modifiers.control && !modifiers.alt && !modifiers.shift {
             return self.command(Command::Fullscreen);
+        }
+        if !self.clashes.is_empty() {
+            return self.clash_key(key, modifiers);
         }
         if self.picker.is_some() && self.pick_key(ui, key, modifiers)? {
             return Ok(());
@@ -3339,6 +3368,9 @@ impl App {
     /// The scroll views on screen, the one on top first: their bars take the pointer before what
     /// lies under them.
     fn scroll_views(&mut self) -> Vec<&mut Scroll> {
+        if let Some(question) = self.clashes.front_mut() {
+            return vec![&mut question.scroll];
+        }
         if let Some(palette) = &mut self.palette {
             return vec![&mut palette.scroll];
         }
@@ -3509,7 +3541,9 @@ impl App {
             }
             Event::Wheel(pointer, delta) => {
                 self.leave_name()?;
-                if let Some(pal) = &mut self.palette {
+                if let Some(question) = self.clashes.front_mut() {
+                    question.scroll.wheel(delta, self.surface.scale(), Instant::now());
+                } else if let Some(pal) = &mut self.palette {
                     pal.scroll
                         .wheel(delta, self.surface.scale(), Instant::now());
                 } else if let Some(br) = &mut self.batch_rename {
@@ -3562,9 +3596,7 @@ impl App {
                     self.leave_name()?;
                 }
                 if self.picker.as_ref().is_some_and(|p| p.replace.is_some())
-                    || self.palette.is_some()
-                    || self.batch_rename.is_some()
-                    || self.quick_look
+                    || self.covered()
                     || matches!(self.field, Field::Rename(_))
                 {
                     if self.palette.is_some() && target.is_none() {
@@ -3667,9 +3699,7 @@ impl App {
                 }
             }
             Event::Press(pointer, Button::Right) => {
-                let covered = self.palette.is_some()
-                    || self.batch_rename.is_some()
-                    || self.quick_look
+                let covered = self.covered()
                     || self.storage.active()
                     || matches!(self.field, Field::Rename(_));
                 let item = hit(self, pointer.at).filter(|id| (ITEM..crate::columns::HIT_BASE).contains(id));
@@ -3779,7 +3809,7 @@ impl App {
             }
             Event::Release(pointer, Button::Right) => {
                 self.drag.take_if(|drag| matches!(drag, Drag::Right { .. }));
-                if self.palette.is_some() || self.batch_rename.is_some() || self.quick_look {
+                if self.covered() {
                     return Ok(false);
                 }
                 let target = hit(self, pointer.at);
@@ -4274,6 +4304,11 @@ impl App {
                         changed = true;
                     }
                 }
+                Reply::Clash(id, question) => {
+                    changed = true;
+                    self.transfers.retain(|card| card.id != id);
+                    self.ask_about(*question)?;
+                }
                 Reply::TransferDone(id, result, back) => {
                     changed = true;
                     let undoable = back.is_some();
@@ -4592,6 +4627,7 @@ impl App {
             .palette
             .as_mut()
             .map_or((false, None), |p| p.scroll.tick(Instant::now()));
+        let e = self.clashes.front_mut().map_or(e, |question| question.scroll.tick(Instant::now()));
         let f_tick = self
             .split
             .as_mut()
@@ -4890,6 +4926,30 @@ pub(super) mod tests {
             let (w, h) = ((width * s) as u32, (height * s) as u32);
             let list = crate::view::compose_scaled(&mut app, &mut ui, (w, h), 12. * s, false, s);
             let image = glaze_ui::render(&mut ui, &list, w, h)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "writes inspection PNGs to GLAZE_FILES_RENDER_DIR"]
+    fn render_clash() -> Result<()> {
+        let _ole = OleGuard::init();
+        let output = std::path::PathBuf::from(std::env::var("GLAZE_FILES_RENDER_DIR")?);
+        std::fs::create_dir_all(&output)?;
+        let mut ui = Ui::new()?;
+        let mut app = App::new(output.to_string_lossy().into_owned(), Some(Scheme::Dark))?;
+        app.loading = false;
+        for (file, scheme, width, several, bin) in [
+            ("clash-dark", Scheme::Dark, 1100, true, true),
+            ("clash-light", Scheme::Light, 1100, true, false),
+            ("clash-one", Scheme::Light, 1100, false, true),
+            ("clash-narrow", Scheme::Dark, 600, true, true),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.clashes = [crate::clash::tests::sample(several, bin)].into();
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (width, 700), 12., false, 1.);
+            let image = glaze_ui::render(&mut ui, &list, width, 700)?;
             glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
         }
         Ok(())

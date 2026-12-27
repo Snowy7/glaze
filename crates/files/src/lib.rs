@@ -3,6 +3,7 @@ mod app;
 mod archive;
 mod backend;
 mod batch_rename;
+mod clash;
 mod columns;
 mod compare;
 mod copy;
