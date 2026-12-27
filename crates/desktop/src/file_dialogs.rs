@@ -1,8 +1,8 @@
 //! Glaze's own open and save windows in place of Windows' ones: always in Glaze's own programs
 //! ([`own`]), and in others when the person chose so ([`watch`]).
 //!
-//! The one who sees a file dialog open starts Files for it and registers recovery before masking
-//! it. Either of the two can restore it independently.
+//! The one who sees a file dialog open masks it, starts Files for it and hands it over. Either of
+//! the two can restore it independently, and so can the next shell ([`recover`]).
 use crate::win_events::Subscription;
 use std::{os::windows::io::AsRawHandle, process::Child, time::Duration};
 use windows::{
@@ -45,7 +45,7 @@ pub fn own<T>(show: impl FnOnce() -> T) -> T {
                 let _ = std::thread::Builder::new()
                     .name("file-dialog".into())
                     // The first dialog of a program can take long to load. It ends when it shows.
-                    .spawn(move || start(HWND(window.0 as _), Duration::from_secs(3)));
+                    .spawn(move || start(HWND(window.0 as _), Duration::from_secs(10)));
             }
         }
         // SAFETY: passes the call on unchanged.
@@ -187,21 +187,31 @@ fn start(dialog: HWND, within: Duration) {
                 .iter()
                 .all(|&id| GetDlgItem(Some(dialog), id).is_ok())
             {
-                let Ok(exe) = std::env::current_exe() else {
-                    return;
-                };
-                let Ok(child) = std::process::Command::new(exe.with_file_name("glaze-files.exe"))
-                    .arg("--pick")
-                    .arg((dialog.0 as usize).to_string())
-                    .spawn()
-                else {
-                    return;
-                };
-                guard(dialog, id, child);
+                replace(dialog, id);
                 return;
             }
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Puts Files in the place of `dialog`, of program `id`. It is masked first: on a busy PC, Files
+/// can take longer to start than the dialog takes to show.
+fn replace(dialog: HWND, id: u32) {
+    let me = std::process::id();
+    // SAFETY: a property of a window that may be gone, which the call rejects.
+    if unsafe { SetPropW(dialog, MARK, Some(HANDLE(me as _))) }.is_err() {
+        return;
+    }
+    let files = conceal(dialog, me).then(|| {
+        std::process::Command::new(std::env::current_exe()?.with_file_name("glaze-files.exe"))
+            .arg("--pick")
+            .arg((dialog.0 as usize).to_string())
+            .spawn()
+    });
+    match files {
+        Some(Ok(child)) => guard(dialog, id, child),
+        _ => restore(dialog, me),
     }
 }
 
@@ -211,6 +221,7 @@ struct Wait {
     registered: std::sync::mpsc::Receiver<usize>,
 }
 
+/// Hands the masked `dialog` to `child`, and restores it when that ends.
 fn guard(dialog: HWND, id: u32, child: Child) {
     let handle = HANDLE(child.as_raw_handle());
     let picker = child.id();
@@ -235,14 +246,11 @@ fn guard(dialog: HWND, id: u32, child: Child) {
         .is_err()
         {
             drop(Box::from_raw(context));
+            restore(dialog, std::process::id());
             return;
         }
-        if pid(dialog) == id
-            && owner(dialog) == 0
-            && SetPropW(dialog, MARK, Some(HANDLE(picker as _))).is_ok()
-            && !conceal(dialog, picker)
-        {
-            restore(dialog, picker);
+        if pid(dialog) == id && owner(dialog) == std::process::id() {
+            let _ = SetPropW(dialog, MARK, Some(HANDLE(picker as _)));
         }
         let _ = send.send(wait.0 as usize);
     }
@@ -284,7 +292,7 @@ pub fn claimed(h: HWND) -> bool {
     owner(h) == std::process::id()
 }
 
-fn conceal(h: HWND, picker: u32) -> bool {
+fn conceal(h: HWND, by: u32) -> bool {
     // SAFETY: only change a marked, originally non-layered window. Both the
     // picker and the waiting shell know how to undo this exact change.
     unsafe {
@@ -296,7 +304,7 @@ fn conceal(h: HWND, picker: u32) -> bool {
             return false;
         }
         SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_LAYERED.0) as i32);
-        owner(h) == picker && SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_ok()
+        owner(h) == by && SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_ok()
     }
 }
 
