@@ -355,7 +355,9 @@ impl App {
             preferences.preview = false;
             let name = field()?;
             name.set_text(&r.name)?;
-            Some(Picker::new(r, name))
+            let picker = Picker::new(r, name);
+            picker.show_pictures(&mut preferences);
+            Some(picker)
         } else {
             None
         };

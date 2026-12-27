@@ -6,7 +6,28 @@ fn patterns_preserve_compound_endings_and_reject_unknown_filters() {
     assert!(f.accepts("archive.TAR.GZ"));
     assert!(!f.accepts("archive.gz"));
     assert!(Filter::parse("Any (*.*)".into()).unwrap().accepts("README"));
-    assert!(Filter::parse("Images".into()).is_none());
+    assert!(Filter::parse("Reports (2026*.xlsx)".into()).is_none());
+    // Browsers name endings nothing else does.
+    let pictures = |label: &str| Filter::parse(label.into()).unwrap().pictures();
+    assert!(pictures("Image Files (*.jxl;*.pjp;*.jpg;*.pjpeg;*.jpeg;*.jfif)"));
+    assert!(!pictures("All files (*.*)") && !pictures("Media (*.mp4;*.mkv;*.png)"));
+}
+
+#[test]
+fn a_label_without_patterns_hides_nothing_unless_it_stands_for_the_others() {
+    let read = |labels: &[&str]| {
+        let mut filters: Vec<_> = labels.iter().map(|&l| Filter::parse(l.into()).unwrap()).collect();
+        Filter::complete(&mut filters);
+        filters
+    };
+    for rest in ["All Files", "All Files (*.*)"] {
+        let paint = read(&["Bitmap (*.bmp;*.dib)", "PNG (*.png)", "All Picture Files", rest]);
+        assert!(paint[2].accepts("a.png") && paint[2].accepts("a.dib") && !paint[2].accepts("a.txt"));
+        assert!(paint[2].pictures() && paint[3].accepts("a.txt"));
+    }
+    for labels in [&["Word document", "PDF (*.pdf)"][..], &["Word document", "Template (new)", "PDF (*.pdf)", "Text (*.txt)"]] {
+        assert!(read(labels)[0].accepts("a.docx"));
+    }
 }
 
 #[test]

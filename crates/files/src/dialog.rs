@@ -286,6 +286,9 @@ impl Dialog {
                 for i in 0..count {
                     filters.push(Filter::parse(text(combo, Some(i))?).context("Unknown pattern")?);
                 }
+                // The name gets the ending of its type.
+                ensure!(mode != Mode::Save || filters.iter().all(|f| f.stated), "Unknown pattern");
+                Filter::complete(&mut filters);
             }
         }
         let title = text(h, None)?;

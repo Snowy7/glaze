@@ -23,16 +23,19 @@ pub enum Mode {
 
 pub struct Filter {
     pub label: String,
+    /// The endings it lets through; empty for every file.
     endings: Vec<String>,
+    /// Whether the label says which endings it means.
+    pub stated: bool,
 }
 
 impl Filter {
     // The common dialog exposes the description, not the underlying filter.
     // Leave complex patterns with Windows rather than silently broadening them.
     pub fn parse(label: String) -> Option<Self> {
-        let patterns = label.strip_suffix(')')?.rsplit_once('(')?.1;
+        let patterns = label.strip_suffix(')').and_then(|l| l.rsplit_once('(')).map(|(_, p)| p).filter(|p| p.contains('*'));
         let mut endings = Vec::new();
-        for pattern in patterns.split(';').map(str::trim) {
+        for pattern in patterns.into_iter().flat_map(|p| p.split(';')).map(str::trim) {
             if matches!(pattern, "*" | "*.*") {
                 endings.clear();
                 break;
@@ -43,7 +46,32 @@ impl Filter {
             }
             endings.push(format!(".{suffix}"));
         }
-        Some(Self { label, endings })
+        Some(Self { stated: patterns.is_some(), endings, label })
+    }
+
+    /// Windows writes the patterns into the labels only where it shows endings, so by default many
+    /// say nothing. Such a one lets every file through, unless it stands for all the others, as
+    /// "All Picture Files" does in Paint; "All Files" may come last.
+    pub fn complete(filters: &mut [Self]) {
+        let each: Vec<_> = filters.iter().filter(|f| !f.endings.is_empty()).map(|f| f.endings.clone()).collect();
+        let silent: Vec<_> = (0..filters.len()).filter(|&i| !filters[i].stated).collect();
+        let all = match silent[..] {
+            [all] => all,
+            [all, last] if last + 1 == filters.len() => all,
+            _ => return,
+        };
+        if each.len() > 1 {
+            filters[all].endings = each.concat();
+        }
+    }
+
+    /// Whether this asks for pictures: most of its endings are ones Photos knows (browsers add
+    /// a few of their own to the list).
+    fn pictures(&self) -> bool {
+        let known = self.endings.iter().filter(|e| {
+            glaze_app::picture::ENDINGS.iter().any(|p| e[1..].eq_ignore_ascii_case(p))
+        });
+        known.count() * 2 > self.endings.len()
     }
 
     fn accepts(&self, name: &str) -> bool {
@@ -126,6 +154,14 @@ impl Picker {
 
     pub fn save(&self) -> bool {
         self.mode == Mode::Save
+    }
+
+    /// Pictures are chosen by how they look, whatever view the person's folders have.
+    pub fn show_pictures(&self, preferences: &mut Preferences) {
+        if self.mode == Mode::Open && self.filters.get(self.current).is_some_and(Filter::pictures) {
+            preferences.view = View::Icons;
+            preferences.icon_size = preferences.icon_size.max(128);
+        }
     }
 
     fn accepts(&self, name: &str) -> bool {
@@ -231,6 +267,7 @@ impl App {
                 let mode = start.request.mode;
                 p.name.set_text(&start.request.name)?;
                 *p = Picker::new(start.request, p.name.clone());
+                p.show_pictures(&mut self.preferences);
                 self.navigate(start.path, true)?;
                 self.picker_starting_selection()?;
                 if mode == Mode::Open {
