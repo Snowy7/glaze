@@ -60,6 +60,10 @@
       "group": "Units",
       "options": [
         {
+          "value": "auto",
+          "label": "Your region's"
+        },
+        {
           "value": "metric",
           "label": "Celsius",
           "icon": "°C"
@@ -70,7 +74,7 @@
           "icon": "°F"
         }
       ],
-      "default": "metric"
+      "default": "auto"
     }
   ]
 }

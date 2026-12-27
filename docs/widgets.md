@@ -353,7 +353,7 @@ writes. Empty file selections are retained, and private image URLs keep their ex
 | `system-monitor` | `variant` (select), `cpu` (boolean), `ram` (boolean), `gpu` (boolean), `net` (boolean), `disk` (boolean), `battery` (boolean), `drives` (string), `interval` (select), `vary` (boolean) | [schema](../crates/widgets/src/catalog/system-monitor.json) |
 | `timer` | `focusMinutes` (number), `shortMinutes` (number), `longMinutes` (number), `customMinutes` (number), `sessionsBeforeLong` (number), `autoAdvance` (boolean) | [schema](../crates/widgets/src/catalog/timer.json) |
 | `todo` | `title` (string), `addPosition` (select), `list` (select), `hideDone` (boolean) | [schema](../crates/widgets/src/catalog/todo.json) |
-| `weather` | `variant` (select), `city` (place), `units` (select) | [schema](../crates/widgets/src/catalog/weather.json) |
+| `weather` | `variant` (select), `city` (place), `units` (select; `auto` follows Windows' region) | [schema](../crates/widgets/src/catalog/weather.json) |
 
 Per-instance files remain JSON objects at `widget-data/<instance>.json`. Notes store `text`; tasks
 store `items: [{ text, done }]` (300 maximum), unless their `list` is `shared`. Calendars and shared

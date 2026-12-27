@@ -216,7 +216,7 @@ fn fetch_weather(
     let mut params = Map::new();
     params.insert(
         "units".into(),
-        Value::from(string(settings, "units", "metric")),
+        units(settings),
     );
     match settings.get("city") {
         Some(Value::Object(place)) if place.get("lat").and_then(Value::as_f64).is_some() => {
@@ -240,7 +240,13 @@ fn fetch_weather(
 }
 /// The place and units a forecast was asked for: a kept one is only shown for the same.
 pub fn weather_for(settings: &Map<String, Value>) -> Value {
-    json!([settings.get("city"), string(settings, "units", "metric")])
+    json!([settings.get("city"), units(settings)])
+}
+fn units(settings: &Map<String, Value>) -> Value {
+    match string(settings, "units", "metric") {
+        "auto" => json!(crate::bars::readings::region_units()),
+        chosen => json!(chosen),
+    }
 }
 fn fetch_crypto(http: &Http, settings: &Map<String, Value>) -> Result<Value, String> {
     let ids: Vec<_> = settings

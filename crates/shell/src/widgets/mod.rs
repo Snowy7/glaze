@@ -141,8 +141,8 @@ impl Entry {
 const DISPLAY_GRACE: Duration = Duration::from_secs(1);
 /// How often a visible Quick toggles looks for switches changed outside Glaze.
 const SWITCHES: Duration = Duration::from_secs(60);
-/// Seconds until a widget asks the web again after this many failures in a row.
-fn retry_after(failures: u32) -> f64 {
+/// Seconds until a widget, or the bar's weather, asks the web again after this many failures in a row.
+pub(crate) fn retry_after(failures: u32) -> f64 {
     [5.0, 10.0, 20.0, 40.0].get(failures.saturating_sub(1) as usize).copied().unwrap_or(60.0)
 }
 /// A repair of the widgets' place among the windows waits this long, and twice as long each time

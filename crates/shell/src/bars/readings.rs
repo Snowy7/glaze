@@ -42,7 +42,6 @@ const LIMITS_EVERY: u64 = 60_000;
 /// From here on a limit is worth a word.
 const SHORT: f64 = 90.0;
 const WEATHER_EVERY: Duration = Duration::from_secs(15 * 60);
-const WEATHER_RETRY: Duration = Duration::from_secs(3 * 60);
 /// The spectrum repaints the bar at most this often.
 const SPECTRUM_EVERY: Duration = Duration::from_millis(50);
 
@@ -336,6 +335,8 @@ pub struct Sources {
     switches_due: Option<Instant>,
     keys_due: Option<Instant>,
     weather_due: Option<Instant>,
+    /// How often in a row the weather could not be had.
+    weather_failures: u32,
     timer_due: Option<Instant>,
     /// The notches the screens haven't followed yet.
     brightening: usize,
@@ -362,6 +363,7 @@ impl Sources {
             switches_due: None,
             keys_due: None,
             weather_due: None,
+            weather_failures: 0,
             timer_due: None,
             brightening: 0,
             limits_due: None,
@@ -391,6 +393,7 @@ impl Sources {
         let place = on(Topic::Weather).then(|| Place::of(options(Module::Weather).next()));
         if place != self.place {
             self.weather_due = place.is_some().then_some(now);
+            self.weather_failures = 0;
             self.place = place;
         }
         if *topics == self.topics {
@@ -489,10 +492,14 @@ impl Sources {
                     (model.brightness, model.bluetooth, model.dnd) = (brightness, bluetooth, dnd);
                 }
                 Answer::Weather(weather) => {
-                    self.weather_due = self
-                        .place
-                        .is_some()
-                        .then_some(now + if weather.is_some() { WEATHER_EVERY } else { WEATHER_RETRY });
+                    let wait = if weather.is_some() {
+                        self.weather_failures = 0;
+                        WEATHER_EVERY
+                    } else {
+                        self.weather_failures += 1;
+                        Duration::from_secs_f64(crate::widgets::retry_after(self.weather_failures))
+                    };
+                    self.weather_due = self.place.is_some().then_some(now + wait);
                     if weather.is_some() && weather != model.weather {
                         model.weather = weather;
                         changed.insert(Topic::Weather);
@@ -563,7 +570,7 @@ impl Sources {
                 waker.wake();
             });
             if asked.is_err() {
-                self.weather_due = Some(now + WEATHER_RETRY);
+                self.weather_due = Some(now + WEATHER_EVERY);
             }
         }
         if take_due(&mut self.timer_due, now) {
@@ -724,11 +731,7 @@ impl Place {
         if let Ok(dir) = glaze_widgets::files::user("plugin-data/weather") {
             let _ = service.initialize(&serde_json::json!({ "dataDir": dir }));
         }
-        let units = match self.units {
-            Units::Metric => "metric",
-            Units::Imperial => "imperial",
-        };
-        let mut params = serde_json::json!({ "units": units, "days": 6 });
+        let mut params = serde_json::json!({ "units": self.units, "days": 6 });
         if let Some(city) = &self.city {
             params["city"] = city.as_str().into();
         }
@@ -759,7 +762,7 @@ fn weather(current: &serde_json::Value, forecast: &serde_json::Value) -> Weather
 }
 
 /// Fahrenheit and miles where Windows' region measures so.
-fn region_units() -> Units {
+pub(crate) fn region_units() -> Units {
     use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IMEASURE};
     let mut measure = [0u16; 4];
     // SAFETY: a buffer that outlives the call; no name means the user's locale.
