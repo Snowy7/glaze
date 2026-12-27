@@ -2601,7 +2601,7 @@ impl Widgets {
     }
     fn scroll(&mut self, id: &str, delta: f32) {
         let m = &mut self.entries.get_mut(id).unwrap().model;
-        let next = (m.scroll + delta).clamp(0.0, m.scroll_max.get());
+        let next = (m.scrolled() + delta).clamp(0.0, m.scroll_max.get());
         m.glide = None;
         if m.scroll != next {
             m.scroll = next;
@@ -3025,7 +3025,7 @@ impl Widgets {
         let opened = match m.kind {
             Widget::Notes => {
                 let caret = clicked.unwrap_or(m.note.len());
-                let down = m.scroll.min(m.scroll_max.get()) * scale;
+                let down = m.scrolled() * scale;
                 writing::Writing::begin(&field, &m.note, caret, down).map(|writing| m.writing = Some(writing))
             }
             Widget::Todo if let Some(index) = index => {

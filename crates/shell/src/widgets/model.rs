@@ -592,8 +592,15 @@ impl Model {
             .unwrap_or(target - 365 * 86_400_000);
         (target, start)
     }
+    /// How far down the list is: `scroll` may point past an end that has come closer, or be
+    /// `f32::MAX` for "at the newest".
+    pub fn scrolled(&self) -> f32 {
+        self.scroll.min(self.scroll_max.get())
+    }
+
     /// The wheel turned: a notch glides, a touchpad's small steps move at once.
     pub fn wheel(&mut self, delta: i16, now: Instant) {
+        self.scroll = self.scrolled();
         let by = glaze_ui::scroll::wheel_step(delta, 1.0, self.scroll_page.get());
         let from = self.glide.map_or(self.scroll, |(to, _)| to);
         let to = (from + by).clamp(0.0, self.scroll_max.get());

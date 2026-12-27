@@ -701,6 +701,11 @@ fn long_content_scrolls_to_the_last_item_without_hits_outside_the_viewport() {
         m.scroll = m.scroll_max.get();
         let last = view::view(&m, &tokens, frame(), &mut ui.text);
         assert!(last.damage(&first).is_some(), "{id}: scroll repaints");
+        // "At the newest" is the end, not far past it: the first turn up already moves.
+        m.scroll = f32::MAX;
+        m.wheel(90, Instant::now());
+        assert!(m.scroll < m.scroll_max.get(), "{id}: the wheel moves up from the newest");
+        m.scroll = m.scroll_max.get();
         let expected = match m.kind {
             Widget::Notes => view::NOTE_TASK + 79,
             Widget::Todo => view::ITEM + 79,
