@@ -152,6 +152,7 @@ pub fn resolve_with(
         }
         None => {}
     }
+    let own = theme.color.surface.with_alpha(1.0);
     // Wallpaper tint is the inherited surface when the user has not set a material tint.
     if let Some(tint) = material.tint.or_else(|| {
         appearance
@@ -175,8 +176,20 @@ pub fn resolve_with(
         );
     }
     // The fallback frame must be opaque even when a panel preset has a translucent fill.
-    theme.color.surface = theme.color.surface.with_alpha(1.0);
-    theme.accent_on(theme.color.surface);
+    let surface = theme.color.surface.with_alpha(1.0);
+    if surface != own {
+        // Menus and floating parts are a step lighter than the window, in its colour.
+        let step = if scheme == Scheme::Dark { 0.09 } else { 0.75 };
+        let lift = |c: f32| c + (1.0 - c) * step;
+        theme.color.elevated = Rgba::new(
+            lift(surface.r),
+            lift(surface.g),
+            lift(surface.b),
+            theme.color.elevated.a,
+        );
+    }
+    theme.color.surface = surface;
+    theme.accent_on(surface);
     // Windows composites the blur and tint. App windows don't capture the desktop.
     if theme.glass.is_some() {
         let base = glaze_ui::GlassMaterial {
