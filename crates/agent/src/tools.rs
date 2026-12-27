@@ -78,7 +78,7 @@ fn yes(about: &str) -> Value {
 }
 
 fn limit(most: u32, usual: u32) -> Value {
-    json!({"type": "integer", "minimum": 1, "maximum": most, "description": format!("At most this many (usually {usual})")})
+    json!({"type": "integer", "minimum": 1, "maximum": most, "default": usual})
 }
 
 fn texts(about: &str) -> Value {
@@ -360,7 +360,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "config_change",
         title: "Edit a settings file",
-        about: "Edits Glaze's settings files by JSON pointer, checked by the programs that read them, as one step that undo_change takes back. Prefer settings_change where it covers the setting. It cannot set commands to run, addresses, credentials or privacy choices.",
+        about: "Edits Glaze's settings files by JSON pointer, checked first, as one step that undo_change takes back. Prefer settings_change where it covers the setting. Commands to run, addresses, credentials and privacy choices can't be set.",
         program: Ctl,
         effect: Changes,
         first: "",
@@ -481,7 +481,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "wallpaper_make",
         title: "Make a wallpaper",
-        about: "Makes a live wallpaper from a background (color, gradient or your own WGSL shader) and effect layers, checks that it runs, and returns its picture. With `from`, starts from an existing one: the background stays unless you give one, and layers you list by name in `layer` are kept.",
+        about: "Makes a live wallpaper from a background (color, gradient or your own WGSL shader) and effect layers, checks that it runs, and returns its picture. `from` starts from an existing one: its background stays unless you give one, and the layers named in `layer` are kept.",
         program: Studio,
         effect: Changes,
         first: "",
@@ -529,7 +529,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "widgets_change",
         title: "Change widgets",
-        about: "Adds, moves, resizes, restyles and removes desktop widgets, as one step that undo_change takes back. `widget_add` takes widget and maybe monitor, `at` or cell, size and settings; the others take the instance from `widgets`. `at` is a corner (top right unless told), and finds the free place nearest to it. Cells and sizes are [across, down]; widgets may not overlap. The setting `on_top` keeps any widget above the windows.",
+        about: "Adds, moves, resizes, restyles and removes desktop widgets, as one step that undo_change takes back. `widget_add` takes widget and maybe monitor, `at` or cell, size and settings; the others the instance from `widgets`. `at` is a corner (top right unless told): the free place nearest to it. Cells and sizes are [across, down]; widgets may not overlap. The setting `on_top` keeps any widget above the windows.",
         program: Ctl,
         effect: Changes,
         first: "",
@@ -552,7 +552,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "files_find",
         title: "Find files",
-        about: "Finds files and folders by name on every drive. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. `text:phrase` finds pictures and PDFs read before by the words inside; with `folder` it looks inside all text, Office files, PDFs and pictures there.",
+        about: "Finds files and folders by name on every drive. Filters: `ext:pdf,docx`, `path:\"D:\\Work\"`, `folder:name`, `file:name`. `text:phrase` finds pictures and PDFs read before by the words inside; with `folder`, all text, Office files, PDFs and pictures there.",
         program: Files,
         effect: Reads,
         first: "words",
@@ -566,6 +566,15 @@ pub static TOOLS: &[Tool] = &[
         effect: Reads,
         first: "",
         input: nothing,
+    },
+    Tool {
+        name: "files_compare",
+        title: "Compare two folders",
+        about: "What only one of two folders has, and what is newer in which, by name, time and size. Folders inside count by name only.",
+        program: Files,
+        effect: Reads,
+        first: "",
+        input: || object(&["one", "other"], json!({"one": text("Full path"), "other": text("Full path")})),
     },
     Tool {
         name: "files_list_zip",
@@ -609,7 +618,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "storage_suggestions",
         title: "What could be cleared",
-        about: "Reads a drive or folder and suggests what could go, in groups with a reason. `safe` groups are caches and temporary files that programs make again; anything else needs the person's judgment. A whole drive takes minutes. Clears nothing; files_recycle does that.",
+        about: "Suggests what could go from a drive or folder, in groups with a reason. `safe` groups are caches and temporary files that programs make again; the rest is for the person to judge. A whole drive takes minutes. Clears nothing; files_recycle does that.",
         program: Files,
         effect: Reads,
         first: "path",

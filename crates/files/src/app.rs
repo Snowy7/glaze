@@ -128,6 +128,9 @@ pub enum Command {
     Shelve,
     Preview,
     Split,
+    /// Marks what the two sides don't share, and selects what is worth copying across.
+    Compare,
+    SelectDifferent,
     CopyOther,
     MoveOther,
     SortBy(Column),
@@ -913,6 +916,7 @@ impl App {
         self.batch_rename = None;
         self.palette = None;
         self.remember_folder();
+        self.follow(&path);
         let started = Instant::now();
         self.sort = if path == RECENT {
             Sort {
@@ -1998,6 +2002,8 @@ impl App {
                 self.save_preferences()?;
             }
             Command::Split => self.toggle_split()?,
+            Command::Compare => self.toggle_compare()?,
+            Command::SelectDifferent => self.select_different(),
             Command::CopyOther => self.transfer_to_other_pane(false)?,
             Command::MoveOther => self.transfer_to_other_pane(true)?,
             Command::Details | Command::Icons | Command::Columns => {
@@ -2899,6 +2905,9 @@ impl App {
             )?,
             PREVIEW | PREVIEW_CLOSE => self.command(Command::Preview)?,
             crate::pane::SPLIT_BUTTON => self.command(Command::Split)?,
+            crate::pane::COMPARE => self.command(Command::Compare)?,
+            crate::pane::SELECT_DIFFERENT => self.command(Command::SelectDifferent)?,
+            crate::pane::COPY_ACROSS => self.command(Command::CopyOther)?,
             id if (TAB..TAB + 32).contains(&id) => self.switch_tab((id - TAB) as usize)?,
             id if (TAB_CLOSE..TAB_CLOSE + 32).contains(&id) => {
                 self.close_tab((id - TAB_CLOSE) as usize)?
@@ -4072,22 +4081,21 @@ impl App {
                     self.columns.store(&path, entries, &self.theme.motion);
                     changed = true;
                 }
-                Reply::OtherFolder {
-                    epoch,
-                    sort,
-                    location,
-                    entries,
-                } => {
-                    if let Some(split) = &mut self.split
-                        && split.other_epoch == epoch
-                    {
-                        split.other.selection.remap(&split.other.shown, &entries);
-                        split.other.location = Some(location);
-                        split.other.sort = sort;
-                        split.other.entries = entries.clone();
-                        split.other.shown = entries;
-                        split.other.loading = false;
-                        split.other.error = None;
+                Reply::OtherFolder { epoch, sort, folder } => {
+                    if let Some(split) = self.split.as_mut().filter(|split| split.other_epoch == epoch) {
+                        let other = &mut split.other;
+                        other.loading = false;
+                        other.error = None;
+                        match folder {
+                            Ok((location, entries)) => {
+                                other.selection.remap(&other.shown, &entries);
+                                other.location = Some(location);
+                                other.sort = sort;
+                                other.entries = entries.clone();
+                                other.shown = entries;
+                            }
+                            Err(error) => other.error = Some(error),
+                        }
                         changed = true;
                     }
                 }
@@ -5063,6 +5071,30 @@ pub(super) mod tests {
             );
             let image = glaze_ui::render(&mut ui, &list, w, h)?;
             glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+        }
+        if let Some(split) = &mut app.split {
+            let mut entries = Vec::clone(&mk(
+                right_root,
+                &[("Design", true, 0), ("Old plans", true, 0), ("Roadmap.md", false, 18_100), ("Spec.pdf", false, 420_000), ("Cover.png", false, 4_200_000)],
+            ));
+            entries[2].modified -= 36_000_000_000;
+            split.other.shown = Arc::new(entries);
+            split.other.entries = split.other.shown.clone();
+        }
+        app.selection.clear();
+        app.toggle_compare()?;
+        for (file, scheme, view) in [
+            ("compare-dark", Scheme::Dark, View::Details),
+            ("compare-light", Scheme::Light, View::Details),
+            ("compare-icons-dark", Scheme::Dark, View::Icons),
+        ] {
+            app.theme = Theme::new(Style::Liquid, scheme, glaze_ui::theme::SYSTEM_BLUE);
+            app.preferences.view = view;
+            app.split.as_mut().unwrap().other.view = view;
+            let list = crate::view::compose_scaled(&mut app, &mut ui, (1280, 800), 12.0, false, 1.0);
+            let image = glaze_ui::render(&mut ui, &list, 1280, 800)?;
+            glaze_ui::golden::write(&image, &output.join(format!("{file}.png")))?;
+            app.select_different();
         }
         Ok(())
     }

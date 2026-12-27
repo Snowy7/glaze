@@ -72,8 +72,7 @@ pub enum Reply {
     OtherFolder {
         epoch: u64,
         sort: Sort,
-        location: Location,
-        entries: Arc<Vec<Entry>>,
+        folder: Result<(Location, Arc<Vec<Entry>>), String>,
     },
     ColumnFolder {
         path: String,
@@ -286,25 +285,14 @@ impl Backend {
                         if current_other.load(Ordering::Relaxed) != epoch {
                             continue;
                         }
-                        if let Ok(location) = shell::resolve(&path, None)
-                            && let Ok(mut entries) = shell::enumerate(
-                                &location,
-                                || current_other.load(Ordering::Relaxed) != epoch,
-                                |_| {},
-                            )
-                            && current_other.load(Ordering::Relaxed) == epoch
-                        {
+                        let folder = shell::resolve(&path, None).and_then(|location| {
+                            let mut entries = shell::enumerate(&location, || current_other.load(Ordering::Relaxed) != epoch, |_| {})?;
                             sort.apply(&mut entries);
-                            send(
-                                &out,
-                                hwnd,
-                                Reply::OtherFolder {
-                                    epoch,
-                                    sort,
-                                    location,
-                                    entries: Arc::new(entries),
-                                },
-                            );
+                            Ok((location, Arc::new(entries)))
+                        });
+                        if current_other.load(Ordering::Relaxed) == epoch {
+                            let folder = folder.map_err(|error| format!("{error:#}"));
+                            send(&out, hwnd, Reply::OtherFolder { epoch, sort, folder });
                         }
                         continue;
                     }

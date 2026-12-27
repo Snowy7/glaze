@@ -40,6 +40,7 @@ pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
                 }
             }
         }
+        "files_compare" => compare(&call.read()?),
         "files_list_zip" | "files_extract" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -78,6 +79,44 @@ fn forty() -> usize {
 }
 /// How long one `text:` search reads new pictures and PDFs before it answers.
 const READING: Duration = Duration::from_secs(20);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Compare {
+    one: String,
+    other: String,
+}
+
+fn compare(Compare { one, other }: &Compare) -> Result<Answer> {
+    use crate::compare::{Mark, marks};
+    const MOST: usize = 200;
+    let _apartment = Apartment::new()?;
+    let list = |path: &str| -> Result<_> {
+        ensure!(Path::new(path).is_dir(), "{path} is not a folder.");
+        crate::shell::enumerate(&crate::shell::resolve(path, None)?, || false, |_| {})
+    };
+    let (one, other) = (list(one)?, list(other)?);
+    let sizes = Default::default();
+    let (mine, theirs) = (marks(&one, &sizes, &other, &sizes), marks(&other, &sizes, &one, &sizes));
+    let mut more = false;
+    let mut names = |entries: &[crate::model::Entry], marks: &[Mark], wanted: Mark| {
+        let found: Vec<_> = entries.iter().zip(marks).filter(|(_, mark)| **mark == wanted).collect();
+        more |= found.len() > MOST;
+        found.into_iter().take(MOST).map(|(entry, _)| entry.name.clone()).collect::<Vec<_>>()
+    };
+    let answer = json!({
+        "only_in_one": names(&one, &mine, Mark::Only),
+        "only_in_other": names(&other, &theirs, Mark::Only),
+        "newer_in_one": names(&one, &mine, Mark::Newer),
+        "newer_in_other": names(&one, &mine, Mark::Older),
+        "different": names(&one, &mine, Mark::Different),
+        "folders_in_both": names(&one, &mine, Mark::Folder),
+        "same": mine.iter().filter(|mark| **mark == Mark::Same).count(),
+    });
+    let mut answer = answer;
+    answer["more"] = json!(more);
+    Ok(answer.into())
+}
 
 fn find(Find { words, limit, folder }: &Find) -> Result<Answer> {
     if let Some(phrase) = words.strip_prefix("text:") {
@@ -551,6 +590,23 @@ mod tests {
         assert_eq!(value["found"][0]["path"], json!(root.join("inside").join("note.txt")));
         assert!(call("files_find", json!({"words":"text:hello", "folder":"nowhere"})).is_err());
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn two_folders_are_compared_by_what_is_in_them() -> Result<()> {
+        let (one, other) = (folder("one"), folder("other"));
+        std::fs::write(one.join("mine.txt"), "x")?;
+        std::fs::write(other.join("note.txt"), "longer")?;
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(one.join("note.txt"))?.set_modified(old)?;
+        let value = call("files_compare", json!({"one": one, "other": other}))?.value;
+        let names = |key: &str| value[key].as_array().unwrap().len();
+        assert_eq!(["only_in_one", "only_in_other", "newer_in_one", "newer_in_other", "different", "folders_in_both"].map(names), [1, 0, 0, 1, 0, 1]);
+        assert_eq!(value["more"], false);
+        assert!(call("files_compare", json!({"one": one, "other": other.join("gone")})).is_err());
+        std::fs::remove_dir_all(one)?;
+        std::fs::remove_dir_all(other)?;
         Ok(())
     }
 

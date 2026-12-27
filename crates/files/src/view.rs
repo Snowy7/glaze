@@ -2,6 +2,7 @@
 //! 100,000-entry folder produces the same amount of drawing work as a small folder.
 use crate::{
     app::*,
+    compare::Mark,
     model::{self, View},
     rows::{Grouping, Rows},
     shell, tabs, trash, tree,
@@ -33,6 +34,11 @@ const SCISSORS: Icon = Icon::Path(&IconPath {
     name: "files-cut",
     d: "M9 6A3 3 0 1 1 3 6A3 3 0 1 1 9 6ZM9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18ZM8 8L21 21M8 16L21 3",
 });
+/// Lucide's "arrow-left-to-line" and "arrow-right-to-line".
+const ACROSS: [Icon; 2] = [
+    Icon::Path(&IconPath { name: "files-across-right", d: "M17 12H3M11 18L17 12L11 6M21 5V19" }),
+    Icon::Path(&IconPath { name: "files-across-left", d: "M3 19V5M13 6L7 12L13 18M7 12H21" }),
+];
 
 /// Keep these symbols local to the display list. Opening a tab never waits for
 /// an image worker or swaps a placeholder for a shell thumbnail.
@@ -272,6 +278,7 @@ pub(crate) fn compose_scaled(
     let bounds = Rect::new(0.0, 0.0, width as f32, height as f32);
     let now = Instant::now();
     let px = |value: f32| (value * s).round();
+    app.compare();
     let theme = &app.theme;
     let color = theme.color;
     let mut f = Frame::new(&mut ui.text, theme, s, &app.interaction);
@@ -906,22 +913,30 @@ pub(crate) fn compose_scaled(
                 active_r,
                 &active_title,
                 &active_path,
-                app.shown.len(),
+                match app.split.as_ref().unwrap().compared.as_ref() {
+                    Some(compared) => crate::compare::summary(&compared.here),
+                    None => app.shown.len().to_string(),
+                },
                 &app.sidebar,
-                true,
+                Some(app.comparing()),
             );
             let other_title = app.split.as_ref().unwrap().other.title().to_owned();
             let other_path = app.split.as_ref().unwrap().other.path.clone();
-            let other_count = app.split.as_ref().unwrap().other.shown.len();
+            let other_note = match app.split.as_ref().unwrap().compared.as_ref() {
+                Some(compared) => crate::compare::summary(&compared.there),
+                None => app.split.as_ref().unwrap().other.shown.len().to_string(),
+            };
             let other_body = pane_header(
                 &mut f,
                 other_r,
                 &other_title,
                 &other_path,
-                other_count,
+                other_note,
                 &app.sidebar,
-                false,
+                None,
             );
+            let compared = app.split.as_mut().unwrap().compared.take();
+            let (marks, other_marks) = compared.as_ref().map_or((&[][..], &[][..]), |compared| (&compared.here[..], &compared.there[..]));
 
             let active_out = draw_pane(
                 &mut f,
@@ -933,6 +948,7 @@ pub(crate) fn compose_scaled(
                     density: app.preferences.density,
                     sort: app.sort,
                     shown: &app.shown,
+                    marks,
                     sizes: &app.sizes,
                     selection: &app.selection,
                     scroll: &mut app.scroll,
@@ -975,6 +991,7 @@ pub(crate) fn compose_scaled(
                         density: app.preferences.density,
                         sort: other.sort,
                         shown: &other.shown,
+                        marks: other_marks,
                         sizes: &other.sizes,
                         selection: &other.selection,
                         scroll: &mut other.scroll,
@@ -1004,6 +1021,7 @@ pub(crate) fn compose_scaled(
                 )
             };
             if let Some(split) = &mut app.split {
+                split.compared = compared;
                 split.other.rect = other_r;
                 split.other.viewport = other_out.viewport;
                 split.other.rows = other_out.rows;
@@ -1016,6 +1034,7 @@ pub(crate) fn compose_scaled(
                 &mut f,
                 PaneInput {
                     rect: main,
+                    marks: &[],
                     this_pc,
                     view: app.preferences.view,
                     icon_dip: app.preferences.icon_size.clamp(32, 256) as f32,
@@ -1398,6 +1417,7 @@ fn selection_tools(f: &mut Frame<'_>, app: &App, mut row: Rect) -> Rect {
         (PASTE, Icon::Clipboard, "Paste (Ctrl+V)", matches!(app.pasting(), Some(Clip::Files | Clip::Picture))),
         (RENAME, Icon::Edit, "Rename (F2)", app.can_rename_selection()),
         (DELETE, Icon::Delete, "Recycle (Delete)", app.can_modify_selection()),
+        (crate::pane::COPY_ACROSS, ACROSS[app.split.as_ref().map_or(0, |split| split.active_side)], "Copy to the other pane (Shift+F5)", chosen && app.other_pane_destination().is_some()),
     ];
     for (id, icon, label, _) in all.into_iter().filter(|a| a.3).rev() {
         let (rect, rest) = row.take_right(f.px(32.0), 0.0);
@@ -1501,45 +1521,69 @@ fn pane_header(
     area: Rect,
     title: &str,
     path: &str,
-    count: usize,
+    note: String,
     sidebar: &[(String, String, Icon)],
-    active: bool,
+    // For the active side: whether the two are being compared.
+    active: Option<bool>,
 ) -> Rect {
     let s = f.s;
     let px = |v: f32| (v * s).round();
     let c = f.theme.color;
     let (bar, body) = area.take_top(px(32.0), 0.0);
     // The side the keys and the toolbar act on.
-    if active {
+    if active.is_some() {
         let mark = bar.inset(Insets { left: px(4.0), top: px(4.0), right: px(4.0), bottom: 0.0 });
         f.fill(mark, px(7.0), c.accent_wash.with_alpha(c.accent_wash.a * 0.7));
     }
     let bar = Rect { top: bar.top + px(4.0), ..bar };
-    let inner = bar.inset(Insets::xy(px(12.0), 0.0));
+    let mut inner = bar.inset(Insets::xy(px(12.0), 0.0));
+    if let Some(comparing) = active {
+        inner.right += px(6.0);
+        let mut button = |f: &mut Frame<'_>, id, icon, label, on| {
+            let (rect, rest) = inner.take_right(px(28.0), 0.0);
+            inner = rest;
+            f.quiet_icon_button(id, rect.inset(Insets::xy(px(1.0), px(1.0))), icon, label, true, on);
+        };
+        button(f, crate::pane::COMPARE, crate::compare::ICON, "Compare the two folders", comparing);
+        if comparing {
+            button(f, crate::pane::SELECT_DIFFERENT, crate::compare::SELECT_ICON, "Select what the other side lacks or has older", false);
+        }
+        inner.right -= px(6.0);
+    }
     let (sym, rest) = inner.take_left(px(20.0), px(8.0));
     location_icon(f, sym, tabs::identity(path, sidebar).0, 15.0);
-    let count_text = format!("{count}");
-    let cw = f.text.measure(&count_text, &f.font(TextRole::Footnote)).0 + px(4.0);
+    let cw = (f.text.measure(&note, &f.font(TextRole::Footnote)).0 + px(4.0)).min(rest.width() * 0.6);
     let (cnt_r, name_r) = rest.take_right(cw, px(8.0));
     f.text_in(
         name_r,
         title,
-        if active {
+        if active.is_some() {
             TextRole::Headline
         } else {
             TextRole::Callout
         },
-        if active { c.label } else { c.secondary },
+        if active.is_some() { c.label } else { c.secondary },
         Align::Start,
     );
     f.text_in(
         cnt_r,
-        &count_text,
+        &note,
         TextRole::Footnote,
         c.tertiary,
         Align::End,
     );
     body
+}
+
+/// A word on how an item stands to the other side, at `side` of `room`.
+fn mark_pill(f: &mut Frame<'_>, room: Rect, side: Align, word: &str, mark: Option<Mark>) {
+    let c = f.theme.color;
+    let worth = mark.is_some_and(Mark::worth_copying);
+    let (fill, ink) = if worth { (c.accent_wash, c.accent) } else { (c.fill, c.secondary) };
+    let width = f.text.measure(word, &f.font(TextRole::Caption)).0.ceil() + f.px(12.0);
+    let rect = room.place(width.min(room.width()), f.px(18.0), side, Align::Center);
+    f.fill(rect, f.px(5.0), fill);
+    f.text_in(rect, word, TextRole::Caption, ink, Align::Center);
 }
 
 struct PaneInput<'a> {
@@ -1550,6 +1594,8 @@ struct PaneInput<'a> {
     density: model::Density,
     sort: model::Sort,
     shown: &'a [model::Entry],
+    /// How each stands to the other side, while the two are compared; else none.
+    marks: &'a [Mark],
     sizes: &'a std::collections::HashMap<String, model::Size>,
     selection: &'a model::Selection,
     scroll: &'a mut Scroll,
@@ -1623,7 +1669,9 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
             (true, true) => "Deleted",
             (true, false) => "Date deleted",
         };
-        for (index, name) in ["Name", modified, "Type", "Size"].into_iter().enumerate() {
+        // While two folders are compared, how each item stands is said where its type was.
+        let kind = if p.marks.is_empty() { "Type" } else { "Compared" };
+        for (index, name) in ["Name", modified, kind, "Size"].into_iter().enumerate() {
             let rect = Rect::new(
                 x,
                 heading.top + px(6.0),
@@ -1839,6 +1887,7 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 rows.push((index, rect.intersect(content)));
                 let id = p.item_base + index as u32;
                 let selected = p.selection.items.contains(&index);
+                let mark = p.marks.get(index).copied();
                 let start = f.list.ops.len();
                 if selected {
                     f.fill(rect, px(5.0), color.accent_wash);
@@ -2001,13 +2050,13 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                         .and_then(|ext| ext.to_str())
                         .filter(|ext| !ext.is_empty() && ext.len() <= 8)
                         .map(str::to_ascii_uppercase);
-                    f.text_in(
-                        Rect::new(x + px(10.0), rect.top, widths[2] - px(20.0), rect.height()),
-                        extension.as_deref().unwrap_or(kind),
-                        TextRole::Callout,
-                        color.secondary,
-                        Align::Start,
-                    );
+                    let kind_rect = Rect::new(x + px(10.0), rect.top, widths[2] - px(20.0), rect.height());
+                    if let Some(word) = mark.and_then(Mark::word) {
+                        mark_pill(f, kind_rect, Align::Start, word, mark);
+                    } else {
+                        let kind = if mark == Some(Mark::Same) { "Same" } else { extension.as_deref().unwrap_or(kind) };
+                        f.text_in(kind_rect, kind, TextRole::Callout, color.secondary, Align::Start);
+                    }
                     x += widths[2];
                     let size = size_of(entry);
                     let size_rect =
@@ -2052,6 +2101,9 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                         placeholder(f, slot, (p.icon_dip * 0.66).clamp(24.0, 112.0));
                     }
                     shortcut_mark(f, &entry.path, slot);
+                    if let Some(word) = mark.and_then(Mark::word) {
+                        mark_pill(f, rect.inset(Insets::xy(px(4.0), px(4.0))).take_top(px(18.0), 0.0).0, Align::End, word, mark);
+                    }
                     place = label.take_top(f.line(TextRole::Callout), 0.0).0;
                     caption(f, label, name, label_color);
                 }
@@ -2087,6 +2139,9 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                 }
                 if p.carrying && selected {
                     glaze_ui::el::fade(&mut f.list.ops[start..], 0.4);
+                } else if mark == Some(Mark::Same) && !selected {
+                    // Both have it: what differs stands out.
+                    glaze_ui::el::fade(&mut f.list.ops[start..], 0.5);
                 }
             }
         }

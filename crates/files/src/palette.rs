@@ -817,6 +817,15 @@ impl App {
             crate::pane::SPLIT_ICON,
             Command::Split,
         );
+        cmd(
+            if self.comparing() { "Stop comparing the folders" } else { "Compare two folders" },
+            None,
+            crate::compare::ICON,
+            Command::Compare,
+        );
+        if self.comparing() {
+            cmd("Select what the other pane lacks", None, crate::compare::SELECT_ICON, Command::SelectDifferent);
+        }
         if self.split.is_some() {
             cmd(
                 "Copy to other pane",

@@ -20,6 +20,9 @@ pub const SPLIT_ICON: Icon = Icon::Path(&IconPath {
 });
 
 pub const SPLIT_BUTTON: u32 = 31;
+pub const COMPARE: u32 = 32;
+pub const SELECT_DIFFERENT: u32 = 33;
+pub const COPY_ACROSS: u32 = 37;
 pub const OTHER_HEADER: u32 = 150;
 pub const OTHER_ITEM: u32 = 2_000_000;
 
@@ -47,6 +50,22 @@ pub struct PaneState {
 }
 
 impl PaneState {
+    /// Another folder is on its way to this side.
+    pub fn open(&mut self, path: String) {
+        self.history.visit(path.clone());
+        self.path = path;
+        self.location = None;
+        self.entries = Arc::default();
+        self.shown = Arc::default();
+        self.selection = Selection::default();
+        self.scroll.reset();
+        self.query_text.clear();
+        self.indexed = false;
+        self.sizes.clear();
+        self.error = None;
+        self.loading = true;
+    }
+
     pub fn drive_tiles(&self) -> bool {
         self.query_text.is_empty()
             && !self.indexed
@@ -75,6 +94,9 @@ pub struct Split {
     pub active_side: usize,
     pub other: PaneState,
     pub other_epoch: u64,
+    /// What the other side lacks or has older is marked on both.
+    pub compare: bool,
+    pub compared: Option<crate::compare::Compared>,
 }
 
 impl App {
@@ -117,6 +139,8 @@ impl App {
             active_side: 0,
             other,
             other_epoch: 0,
+            compare: false,
+            compared: None,
         });
         Ok(())
     }

@@ -91,6 +91,13 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
   contents of a selected folder or a preview of a selected file on the right.
 - `F6` opens a second folder beside the first. Click a pane or press Tab to work in it.
   `Shift+F5` copies the selection to the other pane and `Shift+F6` moves it.
+- **Compare** (the crossed equals sign in the name of the pane you work in, or the palette's
+  *Compare two folders*) marks what only one side has, what is newer or older, and what differs in
+  size; what both have steps back. The button beside it selects what the other side lacks or has
+  older, ready to be copied across. Opening a folder that both sides have, or going up from one,
+  takes the other side along. It goes by names, times (two seconds count as the same) and sizes:
+  nothing is read or changed. Folders are only known to differ when the [index](index.md) has both
+  sizes ([`compare.rs`](../crates/files/src/compare.rs)).
 - `Ctrl+K` or `Ctrl+Shift+P` opens the command palette: every command with its shortcut, plus
   the folders you opened lately. With an [assistant](assistant.md) on, a sentence that matches
   nothing offers **Ask**. The answer is a search, new names or moves into subfolders of the open
@@ -274,6 +281,7 @@ For agents, one call reads new files for 20 seconds, then says how many are left
 
 The Files tools use the same readers. `files_find` takes `words` and a `folder` for
 `text:` searches; without the folder it answers from the words kept. `files_places` lists registered cloud folders and WSL names.
+`files_compare` takes two folders, `one` and `other`, and lists what differs between them.
 `files_list_zip` accepts a full archive `path` and returns up to 500 entries across
 the supported formats. `files_extract` takes the same path and returns the new local folder.
 

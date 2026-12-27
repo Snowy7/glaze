@@ -4,6 +4,7 @@ mod archive;
 mod backend;
 mod batch_rename;
 mod columns;
+mod compare;
 mod copy;
 mod document;
 mod links;
