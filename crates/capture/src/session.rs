@@ -401,6 +401,8 @@ impl Capture {
                 match event {
                     Event::Move(_) if card.touch(|c| c.hover(true)) => card.update(|_| {}),
                     Event::Leave if card.touch(|c| c.hover(false)) => card.update(|_| {}),
+                    // Its menu may open over the cards above it.
+                    Event::Press(..) => raise(card.hwnd()),
                     _ => {}
                 }
                 card.handle(event);
@@ -1132,6 +1134,13 @@ impl Capture {
             c.saved = kept.saved.and_then(Result::ok);
         });
     }
+}
+
+/// Brings one of our topmost windows before the others, without the keyboard.
+fn raise(window: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+    // SAFETY: only the place in the stack of our own window changes.
+    let _ = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
 }
 
 fn copy_text(image: &Image, owner: HWND) -> Result<Vec<Word>> {
