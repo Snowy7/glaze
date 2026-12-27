@@ -1634,7 +1634,7 @@ pub static SETTINGS: &[Setting] = &[
     sw(
         "always_on_top",
         "Floating widgets",
-        "Shows those that stay above your windows",
+        "They stay above your windows",
         W,
         "/overlay",
         false,

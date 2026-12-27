@@ -1102,7 +1102,7 @@ fn widgets(app: &App, b: &mut B, c: &mut Col) {
         }
     });
     group(b, c, "", |b, c| {
-        setting(app, b, c, "always_on_top", "Floating widgets", "Shows those that stay above your windows")
+        setting(app, b, c, "always_on_top", "Floating widgets", "They stay above your windows")
     });
     {
         group(b, c, "Look", |b, c| {

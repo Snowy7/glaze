@@ -1374,24 +1374,27 @@ pub fn can_add_widget(app: &App, id: &str) -> bool {
     manifest.instances.allows(total, here)
 }
 
-const BUILTINS: [&str; 17] = [
+/// Glaze's own widgets, those most desktops want first: the order they are offered in, by section.
+const BUILTINS: [&str; 19] = [
     "clock",
     "calendar",
+    "timer",
     "countdown",
+    "weather",
+    "rss",
+    "quote",
     "crypto",
-    "heatmap",
-    "launcher",
+    "photo",
+    "now-playing",
     "media-pill",
     "notes",
-    "now-playing",
-    "photo",
-    "quick-toggles",
-    "quote",
-    "rss",
-    "system-monitor",
-    "timer",
     "todo",
-    "weather",
+    "heatmap",
+    "system-monitor",
+    "launcher",
+    "quick-toggles",
+    "steam",
+    "epic",
 ];
 
 fn developer_mode(app: &App) -> bool {
@@ -1586,11 +1589,6 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
         "Add a widget",
         "Choose one \u{00b7} Enter or double-click to add",
     );
-    // Search, with the category dropdown beside it (drawn once the categories are known).
-    let filter_w = b.px(170.0).min(c.w * 0.4);
-    let search = Rect::new(c.x, c.y + b.px(4.0), c.w - filter_w - b.px(8.0), height(b, 32.0));
-    crate::ui::text_field(app, b, search, FieldId::WidgetSearch, Some(glyph::SEARCH), "Search widgets", "", "Search widgets");
-    c.y = search.bottom + b.px(16.0);
     let query = app.text(&FieldId::WidgetSearch).trim().to_lowercase();
     let selected = &app.panel.as_ref().unwrap().add_widget;
     let layout = legacy::layout(app);
@@ -1648,9 +1646,13 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
         }
         sections.entry(section).or_default().push((id, manifest));
     }
-    if sections.is_empty() {
-        notice(b, c, "No widgets match this search.");
+    // What `BUILTINS` puts first, then the person's own and those of the apps by name.
+    let place = |id: &str| BUILTINS.iter().position(|known| *known == id).unwrap_or(BUILTINS.len());
+    let mut sections: Vec<_> = sections.into_iter().collect();
+    for (_, widgets) in &mut sections {
+        widgets.sort_by_key(|(id, _)| place(id));
     }
+    sections.sort_by_key(|((kind, _), widgets)| (*kind, widgets.first().map(|(id, _)| place(id))));
     let category = app
         .panel
         .as_ref()
@@ -1661,10 +1663,10 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
         .filter(|category| {
             *category == "@apps"
                 || sections
-                    .keys()
-                    .any(|(kind, heading)| *kind < 2 && heading == category)
+                    .iter()
+                    .any(|((kind, heading), _)| *kind < 2 && heading == category)
         });
-    let total: usize = sections.values().map(Vec::len).sum();
+    let total: usize = sections.iter().map(|(_, widgets)| widgets.len()).sum();
     let app_count: usize = sections
         .iter()
         .filter(|((kind, _), _)| *kind == 2)
@@ -1694,7 +1696,15 @@ pub fn add(app: &App, b: &mut B, c: &mut Col) {
             )
         })
         .collect();
-    dropdown(b, key("widget-category"), search.right + b.px(8.0), search.top, "Category", &shown, Action::Menu(menu));
+    // Search, with the dropdown at the end of its row.
+    let gap = b.px(8.0);
+    let search = Rect::new(c.x, c.y + b.px(4.0), c.w - crate::panel::controls::dropdown_width(b, &shown) - gap, height(b, 32.0));
+    crate::ui::text_field(app, b, search, FieldId::WidgetSearch, Some(glyph::SEARCH), "Search widgets", "", "Search widgets");
+    dropdown(b, key("widget-category"), search.right + gap, search.top, "Category", &shown, Action::Menu(menu));
+    c.y = search.bottom + b.px(16.0);
+    if sections.is_empty() {
+        notice(b, c, "No widgets match this search.");
+    }
     for ((kind, heading), widgets) in sections {
         if category.is_some_and(|category| {
             if category == "@apps" {

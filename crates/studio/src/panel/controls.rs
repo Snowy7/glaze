@@ -659,11 +659,15 @@ pub fn icon_button(b: &mut B, r: Rect, icon: Glyph, label: &str, enabled: bool, 
     }
 }
 
+/// How wide `dropdown` is with this value.
+pub fn dropdown_width(b: &mut B, value: &str) -> f32 {
+    b.measure(value, &font(b, 13.0, 500)).0 + b.px(42.0)
+}
+
 /// A compact dropdown for toolbars: the current value and a chevron in a filled box. `action`
 /// opens its menu (`Action::Menu` or `Action::Choose`). Returns the width it took.
 pub fn dropdown(b: &mut B, k: glaze_ui::controls::Key, x: f32, y: f32, label: &str, value: &str, action: Action) -> f32 {
-    let style = font(b, 13.0, 500);
-    let w = b.measure(value, &style).0 + b.px(42.0);
+    let w = dropdown_width(b, value);
     let r = Rect::new(x, y, w, height(b, 32.0));
     b.fill(r, b.control_radius(r), if b.hovered(k) { b.p.hover } else { b.p.fill });
     text(b, Rect::new(r.left + b.px(14.0), r.top, w - b.px(38.0), r.height()), value, 13.0, 500, b.p.ink1, Align::Start);
