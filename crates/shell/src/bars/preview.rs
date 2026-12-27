@@ -155,7 +155,7 @@ pub(super) fn covering(mut tokens: Tokens) -> Tokens {
     match &mut tokens.material {
         Some(m) if glaze_ui::glass::available() => {
             let dark = tokens.theme.scheme == glaze_ui::Scheme::Dark;
-            m.tint = crate::flyouts::look::backed(m.tint, tokens.theme.color.surface, dark);
+            m.tint = crate::flyouts::look::backed(m.tint, tokens.theme.color.surface, dark, true);
             tokens
         }
         _ => without_glass(tokens),

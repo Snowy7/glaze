@@ -48,7 +48,7 @@ pub struct Look {
 impl Look {
     /// The glass of a panel, which lies over windows ([`backed`]).
     pub(super) fn panel_material(&self, mut material: GlassMaterial, scale: f32) -> GlassMaterial {
-        material.tint = backed(material.tint, self.resolved.color.surface, self.resolved.dark());
+        material.tint = backed(material.tint, self.resolved.color.surface, self.resolved.dark(), false);
         material.blur *= scale;
         material
     }
@@ -257,7 +257,9 @@ impl Look {
         if bar.background.is_none() {
             fill.a = fill.a.max(if style == NativeStyle::Solid { 1.0 } else { COVERING });
         }
-        let glass_tint = appearance.tint.unwrap_or(glaze_widgets::look::DEFAULT_TINT);
+        // The built-in tint is the ink's opposite: the frosted styles show most of it.
+        let glass_tint = appearance.tint.and_then(glaze_widgets::look::chosen_tint)
+            .unwrap_or_else(|| glaze_widgets::look::default_tint(tokens.theme.dark()));
         // Start with the widgets' material. A bar's surface fill is not a popup tint colour.
         let liquid = crate::glass::liquid_material(glass_tint);
         let glass = glaze_ui::theme::material(kit, liquid.tint)
@@ -396,7 +398,10 @@ impl Look {
     pub fn menu_tokens(&self) -> glaze_ui::Tokens {
         let kit = self.resolved.tokens();
         glaze_ui::Tokens {
-            glass: kit.glass.map(|glass| self.panel_material(glass, 1.0)),
+            glass: kit.glass.map(|mut glass| {
+                glass.tint = backed(glass.tint, self.resolved.color.surface, self.resolved.dark(), true);
+                glass
+            }),
             radius: self.menu_radius,
             icons: self.icons.clone(),
             icon_set: Some(self.resolved.icons.clone()),
@@ -409,9 +414,10 @@ impl Look {
 }
 
 /// The tint of glass over windows: white pages behind it can wash out white text even with a
-/// large blur radius, so `surface` backs it, in the tint's own tone.
-pub(crate) fn backed(tint: Rgba, surface: Rgba, dark: bool) -> Rgba {
-    let backing = (1.0 - tint.a) * if dark { 0.56 } else { 0.40 };
+/// large blur radius, so `surface` backs it, in the tint's own tone. Light glass whitens a `small`
+/// surface (a menu, a preview) less than a panel, so dark windows show through it more.
+pub(crate) fn backed(tint: Rgba, surface: Rgba, dark: bool, small: bool) -> Rgba {
+    let backing = (1.0 - tint.a) * if dark || small { 0.56 } else { 0.40 };
     let alpha = tint.a + backing;
     glaze_ui::theme::over(surface.with_alpha(backing / alpha), tint).with_alpha(alpha)
 }
@@ -464,6 +470,22 @@ mod tests {
         assert!(look.panel_material(glass, 1.5).tint.a > panel.tint.a);
         let menu = crate::glass::tone::face(&look.menu_tokens().glass.unwrap(), white, 220.0);
         assert!(glaze_ui::theme::contrast(look.ink, menu) >= 4.5, "a menu too");
+    }
+
+    #[test]
+    fn light_menus_and_panels_stay_readable_over_a_black_window() {
+        let system = fixed_system();
+        let black = Rgba::new(0.0, 0.0, 0.0, 1.0);
+        for style in [NativeStyle::Liquid, NativeStyle::OneUi, NativeStyle::Fluent] {
+            let bar = BarLook { style: Some(style), scheme: Some(glaze_bars::style::Scheme::Light), ..Default::default() };
+            let look = Look::resolve(&bar, &Appearance::default(), &system);
+            let (menu, panel) = (look.menu_tokens().glass.unwrap(), look.panel_material(look.glass.unwrap(), 1.0));
+            // The smallest submenu, a menu, a panel.
+            for (glass, side) in [(menu, 60.0), (menu, 220.0), (panel, 320.0)] {
+                let contrast = glaze_ui::theme::contrast(look.ink, crate::glass::tone::face(&glass, black, side));
+                assert!(contrast >= 4.5, "{style:?}, {side}: {contrast:.2}");
+            }
+        }
     }
 
     #[test]

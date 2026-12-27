@@ -5219,7 +5219,7 @@ fn plate_material(
     let mut m = base.tuned(style, &own.over(*knobs));
     if floating && let Some(body) = own_body(placed, &Knobs::default(), style) {
         let dark = a.get("text").and_then(Value::as_str) != Some("dark");
-        m.tint = crate::flyouts::look::backed(m.tint, body, dark);
+        m.tint = crate::flyouts::look::backed(m.tint, body, dark, true);
     }
     Some(Material {
         blur: m.blur * scale,
