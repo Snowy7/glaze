@@ -254,7 +254,7 @@ pub static TOOLS: &[Tool] = &[
         input: || object(&[], json!({
             "level": {"type": "integer", "minimum": 0, "maximum": 100},
             "mute": yes("Silent or not"),
-            "program": text("A name from `programs` in the answer"),
+            "program": text("A name from `programs` in the answer, or a part of it"),
             "output": text("A name from `outputs` in the answer"),
         })),
     },

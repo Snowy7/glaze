@@ -479,6 +479,21 @@ struct Sound {
     output: Option<String>,
 }
 
+/// The program meant by `name`: that name, or the only one with it as a part ("media" for "Glaze
+/// Media").
+fn one_named<'a>(name: &str, names: &'a [String]) -> Result<&'a str> {
+    let wanted = name.to_lowercase();
+    if let Some(same) = names.iter().find(|n| n.to_lowercase() == wanted) {
+        return Ok(same);
+    }
+    let parts: Vec<_> = names.iter().filter(|n| !wanted.is_empty() && n.to_lowercase().contains(&wanted)).collect();
+    match parts[..] {
+        [one] => Ok(one),
+        [] => bail!("{name} plays nothing right now, only: {}.", names.join(", ")),
+        _ => bail!("{name:?} could be {}.", parts.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(" or ")),
+    }
+}
+
 /// Changes what is asked for, and says how loud everything is then.
 fn sound(ask: &Sound) -> Result<Value> {
     use glaze_bars::{audio::Audio, flyouts::mixer::MixerLane, wake::Waker};
@@ -496,10 +511,12 @@ fn sound(ask: &Sound) -> Result<Value> {
     let changes = level.is_some() || ask.mute.is_some();
     match &ask.program {
         Some(name) => {
-            let theirs: Vec<_> = mixer.read().sessions.into_iter().filter(|s| same(&s.name, name)).collect();
-            ensure!(!theirs.is_empty(), "{name} plays nothing right now.");
-            for session in theirs.iter().filter(|_| changes) {
-                mixer.set_session(&session.id, level, ask.mute).map_err(|e| anyhow!(e))?;
+            let mut names: Vec<_> = mixer.programs().into_iter().map(|s| s.name).collect();
+            names.sort();
+            names.dedup();
+            let theirs = one_named(name, &names)?;
+            if changes {
+                mixer.set_program(theirs, level, ask.mute).map_err(|e| anyhow!(e))?;
             }
         }
         None if changes => {
@@ -726,4 +743,13 @@ fn plain(error: AgentError) -> anyhow::Error {
         Some(details) => anyhow!("{} {details}", error.message),
         None => anyhow!("{}", error.message),
     }
+}
+
+#[test]
+fn a_program_is_meant_by_a_part_of_its_name_only_while_it_is_the_only_one() {
+    let names = ["Glaze Media", "Media Player", "Spotify"].map(String::from);
+    assert_eq!(one_named("spot", &names).unwrap(), "Spotify");
+    assert_eq!(one_named("media player", &names).unwrap(), "Media Player");
+    assert_eq!(one_named("media", &names).unwrap_err().to_string(), "\"media\" could be Glaze Media or Media Player.");
+    assert!(one_named("discord", &names).is_err());
 }
