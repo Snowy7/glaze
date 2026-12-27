@@ -54,7 +54,7 @@ Your pinned apps stay where they are, and Windows Terminal can follow too.
   <img src="docs/media/readme/app-tasks.webp" alt="Tasks: the processor's graph since sign-in, with memory, disk and network beside it" width="49%">
 </p>
 <p align="center">
-  <img src="docs/media/readme/app-photos.webp" alt="Photos: a month of pictures as a grid" width="49%">
+  <img src="docs/media/readme/app-photos.webp" alt="Photos: a month of pictures, each in its own shape" width="49%">
   <img src="docs/media/readme/app-notes.webp" alt="Notes: a packing list written in Markdown" width="49%">
 </p>
 <p align="center">
@@ -77,6 +77,16 @@ Your pinned apps stay where they are, and Windows Terminal can follow too.
 They open by themselves once you switch on **Studio → Settings → In place of Windows**, and one switch
 gives everything back. A program you chose for a type of file keeps it. [More about the apps](docs/desktop-tools.md)
 and [Files](docs/files.md).
+
+### Draw on the screen
+
+<p align="center">
+  <img src="docs/media/readme/board.webp" alt="The board over a folder in Files: a circle with an arrow and words, numbered steps, a highlighted name, and the bar with the tools" width="80%">
+</p>
+
+**Ctrl+Alt+Shift+B** turns the screen into a board while everything goes on underneath: pen, highlighter, arrows,
+shapes, words and numbered steps, on several pages, and clicks can go through. Capture and Photos
+have the same tools. [More](docs/desktop-tools.md#the-board-draw-on-the-screen)
 
 ## The desktop
 
