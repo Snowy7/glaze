@@ -644,8 +644,12 @@ impl Bar {
         self.take_look(tokens);
         self.zoom_due = true;
     }
+    /// An auto-hidden bar can still host a keyboard flyout.
+    pub fn can_host_flyouts(&self) -> bool {
+        !self.hidden && self.enabled()
+    }
     pub fn shows_content(&self) -> bool {
-        !self.hidden && self.enabled() && self.slide.value < 0.999
+        self.can_host_flyouts() && self.slide.value < 0.999
     }
     // Only arm deadlines their consumers can service. An expired deadline
     // that paint skips during a game otherwise turns the next wait into a poll.
@@ -1796,6 +1800,7 @@ mod tests {
         bar.paint(&mut ui, &model, &mut images, now, false).unwrap();
         assert!(!bar.surface.is_visible());
         assert!(bar.edge_surface.as_ref().unwrap().is_visible());
+        assert!(bar.can_host_flyouts());
         bar.maximized.active = true;
         bar.reveal(now);
         bar.paint(&mut ui, &model, &mut images, now, false).unwrap();
@@ -1820,6 +1825,7 @@ mod tests {
         bar.reveal(leave);
         bar.leave(leave);
         bar.hidden = true;
+        assert!(!bar.can_host_flyouts());
         let later = leave + Duration::from_secs(2);
         bar.paint(&mut ui, &model, &mut images, later, false).unwrap();
         assert_eq!(bar.hide_deadline(), None);

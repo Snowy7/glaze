@@ -930,7 +930,7 @@ fn buttons_down() -> bool {
 impl Flyouts {
     /// Creates the (hidden) popup window now: making a layered window costs ~20 ms, which must
     /// not land on a click.
-    pub fn new(ui: &Ui, main: HWND) -> Result<Self> {
+    pub fn new(ui: &Ui, main: HWND, bars: &Bars) -> Result<Self> {
         glaze_bars::wake::make_queue();
         let (tx, rx) = mpsc::channel();
         // SAFETY: no preconditions; the waker posts to this (the UI) thread.
@@ -985,6 +985,9 @@ impl Flyouts {
             _index_watch: Vec::new(),
             toggle: Toggle::default(),
         };
+        // The bars already painted. Don't wait for the first loop wake to accept Win.
+        WinKey::set_fullscreen(glaze_desktop::fullscreen_app_in_front());
+        WinKey::set_enabled(bars.can_open_flyouts());
         flyouts.follow_session();
         for dir in providers::index::start_menu_dirs() {
             let waker = flyouts.lanes.waker.clone();
@@ -1083,6 +1086,9 @@ impl Flyouts {
             .with(Wants::PANELS, ours)
             .with(Wants::DOCK, (ours || alone) && config.is_some_and(|c| c.dock.enabled));
         WinKey::set_wants(wants);
+        if wants.has(Wants::CAPTURE) {
+            winkey::warm_capture();
+        }
         if wants.any() != self.winkey.is_some() {
             self.winkey = wants
                 .any()
@@ -1168,21 +1174,17 @@ impl Flyouts {
                 }
                 Msg::Flyout(Done::WinKey(_, target)) if self.windows_key(ui, bars, target) => {}
                 Msg::Flyout(Done::WinKey(at, target)) => {
-                    if at.elapsed() <= Duration::from_millis(500) && bars.can_open_flyouts() {
+                    // The key is taken already: however late this comes, Windows' own panel
+                    // never opens in its place. Nor does ours over a game that came meanwhile.
+                    use winkey::Target::*;
+                    let late = at.elapsed() > Duration::from_millis(500);
+                    let panel = matches!(target, Launcher | Clipboard | Emoji | Quick | Notifications);
+                    let there = bars.can_open_flyouts() && !(late && glaze_desktop::fullscreen_app_in_front());
+                    if late {
+                        log::warn!("a key's panel is {:?} late", at.elapsed());
+                    }
+                    if !panel || there {
                         self.win_key(ui, bars, target);
-                    } else {
-                        match target {
-                            winkey::Target::Launcher | winkey::Target::Clipboard | winkey::Target::Emoji => {
-                                glaze_bars::system::start_menu()
-                            }
-                            winkey::Target::Quick => {
-                                glaze_bars::system::action_center(glaze_bars::actions::Panel::Quick)
-                            }
-                            winkey::Target::Notifications => glaze_bars::system::action_center(
-                                glaze_bars::actions::Panel::Notifications,
-                            ),
-                            _ => self.win_key(ui, bars, target),
-                        }
                     }
                 }
                 Msg::Flyout(Done::Changed(Watched::Core(Topic::Apps))) => {}
@@ -1559,7 +1561,14 @@ impl Flyouts {
             winkey::Target::Files => return open_files(),
             winkey::Target::Settings => return glaze_bars::system::open("ms-settings:".into()),
             winkey::Target::Tasks => return glaze_bars::system::open("taskmgr.exe".into()),
-            winkey::Target::Capture => return open_capture(),
+            winkey::Target::Capture => {
+                // The shortcut was already ours. Only the Quick Settings button
+                // may fall back to the native tool if Capture disappeared.
+                if !glaze_bars::system::open_app(glaze_config::programs::Program::Capture, &[]) {
+                    log::warn!("Capture is no longer installed");
+                }
+                return;
+            }
             winkey::Target::About => return glaze_bars::system::open("ms-settings:about".into()),
             winkey::Target::Power => (Kind::Power, None),
             // `windows_key` has the others.

@@ -109,7 +109,7 @@ pub(super) fn on_our_key(vk: u16) {
 
 /// Whether something was just typed in the program in front, in one of several languages.
 pub fn ready() -> bool {
-    let typed = typed();
+    let Ok(typed) = TYPED.try_lock() else { return false };
     // SAFETY: read-only queries.
     let (front, layouts) = unsafe { (GetForegroundWindow(), GetKeyboardLayoutList(None)) };
     let fresh = typed.at.is_some_and(|at| at.elapsed() < FRESH) && typed.window == front.0 as isize;

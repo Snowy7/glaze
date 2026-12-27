@@ -123,10 +123,14 @@ fn asks_for_shorts(window: HWND) -> bool {
     // which reads another program's title without asking the program.
     let length = unsafe {
         GetWindowThreadProcessId(window, Some(&mut process));
+        // GetWindowText sends WM_GETTEXT synchronously inside our process.
+        if process == std::process::id() {
+            return true;
+        }
         GetWindowTextW(window, &mut title)
     };
     let studio = String::from_utf16_lossy(&title[..length.max(0) as usize]).starts_with("Glaze Studio");
-    process == std::process::id() || studio && crate::apps::class_name(window) == "glaze.ui.app"
+    studio && crate::apps::class_name(window) == "glaze.ui.app"
 }
 
 /// What the key types in `window`, with the keys held.

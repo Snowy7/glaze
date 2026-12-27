@@ -101,7 +101,7 @@ fn run() -> Result<()> {
     let inbox = Inbox::new()?;
     let _watchers = watch_files();
     let mut shell = Shell {
-        flyouts: flyouts::Flyouts::new(&ui, inbox.hwnd())?,
+        flyouts: flyouts::Flyouts::new(&ui, inbox.hwnd(), &bars)?,
         inbox: inbox.hwnd(),
         menu: None,
         bars,

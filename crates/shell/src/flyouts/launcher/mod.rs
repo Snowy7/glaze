@@ -1564,9 +1564,8 @@ impl Panel for Launcher {
             match TextField::new(window, self.field_rect, false, Self::field_text(cx.scale), cx.look.theme().color.label) {
                 Ok(field) => self.field = Some(field),
                 Err(e) => {
-                    log::warn!("launcher search field: {e:#}; opening Start");
-                    system::start_menu();
-                    return false;
+                    log::warn!("launcher search field: {e:#}");
+                    self.notice = Some("Search is unavailable. Reopen the launcher to try again.".into());
                 }
             }
         }

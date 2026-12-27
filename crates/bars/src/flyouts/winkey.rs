@@ -25,9 +25,9 @@
 //!   key went in, so Explorer sees a combination and opens neither Start nor its own panel. The
 //!   flyout opens on Win's release, replayed exactly like a lone press's: our injected input is
 //!   then the last input, which is what lets the bar take the foreground (opening at the letter,
-//!   with the user's own Win key still down, Windows refused it: measured). Win+Shift+S is the same.
-//! - Print Screen and Ctrl+Shift+Esc are swallowed whole and open their app at once; the mask key
-//!   is the last input then.
+//!   with the user's own Win key still down, Windows refused it: measured).
+//! - Capture starts on S or Print Screen down. The release of Win is still masked, but has no
+//!   second action. Ctrl+Shift+Esc also opens its app at once.
 //! - Win+D and the like need no right to the foreground: they act at once as well, and again with
 //!   every press while the Windows key stays down. Win and an arrow only show where the window
 //!   goes; the release of the Windows key puts it there, and Escape before that doesn't.
@@ -40,7 +40,8 @@
 //!
 //! Everything goes through and Explorer acts as usual when a fullscreen app is in front (but for
 //! Ctrl+Shift+Esc, which is how one gets out of a stuck game, and the keys of a capture), no bar can
-//! open the flyout, the main loop is hung, or the replay failed (so a key never stays down).
+//! open the flyout, the main loop it needs is hung, or the replay failed (so a key never stays down).
+//! Capture starts directly on a worker and needs no bar or main loop.
 //!
 //! Windows shows the hook no key while an administrator's window is in front, and goes on without
 //! it when the PC is too busy for an answer. The capture's keys are therefore also registered with
@@ -245,7 +246,7 @@ impl Wants {
         self.0 != 0
     }
 
-    const fn has(self, one: Self) -> bool {
+    pub const fn has(self, one: Self) -> bool {
         self.0 & one.0 != 0
     }
 }
@@ -415,9 +416,10 @@ pub enum Action {
     /// opens on Win's release). If the hook can't, [`Machine::cancel_swallow`] lets the letter
     /// through.
     Panel(Target),
-    /// A key that is no Windows key combination (Print Screen, Ctrl+Shift+Esc, Alt+Tab), or one
-    /// that needs no right to the foreground: swallow it and do its thing now.
+    /// Swallow this key and act now, without waiting for a modifier to come up.
     Now(Target),
+    /// Capture already started. Mask the Windows key's release without starting it again.
+    MaskRelease,
     /// The rest of a swallowed letter (its repeats and its release).
     Swallow,
 }
@@ -435,7 +437,7 @@ pub struct Machine {
     pair: Pair,
     /// The swallowed key goes along a row of windows for as long as it is held.
     going: Option<Target>,
-    /// The flyout that letter asked for, opened when Win comes up.
+    /// What to finish on Win-up. Capture only needs the masked release.
     panel: Option<Target>,
     /// The window switcher is open: every key is its own, until Alt comes up or it is left.
     switching: Option<Until>,
@@ -641,9 +643,14 @@ impl Machine {
                 // was held before or during the Windows key press.
                 // Win+Shift+S has Shift, whichever of the two went down first.
                 const SHIFT: Held = Held { shift: true, ctrl: false, alt: false, win: false };
-                let panel = if wants.has(Wants::CAPTURE) && vk == u16::from(b'S') && mods == SHIFT {
-                    Some(Target::Capture)
-                } else if self.combo || modifiers_down {
+                if wants.has(Wants::CAPTURE) && vk == u16::from(b'S') && mods == SHIFT {
+                    self.combo = true;
+                    self.swallowing = Some(vk);
+                    self.going = None;
+                    self.panel = Some(Target::Capture);
+                    return Action::Now(Target::Capture);
+                }
+                let panel = if self.combo || modifiers_down {
                     None
                 } else {
                     Target::of_letter(vk, wants)
@@ -668,6 +675,7 @@ impl Machine {
                 }
                 match (lone, panel) {
                     (true, _) if wants.has(Wants::PANELS) => Action::Open(Target::Launcher),
+                    (_, Some(Target::Capture)) => Action::MaskRelease,
                     (false, Some(target)) => Action::Open(target),
                     _ => Action::Pass,
                 }
@@ -723,6 +731,19 @@ impl Machine {
         }
     }
 
+    /// Either edge can go to another desktop. Reconcile Win on a capture key,
+    /// when Win is a previous event and its async state is usable.
+    fn capture_win(&mut self, win: Option<u16>) {
+        if self.held != win {
+            self.held = None;
+            self.panel = None;
+            self.combo = false;
+            if let Some(vk) = win {
+                self.missed_win(vk);
+            }
+        }
+    }
+
     /// Forgets what was seen in an earlier epoch: a press that went down before the session
     /// locked may never come up here, and would make the next lone press look like a repeat.
     pub fn sync(&mut self, epoch: u32) {
@@ -754,6 +775,7 @@ static OVERVIEW: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 /// To the hook's thread: look at [`WANTS`] again.
 const WANTS_CHANGED: u32 = WM_APP + 1;
+const UNLOCKED: u32 = WM_APP + 2;
 
 thread_local! {
     static HOOK: RefCell<(Machine, Option<Waker>)> = RefCell::new((Machine::default(), None));
@@ -788,11 +810,27 @@ impl CaptureKeys {
         }
     }
 
-    /// Windows says one was pressed, so the hook hasn't kept it.
-    fn pressed() {
-        HOOK.with(|hook| hook.borrow_mut().0.cancel_swallow());
+    fn accepts(&self, id: usize, wants: Wants) -> bool {
+        wants.has(Wants::CAPTURE) && self.0.get(id) == Some(&true)
+    }
+
+    /// A hotkey may already be queued when shortcuts are switched off.
+    fn pressed(&self, id: usize) {
+        if !self.accepts(id, Wants(WANTS.load(Ordering::Relaxed))) {
+            return;
+        }
+        if id == 0 {
+            // Windows handled Win+Shift+S even if we missed S. Its Win-up
+            // must not be mistaken for a lone tap or reopen a pending panel.
+            HOOK.with(|hook| {
+                let mut hook = hook.borrow_mut();
+                hook.0.used();
+                hook.0.panel = None;
+            });
+        }
         send_mask();
-        open(Target::Capture);
+        // SAFETY: handling this thread's WM_HOTKEY.
+        capture(unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32);
     }
 }
 
@@ -824,15 +862,16 @@ impl WinKey {
                 // SAFETY: this thread's own handle.
                 let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
                 // SAFETY: a low-level hook with a 'static procedure, on this thread, removed below.
-                let hook = unsafe {
+                let install = || unsafe {
                     let module = GetModuleHandleW(None).ok();
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), module.map(Into::into), 0)
                 };
+                let hook = install();
                 // Before saying it's ready: a quit posted from now on is kept.
                 crate::wake::make_queue();
                 // SAFETY: no preconditions.
                 let _ = ready_tx.send((unsafe { GetCurrentThreadId() }, hook.is_ok()));
-                let Ok(hook) = hook else { return };
+                let Ok(mut hook) = hook else { return };
                 let mut keys = CaptureKeys::default();
                 keys.follow();
                 let mut msg = MSG::default();
@@ -841,8 +880,17 @@ impl WinKey {
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         match msg.message {
                             WANTS_CHANGED => keys.follow(),
+                            UNLOCKED => {
+                                // Windows can silently retire a slow hook. Keep the old one
+                                // until its replacement is installed on this same thread.
+                                if let Ok(next) = install() {
+                                    let _ = UnhookWindowsHookEx(hook);
+                                    hook = next;
+                                }
+                                keys.follow();
+                            }
                             WM_TIMER => held_long(msg.wParam.0),
-                            WM_HOTKEY => CaptureKeys::pressed(),
+                            WM_HOTKEY => keys.pressed(msg.wParam.0),
                             _ => {
                                 DispatchMessageW(&msg);
                             }
@@ -881,11 +929,23 @@ impl WinKey {
     pub fn set_wants(wants: Wants) {
         if WANTS.swap(wants.0, Ordering::Relaxed) != wants.0 {
             Self::reset();
-            let thread = THREAD.load(Ordering::Relaxed);
-            if thread != 0 {
-                // SAFETY: a message without pointers; one to a thread that ended is refused.
-                let _ = unsafe { PostThreadMessageW(thread, WANTS_CHANGED, WPARAM(0), LPARAM(0)) };
-            }
+        }
+        // Explorer may have released a registration without changing our settings.
+        Self::post(WANTS_CHANGED);
+    }
+
+    pub fn session_changed(locked: bool) {
+        Self::reset();
+        if !locked {
+            Self::post(UNLOCKED);
+        }
+    }
+
+    fn post(message: u32) {
+        let thread = THREAD.load(Ordering::Relaxed);
+        if thread != 0 {
+            // SAFETY: a message without pointers; one to a thread that ended is refused.
+            let _ = unsafe { PostThreadMessageW(thread, message, WPARAM(0), LPARAM(0)) };
         }
     }
 
@@ -926,7 +986,8 @@ impl Drop for WinKey {
 fn can_open(target: Target) -> bool {
     let main = HWND(MAIN.load(Ordering::Relaxed) as *mut c_void);
     let over_fullscreen = match target {
-        Target::Tasks | Target::Capture => true,
+        Target::Tasks => true,
+        Target::Capture => return true,
         Target::Retype if !retype::ready() => return false,
         Target::Sound(_)
         | Target::Media(_)
@@ -966,10 +1027,15 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
             if !wants.any() {
                 return (Action::Pass, None);
             }
-            if down && !ours && vk == u16::from(b'S') && mods.shift
-                && let Some(win) = win_down()
+            // A missed Win down must not steal Win+Print Screen. A missed
+            // release must not turn an ordinary capital S into a screenshot.
+            if down && !ours && wants.has(Wants::CAPTURE)
+                && (vk == VK_SNAPSHOT.0 || (vk == u16::from(b'S') && mods.shift))
+                && hook.0.swallowing != Some(vk) && hook.0.switching.is_none()
             {
-                hook.0.missed_win(win);
+                let win = win_down();
+                mods.win = win.is_some_and(other_win_held);
+                hook.0.capture_win(win);
             }
             let talk = if ours { None } else { hook.0.pair(vk, down, wants, mods) };
             (hook.0.on_key(vk, down, ours, wants, mods), talk)
@@ -988,12 +1054,6 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
         } else if down && action == Action::Pass {
             type_on(key, mods);
         }
-        if action != Action::Pass || is_win(vk) {
-            log::debug!(
-                "Windows key hook: vk {:#x} down={down} ours={ours} {mods:?}: {action:?}",
-                key.vkCode
-            );
-        }
         match action {
             // The switcher closes whatever becomes of the key.
             Action::Open(target @ Target::Switch(Switch::Take)) => {
@@ -1010,6 +1070,11 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                     return LRESULT(1);
                 }
             }
+            Action::MaskRelease => {
+                if replay_masked(key) {
+                    return LRESULT(1);
+                }
+            }
             // Swallowed; the replay carries the release.
             Action::Open(target)
                 if can_open(target)
@@ -1020,7 +1085,11 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
                 return LRESULT(1);
             }
             Action::Now(target) if can_open(target) && send_mask() => {
-                open(target);
+                if target == Target::Capture {
+                    capture(key.time);
+                } else {
+                    open(target);
+                }
                 return LRESULT(1);
             }
             Action::Panel(target) if can_open(target) && send_mask() => return LRESULT(1),
@@ -1102,16 +1171,63 @@ pub(crate) fn used() -> bool {
     told && send_mask()
 }
 
+/// Windows looks a program over the first time it starts after a restart, for up to a second. So
+/// that nobody waits for that with a finger on Print Screen, Capture starts and ends once while
+/// the desktop is calm.
+pub fn warm_capture() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let warm = || {
+            use std::os::windows::process::CommandExt;
+            use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
+            std::thread::sleep(Duration::from_secs(30));
+            let Some(path) = glaze_config::programs::Program::Capture.path() else { return };
+            let mut command = std::process::Command::new(path);
+            command.arg("--warm").creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0);
+            if let Err(error) = command.spawn() {
+                log::warn!("warming Capture up: {error}");
+            }
+        };
+        _ = std::thread::Builder::new().name("warm".into()).stack_size(256 * 1024).spawn(warm);
+    });
+}
+
+/// Launch without waiting for a busy shell frame. Never look up a path or create a process
+/// on the hook thread. Windows owns the worker and can retire it when idle.
+fn capture(pressed: u32) {
+    use windows::Win32::System::Threading::{QueueUserWorkItem, WT_EXECUTEDEFAULT};
+
+    // The hook and the registered key may both have seen one press.
+    let now = Instant::now();
+    if CAPTURED.get().is_some_and(|then| now - then < Duration::from_millis(600)) {
+        return;
+    }
+    CAPTURED.set(Some(now));
+
+    unsafe extern "system" fn launch(context: *mut c_void) -> u32 {
+        use glaze_config::programs::Program;
+        let Some(path) = Program::Capture.path() else {
+            log::warn!("Capture is no longer installed");
+            return 0;
+        };
+        let begun = Instant::now();
+        if let Err(error) = glaze_desktop::start_and_wait(std::process::Command::new(path)) {
+            log::warn!("starting Capture: {error}");
+        }
+        log::debug!("Capture requested tick_ms={} started_ms={}", context as usize, begun.elapsed().as_millis());
+        0
+    }
+
+    let stamp = std::ptr::without_provenance(pressed as usize);
+    // SAFETY: the callback lives for the process. The context carries only the message
+    // timestamp, never a pointer into the hook or its stack.
+    if unsafe { QueueUserWorkItem(Some(launch), Some(stamp), WT_EXECUTEDEFAULT) }.is_err() {
+        open(Target::Capture);
+    }
+}
+
 /// Tells the main loop to open `target`'s flyout.
 fn open(target: Target) {
-    // The hook and the registered key may both have seen one press.
-    if target == Target::Capture {
-        let now = Instant::now();
-        let before = CAPTURED.replace(Some(now));
-        if before.is_some_and(|then| now - then < Duration::from_millis(600)) {
-            return;
-        }
-    }
     HOOK.with(|hook| {
         if let Ok(hook) = hook.try_borrow()
             && let Some(waker) = &hook.1
@@ -1131,7 +1247,7 @@ fn in_overview(vk: u16, mods: Held) -> bool {
     let command = if [VK_ESCAPE.0, VK_RETURN.0, VK_SPACE.0].contains(&vk) {
         Some(Command::Overview)
     } else {
-        TILING.read().ok().and_then(|keys| Tiling::command(&keys, vk, false, mods.shift, false))
+        TILING.try_read().ok().and_then(|keys| Tiling::command(&keys, vk, false, mods.shift, false))
     };
     if let Some(command) = command {
         // For the right to bring the chosen window to the front.
@@ -1627,6 +1743,36 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_capture_hotkey_must_still_be_registered_and_wanted() {
+        let keys = CaptureKeys([true, false]);
+        assert!(keys.accepts(0, Wants::CAPTURE));
+        assert!(!keys.accepts(0, PANELS));
+        assert!(!keys.accepts(1, Wants::CAPTURE));
+        assert!(!keys.accepts(2, Wants::CAPTURE));
+    }
+
+    #[test]
+    fn a_missed_win_release_cannot_turn_a_capital_s_into_capture() {
+        let mut machine = Machine::default();
+        let wants = PANELS.with(Wants::CAPTURE, true);
+        machine.on_key(LWIN, true, false, wants, NONE);
+        machine.capture_win(None);
+        let shift = Held { shift: true, ..NONE };
+        assert_eq!(machine.on_key(b'S'.into(), true, false, wants, shift), Action::Pass);
+    }
+
+    #[test]
+    fn win_already_down_keeps_print_screen_with_windows() {
+        let mut machine = Machine::default();
+        let wants = PANELS.with(Wants::CAPTURE, true);
+        machine.capture_win(Some(RWIN));
+        for down in [true, false] {
+            assert_eq!(machine.on_key(VK_SNAPSHOT.0, down, false, wants, NONE), Action::Pass);
+        }
+        assert_eq!(machine.on_key(RWIN, false, false, wants, NONE), Action::Pass);
+    }
+
+    #[test]
     fn capture_takes_print_screen_alone_and_win_shift_s_and_nothing_else() {
         const S: u16 = 0x53;
         const PRINT: u16 = VK_SNAPSHOT.0;
@@ -1645,12 +1791,18 @@ mod tests {
             assert_eq!(machine.on_key(LWIN, false, false, wants, NONE), Action::Pass);
 
             for shift_first in [true, false] {
-                let win = if shift_first { shifted } else { NONE };
-                machine.on_key(LWIN, true, false, wants, win);
-                machine.on_key(SHIFT, true, false, wants, shifted);
-                assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Panel(Target::Capture));
+                if shift_first {
+                    machine.on_key(SHIFT, true, false, wants, NONE);
+                    machine.on_key(LWIN, true, false, wants, shifted);
+                } else {
+                    machine.on_key(LWIN, true, false, wants, NONE);
+                    machine.on_key(SHIFT, true, false, wants, NONE);
+                }
+                assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Now(Target::Capture));
+                assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Swallow);
                 assert_eq!(machine.on_key(S, false, false, wants, shifted), Action::Swallow);
-                assert_eq!(machine.on_key(LWIN, false, false, wants, shifted), Action::Open(Target::Capture));
+                assert_eq!(machine.on_key(LWIN, false, false, wants, shifted), Action::MaskRelease);
+                machine.on_key(SHIFT, false, false, wants, shifted);
             }
             machine.on_key(LWIN, true, false, wants, NONE);
             let ctrl_too = Held { ctrl: true, ..shifted };
@@ -1662,12 +1814,23 @@ mod tests {
 
             // The Windows key went down while an administrator's window was in front.
             machine.missed_win(VK_RWIN.0);
-            assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Panel(Target::Capture));
-            machine.on_key(S, false, false, wants, shifted);
-            assert_eq!(machine.on_key(VK_RWIN.0, false, false, wants, NONE), Action::Open(Target::Capture));
+            assert_eq!(machine.on_key(S, true, false, wants, shifted), Action::Now(Target::Capture));
+            assert_eq!(machine.on_key(VK_RWIN.0, false, false, wants, NONE), Action::MaskRelease);
+            assert_eq!(machine.on_key(S, false, false, wants, NONE), Action::Swallow);
         }
         let mut machine = Machine::default();
         assert_eq!(machine.on_key(PRINT, true, false, FILES, NONE), Action::Pass, "off unless asked for");
+        let search = PANELS.with(Wants::SEARCH, true);
+        machine.on_key(LWIN, true, false, search, shifted);
+        assert_eq!(machine.on_key(S, true, false, search, shifted), Action::Pass, "only search is on");
+        assert_eq!(machine.on_key(LWIN, false, false, search, shifted), Action::Pass);
+
+        let mut machine = Machine::default();
+        machine.on_key(LWIN, true, false, Wants::CAPTURE, shifted);
+        assert_eq!(machine.on_key(S, true, false, Wants::CAPTURE, shifted), Action::Now(Target::Capture));
+        machine.cancel_swallow(); // The mask failed.
+        assert_eq!(machine.on_key(S, false, false, Wants::CAPTURE, NONE), Action::Pass);
+        assert_eq!(machine.on_key(LWIN, false, false, Wants::CAPTURE, NONE), Action::Pass);
     }
 
     #[test]
