@@ -70,7 +70,7 @@ Your pinned apps stay where they are, and Windows Terminal can follow too.
 | **Notes** | Notepad | Markdown, text and code; reads PDF, Word, Excel and e-books |
 | **Photos** | Photos | Every picture on the PC in its own shape, by date, type or the words in it; compare, crop, draw, put on a background |
 | **Media** | Media Player | Video and music with a queue, subtitles, lyrics and a small player on top |
-| **Capture** | Snipping Tool | Areas, windows, long pages, drawing before you copy, text in many languages, QR codes, recordings with sound that can zoom to your clicks |
+| **Capture** | Snipping Tool | Areas, windows, long pages, drawing before you copy or live over your screen, text in many languages, QR codes, recordings with sound that can zoom to your clicks |
 | **Calculator** · **Clock** | The same | Sums you can read back, units, money and dates; alarms, timers, focus rounds |
 | **System Tools** | Registry Editor, Event Viewer, Device and Disk Management | One window for all of them |
 
