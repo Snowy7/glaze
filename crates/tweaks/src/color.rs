@@ -20,10 +20,13 @@ pub fn colorization_argb(Color([r, g, b]): Color) -> u32 {
 
 /// The `AccentPalette` blob: eight `R G B 00` swatches. Windows stores the
 /// accent in the fourth slot, three lighter shades before it and three
-/// darker after it, then a fixed orange that is not part of the ramp.
+/// darker after it, then a fixed orange that is not part of the ramp. The dark ones lie under
+/// white text (a dark taskbar has the second, light apps' buttons the first) or are text on
+/// white, so a pale accent's are as dark as that needs: how much of its light each keeps, and
+/// the most luminance it may have.
 pub fn accent_palette(accent: Color) -> [u8; 32] {
     const LIGHTEN: [f32; 3] = [0.66, 0.40, 0.13];
-    const DARKEN: [f32; 3] = [0.90, 0.69, 0.48];
+    const DARKEN: [(f32, f32); 3] = [(0.90, 0.27), (0.69, 0.10), (0.48, 0.05)];
     const FIXED: [u8; 3] = [0xF7, 0x63, 0x0C];
 
     let base = Hsl::from(accent);
@@ -31,8 +34,8 @@ pub fn accent_palette(accent: Color) -> [u8; 32] {
         .map(|t| base.with_lightness(base.l + (1.0 - base.l) * t))
         .into_iter()
         .chain([base])
-        .chain(DARKEN.map(|k| base.with_lightness(base.l * k)))
         .map(Color::from)
+        .chain(DARKEN.map(|(keep, most)| darker(accent, keep, most)))
         .map(|Color(rgb)| rgb)
         .chain([FIXED]);
 
@@ -41,6 +44,13 @@ pub fn accent_palette(accent: Color) -> [u8; 32] {
         slot.copy_from_slice(&[r, g, b, 0]);
     }
     out
+}
+
+/// `color` with `keep` of its light, or less where its luminance would be over `most`. All three
+/// channels shrink alike: with a lower HSL lightness alone, a pastel would turn into a neon.
+fn darker(color: Color, keep: f32, most: f32) -> Color {
+    let limit = (most / color.luminance().max(f32::EPSILON)).powf(1.0 / 2.4);
+    Color(color.0.map(|c| (f32::from(c) * keep.min(limit)).round() as u8))
 }
 
 /// `"#rrggbb"`, the form theme files and `palette.json` use.
@@ -129,6 +139,19 @@ mod tests {
         assert_eq!(swatch(7), Color([0xF7, 0x63, 0x0C]));
         let lightness: Vec<f32> = (0..7).map(|i| Hsl::from(swatch(i)).l).collect();
         assert!(lightness.windows(2).all(|w| w[0] > w[1]), "{lightness:?}");
+    }
+
+    #[test]
+    fn the_dark_shades_of_a_pale_accent_are_muted_and_carry_white_text() {
+        for accent in [Color([0x9D, 0xB8, 0xFF]), Color([0xCB, 0xA6, 0xF7]), Color([0xFA, 0xBD, 0x2F]), Color([255; 3])] {
+            let palette = accent_palette(accent);
+            for (i, contrast) in [(4, 3.0), (5, 4.5), (6, 7.0)] {
+                let shade = Color([palette[i * 4], palette[i * 4 + 1], palette[i * 4 + 2]]);
+                assert!(1.05 / (shade.luminance() + 0.05) >= contrast, "{} of {}", hex(shade), hex(accent));
+                let range = |c: Color| f32::from(c.0.into_iter().max().unwrap() - c.0.into_iter().min().unwrap());
+                assert!(range(shade) <= range(accent), "{} is louder than {}", hex(shade), hex(accent));
+            }
+        }
     }
 
     #[test]
