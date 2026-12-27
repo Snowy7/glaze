@@ -1633,14 +1633,14 @@ pub static SETTINGS: &[Setting] = &[
     // --- Widgets ----------------------------------------------------------------------------------
     sw(
         "always_on_top",
-        "Always on top",
-        "Widgets float over your windows",
+        "Floating widgets",
+        "Shows those that stay above your windows",
         W,
         "/overlay",
         false,
         Place::Page(Page::Widgets),
     )
-    .words("overlay widgets top"),
+    .words("overlay widgets always on top"),
 ];
 
 #[cfg(test)]

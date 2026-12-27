@@ -764,7 +764,8 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
         b.fill(dot_rect, dot_size / 2.0, health.color(&p));
         let strong = b.font(Font::Heading);
         let caption = b.font(Font::Caption);
-        let tw = button_rect.left - rect.left - b.px(34.0);
+        // Up to the button's glyph, which has room of its own around it.
+        let tw = button_rect.left - rect.left - b.px(26.0);
         b.text_in(
             Rect::new(rect.left + b.px(30.0), rect.top + b.px(6.0), tw, b.px(18.0 * b.t.text_scale)),
             health.state,
@@ -779,7 +780,7 @@ fn status_block(app: &App, b: &mut B, rect: Rect, rail: bool) {
                 tw,
                 b.px(16.0 * b.t.text_scale),
             ),
-            if health.attention && health.state != "Paused" { health.label } else { wallpaper },
+            if health.stopped() { health.label } else { wallpaper },
             &caption,
             p.ink3,
             Align::Start,

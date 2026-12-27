@@ -53,7 +53,8 @@ fn on_page(app: &App, w: &crate::library::Wallpaper) -> bool {
 
 /// Whether the library shows a wallpaper under the chosen chip and the search.
 fn matches_filter(app: &App, w: &crate::library::Wallpaper, query: &str) -> bool {
-    !w.hidden
+    // The one in use always has its card, so that something is chosen on the page.
+    (!w.hidden || w.active)
         && on_page(app, w)
         && match &app.nav.filter {
             Filter::All => true,
@@ -256,6 +257,26 @@ pub fn list(app: &App, b: &mut B, c: &mut Col) {
         text(b, Rect::new(c.x, c.y + b.px(4.0), c.w, h), "Drop a picture, a video or a folder here to use it.", 12.0, 400, b.p.ink3, Align::Start);
         c.y += h + b.px(12.0);
     }
+    if windowed && windows && shown.len() < 6 {
+        some_to_get(app, b, c);
+    }
+}
+
+/// A few of Glaze's picks, for a page with little on it yet.
+fn some_to_get(app: &App, b: &mut B, c: &mut Col) {
+    let picks: Vec<_> = app.library.items.iter().enumerate()
+        .filter(|(_, w)| !w.hidden && w.origin == Origin::Bundled && !on_page(app, w))
+        .map(|(i, _)| i).take(6).collect();
+    if picks.is_empty() {
+        return;
+    }
+    let top = c.y;
+    crate::panel::controls::section(b, c, "Picked by Glaze");
+    let w = b.measure("See all", &crate::panel::controls::font(b, 13.0, 500)).0 + b.px(28.0);
+    let all = Rect::new(c.right() - w, top + b.px(6.0), w, height(b, 28.0));
+    button(b, all, "See all", None, false, true, Action::Online(Do::Open(true)));
+    c.y = c.y.max(all.bottom + b.px(8.0));
+    grid(app, b, c, &picks, false);
 }
 
 /// Wallpapers to get: Glaze's own picks first, then pictures from a website.

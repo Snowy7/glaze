@@ -446,6 +446,9 @@ fn playback_status(app: &App) -> String {
     if !app.wallpaper_enabled() {
         return "Glaze wallpaper is off".into();
     }
+    if app.system.starting() {
+        return "Starting".into();
+    }
     if !app.system.parts[1].running {
         return "Wallpaper stopped".into();
     }
@@ -539,6 +542,11 @@ pub struct Health {
 }
 
 impl Health {
+    /// Something that should run doesn't.
+    pub fn stopped(&self) -> bool {
+        self.attention && self.state != "Paused"
+    }
+
     /// The dot beside the state. Off is a choice like any other: it has no colour.
     pub fn color(&self, p: &Palette) -> Rgba {
         match self.state {
@@ -567,6 +575,8 @@ pub fn health(app: &App) -> Health {
         ("Shell stopped", "Bars, widgets and menus aren't running.".into(), Action::Restart("shell"), "Restart", true)
     } else if !app.wallpaper_enabled() {
         ("Wallpaper off", "Your existing background is in use.".into(), enable_wallpaper(), "Turn on", false)
+    } else if app.system.starting() {
+        ("Starting", "The wallpaper is on its way.".into(), Action::Pause, "Pause", false)
     } else if !parts[1].running || status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_stopped) {
         ("Wallpaper stopped", "The wallpaper isn't drawing.".into(), Action::Restart("engine"), "Restart", true)
     } else if status.is_some_and(glaze_desktop::hold::WallpaperStatus::is_recovering_gpu) {
@@ -780,7 +790,9 @@ fn root(app: &App, b: &mut B, c: &mut Col) {
                     dock_on,
                 ),
             );
-            setting(app, b, c, "always_on_top", "Widgets on top", "");
+            if crate::editing::widgets::any_floats(app) {
+                setting(app, b, c, "always_on_top", "Floating widgets", "");
+            }
             setting(app, b, c, "desktop_menu", "Glaze desktop menu", "");
         });
         super::themes::strip(app, b, c);
@@ -1090,14 +1102,7 @@ fn widgets(app: &App, b: &mut B, c: &mut Col) {
         }
     });
     group(b, c, "", |b, c| {
-        setting(
-            app,
-            b,
-            c,
-            "always_on_top",
-            "Always on top",
-            "Keeps widgets above your windows",
-        )
+        setting(app, b, c, "always_on_top", "Floating widgets", "Shows those that stay above your windows")
     });
     {
         group(b, c, "Look", |b, c| {
@@ -1254,6 +1259,19 @@ mod tests {
         crate::editing::wallpapers::use_wallpaper(&mut app, active);
         assert!(app.wallpaper_enabled());
         assert_eq!(app.library.active(), Some(active));
+    }
+
+    #[test]
+    fn a_wallpaper_just_switched_on_is_starting_and_not_stopped() {
+        let ui = glaze_ui::Ui::new().unwrap();
+        let mut app = fixture(&ui);
+        app.system.parts[1].running = false;
+        assert!(health(&app).stopped());
+        assert!(app.system.want_wallpaper(false) && app.system.want_wallpaper(true));
+        assert!(!app.system.want_wallpaper(true), "no news");
+        assert_eq!((health(&app).state, health(&app).attention), ("Starting", false));
+        app.system.parts[1].running = true;
+        assert_eq!(health(&app).state, "Playing");
     }
 
     #[test]

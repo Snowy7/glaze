@@ -98,6 +98,10 @@ pub struct System {
     /// Programs that draw a wallpaper, bars or widgets as well.
     pub others: Vec<&'static Other>,
     polled: Option<Instant>,
+    /// Whether the wallpaper is to run, as `want_wallpaper` last heard, and until when it may
+    /// still be on its way.
+    wanted: bool,
+    starting: Option<Instant>,
     pub autostart: Option<Autostart>,
     /// Graphics cards: (name, integrated?), read on first use.
     pub gpus: Option<Vec<(String, bool)>>,
@@ -113,10 +117,16 @@ pub struct System {
 
 /// How often live numbers refresh while visible.
 const POLL: Duration = Duration::from_secs(3);
+/// How long the wallpaper may take after it was switched on before it counts as stopped, and how
+/// often to look for it until then.
+const START: Duration = Duration::from_secs(12);
+const START_POLL: Duration = Duration::from_millis(500);
 
 impl System {
-    pub fn probe() -> Self {
+    /// `wallpaper`: whether it is to run.
+    pub fn probe(wallpaper: bool) -> Self {
         let mut s = Self {
+            wanted: wallpaper,
             core_path: find_exe("glaze-core.exe"),
             ..Self::default()
         };
@@ -139,6 +149,8 @@ impl System {
             helpers: Vec::new(),
             others: Vec::new(),
             polled: None,
+            wanted: true,
+            starting: None,
             autostart: Some(Autostart {
                 enabled: true,
                 method: Some("task".into()),
@@ -169,11 +181,30 @@ impl System {
     }
 
     pub fn next_poll(&self, watching: bool) -> Option<Instant> {
-        watching.then(|| self.polled.map_or_else(Instant::now, |at| at + POLL))
+        watching.then(|| self.polled.map_or_else(Instant::now, |at| at + self.every()))
     }
 
     pub fn poll_due(&self, now: Instant) -> bool {
-        self.polled.is_none_or(|at| at + POLL <= now)
+        self.polled.is_none_or(|at| at + self.every() <= now)
+    }
+
+    fn every(&self) -> Duration {
+        if self.starting() { START_POLL } else { POLL }
+    }
+
+    /// Hears whether the wallpaper is to run; returns whether that is news.
+    pub fn want_wallpaper(&mut self, on: bool) -> bool {
+        let news = self.wanted != on;
+        if news {
+            self.wanted = on;
+            self.starting = on.then(|| Instant::now() + START);
+        }
+        news
+    }
+
+    /// The wallpaper was just switched on and isn't there yet.
+    pub fn starting(&self) -> bool {
+        !self.parts[1].running && self.starting.is_some_and(|until| Instant::now() < until)
     }
 
     /// Reads the processes again (a snapshot, then per part its memory and CPU time).

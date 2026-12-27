@@ -83,7 +83,7 @@ pub fn windows_background(app: &App) -> Option<std::path::PathBuf> {
     if let Some(id) = display.and_then(|i| app.display_ids.get(i))
         && let Some((_, picture)) = app.backgrounds.iter().find(|(of, _)| of.eq_ignore_ascii_case(id))
     {
-        return Some(picture.clone());
+        return picture.clone();
     }
     // The one picture Windows names without asking the shell, which may be another display's.
     use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};

@@ -335,6 +335,10 @@ impl Studio {
             if matches!(event, glaze_ui::Event::Activated | glaze_ui::Event::VisibilityChanged) {
                 self.app.dirty = true;
             }
+            // Windows says nothing when its background changes: look again on coming back.
+            if matches!(event, glaze_ui::Event::Activated) {
+                self.app.read_backgrounds();
+            }
             let accessibility = if let glaze_ui::Event::Invoke(hit) = event {
                 self.surface.take_accessibility_action(hit).map(|action| (hit, action))
             } else { None };

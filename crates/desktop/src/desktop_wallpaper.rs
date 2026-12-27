@@ -259,11 +259,17 @@ impl<B: Backend> Wallpapers<B> {
         Ok(())
     }
 
-    /// The file with the picture `slot` shows: the wallpaper's own or, when that is gone, Windows'
-    /// copy of it. None for a solid color.
-    pub fn picture(&self, slot: &Slot) -> Option<PathBuf> {
-        let own = PathBuf::from(&slot.wallpaper);
-        if own.is_file() { Some(own) } else { self.backend.copy_of(slot) }
+    /// The file with the user's own picture for `slot`, also while our still is in its place, or
+    /// the copy of one that is gone. None for a solid color.
+    pub fn own_picture(&self, slot: &Slot) -> Option<PathBuf> {
+        let (own, copy) = if in_dir(&self.dir, &slot.wallpaper) {
+            let original = self.load().ok()??.monitors.remove(&slot.id)?;
+            let copy = kept(&self.journal, &original);
+            (original, Some(copy).filter(|copy| copy.is_file()))
+        } else {
+            (slot.wallpaper.clone(), self.backend.copy_of(slot))
+        };
+        Some(PathBuf::from(own)).filter(|own| own.is_file()).or(copy)
     }
 
     /// Sets the picture `slot` shows aside before ours replaces it. Without the copy only a
@@ -802,13 +808,15 @@ mod tests {
         let copy = w.journal.with_file_name("Transcoded_000");
         std::fs::write(&copy, b"their picture").unwrap();
         w.backend.copy = Some(copy.clone());
-        assert_eq!(w.picture(&w.backend.slots[0]), Some(copy.clone()));
+        assert_eq!(w.own_picture(&w.backend.slots[0]), Some(copy.clone()));
 
         let one = still(&w, "1.jpg");
         w.apply(FIRST, &one).unwrap();
         std::fs::write(&copy, b"our still").unwrap(); // Windows copies what it shows now.
         w.apply(FIRST, &one).unwrap();
         w.sweep().unwrap();
+        let own = w.own_picture(&w.backend.slots[0]).expect("theirs, behind our still");
+        assert_eq!(std::fs::read(own).unwrap(), b"their picture");
         w.restore().unwrap();
         let back = PathBuf::from(shown(&w, FIRST));
         assert_eq!(std::fs::read(&back).unwrap(), b"their picture");

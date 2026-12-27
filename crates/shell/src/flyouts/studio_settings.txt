@@ -223,4 +223,4 @@ start_currency	Convert money	Start menu	launcher currency exchange rate calculat
 start_win_key	The Windows key opens it	Start menu	windows key start
 calendar_zones	Other time zones	Calendar	world clock time zone
 tray_host	Collect the tray icons	Tray	notification area tray icons
-always_on_top	Always on top	Widgets	overlay widgets top
+always_on_top	Floating widgets	Widgets	overlay widgets always on top

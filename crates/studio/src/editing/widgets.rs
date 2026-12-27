@@ -19,6 +19,12 @@ pub(crate) fn layout(app: &App) -> Layout {
     Layout::parse(&text).unwrap_or_default()
 }
 
+/// Whether one of the widgets stands above the windows; one switch shows and hides those.
+pub(crate) fn any_floats(app: &App) -> bool {
+    layout(app).instances.iter().any(|i| app.registry.get(&i.widget)
+        .is_some_and(|w| w.manifest.preset == glaze_widgets::manifest::Preset::Overlay))
+}
+
 fn device(app: &App) -> String {
     app.display().map_or_else(String::new, |m| m.device.clone())
 }

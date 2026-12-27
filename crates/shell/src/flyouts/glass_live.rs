@@ -233,7 +233,7 @@ fn live_menu_glass() {
         Entry::action("Pause", ()).with_icon(MenuIcon::Glyph('\u{E769}')),
         Entry::action("Themes", ()),
         Entry::action("Edit widgets", ()),
-        Entry::action("Show overlay widgets", ()),
+        Entry::action("Show floating widgets", ()),
         Entry::action("Bars", ()),
         Entry::Separator,
         Entry::action("Open Studio", ()),

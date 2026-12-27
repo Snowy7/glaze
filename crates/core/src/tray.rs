@@ -481,7 +481,7 @@ fn show_menu(hwnd: HWND, data: MenuData) {
             MF_GRAYED
         };
         append(menu, MF_STRING, ID_EDIT_WIDGETS, "Edit widgets");
-        append(menu, MF_STRING, ID_OVERLAY_WIDGETS, "Show overlay widgets");
+        append(menu, MF_STRING, ID_OVERLAY_WIDGETS, "Show floating widgets");
         append(menu, MF_POPUP, bars_menu.0 as usize, "Bars");
         // Desktop: what Explorer's own View menu offers, and Glaze's menu switches. The state
         // comes from Explorer over COM (with a timeout); without it the marks are left off.
@@ -613,10 +613,10 @@ pub(crate) fn toggle_widget_edit_mode() {
     post_to_widget_host(w!("glaze.widgets.edit"), "edit mode");
 }
 
-/// Shows or hides the overlay widgets (the `glaze.widgets.overlay` message,
+/// Shows or hides the floating widgets (the `glaze.widgets.overlay` message,
 /// wParam 2 = toggle; docs/widgets.md).
 fn toggle_overlay_widgets() {
-    post_to_widget_host(w!("glaze.widgets.overlay"), "overlay widgets");
+    post_to_widget_host(w!("glaze.widgets.overlay"), "floating widgets");
 }
 
 /// Posts a registered "toggle" message (wParam 2) to the widget host's message-only window.

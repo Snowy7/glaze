@@ -179,8 +179,9 @@ pub struct App {
     pub monitors: Vec<glaze_desktop::Monitor>,
     /// What `config.display_themes` calls each of `monitors`.
     pub display_ids: Vec<String>,
-    /// Windows' own background on each display, by the name `display_ids` has for it.
-    pub backgrounds: Vec<(String, std::path::PathBuf)>,
+    /// Windows' own background on each display, by the name `display_ids` has for it; none for a
+    /// plain color.
+    pub backgrounds: Vec<(String, Option<std::path::PathBuf>)>,
     pub input: Input,
     pub frame: Frame,
     pub drag: Option<Drag>,
@@ -227,7 +228,7 @@ impl App {
         let library = Library::default();
         let mut app = Self::with(docs, theme, library, scale, size, false);
         app.read_monitors();
-        app.system = System::probe();
+        app.system = System::probe(app.wallpaper_enabled());
         app.panel = Some(crate::panel::State::default());
         app.panel.as_mut().unwrap().windowed = !docked;
         app.nav.display = app.monitors.iter().position(|m| m.primary).unwrap_or(0);
@@ -389,7 +390,7 @@ impl App {
     /// Asks Windows for each display's background. The shell answers this, and it can take a while.
     pub fn read_backgrounds(&self) {
         self.work(|| glaze_desktop::desktop_wallpaper::Wallpapers::native().and_then(|w| {
-            Ok(w.monitors()?.into_iter().filter_map(|slot| w.picture(&slot).map(|picture| (slot.id, picture))).collect())
+            Ok(w.monitors()?.into_iter().map(|slot| { let own = w.own_picture(&slot); (slot.id, own) }).collect())
         }), |app, backgrounds| match backgrounds {
             Ok(backgrounds) => {
                 app.backgrounds = backgrounds;
@@ -1665,7 +1666,8 @@ impl App {
         [flash, toast, saved, status, minute, reclaim, self.slider_preview_due, self.files_due, self.online.deadline(), crate::view::animation_deadline(self), crate::builder::deadline(self)].into_iter().flatten().min()
     }
 
-    /// Live numbers only while someone can see them: Studio in front, on a page showing them.
+    /// Live numbers only while someone can see them: Studio in front, on a page showing them. What
+    /// every page shows is something that stopped, so that is followed everywhere until it runs.
     pub fn watching_status(&self) -> bool {
         !self.fixture
             && !self.peeking
@@ -1675,7 +1677,9 @@ impl App {
             })
             && (self.nav.page() == Page::Home
                 || matches!(crate::panel::current_page(self), crate::panel::Page::Performance | crate::panel::Page::Troubleshoot)
-                || self.nav.page() == Page::Integrations && self.nav.plugins)
+                || self.nav.page() == Page::Integrations && self.nav.plugins
+                || self.system.starting()
+                || crate::panel::pages::health(self).stopped())
     }
 
     /// Timers: expire the toast and flash, refresh live status.
@@ -1715,6 +1719,9 @@ impl App {
             && at + Duration::from_secs(2) <= now
         {
             self.docs.saved = Saved::Idle;
+            self.dirty = true;
+        }
+        if self.system.want_wallpaper(self.wallpaper_enabled()) {
             self.dirty = true;
         }
         if self.watching_status() && self.system.poll_due(now) {
