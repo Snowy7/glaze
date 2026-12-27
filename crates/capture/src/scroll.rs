@@ -352,6 +352,8 @@ fn scroll_notes() -> Result<()> {
         window: Some(hwnd),
         pointer: false,
         gif: false,
+        clicks: false,
+        zoom: false,
     };
     let start = Instant::now();
     let stop = AtomicBool::new(false);

@@ -72,6 +72,12 @@ pub struct RecordingConfig {
     pub pointer: bool,
     /// Also save the first 15 seconds as a GIF.
     pub gif: bool,
+    /// A ring where a button of the mouse is pressed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clicks: bool,
+    /// A slow zoom to where something is clicked, and back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub zoom: bool,
 }
 
 impl Default for RecordingConfig {
@@ -81,6 +87,8 @@ impl Default for RecordingConfig {
             mic: false,
             pointer: true,
             gif: false,
+            clicks: false,
+            zoom: false,
         }
     }
 }

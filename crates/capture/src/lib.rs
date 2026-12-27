@@ -9,6 +9,7 @@
 //! screen, with the shared headless flags (see `glaze_app`).
 mod agent;
 mod card;
+mod clicks;
 mod codes;
 mod dictate;
 mod encode;

@@ -608,6 +608,8 @@ impl Capture {
                         window: session.borrow().window,
                         pointer: if self.mode == Mode::Video { recording.pointer } else { self.with_pointer },
                         gif: recording.gif,
+                        clicks: recording.clicks,
+                        zoom: recording.zoom,
                     };
                     if self.mode == Mode::Scroll {
                         let window = target.window.or_else(|| displays[index].windows.iter()

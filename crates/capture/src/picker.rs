@@ -516,6 +516,15 @@ pub const MIC_OFF: Icon = Icon::Path(&IconPath {
     d: "M12 19v3 M15 9.34V5a3 3 0 0 0-5.68-1.33 M16.95 16.95A7 7 0 0 1 5 12v-2 M18.89 13.23A7 7 0 0 0 19 12v-2 M2 2l20 20 M9 9v3a3 3 0 0 0 5.12 2.12",
 });
 
+const CLICKS: Icon = Icon::Path(&IconPath {
+    name: "mouse-pointer-click",
+    d: "M14 4.1 12 6 M5.1 8l-2.9-.8 M6 12l-1.9 2 M7.2 2.2 8 5.1 M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z",
+});
+const ZOOM: Icon = Icon::Path(&IconPath {
+    name: "zoom-in",
+    d: "M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M21 21l-4.35-4.35 M11 8v6 M8 11h6",
+});
+
 /// The kinds of capture, with their keys.
 const MODES: [(Mode, Icon, &str, &str); 5] = [
     (Mode::Picture, Icon::Camera, "Picture", "A picture"),
@@ -530,7 +539,7 @@ const SHAPES: [&str; 7] = ["Free", "Square", "4 ∶ 3", "16 ∶ 9", "640 × 480"
 
 /// The one bar: what is made of the capture on its left, and how on its right.
 fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) -> El<Picker> {
-    let compact = width < 800.0;
+    let compact = width < 870.0;
     let mode = session.mode;
     let on = |el: El<Picker>, on: bool| if on { el.fill(token::FILL).color(token::LABEL) } else { el.color(token::SECONDARY) };
     let piece = |key: &'static str, role: Role| {
@@ -596,7 +605,7 @@ fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) 
             })
             .child(size),
         Mode::Video => {
-            let RecordingConfig { sound, mic, pointer, gif, .. } = session.recording;
+            let RecordingConfig { sound, mic, pointer, gif, clicks, zoom } = session.recording;
             let (speaker, voice) = (if sound { Icon::Volume(2) } else { Icon::Mute }, if mic { Icon::Mic } else { MIC_OFF });
             row()
                 .child(
@@ -610,6 +619,14 @@ fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) 
                 .child(
                     switch(Some(Icon::Pointer), "Pointer", false, "Show the pointer", pointer)
                         .on_press(|m: &mut Picker| m.flip(|r| &mut r.pointer)),
+                )
+                .child(
+                    switch(Some(CLICKS), "Clicks", false, "Show where you click", clicks)
+                        .on_press(|m: &mut Picker| m.flip(|r| &mut r.clicks)),
+                )
+                .child(
+                    switch(Some(ZOOM), "Zoom", false, "Zoom to where you click", zoom)
+                        .on_press(|m: &mut Picker| m.flip(|r| &mut r.zoom)),
                 )
                 .child(
                     switch(None, "GIF", true, "Also save the first 15 seconds as a GIF", gif)
@@ -626,7 +643,7 @@ fn bar(session: &Session, width: f32, open: Option<Opened>, screen: (f32, f32)) 
         Mode::Scroll => row().child(hint("Click the page to scroll")),
         Mode::Live => row().child(hint("Click a window, or drag over a piece")),
     };
-    let wide = (width - 16.0).min(if compact { 470.0 } else { 772.0 });
+    let wide = (width - 16.0).min(if compact { 556.0 } else { 844.0 });
     row()
         .key("bar")
         .absolute(((width - wide) / 2.0).round(), 24.0)

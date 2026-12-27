@@ -1,5 +1,6 @@
 //! Windows Graphics Capture lives exclusively on the recording thread, and so does its sound.
 use crate::{
+    clicks::Clicks,
     encode::{FPS, Gif, Media, Movie},
     sound::{Ears, Heard},
 };
@@ -50,6 +51,9 @@ pub struct Target {
     pub window: Option<isize>,
     pub pointer: bool,
     pub gif: bool,
+    /// A ring where a button of the mouse is pressed, and a zoom to there.
+    pub clicks: bool,
+    pub zoom: bool,
 }
 
 /// What the stop control and the recording share while it runs.
@@ -412,19 +416,28 @@ pub fn run(target: Target, folder: &Path, name: &str, live: &Live) -> Result<Pat
     let mut movie = Movie::create(&path, source.size)?;
     let mut animation = target.gif.then(Gif::new).transpose()?;
     let (mut at, mut next_gif) = (0, 0);
+    // Only a help to the eye: the video is made without it.
+    let mut clicks = Clicks::new(target, source.size).unwrap_or_else(|error| {
+        log::warn!("Showing clicks: {error:#}");
+        None
+    });
     ears.begin();
     let mut start = Instant::now();
     let frame = 10_000_000 / i64::from(FPS);
     let result = (|| -> Result<()> {
         loop {
+            let picture = match &mut clicks {
+                Some(clicks) => clicks.show(&source.pixels),
+                None => &source.pixels,
+            };
             if let Some(gif) = &animation
                 && at >= next_gif
                 && next_gif < 150_000_000
             {
-                gif.frame(&source.pixels, source.size)?;
+                gif.frame(picture, source.size)?;
                 next_gif += 1_000_000;
             }
-            movie.video(&source.pixels, at, frame)?;
+            movie.video(picture, at, frame)?;
             let next = (at + frame).max((start.elapsed().as_nanos() / 100) as i64);
             let until = start + Duration::from_nanos(next as u64 * 100);
             std::thread::sleep(until.saturating_duration_since(Instant::now()));
@@ -447,6 +460,9 @@ pub fn run(target: Target, folder: &Path, name: &str, live: &Live) -> Result<Pat
                 let away = since.elapsed();
                 start += away;
                 ears.resume(away);
+                if let Some(clicks) = &mut clicks {
+                    clicks.go_on();
+                }
             }
             source.read()?;
         }
@@ -529,6 +545,8 @@ fn records_a_window_of_its_own() -> Result<()> {
         window: Some(hwnd.0 as isize),
         pointer: false,
         gif: true,
+        clicks: true,
+        zoom: true,
     };
     let result = std::thread::scope(|threads| {
         let recording = threads.spawn(|| run(target, &dir, "Own window", &live));

@@ -46,6 +46,8 @@ capture_cursor	Include the pointer	Capture	screenshot mouse cursor
 record_sound	Record PC sound	Capture	screen recording video system audio record
 record_mic	Record the microphone	Capture	screen recording video audio voice mic record
 record_pointer	Record the pointer	Capture	screen recording video mouse cursor record
+record_clicks	Show clicks	Capture	screen recording video mouse press highlight record demo
+record_zoom	Zoom to clicks	Capture	screen recording video mouse magnify follow record demo
 record_gif	Also save a GIF	Capture	screen recording video animation record
 dictation_shortcut	Dictate with Ctrl+Win	Capture	dictation speech voice typing speak text microphone write words whisper talk win h hands free
 dictation_pause	Stops by itself	Capture	dictation speech voice silence end hands free automatic

@@ -537,6 +537,10 @@ pub static SETTINGS: &[Setting] = &[
         .words("screen recording video audio voice mic record"),
     sw("record_pointer", "Record the pointer", "", C, "/capture/recording/pointer", true, CAPTURE)
         .words("screen recording video mouse cursor record"),
+    sw("record_clicks", "Show clicks", "A ring where you press a button of the mouse", C, "/capture/recording/clicks", false, CAPTURE)
+        .words("screen recording video mouse press highlight record demo"),
+    sw("record_zoom", "Zoom to clicks", "Closer while you work there, then back", C, "/capture/recording/zoom", false, CAPTURE)
+        .words("screen recording video mouse magnify follow record demo"),
     sw("record_gif", "Also save a GIF", "The first 15 seconds, without sound", C, "/capture/recording/gif", false, CAPTURE)
         .words("screen recording video animation record"),
     sw("dictation_shortcut", "Dictate with Ctrl+Win", "Hold both while you speak, and the words appear where you type. With Space it listens without holding", C, "/dictation/shortcut", false, CAPTURE)

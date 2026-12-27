@@ -343,6 +343,8 @@ fn doc_schema(doc: DocId) -> Value {
                 "/capture/recording/mic": { "type": "boolean", "default": false },
                 "/capture/recording/pointer": { "type": "boolean", "default": true },
                 "/capture/recording/gif": { "type": "boolean", "default": false },
+                "/capture/recording/clicks": { "type": "boolean", "default": false },
+                "/capture/recording/zoom": { "type": "boolean", "default": false },
                 "/dictation/shortcut": { "type": "boolean", "default": false },
                 "/dictation/model": { "type": "enum", "values": ["quick", "accurate", "languages"], "nullable_or_remove": "absent is accurate with an Arabic keyboard on a fast PC, else quick" },
                 "/dictation/language": { "type": "string", "nullable_or_remove": "absent hears the language each time" },

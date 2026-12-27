@@ -573,7 +573,7 @@ pub fn capture(app: &App, b: &mut B, c: &mut Col) {
         });
     });
     group(b, c, "Screen recordings", |b, c| {
-        rows(app, b, c, &["record_sound", "record_mic", "record_pointer", "record_gif"]);
+        rows(app, b, c, &["record_sound", "record_mic", "record_pointer", "record_clicks", "record_zoom", "record_gif"]);
     });
     group(b, c, "Dictation", |b, c| {
         let chosen: DictationConfig = app

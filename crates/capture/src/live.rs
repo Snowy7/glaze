@@ -23,7 +23,7 @@ pub struct Piece {
 
 /// A window's visible frame on the desktop, and the corner its live picture is counted from: that
 /// has the invisible borders one drags a window by, too.
-fn frame(window: HWND) -> Option<(RECT, (i32, i32))> {
+pub fn frame(window: HWND) -> Option<(RECT, (i32, i32))> {
     let (mut seen, mut all) = (RECT::default(), RECT::default());
     // SAFETY: queries into locals of the sizes they are given; a window that is gone fails them.
     unsafe {
