@@ -1626,7 +1626,7 @@ pub static SETTINGS: &[Setting] = &[
         "Not while the Windows taskbar is hidden",
         B,
         "/tray/host",
-        true,
+        false,
         Place::BarsPanel(Panel::Tray),
     )
     .words("notification area tray icons"),
@@ -1637,7 +1637,7 @@ pub static SETTINGS: &[Setting] = &[
         "Show the widgets that stay on top",
         W,
         "/overlay",
-        false,
+        true,
         Place::Page(Page::Widgets),
     )
     .words("overlay widgets always on top"),
@@ -1666,6 +1666,29 @@ mod tests {
                 assert!(s.path.starts_with('/'), "{}", s.id);
             }
         }
+    }
+
+    /// What a row says for a file without it is what the program does then: otherwise a switch
+    /// shows the wrong way, or its reset button stands beside a value nobody changed. A bar's own
+    /// rows show its design's values instead.
+    #[test]
+    fn defaults_are_the_programs_own() {
+        use crate::docs::DocId;
+        let wrong: Vec<String> = SETTINGS
+            .iter()
+            .filter(|s| !matches!(s.place, Place::Bars(Some(_))))
+            .filter_map(|s| {
+                let own = match s.doc {
+                    DocId::Widgets => serde_json::to_value(glaze_widgets::layout::Layout::default()).unwrap(),
+                    DocId::Config => serde_json::to_value(glaze_config::Config::default()).unwrap(),
+                    DocId::Bars | DocId::Integrations => s.doc.parse("{}").unwrap().1,
+                    _ => return None,
+                };
+                let own = own.pointer(s.path).filter(|v| !v.is_null())?;
+                crate::panel::controls::differs(s.kind, Some(own)).then(|| format!("{} {}: {own}, not {:?}", s.id, s.path, s.kind))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The launcher's copy of this table (it can't link Studio). `GLAZE_BLESS=1` rewrites it.
