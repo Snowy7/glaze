@@ -10,7 +10,6 @@ mod handoff;
 pub mod layout;
 pub mod look;
 pub mod manifest;
-pub mod media;
 pub mod net;
 pub mod pick;
 pub mod plugins;

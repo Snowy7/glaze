@@ -30,8 +30,6 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 workspace = true
 features = [
   "Foundation",
-  "Media_Control",
-  "Storage_Streams",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
