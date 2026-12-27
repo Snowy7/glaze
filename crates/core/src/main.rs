@@ -130,7 +130,7 @@ fn run() -> Result<()> {
             MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
             u32::from(b'B'),
         ) {
-            log::warn!("transparency board hotkey Ctrl+Alt+Shift+B unavailable: {e}");
+            log::warn!("the board's hotkey Ctrl+Alt+Shift+B: {e}");
         }
     }
     let exe = std::env::current_exe()?;
@@ -145,9 +145,6 @@ fn run() -> Result<()> {
     bars::wait_for_shell();
     bars::stop_leftover()?;
     glaze_desktop::tiling_recovery::restore_pending();
-    if let Err(e) = glaze_desktop::boot_session::purge_stale() {
-        log::warn!("purging stale board session: {e:#}");
-    }
     // The shell paints before acquiring the taskbar journal and hiding Explorer. Start it
     // before the wallpaper and all of core's optional work.
     startup::ready("core", "shell_spawn_begin_ms");
@@ -328,7 +325,7 @@ fn run() -> Result<()> {
         }
         for _ in 0..pumped.next_wallpaper { rotation.next(); }
         if pumped.toggle_board {
-            toggle_transparency_board(&exe);
+            toggle_board(&exe);
         }
         match pumped.signal {
             Some(Signal::Panic) => {
@@ -438,8 +435,10 @@ fn run() -> Result<()> {
         log::error!("putting the Windows wallpaper back: {e:#}");
     }
     // SAFETY: unregisters the hotkeys this thread registered.
-    let _ = unsafe { UnregisterHotKey(None, PANIC_HOTKEY) };
-    let _ = unsafe { UnregisterHotKey(None, BOARD_HOTKEY) };
+    unsafe {
+        let _ = UnregisterHotKey(None, PANIC_HOTKEY);
+        let _ = UnregisterHotKey(None, BOARD_HOTKEY);
+    }
     log::info!("desktop restored");
     // A session without Explorer has no taskbar once ours is gone. `--restore` sees to it itself:
     // it knows whether Glaze comes back in a moment.
@@ -512,8 +511,8 @@ enum Signal {
     Panic,
 }
 
-/// Toggles the live Transparency Board inside `glaze-capture.exe`.
-fn toggle_transparency_board(core_exe: &std::path::Path) {
+/// Opens Capture's board, to draw over the screen, or closes it.
+fn toggle_board(core_exe: &std::path::Path) {
     let capture = core_exe.with_file_name("glaze-capture.exe");
     if !capture.is_file() {
         log::warn!("glaze-capture.exe not found beside glaze-core.exe");
@@ -530,7 +529,7 @@ struct Pumped {
     /// The most urgent request in the queue.
     signal: Option<Signal>,
     next_wallpaper: usize,
-    /// Transparency Board hotkey pressed (`Ctrl+Alt+Shift+B`).
+    /// The board's hotkey was pressed (`Ctrl+Alt+Shift+B`).
     toggle_board: bool,
     /// `config.json` changed: the theme (and its styling) may have too.
     config_changed: bool,

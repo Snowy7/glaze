@@ -32,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_NULL,
-    WM_QUERYENDSESSION, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_NULL, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -229,13 +229,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_CONFIG_CHANGED => {
             update_tooltip(hwnd);
-            LRESULT(0)
-        }
-        WM_QUERYENDSESSION => LRESULT(1),
-        WM_ENDSESSION => {
-            if wparam.0 != 0 {
-                let _ = glaze_desktop::boot_session::clear_all();
-            }
             LRESULT(0)
         }
         // Explorer restarted: its tray is empty again.
@@ -505,7 +498,7 @@ fn show_menu(hwnd: HWND, data: MenuData) {
         if let Some(shown) = floating {
             append(menu, MF_STRING | check(shown), ID_OVERLAY_WIDGETS, "Floating widgets");
         }
-        append(menu, MF_STRING, ID_BOARD, "Transparency Board");
+        append(menu, MF_STRING, ID_BOARD, "Draw on the screen");
         append(menu, MF_POPUP, bars_menu.0 as usize, "Bars");
         // Desktop: what Explorer's own View menu offers, and Glaze's menu switches. The state
         // comes from Explorer over COM (with a timeout); without it the marks are left off.
@@ -626,7 +619,7 @@ fn execute(hwnd: HWND, chosen: usize, themes: &[String]) {
         }
         Some(Command::ToggleBoard) => {
             if let Ok(exe) = std::env::current_exe() {
-                crate::toggle_transparency_board(&exe);
+                crate::toggle_board(&exe);
             }
         }
         // SAFETY: posts WM_QUIT to this thread's queue; the supervisor loop cleans up.

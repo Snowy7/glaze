@@ -9,14 +9,14 @@ use glaze_app::{
     glaze_ui::{
         Cursor, Image, Op, Point, Rect, Rgba, Role, TextRole,
         el::{
-            self, Align, El, Handled, Justify, KeyCode, PointerEvent, PointerPhase, Tx, col, el, grid, row, text,
-            text_input, token,
+            self, Align, El, Handled, Justify, KeyCode, PointerEvent, PointerPhase, Tx, col, el, grid, row, text, token,
         },
         icons::Icon,
     },
     icons,
     kit::{Button, ButtonKind, Dialog, Segmented, Slider},
-    marks::{self, COLOURS, Grip, Mark, Paper, Shape, WIDTHS},
+    marks::{self, Form, Grip, Mark, Paper, Shape},
+    pad::{self, Pad, Sheet, Tool},
     parts::{self, TITLE, TitleBar},
     picture,
 };
@@ -45,24 +45,31 @@ pub enum Mode {
     Frame,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tool {
-    Move,
-    Step,
-    Pen,
-    Marker,
-    Arrow,
-    Box,
-    Text,
-    Cover,
-    Blur,
+/// The picture's marks for the tools, with the undo they share with every other change.
+struct Drawing<'a> {
+    changes: &'a mut Changes,
+    undo: &'a mut Vec<Changes>,
+    redo: &'a mut Vec<Changes>,
+    sliding: &'a mut Option<usize>,
 }
-
-/// What a press on the picture is doing until it ends.
-enum Held {
-    Crop(Grip, Rect),
-    Drawing,
-    Moving(usize),
+impl Sheet for Drawing<'_> {
+    fn marks(&mut self) -> &mut Vec<Mark> {
+        &mut self.changes.marks
+    }
+    fn keep(&mut self, before: Vec<Mark>) {
+        let mut changes = self.changes.clone();
+        changes.marks = before;
+        remember(self.undo, self.redo, changes);
+        *self.sliding = None;
+    }
+}
+/// One more step to take back.
+fn remember(undo: &mut Vec<Changes>, redo: &mut Vec<Changes>, before: Changes) {
+    if undo.len() >= 80 {
+        undo.remove(0);
+    }
+    undo.push(before);
+    redo.clear();
 }
 
 type Preview = (Arc<Image>, Changes);
@@ -95,13 +102,10 @@ pub struct Editor {
     desktop: Option<Arc<Image>>,
     soft: RefCell<Option<Soft>>,
     ratio: usize,
-    tool: Tool,
-    colour: usize,
-    width: usize,
-    held: Option<Held>,
-    chosen: Option<usize>,
-    /// Text being typed, at its place.
-    typing: Option<(Point, String)>,
+    /// What it is drawn on with.
+    pad: Pad,
+    /// The crop frame's grip, and the frame when it was taken.
+    held: Option<(Grip, Rect)>,
     pub saving: bool,
     pub leaving: bool,
     pub checking: bool,
@@ -112,6 +116,7 @@ impl Editor {
     pub fn new(path: Option<PathBuf>, image: Image, mode: Mode) -> Self {
         let changes = Changes::new((image.width, image.height));
         let original = Arc::new(image);
+        let line = marks::line_width(changes.size);
         let draft = if original.width.max(original.height) > 2400 {
             Arc::new(picture::fitted((*original).clone(), 1200, 1200))
         } else {
@@ -134,12 +139,8 @@ impl Editor {
             desktop: None,
             soft: RefCell::default(),
             ratio: 0,
-            tool: Tool::Arrow,
-            colour: 0,
-            width: 1,
+            pad: Pad::new(Tool::Pen, true, line, 1.0),
             held: None,
-            chosen: None,
-            typing: None,
             saving: false,
             checking: false,
             proposals: vec![],
@@ -180,7 +181,7 @@ impl Editor {
     }
     pub fn enter(&mut self, mode: Mode, handle: &Handle<Message>) {
         self.finish_text();
-        self.chosen = None;
+        self.pad.let_go();
         self.mode = mode;
         if mode == Mode::Frame && self.desktop.is_none() {
             handle.spawn("photo-desktop", |h| {
@@ -189,6 +190,12 @@ impl Editor {
                 }
             });
         }
+    }
+    /// Puts some marks in, for a picture of the drawing.
+    pub fn sample(&mut self) {
+        let scale = marks::line_width(self.changes.size) / 3.0;
+        self.changes.marks = pad::samples(self.changes.crop, scale);
+        self.pad.choose_last(&self.changes.marks);
     }
     pub fn has_desktop(&mut self, image: Arc<Image>) {
         self.desktop = Some(image);
@@ -231,16 +238,17 @@ impl Editor {
         self.checking || !self.proposals.is_empty()
     }
     pub fn is_changed(&self) -> bool {
-        self.changes != Changes::new((self.original.width, self.original.height)) || self.typing.is_some()
+        self.changes != Changes::new((self.original.width, self.original.height)) || self.pad.is_typing()
     }
     /// Remembers how things are before a change.
     fn step(&mut self) {
-        if self.undo.len() >= 80 {
-            self.undo.remove(0);
-        }
-        self.undo.push(self.changes.clone());
-        self.redo.clear();
+        remember(&mut self.undo, &mut self.redo, self.changes.clone());
         self.sliding = None;
+    }
+    /// Gives the pad the marks to work on.
+    fn drawing<T>(&mut self, how: impl FnOnce(&mut Pad, &mut Drawing) -> T) -> T {
+        let Self { pad, changes, undo, redo, sliding, .. } = self;
+        how(pad, &mut Drawing { changes, undo, redo, sliding })
     }
     pub fn check(&mut self, handle: &Handle<Message>) {
         self.finish_text();
@@ -259,12 +267,8 @@ impl Editor {
     fn covers(&self) -> impl Iterator<Item = Mark> + '_ {
         self.proposals.iter().filter(|d| d.selected).map(|d| {
             let b = d.bounds;
-            Mark {
-                shape: Shape::Cover(Point::new(b.left, b.top), Point::new(b.right, b.bottom)),
-                colour: COLOURS[5].1,
-                width: 1.,
-                filled: false,
-            }
+            let (from, to) = (Point::new(b.left, b.top), Point::new(b.right, b.bottom));
+            Mark::new(Shape::Form(Form::Cover, from, to), marks::BLACK, 1.)
         })
     }
     fn apply_covers(&mut self) {
@@ -293,7 +297,7 @@ impl Editor {
         };
     }
     pub fn undo(&mut self, back: bool) {
-        self.typing = None;
+        self.pad.let_go();
         let (from, to) = if back {
             (&mut self.undo, &mut self.redo)
         } else {
@@ -301,7 +305,6 @@ impl Editor {
         };
         if let Some(changes) = from.pop() {
             to.push(std::mem::replace(&mut self.changes, changes));
-            self.chosen = None;
             self.sliding = None;
             self.develop();
         }
@@ -331,30 +334,8 @@ impl Editor {
             self.changes.crop = edit::shaped(self.changes.crop, ratio, self.changes.size);
         }
     }
-    pub fn delete_mark(&mut self) -> bool {
-        let Some(index) = self.chosen.take().filter(|i| *i < self.changes.marks.len()) else {
-            return false;
-        };
-        self.step();
-        self.changes.marks.remove(index);
-        true
-    }
     pub fn finish_text(&mut self) {
-        if let Some((at, text)) = self.typing.take() {
-            let mark = self.mark(Shape::Text(at, text.trim().into()));
-            if !mark.is_speck() {
-                self.step();
-                self.changes.marks.push(mark);
-            }
-        }
-    }
-    fn mark(&self, shape: Shape) -> Mark {
-        Mark {
-            shape,
-            colour: COLOURS[self.colour].1,
-            width: marks::line_width(self.changes.size) * WIDTHS[self.width].1,
-            filled: false,
-        }
+        self.drawing(|pad, on| pad.finish_text(on));
     }
     /// Makes the finished picture on a worker.
     pub fn finish(
@@ -918,55 +899,16 @@ fn light_panel(editor: &Editor) -> Vec<El<Photos>> {
 }
 
 fn draw_panel(editor: &Editor) -> Vec<El<Photos>> {
-    let tools = [
-        (Tool::Arrow, icons::ARROW, "Arrow"),
-        (Tool::Box, icons::SQUARE, "Box"),
-        (Tool::Pen, Icon::Edit, "Pen"),
-        (Tool::Marker, icons::HIGHLIGHTER, "Highlight"),
-        (Tool::Text, icons::TEXT, "Text"),
-        (Tool::Blur, icons::BLUR, "Blur"),
-        (Tool::Cover, Icon::Lock, "Solid cover"),
-        (Tool::Step, Icon::Info, "Numbered step"),
-        (Tool::Move, Icon::Pointer, "Move"),
-    ]
-    .map(|(tool, glyph, name)| {
-        let symbol = if tool == Tool::Step {
-            text("①")
-        } else {
-            el::icon(glyph).size(18.)
-        };
-        choice(format!("tool/{name}"), name, tool == editor.tool, symbol, move |e| {
-            e.finish_text();
-            e.chosen = None;
-            e.tool = tool;
-        })
-        .tooltip(match tool {
-            Tool::Blur | Tool::Cover => {
-                "Blur and pixels can sometimes be reversed. A solid cover removes the detail in the saved copy."
-            }
-            _ => name,
-        })
-    });
-    let colours = COLOURS.iter().enumerate().map(|(i, (name, colour))| {
-        let on = i == editor.colour;
-        el().key(format!("colour/{name}"))
-            .size(28.0)
-            .radius(14.0)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .role(Role::RadioButton)
-            .label(*name)
-            .checked(on)
-            .border(2.0, if on { token::ACCENT } else { Rgba::TRANSPARENT.into() })
-            .on_press(move |m: &mut Photos| {
-                if let Some(editor) = &mut m.editor {
-                    editor.colour = i;
-                    editor.restyle();
-                }
-            })
-            .child(el().size(18.0).radius(9.0).fill(*colour).border(1.0, token::SEPARATOR))
-    });
-    let mut rows = vec![label("Tool"), grid(3).gap(8.0).children(tools)];
+    // The tools in two rows, each with its key; what each of them can be is under it.
+    let mut rows = vec![grid(5).gap(2.0).children(editor.pad.tools(with).into_iter().map(|tool| tool.w_full()))];
+    if editor.pad.tool() == Tool::Form(Form::Blur) {
+        rows.push(
+            text("Blur can be reversed. Use Solid cover for private details.")
+                .wrap(3)
+                .color(token::SECONDARY),
+        );
+    }
+    rows.push(editor.pad.panel(&editor.changes.marks, with));
     if editor.proposals.is_empty() {
         rows.push(
             Button::new(if editor.checking {
@@ -974,6 +916,7 @@ fn draw_panel(editor: &Editor) -> Vec<El<Photos>> {
             } else {
                 "Cover private details"
             })
+            .kind(ButtonKind::Gray)
             .key("privacy")
             .icon(Icon::Lock)
             .disabled(editor.checking)
@@ -1028,55 +971,13 @@ fn draw_panel(editor: &Editor) -> Vec<El<Photos>> {
         );
         return rows;
     }
-    if editor.tool != Tool::Blur {
-        rows.extend([
-            el().h(4.0),
-            label("Color"),
-            row().gap(3.0).children(colours),
-            el().h(4.0),
-            label("Width"),
-            Segmented::new("Width", WIDTHS.map(|(name, _)| name), editor.width)
-                .key("width")
-                .on_change(|m: &mut Photos, index| {
-                    if let Some(editor) = &mut m.editor {
-                        editor.width = index;
-                        editor.restyle();
-                    }
-                })
-                .build(),
-        ]);
-    } else {
-        rows.push(
-            text("Blur can be reversed. Use Solid cover for private details.")
-                .wrap(3)
-                .color(token::SECONDARY),
-        );
-    }
-    if editor.chosen.is_some() {
-        rows.push(
-            Button::new("Delete mark")
-                .key("delete-mark")
-                .kind(ButtonKind::Destructive)
-                .on_press(|m: &mut Photos| {
-                    if let Some(editor) = &mut m.editor {
-                        editor.delete_mark();
-                    }
-                })
-                .build(),
-        );
-    }
     rows
 }
 
-impl Editor {
-    /// Gives the chosen mark the current colour and width.
-    fn restyle(&mut self) {
-        let style = self.mark(Shape::Pen(Vec::new()));
-        if let Some(index) = self.chosen.filter(|i| *i < self.changes.marks.len()) {
-            self.step();
-            let mark = &mut self.changes.marks[index];
-            (mark.colour, mark.width) = (style.colour, style.width);
-        }
+/// The pad and the marks of the picture in the editor.
+fn with(m: &mut Photos, how: &mut dyn FnMut(&mut Pad, &mut dyn Sheet)) {
+    if let Some(editor) = &mut m.editor {
+        editor.drawing(|pad, on| how(pad, on));
     }
 }
 
@@ -1090,7 +991,10 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
     let (canvas, frame, k) = editor.place(&m.window);
     let area = editor.area();
     let s = m.window.scale();
-    let device = |r: Rect| Rect::new(r.left * s, r.top * s, r.width() * s, r.height() * s);
+    // Counted from the window's corner, as it is painted: marks that stay as they were aren't
+    // made again then.
+    let top = TITLE * s;
+    let device = |r: Rect| Rect::new(r.left * s, r.top * s + top, r.width() * s, r.height() * s);
     let mut under = Vec::new();
     let mut radius = 0.0;
     if let Some(set) = editor.framed() {
@@ -1103,15 +1007,12 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         radius = set.radius(frame);
     }
     let paper = Paper {
-        picture: &editor.shown,
+        picture: Some(&editor.shown),
         full: editor.changes.size,
-        origin: Point::new((frame.left - area.left * k) * s, (frame.top - area.top * k) * s),
+        origin: Point::new((frame.left - area.left * k) * s, (frame.top - area.top * k) * s + top),
         k: k * s,
     };
-    let mut ops = Vec::new();
-    for mark in marks::ordered(&editor.changes.marks) {
-        mark.draw(&mut ops, &paper);
-    }
+    let mut ops = editor.pad.draw(&editor.changes.marks, &paper);
     if editor.mode == Mode::Draw {
         for mark in editor.covers() {
             mark.draw(&mut ops, &paper);
@@ -1124,20 +1025,8 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         radius: radius * s,
         ops: ops.into(),
     }];
-    if let Some(mark) = editor.chosen.and_then(|i| editor.changes.marks.get(i)) {
-        let b = mark.bounds();
-        over.push(Op::Stroke {
-            rect: Rect::new(
-                paper.origin.x + b.left * paper.k,
-                paper.origin.y + b.top * paper.k,
-                b.width() * paper.k,
-                b.height() * paper.k,
-            )
-            .inflate(4.0 * s),
-            radius: 6.0 * s,
-            width: 1.5 * s,
-            color: Rgba::new(0.35, 0.62, 1.0, 1.0),
-        });
+    if editor.mode == Mode::Draw {
+        over.extend(editor.pad.draw_chosen(&editor.changes.marks, &paper, s));
     }
     if editor.mode == Mode::Crop {
         let c = editor.changes.crop;
@@ -1159,7 +1048,9 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         el::paint(move |f, rect, _| {
             for op in &ops {
                 let mut op = op.clone();
-                op.translate(rect.left, rect.top);
+                if (rect.left, rect.top) != (0.0, top) {
+                    op.translate(rect.left, rect.top - top);
+                }
                 f.push(op);
             }
         })
@@ -1168,17 +1059,21 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         .h_full()
     };
     let size = (editor.changes.size.0 * k, editor.changes.size.1 * k);
-    let mut stage = el()
+    let typing = (frame.left - area.left * k, frame.top - area.top * k);
+    el()
         .key("canvas")
         .clip()
         .fill(parts::STAGE)
-        .cursor(match (editor.mode, editor.tool) {
-            (Mode::Light | Mode::Frame, _) => Cursor::Arrow,
-            (Mode::Crop, _) | (_, Tool::Move) => Cursor::Move,
-            (_, Tool::Text) => Cursor::Text,
-            _ => Cursor::Crosshair,
+        .cursor(match editor.mode {
+            Mode::Light | Mode::Frame => Cursor::Arrow,
+            Mode::Crop => Cursor::Move,
+            Mode::Draw => editor.pad.cursor(),
         })
         .on_pointer(pointer)
+        .on_wheel(|m: &mut Photos, e, _| {
+            let editor = m.editor.as_mut().filter(|e| e.mode == Mode::Draw && !e.reviewing());
+            editor.is_some_and(|editor| editor.drawing(|pad, on| pad.wheel(on, e.delta)))
+        })
         .children((!under.is_empty()).then(|| layer(under)))
         .child(
             el().absolute(frame.left, frame.top)
@@ -1195,35 +1090,8 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
                         .h(size.1),
                 ),
         )
-        .child(layer(over));
-    if let Some((at, typed)) = &editor.typing {
-        // As wide as what is typed, with room for the next letter.
-        let style = editor.mark(Shape::Text(*at, format!("{typed}mm").into()));
-        let wide = (style.bounds().width() * k).max(90.0);
-        stage = stage.child(
-            text_input("typing")
-                .value(typed.as_str())
-                .label("Text")
-                .placeholder("Text")
-                .weight(600)
-                .text_size((style.text_size() * k).max(9.0))
-                .focus_ring(false)
-                .color(style.colour)
-                .absolute(frame.left + (at.x - area.left) * k, frame.top + (at.y - area.top) * k)
-                .w(wide)
-                .on_input(|m: &mut Photos, text| {
-                    if let Some((_, typed)) = m.editor.as_mut().and_then(|e| e.typing.as_mut()) {
-                        *typed = text.into();
-                    }
-                })
-                .on_submit(|m: &mut Photos, _| {
-                    if let Some(editor) = &mut m.editor {
-                        editor.finish_text();
-                    }
-                }),
-        );
-    }
-    stage
+        .child(layer(over))
+        .children(editor.pad.field(with, typing, k))
 }
 
 /// The frame that stays, with what goes away darkened. Everything is in device pixels.
@@ -1314,99 +1182,46 @@ fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
         (e.local.x - frame.left) / k + area.left,
         (e.local.y - frame.top) / k + area.top,
     );
-    match (e.phase, editor.mode) {
-        (PointerPhase::Hover, _) | (_, Mode::Light | Mode::Frame) => false,
-        (PointerPhase::Down, Mode::Crop) => {
-            let Some(grip) = marks::grip(editor.changes.crop, at, REACH / k) else {
-                return false;
-            };
-            editor.step();
-            editor.held = Some(Held::Crop(grip, editor.changes.crop));
-            true
-        }
-        (PointerPhase::Down, Mode::Draw) => {
-            let typing = editor.typing.is_some();
-            editor.finish_text();
-            editor.press(at, typing, tx);
-            true
-        }
-        (PointerPhase::Move, _) => {
-            tx.instant();
-            match editor.held {
-                Some(Held::Crop(grip, start)) => {
-                    let travel = e.travel();
-                    let ratio = editor.ratio_value();
-                    editor.changes.crop =
-                        marks::drag(start, grip, (travel.x / k, travel.y / k), ratio, editor.changes.size);
-                }
-                Some(Held::Drawing) => {
-                    if let Some(mark) = editor.changes.marks.last_mut() {
-                        mark.shape.extend(at, e.mods.shift);
-                    }
-                }
-                Some(Held::Moving(index)) => {
-                    if let Some(mark) = editor.changes.marks.get_mut(index) {
-                        mark.shape.shift(e.delta.x / k, e.delta.y / k);
-                    }
-                }
-                None => return false,
+    match editor.mode {
+        Mode::Light | Mode::Frame => false,
+        Mode::Draw => {
+            if e.phase == PointerPhase::Move {
+                tx.instant();
             }
-            true
+            let line = marks::line_width(editor.changes.size);
+            editor.drawing(|pad, on| {
+                pad.fit(line, 1.0 / k);
+                pad.pointer(on, e, at, tx)
+            })
         }
-        (PointerPhase::Up, _) => {
-            // The last stretch may come with the release itself.
-            if let (Some(Held::Drawing), Some(mark)) = (&editor.held, editor.changes.marks.last_mut()) {
-                mark.shape.extend(at, e.mods.shift);
+        Mode::Crop => match e.phase {
+            PointerPhase::Hover => false,
+            PointerPhase::Down => {
+                let Some(grip) = marks::grip(editor.changes.crop, at, REACH / k) else { return false };
+                editor.step();
+                editor.held = Some((grip, editor.changes.crop));
+                true
             }
-            editor.release()
-        }
-        (PointerPhase::Cancel, _) => editor.release(),
-    }
-}
-
-impl Editor {
-    fn press(&mut self, at: Point, was_typing: bool, tx: &mut Tx) {
-        let shape = match self.tool {
-            Tool::Text => {
-                // A press beside the text being typed ends it, rather than starting another.
-                if !was_typing {
-                    let size = self.mark(Shape::Pen(Vec::new())).text_size();
-                    self.typing = Some((Point::new(at.x, at.y - size * 0.7), String::new()));
-                    tx.focus("typing");
+            PointerPhase::Move => {
+                let Some((grip, start)) = editor.held else { return false };
+                tx.instant();
+                let travel = e.travel();
+                let ratio = editor.ratio_value();
+                let by = (travel.x / k, travel.y / k);
+                editor.changes.crop = marks::drag(start, grip, by, ratio, editor.changes.size);
+                true
+            }
+            PointerPhase::Up | PointerPhase::Cancel => {
+                if editor.held.take().is_none() {
+                    return false;
                 }
-                return;
-            }
-            Tool::Move => {
-                self.chosen = self.changes.marks.iter().rposition(|mark| mark.bounds().contains(at));
-                if let Some(index) = self.chosen {
-                    self.step();
-                    self.held = Some(Held::Moving(index));
+                // A press that changed nothing isn't a step to undo.
+                if editor.undo.last() == Some(&editor.changes) {
+                    editor.undo.pop();
                 }
-                return;
+                true
             }
-            Tool::Step => Shape::Step(at, marks::next_step(&self.changes.marks)),
-            Tool::Pen => Shape::Pen(vec![at]),
-            Tool::Marker => Shape::Marker(at, at),
-            Tool::Arrow => Shape::Arrow(at, at),
-            Tool::Box => Shape::Box(at, at),
-            Tool::Cover => Shape::Cover(at, at),
-            Tool::Blur => Shape::Blur(at, at),
-        };
-        self.step();
-        let mark = self.mark(shape);
-        self.changes.marks.push(mark);
-        self.held = Some(Held::Drawing);
-    }
-    fn release(&mut self) -> bool {
-        let Some(held) = self.held.take() else { return false };
-        // A press that changed nothing isn't a step to undo.
-        let speck = matches!(held, Held::Drawing) && self.changes.marks.last().is_some_and(Mark::is_speck);
-        if (speck || self.undo.last() == Some(&self.changes))
-            && let Some(before) = self.undo.pop()
-        {
-            self.changes = before;
-        }
-        true
+        },
     }
 }
 
@@ -1423,14 +1238,13 @@ pub fn keys(m: &mut Photos, key: KeyCode, tx: &mut Tx) -> Handled {
         return Handled::No;
     }
     let letter = |c| key == KeyCode::of(c);
-    if key == KeyCode::SPACE && editor.typing.is_none() {
+    let busy = editor.pad.is_typing() || editor.pad.is_held();
+    if key == KeyCode::SPACE && !busy {
         editor.before = true;
+    } else if editor.mode == Mode::Draw && editor.drawing(|pad, on| pad.key(on, key, mods)) {
+        // One of the tools took it.
     } else if key == KeyCode::ESCAPE {
-        if editor.typing.take().is_none() {
-            m.leave();
-        }
-    } else if key == KeyCode::DELETE || key == KeyCode::BACKSPACE {
-        return editor.delete_mark().into();
+        m.leave();
     } else if !mods.ctrl {
         return Handled::No;
     } else if letter('Z') {
@@ -1512,35 +1326,23 @@ mod tests {
     }
 
     #[test]
-    fn a_click_that_draws_nothing_leaves_nothing_behind() {
+    fn marks_and_other_changes_are_taken_back_one_after_the_other() {
         let mut e = editor();
-        let mut tx = Tx::default();
-        e.press(Point::new(20.0, 20.0), false, &mut tx);
-        assert!(e.release());
-        assert!(!e.is_changed() && e.undo.is_empty());
-        e.press(Point::new(20.0, 20.0), false, &mut tx);
-        e.changes.marks[0].shape.extend(Point::new(90.0, 60.0), false);
-        e.release();
-        assert_eq!((e.changes.marks.len(), e.undo.len()), (1, 1));
-        // Taken hold of and dropped again: still one step.
-        e.tool = Tool::Move;
-        e.press(Point::new(50.0, 40.0), false, &mut tx);
-        assert_eq!(e.chosen, Some(0));
-        e.release();
-        assert_eq!(e.undo.len(), 1);
-        assert!(e.delete_mark() && e.changes.marks.is_empty());
+        let box_ = Mark::new(Shape::Form(Form::Box, Point::new(20., 20.), Point::new(90., 60.)), marks::BLACK, 3.);
+        e.light(0, 0.2);
+        e.drawing(|_, on| {
+            let before = on.marks().clone();
+            on.marks().push(box_.clone());
+            on.keep(before);
+        });
+        // The same slider again is a step of its own after a mark.
+        e.light(0, 0.4);
+        assert_eq!((e.undo.len(), e.undo[2].description(&e.undo[1])), (3, "Markup"));
         e.undo(true);
-        assert_eq!(e.changes.marks.len(), 1);
-    }
-
-    #[test]
-    fn typed_text_becomes_a_mark_only_when_there_is_some() {
-        let mut e = editor();
-        e.typing = Some((Point::new(5.0, 5.0), "  ".into()));
-        e.finish_text();
-        assert!(e.changes.marks.is_empty());
-        e.typing = Some((Point::new(5.0, 5.0), "Here ".into()));
-        e.finish_text();
-        assert!(matches!(&e.changes.marks[0].shape, Shape::Text(_, text) if &**text == "Here"));
+        assert_eq!((e.changes.light.exposure, e.changes.marks.len()), (0.2, 1));
+        e.undo(true);
+        assert_eq!((e.changes.light.exposure, e.changes.marks.len()), (0.2, 0));
+        e.undo(false);
+        assert_eq!(e.changes.marks, [box_]);
     }
 }

@@ -646,7 +646,9 @@ impl Bars {
         self.services.model.more.short.take()
     }
     pub fn can_open_flyouts(&self) -> bool {
-        !self.asleep && self.bars.iter().any(Bar::shows_content)
+        !self.asleep && self.bars.iter().any(|bar| {
+            if self.game_active { bar.shows_content() } else { bar.can_host_flyouts() }
+        })
     }
     /// Whether Explorer (or `glaze-logon` in its place) started anew since the last call.
     pub fn take_explorer_change(&mut self) -> bool {
@@ -912,7 +914,10 @@ impl Bars {
         use glaze_desktop::hold::Fact;
         match Fact::from_wparam(wparam) {
             Some(Fact::DisplayOff) => self.display_off = lparam != 0,
-            Some(Fact::SessionLocked) => self.locked = lparam != 0,
+            Some(Fact::SessionLocked) if self.locked != (lparam != 0) => {
+                self.locked = lparam != 0;
+                WinKey::session_changed(self.locked);
+            }
             Some(Fact::OnBattery) if self.config.performance == config::Performance::Auto => {
                 self.config_changed();
                 crate::inbox::post(crate::inbox::WM_CONFIG, 0);
@@ -1177,7 +1182,10 @@ impl Bars {
                     b.windows(&windows);
                 }
             }
-            let fullscreen = fullscreen_app_monitor()
+            // F11 can change fullscreen without changing the foreground HWND.
+            let fullscreen = fullscreen_app_monitor();
+            WinKey::set_fullscreen(fullscreen.is_some());
+            let fullscreen = fullscreen
                 .and_then(|rect| monitor_infos().into_iter().find(|m| m.rect == rect))
                 .map(|m| m.device);
             if fullscreen.is_some() {
@@ -3025,7 +3033,7 @@ impl Bars {
                     WorkspacePrevious => system::switch_desktop(Direction::Left),
                     Lock => system::power(PowerAction::Lock),
                     Explorer => system::open("explorer.exe".into()),
-                    TransparencyBoard => {
+                    Board => {
                         if let Ok(exe) = std::env::current_exe() {
                             let capture = exe.with_file_name("glaze-capture.exe");
                             if capture.is_file() {

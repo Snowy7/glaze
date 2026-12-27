@@ -293,7 +293,7 @@ mod tests {
     use super::*;
     use glaze_app::{
         glaze_ui::Rgba,
-        marks::{Shape, drag, grip},
+        marks::{Form, Mark, Shape, drag, grip},
     };
 
     const RED: Rgba = Rgba::new(1.0, 0.0, 0.0, 1.0);
@@ -335,12 +335,7 @@ mod tests {
         let image = sample();
         let mut changes = Changes::new((4, 2));
         // On the shade 6 pixel, at (2, 1).
-        changes.marks.push(Mark {
-            shape: Shape::Pen(vec![Point::new(2.5, 1.5)]),
-            colour: RED,
-            width: 1.0,
-            filled: false,
-        });
+        changes.marks.push(Mark::new(Shape::Pen(vec![Point::new(2.5, 1.5)]), RED, 1.0));
         changes.crop = Rect::new(2.0, 1.0, 1.0, 1.0);
         type Step = fn(&mut Changes);
         let steps: [Step; 6] = [
@@ -410,12 +405,8 @@ mod tests {
         };
         let mut changes = Changes::new((80, 40));
         changes.light.exposure = 0.5;
-        changes.marks.push(Mark {
-            shape: Shape::Marker(Point::new(0.0, 20.0), Point::new(80.0, 20.0)),
-            colour: RED,
-            width: 2.0,
-            filled: false,
-        });
+        let line = vec![Point::new(0.0, 20.0), Point::new(80.0, 20.0)];
+        changes.marks.push(Mark::new(Shape::Highlight(line), RED, 2.0));
         changes.crop = Rect::new(10.0, 10.0, 40.0, 20.0);
         let done = changes.finish(&grey, None)?;
         assert_eq!((done.width, done.height), (40, 20));
@@ -440,12 +431,7 @@ mod tests {
         };
         let mut changes = Changes::new((120, 60));
         let area = (Point::new(110.0, 50.0), Point::new(10.0, 10.0));
-        changes.marks.push(Mark {
-            shape: Shape::Blur(area.0, area.1),
-            colour: RED,
-            width: 2.0,
-            filled: false,
-        });
+        changes.marks.push(Mark::new(Shape::Form(Form::Blur, area.0, area.1), RED, 2.0));
         let done = changes.finish(&stripes, None)?;
         let inside: Vec<u8> = (20..100).map(|x| done.pixel(x, 30)[1]).collect();
         let spread = inside.iter().max().unwrap() - inside.iter().min().unwrap();

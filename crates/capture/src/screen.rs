@@ -41,29 +41,37 @@ pub fn pointer() -> (i32, i32) {
     (at.x, at.y)
 }
 
-/// Captures one monitor's current desktop pixels (without the pointer), for live board export.
-pub fn capture_monitor(monitor: &glaze_desktop::Monitor) -> Result<Image> {
-    pixels(
-        (
-            monitor.rect.x,
-            monitor.rect.y,
-            monitor.rect.width,
-            monitor.rect.height,
-        ),
-        false,
-    )
+/// One display as it is now, without the pointer.
+pub fn of(display: &glaze_desktop::Monitor) -> Result<Image> {
+    let rect = display.rect;
+    pixels((rect.x, rect.y, rect.width, rect.height), false)
 }
 
 /// Takes every display at once, with the pointer drawn in when asked.
 pub fn freeze(with_pointer: bool) -> Result<Vec<Display>> {
-    let windows = windows();
-    let displays: Vec<Display> = glaze_desktop::monitor_infos()
-        .into_iter()
-        .filter_map(|monitor| {
+    Ok(freeze_beside(with_pointer, || ())?.0)
+}
+
+/// [`freeze`], with something else that has to be done anyway while the pixels come: that is what
+/// a person who pressed the key waits for.
+pub fn freeze_beside<T>(with_pointer: bool, beside: impl FnOnce() -> T) -> Result<(Vec<Display>, T)> {
+    let monitors = glaze_desktop::monitor_infos();
+    let grab = || monitors.iter().map(|monitor| {
+        let (x, y, w, h) = (monitor.rect.x, monitor.rect.y, monitor.rect.width, monitor.rect.height);
+        pixels((x, y, w, h), with_pointer)
+            .inspect_err(|error| log::warn!("capturing the display at {x},{y}: {error:#}"))
+            .ok()
+    }).collect::<Vec<_>>();
+    let (images, windows, done) = std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().name("freeze".into()).spawn_scoped(scope, grab).ok();
+        let (windows, done) = (windows(), beside());
+        (worker.and_then(|worker| worker.join().ok()).unwrap_or_else(grab), windows, done)
+    });
+    let displays: Vec<Display> = monitors
+        .iter()
+        .zip(images)
+        .filter_map(|(monitor, image)| {
             let (x, y, w, h) = (monitor.rect.x, monitor.rect.y, monitor.rect.width, monitor.rect.height);
-            let image = pixels((x, y, w, h), with_pointer)
-                .inspect_err(|error| log::warn!("capturing the display at {x},{y}: {error:#}"))
-                .ok()?;
             let whole = Rect::new(0.0, 0.0, w as f32, h as f32);
             let windows = windows
                 .iter()
@@ -84,13 +92,13 @@ pub fn freeze(with_pointer: bool) -> Result<Vec<Display>> {
             Some(Display {
                 at: (x, y),
                 scale: monitor.dpi as f32 / 96.0,
-                image: Arc::new(image),
+                image: Arc::new(image?),
                 windows,
             })
         })
         .collect();
     ensure!(!displays.is_empty(), "Windows wouldn't give a picture of the screen");
-    Ok(displays)
+    Ok((displays, done))
 }
 
 /// All displays as one picture, as they stand on the desk. Where there is none stays clear.
@@ -153,10 +161,10 @@ fn pixels((x, y, w, h): (i32, i32, i32, i32), with_pointer: bool) -> Result<Imag
             let _ = GdiFlush();
             SelectObject(dc, old);
             copied.context("copying the screen")?;
-            let mut pixels = std::slice::from_raw_parts(bits.cast::<u8>(), w as usize * h as usize * 4).to_vec();
+            let pixels = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), w as usize * h as usize);
             // GDI leaves the alpha at whatever it was; a screen is opaque.
-            pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-            Ok(pixels)
+            let opaque: Vec<_> = pixels.iter().map(|[b, g, r, _]| [*b, *g, *r, 255]).collect();
+            Ok(opaque.into_flattened())
         })();
         if let Ok(bitmap) = bitmap {
             let _ = DeleteObject(bitmap.into());
@@ -208,6 +216,12 @@ fn windows() -> Vec<(RECT, isize)> {
             }
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             if style & WS_EX_TRANSPARENT.0 != 0 {
+                return TRUE;
+            }
+            // The board's own windows are drawn on, not taken.
+            let mut process = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process == std::process::id() {
                 return TRUE;
             }
             let mut cloaked = 0u32;

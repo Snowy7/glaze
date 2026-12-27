@@ -1,14 +1,13 @@
 //! Glaze Capture. `glaze-capture` freezes the screen to pick an area, a window or a display;
 //! `--display` takes the display the pointer is on at once, `--delay <seconds>` waits first.
 //! `--scroll` starts the picker in scrolling mode.
-//! `--board` opens the live Transparency Board (`--board --toggle` toggles it,
-//! `--clear-board-session` wipes temporary per-boot board data).
+//! `--board` opens the board, to draw over the live screen; `--board --toggle` closes an open one.
 //! `--dictate` writes down what is said, `--write-down <file>` what a sound or video file says.
 //! `--color` picks a color and copies it; `--answer <window>` sends it to a window instead.
 //! Print Screen and Win+Shift+S start it when the person has said so (Studio, Settings, Capture).
 //!
-//! `--fixture picker|markup|record|card|board|board-convert|board-pinned <picture>` draws one of
-//! its views from a picture instead of the screen, with the shared headless flags (see `glaze_app`).
+//! `--fixture picker|markup|record|card <picture>` draws one of its views from a picture instead
+//! of the screen, with the shared headless flags (see `glaze_app`).
 mod agent;
 mod board;
 mod board_store;
@@ -35,6 +34,10 @@ use glaze_app::{Options, Process, picture};
 use std::{cell::RefCell, process::ExitCode, rc::Rc, sync::Arc};
 
 pub fn main() -> ExitCode {
+    // Before anyone needs it: see `winkey::warm_capture`.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--warm") {
+        return glaze_app::warm();
+    }
     if let Some(code) = glaze_agent::serve(agent::answer) {
         return code;
     }
@@ -47,7 +50,7 @@ pub fn main() -> ExitCode {
     };
     let open = |path: &str| -> anyhow::Result<_> { Ok(picture::open(path.as_ref())?.image) };
     match args.next().as_deref() {
-        Some(view @ ("picker" | "record" | "words" | "color" | "scroll" | "markup" | "sketch")) => {
+        Some(view @ ("picker" | "record" | "words" | "color" | "scroll" | "markup" | "sketch" | "styling")) => {
             let color = view == "color";
             glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
             let image = open(args.last().map_or("", String::as_str))?;
@@ -82,7 +85,7 @@ pub fn main() -> ExitCode {
                     let image = display.image.clone();
                     std::thread::spawn(move || glaze_app::ocr::recognize(&image)).join().unwrap().unwrap_or_default()
                 })],
-                markup: matches!(view, "markup" | "sketch"),
+                markup: matches!(view, "markup" | "sketch" | "styling"),
                 color,
                 ..Default::default()
             };
@@ -93,7 +96,7 @@ pub fn main() -> ExitCode {
                 Rc::new(display),
                 at,
             );
-            if view == "sketch" {
+            if matches!(view, "sketch" | "styling") {
                 let region = glaze_app::glaze_ui::Rect::new(
                     (w * 0.12).round(),
                     (h * 0.14).round(),
@@ -101,7 +104,7 @@ pub fn main() -> ExitCode {
                     (h * 0.68).round(),
                 );
                 picker.choose(picker::Choice::Area(0, region));
-                picker.sketching(sketch::Sketch::seed_fixture);
+                picker.sketching(|sketch| sketch.sample(view == "styling"));
             }
             Ok(picker)
         })
@@ -130,15 +133,12 @@ pub fn main() -> ExitCode {
         Some("dictate") => glaze_app::main(Process::Capture, options(dictate::Pill::SIZE), |args, _| {
             Ok(dictate::Pill::fixture(args.last().map_or("", String::as_str)))
         }),
-        Some(view @ ("board" | "board-convert" | "board-pinned")) => {
-            glaze_app::main(Process::Capture, options((1280.0, 720.0)), |args, _| {
-                let bg = args
-                    .last()
-                    .filter(|s| !s.starts_with("--") && *s != view)
-                    .and_then(|p| open(p).ok());
-                Ok(board::BoardFixture::new(view, bg))
-            })
+        Some("board") => {
+            glaze_app::main(Process::Capture, options((1280.0, 720.0)), |_, _| Ok(board::sample_canvas((1280.0, 720.0))))
         }
+        Some(view @ ("board-bar" | "board-through")) => glaze_app::main(Process::Capture, options(board::BAR), |_, _| {
+            Ok(board::sample_bar(view == "board-through"))
+        }),
         Some("pin") => glaze_app::main(Process::Capture, options((556., 329.)), |args, _| {
             Ok(pin::Pin::new(Arc::new(open(args.last().map_or("", String::as_str))?)))
         }),

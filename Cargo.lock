@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
+source = "git+https://github.com/Snowy7/stillkit?rev=97e92573d142ac00bb93d8b64855bbac31142afe#97e92573d142ac00bb93d8b64855bbac31142afe"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -4417,7 +4417,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "stillkit"
 version = "0.0.1"
-source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
+source = "git+https://github.com/Snowy7/stillkit?rev=97e92573d142ac00bb93d8b64855bbac31142afe#97e92573d142ac00bb93d8b64855bbac31142afe"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -4455,7 +4455,7 @@ dependencies = [
 [[package]]
 name = "stillkit-glass"
 version = "0.0.1"
-source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
+source = "git+https://github.com/Snowy7/stillkit?rev=97e92573d142ac00bb93d8b64855bbac31142afe#97e92573d142ac00bb93d8b64855bbac31142afe"
 dependencies = [
  "bytemuck",
  "glam",
@@ -4466,7 +4466,7 @@ dependencies = [
 [[package]]
 name = "stillkit-kit"
 version = "0.0.1"
-source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
+source = "git+https://github.com/Snowy7/stillkit?rev=97e92573d142ac00bb93d8b64855bbac31142afe#97e92573d142ac00bb93d8b64855bbac31142afe"
 dependencies = [
  "stillkit",
 ]

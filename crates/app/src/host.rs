@@ -312,6 +312,21 @@ pub fn overlays<T: Send + 'static>(
     })
 }
 
+/// All that comes before a program's first window, and then nothing: Windows has seen the program
+/// and what it needs after this, so that the next start is quick.
+pub fn warm() -> std::process::ExitCode {
+    glaze_desktop::init_logging();
+    glaze_desktop::health::watch();
+    let done = prepared(|_: Handle<()>, _| {
+        glaze_desktop::startup::ready("warm", "main_ms");
+        let theme = look::load(None);
+        Runtime::new((), |()| el::text("Glaze"), theme, (64, 64), 1.0)?.frame(Duration::ZERO);
+        Ok(())
+    });
+    if let Err(error) = done { log::warn!("warming up: {error:#}") }
+    std::process::ExitCode::SUCCESS
+}
+
 /// One quiet window of a process that has no other ([`crate::ask`]).
 pub(crate) fn ask<M: Model>(options: Options, start: impl FnOnce(Handle<M::Message>) -> M) -> Result<()> {
     let flags = Flags { inactive: true, ..Flags::default() };

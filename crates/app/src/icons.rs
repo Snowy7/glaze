@@ -20,10 +20,18 @@ icons! {
     DIAMOND = "M12 3l9 9-9 9-9-9 9-9Z";
     TEXT = "M4 7V4h16v3M9 20h6M12 4v16";
     ERASER = "m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21M22 21H7M5 11l9 9";
-    FILL = "M12 2.7l5.7 5.7a8 8 0 1 1-11.4 0L12 2.7Z";
-    CONVERT = "M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4";
+    /// A line that is no longer there, between two that are.
+    COVER = "M4 5h16M4 19h16M5 10.5h14v3H5ZM5 12h14";
+    STEP = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM10.4 9.6 12.6 8v8";
+    SOLID = "M3 12h18";
+    DASHED = "M3 12h4M10 12h4M17 12h4";
+    DOTTED = "M4 12h.01M9.3 12h.01M14.6 12h.01M20 12h.01";
+    TO_FRONT = "M10 8h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2ZM4 10a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2M14 20a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2";
+    TO_BACK = "M16 14h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2ZM4 2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM7 14v1a2 2 0 0 0 2 2h1M14 7h1a2 2 0 0 1 2 2v1";
     BOARD = "M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM8 21l4-4 4 4M7 12l3-3 2 2 5-4";
-    SHARE = "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13";
+    /// The pointer goes through to what is under it.
+    THROUGH = "M4.5 9.5 11 12l-2.6 1.1L7.3 15.7ZM3 5V4a1 1 0 0 1 1-1h2M10 3h4M18 3h2a1 1 0 0 1 1 1v2M21 10v4M21 18v2a1 1 0 0 1-1 1h-2M14 21h-4";
+    GRIP = "M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01";
     /// A checkerboard: what it hides can't be read.
     BLUR = "M4 4h4v4H4ZM16 4h4v4h-4ZM10 10h4v4h-4ZM4 16h4v4H4ZM16 16h4v4h-4Z";
     FULL_SCREEN = "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3";

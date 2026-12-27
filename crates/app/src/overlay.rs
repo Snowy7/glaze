@@ -45,18 +45,27 @@ const FRAMES: Duration = Duration::from_secs(10);
 impl<M: Model> Overlay<M> {
     /// Shows `model` at `place`. With `focus` it takes the keyboard, otherwise it never does,
     /// clicked or not. What the view leaves clear shows the desktop.
-    pub fn new(title: &str, focus: bool, mut model: M, place: Place) -> Result<Self> {
-        let surface = Surface::new(Kind::Popup { activate: focus }, title, Role::Window)?;
+    pub fn new(title: &str, focus: bool, model: M, place: Place) -> Result<Self> {
+        Self::with_theme(title, focus, model, place, look::load(None))
+    }
+
+    /// For overlays shown together, resolve the same look once for the whole set.
+    pub fn with_theme(title: &str, focus: bool, mut model: M, place: Place, theme: glaze_ui::Theme) -> Result<Self> {
+        let surface = Surface::new_deferred_accessibility(Kind::Popup { activate: focus }, title, Role::Window)?;
         surface.set_no_activate(!focus);
         fit(&mut model, place.size, place.scale);
         let view = |model: &M| model.view().w_full().h_full();
-        let mut rt = Runtime::new(model, view, look::load(None), place.size, place.scale)?;
+        let mut rt = Runtime::new(model, view, theme, place.size, place.scale)?;
         rt.set_background(None);
         rt.set_reduced_motion(el::reduced_motion());
         let mut overlay = Self { surface, rt, place, started: Instant::now(), frames: None, cursor: Cursor::Arrow };
         // Drawn while hidden, so it appears finished.
         overlay.rt.present(&mut overlay.surface, place.at)?;
         overlay.surface.show();
+        // SAFETY: a read-only clock query, in the same time base as the input message.
+        log::debug!("{title} shown focus={focus} tick_ms={}", unsafe {
+            windows::Win32::System::SystemInformation::GetTickCount()
+        });
         if focus {
             let how = overlay.surface.take_focus();
             log::debug!("{title}: focus {how}");
@@ -87,6 +96,11 @@ impl<M: Model> Overlay<M> {
         // Not within the log line: what is there runs only while such lines are written.
         let how = self.surface.take_focus();
         log::debug!("overlay focus {how}");
+    }
+    /// Whether it has the keyboard.
+    pub fn in_front(&self) -> bool {
+        // SAFETY: a query.
+        self.hwnd() == unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
     }
     pub fn click_through(&self, through: bool) {
         self.surface.set_click_through(through);

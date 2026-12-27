@@ -2,6 +2,19 @@
 
 Download **GlazeSetup-0.8.0-x64.exe** for Windows x64 and run it over your existing installation, or choose **Check for updates** in the tray menu. Your settings, pins and paired machines stay in place.
 
+## Draw on your screen
+
+- **Ctrl+Alt+Shift+B turns the screen into a board.** Draw over programs, videos and windows while they go on underneath, with pages, a dimmed or plain background, and a way to let clicks through. What you draw is still there after a restart. The board began as [SL0-DEV](https://github.com/SL0-DEV)'s pull request.
+- **One set of drawing tools** for the board, screenshots and Photos: pen, highlighter, arrows, shapes, text, numbered steps and an eraser. Everything can be moved, resized, turned into another shape or taken back afterwards, in six thicknesses and nine colors. The pen is in your hand from the start.
+
+## Screenshots
+
+- **Capture opens about three times as fast** after its shortcut, however long you hold the Windows key.
+- **Its bar is much narrower**, with the rarer choices in one menu.
+- **Windows' own Start menu and Snipping Tool no longer open instead of Glaze's** when the PC is busy.
+- **A recording can show where you click and zoom to it.** Only the video has it, not your screen.
+- The card's menu opens where you clicked.
+
 ## Photos, made anew
 
 - **Pictures in their own shapes**, in rows that fill the window, with a line of months at the side to drag through years.
@@ -32,11 +45,6 @@ Download **GlazeSetup-0.8.0-x64.exe** for Windows x64 and run it over your exist
 - **Follow a calendar by its link:** Google, Outlook, iCloud, a school or a club, without an account.
 - **Calendar files**, such as an email's invitation, open in Clock and join your plans once you say yes.
 
-## Capture
-
-- **A recording can show where you click and zoom to it.** Only the video has it, not your screen.
-- The card's menu opens where you clicked.
-
 ## Keyboard and launcher
 
 - **Win+Backspace** types the last words again when they came out in the wrong keyboard language.
@@ -65,6 +73,6 @@ Download **GlazeSetup-0.8.0-x64.exe** for Windows x64 and run it over your exist
 - New widgets go to the right, away from the desktop's icons.
 - Settings that did nothing are gone.
 
-An older Glaze can't read Terminal's colors or a recording's clicks and zoom once they are switched on. Switch them off before you go back to 0.7.0.
+An older Glaze can't read Terminal's colors, a recording's clicks and zoom, or a bar button that opens the board. Switch them off before you go back to 0.7.0.
 
 Windows may show an unknown publisher warning. Glaze's updater verifies a separate installer signature. **Ctrl+Alt+Shift+Backspace** stops Glaze and restores the desktop. See the [installation guide](https://github.com/Snowy7/glaze/blob/v0.8.0/docs/release.md) and [recovery instructions](https://github.com/Snowy7/glaze/blob/v0.8.0/docs/restore.md).

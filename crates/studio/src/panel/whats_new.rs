@@ -51,7 +51,7 @@ pub fn copy(step: u8) -> (&'static str, &'static str) {
     match step {
         OPENING => (
             "What's new in Glaze",
-            "Photos made anew, widgets that share a place, and folders you can compare.",
+            "Photos made anew, a board to draw over your screen, and widgets that share a place.",
         ),
         DESKTOP => (
             "On the desktop",
@@ -59,7 +59,7 @@ pub fn copy(step: u8) -> (&'static str, &'static str) {
         ),
         APPS => (
             "In the apps",
-            "Files asks before it replaces anything, and recordings show where you click.",
+            "Files asks before it replaces anything, and screenshots open sooner.",
         ),
         WINDOWS => (
             "In their place",
@@ -87,8 +87,8 @@ pub fn next_label(docs: &crate::docs::Docs, step: u8) -> &'static str {
 /// The opening's three pictures.
 const FEATURES: [(&str, &str); 3] = [
     ("Photos in their own shapes", "With years to drag through at the side"),
+    ("Draw over anything", "Ctrl+Alt+Shift+B, and your screen is a board"),
     ("Several widgets in one place", "Stack them, and turn the wheel for the next"),
-    ("Two folders, compared", "What is missing or newer, ready to copy across"),
 ];
 
 /// The opening: the logo, the words, then three pictures and the button, one after another.
@@ -132,8 +132,8 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
     let start = b.list.ops.len();
     super::controls::card_picture(b, pic, false, |b, r| match index {
         0 => photos_picture(app, b, r),
-        1 => stack_picture(app, b, r),
-        _ => folders_picture(app, b, r),
+        1 => board_picture(app, b, r),
+        _ => stack_picture(app, b, r),
     });
     if alpha < 1.0 {
         let ops = b.list.ops.split_off(start);
@@ -157,6 +157,7 @@ pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
         DESKTOP => {
             group(b, c, "", |b, c| offer(b, c, "terminal_colors"));
             group(b, c, "Already yours", |b, c| {
+                info_row(b, c, glyph::EDIT, "One set of drawing tools", "On the board, on a screenshot before you keep it, and in Photos. Marks can be moved and changed later");
                 info_row(b, c, glyph::LAYERS, "Widgets that share a place", "Drag one onto another with Ctrl held, then turn the wheel or click a dot to see the next");
                 info_row(b, c, glyph::EYE, "A widget on top of your windows", "Right-click it and choose Stay on top. It steps aside for films and games");
                 info_row(b, c, glyph::CALENDAR, "Calendars by their link", "Google, Outlook, iCloud or a school's, without an account. Under Calendars in Studio's settings");
@@ -321,31 +322,40 @@ fn stack_picture(app: &App, b: &mut B, r: Rect) {
     }
 }
 
-/// Two folders beside each other, with what differs marked.
-fn folders_picture(app: &App, b: &mut B, r: Rect) {
+/// A window with things drawn over it, and the colors and lines to draw with.
+fn board_picture(app: &App, b: &mut B, r: Rect) {
+    use glaze_app::marks::{COLOURS, Fill, Form, Mark, Paper, Shape, WIDTHS};
     super::specimens::backdrop(app, b, r);
     let u = r.width() / 330.0;
-    let window = Rect::new(r.left + 16.0 * u, r.top + 24.0 * u, r.width() - 32.0 * u, r.height() - 48.0 * u);
-    plate(b, window, 11.0, u);
-    let half = window.width() / 2.0;
-    let panes: [(&str, [(&str, &str); 4]); 2] = [
-        ("Work plans", [("Budget", "Newer"), ("Harbour", ""), ("Sketches", "Only here"), ("Timetable", "")]),
-        ("Backup", [("Budget", "Older"), ("Harbour", ""), ("Notes", "Only here"), ("Timetable", "")]),
-    ];
-    for (side, (name, rows)) in panes.into_iter().enumerate() {
-        let left = window.left + side as f32 * half + 12.0 * u;
-        let wide = half - 24.0 * u;
-        label(b, Rect::new(left, window.top + 10.0 * u, wide, 18.0 * u), name, 11.5, INK, Align::Start, u);
-        for (i, (file, mark)) in rows.into_iter().enumerate() {
-            let r = Rect::new(left, window.top + (36.0 + i as f32 * 26.0) * u, wide, 22.0 * u);
-            if !mark.is_empty() {
-                b.fill(Rect::new(r.left - 5.0 * u, r.top, r.width() + 10.0 * u, r.height()), 5.0 * u, LIFT);
-            }
-            label(b, r, file, 10.5, if mark.is_empty() { DIM } else { INK }, Align::Start, u);
-            label(b, r, mark, 9.0, DIM, Align::End, u);
-        }
+    let at = |x: f32, y: f32, w: f32, h: f32| Rect::new(r.left + x * u, r.top + y * u, w * u, h * u);
+    plate(b, at(40.0, 58.0, 250.0, 124.0), 11.0, u);
+    label(b, at(54.0, 66.0, 200.0, 18.0), "Quarterly numbers", 11.5, INK, Align::Start, u);
+    for (i, tall) in [30.0, 44.0, 36.0, 58.0, 72.0].into_iter().enumerate() {
+        b.fill(at(62.0 + i as f32 * 28.0, 170.0 - tall, 16.0, tall), 3.0 * u, if i == 4 { INK } else { LIFT });
     }
-    b.fill(Rect::new(window.left + half - u / 2.0, window.top + 10.0 * u, u, window.height() - 20.0 * u), 0.0, EDGE);
+    let p = |x: f32, y: f32| glaze_ui::Point::new(x, y);
+    let round = |i: u8| {
+        let turn = f32::from(i) / 22.0 * std::f32::consts::TAU * 1.06 - 1.9;
+        p(182.0 + turn.cos() * (19.0 + f32::from(i) * 0.12), 134.0 + turn.sin() * 46.0)
+    };
+    let mut marks = [
+        Mark::new(Shape::Pen((0..=22).map(round).collect()), COLOURS[0].1, 3.0),
+        Mark::new(Shape::Form(Form::Arrow, p(236.0, 118.0), p(208.0, 126.0)), COLOURS[0].1, 3.0),
+        Mark::new(Shape::Form(Form::Box, p(222.0, 76.0), p(282.0, 112.0)), COLOURS[4].1, 2.4),
+    ];
+    marks[2].fill = Fill::Soft;
+    let paper = Paper { picture: None, full: (330.0, 206.0), origin: p(r.left, r.top), k: u };
+    marks.iter().for_each(|mark| mark.draw(&mut b.list.ops, &paper));
+    label(b, at(222.0, 85.0, 60.0, 18.0), "Best yet", 11.5, INK, Align::Center, u);
+    plate(b, at(76.0, 16.0, 178.0, 28.0), 9.0, u);
+    for (i, colour) in [0, 2, 3, 4, 5].into_iter().enumerate() {
+        b.fill(at(88.0 + i as f32 * 17.0, 25.0, 10.0, 10.0), 5.0 * u, COLOURS[colour].1);
+    }
+    b.stroke(at(85.0, 22.0, 16.0, 16.0), 8.0 * u, 1.4 * u, INK);
+    for (i, (_, line, _)) in WIDTHS.iter().take(4).enumerate() {
+        let tall = 1.4 + line * 1.6;
+        b.fill(at(181.0 + i as f32 * 17.0, 30.0 - tall / 2.0, 11.0, tall), tall * u / 2.0, if i == 2 { INK } else { DIM });
+    }
 }
 
 #[cfg(test)]

@@ -300,4 +300,5 @@ pub mod glyph {
     pub const TOGGLES: Glyph = i(Icon::Toggle);
     pub const LAUNCH: Glyph = i(Icon::Rocket);
     pub const STAR: Glyph = i(Icon::Star);
+    pub const EDIT: Glyph = i(Icon::Edit);
 }

@@ -127,6 +127,8 @@ pub struct Photos {
     pub editor: Option<Editor>,
     /// The next picture in the editor is put on a background at once.
     framed: bool,
+    /// It has some marks on it: for a picture of the drawing tools.
+    marked: bool,
     /// A picture's menu, where it was asked for.
     pub menu: Option<(PathBuf, (f32, f32))>,
     /// The list of folders to leave out, or to take back.
@@ -177,6 +179,7 @@ impl Photos {
             viewer: None,
             editor: None,
             framed: false,
+            marked: false,
             menu: None,
             leaving: None,
             narrowing: false,
@@ -194,6 +197,10 @@ impl Photos {
         let args = match args {
             [rest @ .., flag] if flag == "--frame" => {
                 app.framed = true;
+                rest
+            }
+            [rest @ .., flag] if flag == "--marks" => {
+                app.marked = true;
                 rest
             }
             all => all,
@@ -1184,6 +1191,9 @@ impl Model for Photos {
                 if std::mem::take(&mut self.framed) {
                     editor.enter(Mode::Frame, &self.handle);
                     editor.frame(None, |_| {});
+                }
+                if std::mem::take(&mut self.marked) {
+                    editor.sample();
                 }
                 if let Some(v) = &mut self.viewer {
                     v.suspend();
