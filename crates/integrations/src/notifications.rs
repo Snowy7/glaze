@@ -11,7 +11,7 @@ use windows::{
     UI::Notifications::Management::{
         UserNotificationListener, UserNotificationListenerAccessStatus,
     },
-    UI::Notifications::{KnownNotificationBindings, NotificationKinds},
+    UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification},
 };
 
 /// Stable, PTB, Canary and Store identities used by the Windows notification preview filter.
@@ -140,10 +140,10 @@ fn read_scoped(listener:&UserNotificationListener,show_text:bool,discord_preview
         "notification history exceeds the 512-card bound"
     );
     let mut state = Snapshot::default();
-    for notification in list {
+    // One that goes while it is read, or whose program was removed, is left out: the rest stay.
+    let card = |notification: &UserNotification| -> windows::core::Result<Card> {
         let info = notification.AppInfo()?;
         let app_id = info.AppUserModelId()?.to_string();
-        *state.counts.entry(app_id.clone()).or_default() += 1;
         let mut texts = Vec::new();
         if (show_text || discord_previews && is_discord_app_id(&app_id))
             && let Ok(binding) = notification
@@ -155,7 +155,7 @@ fn read_scoped(listener:&UserNotificationListener,show_text:bool,discord_preview
                 texts.push(text(&element.Text()?.to_string(), 256));
             }
         }
-        state.cards.push(Card {
+        Ok(Card {
             id: notification.Id()?,
             app_id,
             app: text(&info.DisplayInfo()?.DisplayName()?.to_string(), 128),
@@ -165,7 +165,11 @@ fn read_scoped(listener:&UserNotificationListener,show_text:bool,discord_preview
                 .unwrap_or_else(|| "Notification".into()),
             body: texts.get(1..).unwrap_or_default().join("\n"),
             at: notification.CreationTime()?.UniversalTime,
-        });
+        })
+    };
+    for card in list.into_iter().filter_map(|n| card(&n).ok()) {
+        *state.counts.entry(card.app_id.clone()).or_default() += 1;
+        state.cards.push(card);
     }
     state.cards.sort_by_key(|c| (std::cmp::Reverse(c.at), c.id));
     Ok(state)

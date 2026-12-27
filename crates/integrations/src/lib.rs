@@ -1,5 +1,6 @@
 //! One connection per provider, reference counted across every visible shell surface.
-//! Workers sleep in IO/completion ports; disconnections await a real retry, never a timer.
+//! Workers sleep in IO/completion ports; disconnections await a real retry. Only what Windows itself
+//! tells (players, notifications) is asked for again on its own, a few times (`again`).
 pub mod config;
 pub mod calendar;
 pub mod calendar_http;
@@ -20,6 +21,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, watch};
 
@@ -168,6 +170,18 @@ impl Publish {
     }
 }
 
+/// A connection that held this long counts as working: the tries start over.
+const SETTLED: Duration = Duration::from_secs(60);
+
+/// How long after the `tries`-th failure a provider is asked again without anyone's doing; `None`
+/// waits for `Lease::retry`. A player closing while it is read, or a notification going, is
+/// everyday, and Windows' service for them may still be starting. Accounts and the network aren't
+/// asked this way, nor are notifications that were never readable: that is a permission.
+fn again(provider: Provider, had_data: bool, tries: u32) -> Option<Duration> {
+    let local = provider == Provider::Media || provider == Provider::Notifications && had_data;
+    (local && tries < 6).then(|| Duration::from_secs(1 << tries))
+}
+
 impl Hub {
     pub fn new(wake: impl Fn(Provider) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Inner {
@@ -218,11 +232,13 @@ impl Hub {
                 Ok(runtime) => runtime, Err(e) => { publish.error(&e.to_string()); return; }
             };
             runtime.block_on(async {
+                let mut tries = 0;
                 loop {
                     while commands.try_recv().is_ok() {}
                     let retained = publish.snapshot.lock().unwrap().data.clone();
                     publish.set(Availability::Connecting,retained);
                     publish.counters.attempts.fetch_add(1,Ordering::Relaxed);
+                    let started = Instant::now();
                     let work = async {
                         match provider {
                             Provider::Notifications => notifications::run(&config.notifications, &publish, &mut commands).await,
@@ -238,7 +254,16 @@ impl Hub {
                             if let Err(e) = result { publish.error(&e.to_string()); }
                         }
                     }
-                    if signal.changed().await.is_err() || *signal.borrow_and_update() == u64::MAX { break; }
+                    if started.elapsed() > SETTLED { tries = 0; }
+                    let had_data = publish.snapshot.lock().unwrap().data.is_some();
+                    let pause = again(provider, had_data, tries);
+                    tokio::select! {
+                        asked = signal.changed() => {
+                            if asked.is_err() || *signal.borrow_and_update() == u64::MAX { break; }
+                            tries = 0;
+                        }
+                        _ = tokio::time::sleep(pause.unwrap_or_default()), if pause.is_some() => tries += 1,
+                    }
                 }
             });
         })?;
@@ -365,5 +390,19 @@ impl Drop for Inner {
             let _ = slot.control.send(u64::MAX);
             let _ = slot.worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_windows_own_services_are_asked_again_and_not_for_ever() {
+        let pauses: Vec<_> = (0..8).map_while(|n| again(Provider::Media, false, n)).collect();
+        assert_eq!(pauses.iter().map(Duration::as_secs).collect::<Vec<_>>(), [1, 2, 4, 8, 16, 32]);
+        assert!(again(Provider::Notifications, true, 0).is_some());
+        assert_eq!(again(Provider::Notifications, false, 0), None, "no permission");
+        assert_eq!(again(Provider::Calendar, true, 0), None, "the network");
     }
 }
