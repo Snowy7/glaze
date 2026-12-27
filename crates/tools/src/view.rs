@@ -1,5 +1,5 @@
 use crate::{
-    app::{App, Page, Prompt},
+    app::{App, Opened, Page, Prompt},
     devices, disks, registry as reg,
     system::{self, Action},
 };
@@ -7,10 +7,10 @@ use glaze_app::{
     files::size,
     glaze_ui::{
         Role, TextRole,
-        el::{self, Align, Axis, El, Handled, Justify, KeyCode, Tx, col, icon, row, text, token},
+        el::{self, Align, Axis, El, Handled, Justify, KeyCode, Overlay, Tx, col, icon, row, text, token},
         icons::{Icon, IconPath},
     },
-    kit::{Button, ButtonKind, SearchField, Switch, TextField},
+    kit::{Button, ButtonKind, Menu, MenuItem, SearchField, Switch, TextField},
     parts::{self, TitleBar},
 };
 use std::sync::Arc;
@@ -204,9 +204,11 @@ pub fn page(m: &App) -> View {
             .child(tool(Icon::Search, "Find in branch (Ctrl+F)", |m| {
                 m.ask(Prompt::Search)
             }))
-            .child(tool(Icon::More, "Registry actions", |m| {
-                m.ask(Prompt::Menu)
-            })),
+            .child({
+                let open = m.menu == Some(Opened::More);
+                let more = tool(Icon::More, "More", |m| toggle(m, Opened::More));
+                parts::chosen(more, open).overlay(open.then(|| key_menu(m, &m.path, false).overlay()))
+            }),
         Page::Events => head
             .child(
                 SearchField::new("")
@@ -275,7 +277,7 @@ pub fn page(m: &App) -> View {
                 .child(tool(Icon::Close, "Dismiss", |m| m.notice.clear())),
         )
     }
-    let mut page = parts::page(&m.window, title, row().h_full().child(side).child(parts::sheet(body, true)));
+    let mut page = parts::page(&m.window, title, row().h_full().child(side).child(parts::sheet(body, true))).overlay(point_menu(m));
     if m.plug != 0 && m.prompt.is_none() && !m.busy {
         page = page.child(
             el::el()
@@ -329,6 +331,81 @@ fn results(m: &App, key: &'static str, height: f32, make: impl Fn(usize) -> View
 fn roomy(m: &App) -> bool {
     m.window.size().0 >= 880.
 }
+fn toggle(m: &mut App, menu: Opened) {
+    let open = m.menu.as_ref() == Some(&menu);
+    m.menu = (!open).then_some(menu)
+}
+fn menu() -> Menu<App> {
+    Menu::new().on_dismiss(|m: &mut App| m.menu = None)
+}
+/// What can be done with a key: the open one under "More", or `here` the one that was
+/// right-clicked, which opens first where the action needs it.
+fn key_menu(m: &App, path: &str, here: bool) -> Menu<App> {
+    let root = !path.contains('\\');
+    let on = |f: fn(&mut App)| {
+        let path = path.to_owned();
+        move |m: &mut App| {
+            if m.path != path {
+                m.navigate(&path)
+            }
+            f(m)
+        }
+    };
+    let mut list = menu();
+    if here || !roomy(m) {
+        list = list
+            .item(MenuItem::new("New key").icon(Icon::Add).shortcut("Ctrl+N").on_press(on(|m| m.ask(Prompt::Key(false)))))
+            .item(MenuItem::new("New value").on_press(on(|m| m.edit(None))))
+            .separator();
+    }
+    if here {
+        let kept = m.favourites.iter().any(|p| p == path);
+        let (copied, starred) = (path.to_owned(), path.to_owned());
+        list = list
+            .item(MenuItem::new("Copy path").icon(Icon::Copy).on_press(move |m: &mut App| m.copy(copied.clone())))
+            .item(MenuItem::new(if kept { "Remove from favourites" } else { "Add to favourites" }).icon(Icon::Star).on_press(move |m: &mut App| m.star(&starred)))
+            .item(MenuItem::new("Find in this branch…").icon(Icon::Search).shortcut("Ctrl+F").on_press(on(|m| m.ask(Prompt::Search))))
+            .separator();
+    }
+    list = list
+        .item(MenuItem::new("Rename…").icon(Icon::Edit).disabled(root).on_press(on(App::rename)))
+        .item(MenuItem::new("Delete…").icon(Icon::Delete).disabled(root).on_press(on(|m| m.ask(Prompt::Delete(None)))))
+        .separator();
+    if !here {
+        list = list.item(MenuItem::new("Import…").on_press(|m: &mut App| m.browse(true)));
+    }
+    list.item(MenuItem::new("Export branch…").on_press(on(|m| m.browse(false))))
+}
+fn favourites_menu(m: &App) -> Menu<App> {
+    if m.favourites.is_empty() {
+        return menu().item(MenuItem::new("The star keeps the open key here").disabled(true));
+    }
+    m.favourites.iter().fold(menu(), |list, path| {
+        let target = path.clone();
+        list.item(MenuItem::new(path.clone()).key(format!("favourite/{path}")).on_press(move |m: &mut App| m.navigate(&target)))
+    })
+}
+/// The menus that open where the pointer is.
+fn point_menu(m: &App) -> Option<Overlay<App>> {
+    match m.menu.clone()? {
+        Opened::Key(path, x, y) => Some(key_menu(m, &path, true).overlay().at(x, y)),
+        Opened::Value(x, y) => {
+            let value = m.key.values.get(m.selected)?.clone();
+            let (name, data) = (value.name.clone(), value.display());
+            Some(
+                menu()
+                    .item(MenuItem::new("Edit…").icon(Icon::Edit).shortcut("Enter").on_press(|m: &mut App| m.edit(Some(m.selected))))
+                    .item(MenuItem::new("Copy name").icon(Icon::Copy).on_press(move |m: &mut App| m.copy(name.clone())))
+                    .item(MenuItem::new("Copy data").on_press(move |m: &mut App| m.copy(data.clone())))
+                    .separator()
+                    .item(MenuItem::new("Delete…").icon(Icon::Delete).shortcut("Del").on_press(move |m: &mut App| m.ask(Prompt::Delete(Some(value.clone())))))
+                    .overlay()
+                    .at(x, y),
+            )
+        }
+        _ => None,
+    }
+}
 fn new() -> [View; 2] {
     [button("New key", |m| m.ask(Prompt::Key(false))), button("New value", |m| m.edit(None))]
 }
@@ -359,12 +436,14 @@ fn address(m: &App) -> View {
                 .grow(1.),
         )
         .child(parts::chosen(
-            tool(Icon::Star, "Save or remove favourite", App::star),
+            tool(Icon::Star, "Save or remove favourite", |m| m.star(&m.path.clone())),
             m.favourites.contains(&m.path),
         ))
-        .child(tool(Icon::ChevronDown, "Favourites", |m| {
-            m.ask(Prompt::Favourites)
-        }))
+        .child({
+            let open = m.menu == Some(Opened::Favourites);
+            let list = tool(Icon::ChevronDown, "Favourites", |m| toggle(m, Opened::Favourites));
+            parts::chosen(list, open).overlay(open.then(|| favourites_menu(m).overlay()))
+        })
         .child(tool(Icon::Copy, "Copy path", |m| m.copy(m.path.clone())))
 }
 fn registry(m: &App) -> View {
@@ -456,9 +535,13 @@ fn registry(m: &App) -> View {
                             let root = roots[i - ancestors.len() - m.key.keys.len()];
                             (root.1.to_owned(), root.1.to_owned(), 0, Icon::ChevronRight)
                         };
-                        let tip = path.clone();
-                        choose(path.clone(), m.path == path, move |m| m.navigate(&path))
+                        let (tip, asked) = (path.clone(), path.clone());
+                        let held = matches!(&m.menu, Some(Opened::Key(k, ..)) if *k == path);
+                        choose(path.clone(), held || m.path == path, move |m| m.navigate(&path))
                             .key(format!("key/{i}"))
+                            .on_context_menu(move |m: &mut App, x, y| {
+                                m.menu = Some(Opened::Key(asked.clone(), x, y))
+                            })
                             .h(34.)
                             .pad_x(9. + (depth as f32 * 10.).min(32.))
                             .child(icon(g).size(15.).color(token::SECONDARY))
@@ -521,6 +604,10 @@ fn registry(m: &App) -> View {
                     } else {
                         m.selected = i
                     }
+                })
+                .on_context_menu(move |m: &mut App, x, y| {
+                    m.selected = i;
+                    m.menu = Some(Opened::Value(x, y))
                 })
                 .h(if wide { 38. } else { 48. })
                 .child(title)
@@ -900,35 +987,6 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
                 }
             }
         }
-        Prompt::Menu => {
-            submit = "";
-            let menu = quiet(m.path.clone()).wrap(6);
-            let root = !m.path.contains('\\');
-            extra = extra
-                .child(menu)
-                .children((!roomy(m)).then(|| line().children(new())))
-                .child(
-                    line()
-                        .flow_wrap()
-                        .child(parts::enabled(
-                            button("Rename key", |m| {
-                                m.ask(Prompt::Key(true));
-                                m.input = m.path.rsplit('\\').next().unwrap_or_default().into()
-                            }),
-                            !root,
-                        ))
-                        .child(parts::enabled(
-                            button("Delete key", |m| m.ask(Prompt::Delete(None))),
-                            !root,
-                        )),
-                )
-                .child(
-                    line()
-                        .child(button("Import…", |m| m.browse(true)))
-                        .child(button("Export branch…", |m| m.browse(false))),
-                );
-            "Registry actions"
-        }
         Prompt::History => {
             submit = if m.history.is_empty() {
                 extra = extra.child(quiet("Changes you make in this window appear here."));
@@ -940,23 +998,6 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
                 extra = extra.child(text(name.clone()).wrap(6))
             }
             "Change history"
-        }
-        Prompt::Favourites => {
-            submit = "";
-            if m.favourites.is_empty() {
-                extra = extra.child(quiet("Use the star to save the current key."))
-            }
-            for path in &m.favourites {
-                let target = path.clone();
-                extra = extra.child(
-                    choose(path.clone(), false, move |m| {
-                        cancel(m);
-                        m.navigate(&target)
-                    })
-                    .child(text(path.clone()).min_w(0.).tooltip(path.clone())),
-                )
-            }
-            "Favourites"
         }
         Prompt::Search => {
             submit = "Find";
@@ -1239,7 +1280,7 @@ fn prompt(m: &App, p: &Prompt) -> el::Overlay<App> {
     el::dialog(panel.child(footer)).on_dismiss(cancel)
 }
 fn keys(m: &mut App, k: KeyCode, tx: &mut Tx) -> Handled {
-    if m.prompt.is_some() {
+    if m.prompt.is_some() || m.menu.is_some() {
         return Handled::No;
     }
     let mods = tx.modifiers();

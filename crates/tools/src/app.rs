@@ -80,9 +80,7 @@ pub enum Message {
 #[derive(Clone)]
 pub enum Prompt {
     Edit(Entry),
-    Menu,
     History,
-    Favourites,
     Search,
     Filters,
     Logs,
@@ -92,6 +90,15 @@ pub enum Prompt {
     Device(devices::Action, Device),
     Disk(disks::Action, Disk, Volume),
     Confirm(String, String, Task, bool),
+}
+/// The registry menu that is open; the last two where the pointer asked for them, a key's with
+/// the path of that key: the tree itself stays until something is chosen.
+#[derive(Clone, PartialEq)]
+pub enum Opened {
+    More,
+    Favourites,
+    Key(String, f32, f32),
+    Value(f32, f32),
 }
 #[derive(Default)]
 pub struct State {
@@ -127,6 +134,7 @@ pub struct State {
     pub error: String,
     pub notice: String,
     pub prompt: Option<Prompt>,
+    pub menu: Option<Opened>,
     pub input: String,
     pub name: String,
     pub ty: u32,
@@ -652,12 +660,13 @@ impl App {
             })
         })
     }
-    pub fn star(&mut self) {
-        let s = &mut self.s;
-        if s.favourites.contains(&s.path) {
-            s.favourites.retain(|p| p != &s.path)
+    /// Keeps a key among the favourites, or takes it out again.
+    pub fn star(&mut self, path: &str) {
+        let list = &mut self.favourites;
+        if list.iter().any(|p| p == path) {
+            list.retain(|p| p != path)
         } else {
-            s.favourites.push(s.path.clone())
+            list.push(path.into())
         }
         if self.preview.is_empty() {
             let list = self.favourites.clone();
@@ -691,6 +700,11 @@ impl App {
         self.name.clear();
         self.invalid.clear();
         self.prompt = Some(p)
+    }
+    /// Asks for the open key's new name.
+    pub fn rename(&mut self) {
+        self.ask(Prompt::Key(true));
+        self.input = self.path.rsplit('\\').next().unwrap_or_default().into()
     }
     pub fn edit(&mut self, index: Option<usize>) {
         let old = index.and_then(|i| self.key.values.get(i)).cloned();
