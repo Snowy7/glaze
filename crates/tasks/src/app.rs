@@ -868,7 +868,12 @@ impl App {
         }
         let h = self.handle.clone();
         self.window.modal(move |_| {
-            if let Some(p) = dialog::pick_files("Choose a program", None, false).first() {
+            let start = glaze_app::files::known(&windows::Win32::UI::Shell::FOLDERID_ProgramFiles);
+            let kinds = [
+                dialog::Kind { name: "Programs", endings: &["exe", "com", "bat", "cmd", "msc", "lnk"] },
+                dialog::Kind { name: "All files", endings: &[] },
+            ];
+            if let Some(p) = dialog::pick_files_of("Choose a program", start.as_deref(), false, &kinds).first() {
                 h.send(Message::Program(p.display().to_string()));
             }
         });

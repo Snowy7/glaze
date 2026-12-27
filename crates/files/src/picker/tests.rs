@@ -11,6 +11,9 @@ fn patterns_preserve_compound_endings_and_reject_unknown_filters() {
     let pictures = |label: &str| Filter::parse(label.into()).unwrap().pictures();
     assert!(pictures("Image Files (*.jxl;*.pjp;*.jpg;*.pjpeg;*.jpeg;*.jfif)"));
     assert!(!pictures("All files (*.*)") && !pictures("Media (*.mp4;*.mkv;*.png)"));
+    let labels = ["All files (*.*)", "TIFF (*.tif;*.tiff)", "Pictures (new) (*.png;*.jpg;*.gif)", "Images", "(*.a;*.b;*.c)"];
+    let names = labels.map(|label| Filter::parse(label.into()).unwrap().name().to_owned());
+    assert_eq!(names, ["All files", "TIFF (*.tif;*.tiff)", "Pictures (new)", "Images", "(*.a;*.b;*.c)"]);
 }
 
 #[test]

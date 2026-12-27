@@ -475,7 +475,12 @@ impl Media {
             .current_track()
             .and_then(|t| t.path.parent().map(Path::to_owned));
         self.window.modal(move |_| {
-            let picked = dialog::pick_files("Open media", start.as_deref(), true);
+            let start = start.or_else(|| files::known(&windows::Win32::UI::Shell::FOLDERID_Videos));
+            let kinds = [
+                dialog::Kind { name: "Music and videos", endings: &[glaze_app::media::AUDIO, glaze_app::media::VIDEO].concat() },
+                dialog::Kind { name: "All files", endings: &[] },
+            ];
+            let picked = dialog::pick_files_of("Open media", start.as_deref(), true, &kinds);
             if !picked.is_empty() {
                 handle.send(Message::PickedFiles {
                     paths: picked,
@@ -494,8 +499,8 @@ impl Media {
         let encoding = self.store.prefs.encoding;
         let epoch = self.engine_gen;
         self.window.modal(move |_| {
-            let paths =
-                dialog::pick_files("Open subtitles (.srt, .vtt, .ass)", start.as_deref(), true);
+            let kinds = [dialog::Kind { name: "Subtitles", endings: &["srt", "vtt", "ass"] }];
+            let paths = dialog::pick_files_of("Open subtitles", start.as_deref(), true, &kinds);
             handle.spawn("media-subtitles", move |h| {
                 for path in paths {
                     let label = path

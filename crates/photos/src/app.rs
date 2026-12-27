@@ -522,11 +522,13 @@ impl Photos {
     // ---- Files ----------------------------------------------------------------------------
 
     pub fn pick_file(&mut self) {
-        let (handle, start) = (self.handle.clone(), self.folder());
+        let shown = self.viewer.as_ref().and_then(Viewer::photo).and_then(|p| p.path.parent().map(PathBuf::from));
+        let (handle, start) = (self.handle.clone(), shown.or_else(|| self.folder()));
         self.window.modal(move |_| {
-            if let Some(path) = dialog::pick_files("Open a picture", start.as_deref(), false)
-                .into_iter()
-                .next()
+            let start = start.or_else(|| files::known(&windows::Win32::UI::Shell::FOLDERID_Pictures));
+            let kinds = [dialog::Kind { name: "Pictures", endings: picture::ENDINGS }, dialog::Kind { name: "All files", endings: &[] }];
+            if let Some(path) =
+                dialog::pick_files_of("Open a picture", start.as_deref(), false, &kinds).into_iter().next()
             {
                 handle.send(Message::Show(path));
             }

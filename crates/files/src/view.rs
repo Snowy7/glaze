@@ -1411,8 +1411,8 @@ fn picker_footer(f: &mut Frame<'_>, app: &App, p: &picker::Picker, status: Rect)
             .inset(Insets::xy(px(10.), 0.))
             .take_right(px(16.), px(8.));
         f.icon(arrow, Icon::ChevronDown, 14., c.secondary);
-        f.text_in(label, &filter.label, TextRole::Body, c.label, Align::Start);
-        f.hit(FILTER, types, Role::Button, &filter.label, true, None);
+        f.text_in(label, filter.name(), TextRole::Body, c.label, Align::Start);
+        f.hit(FILTER, types, Role::Button, filter.name(), true, None);
     }
     if let Some(error) = app.error.as_ref().filter(|_| !app.shown.is_empty()) {
         f.text_in(

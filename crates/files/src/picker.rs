@@ -65,6 +65,12 @@ impl Filter {
         }
     }
 
+    /// What to call it: a long list of patterns says less than the name before it.
+    pub fn name(&self) -> &str {
+        let short = self.label.rsplit_once('(').map(|(name, _)| name.trim()).filter(|name| !name.is_empty());
+        short.filter(|_| self.stated && !matches!(self.endings.len(), 1 | 2)).unwrap_or(&self.label)
+    }
+
     /// Whether this asks for pictures: most of its endings are ones Photos knows (browsers add
     /// a few of their own to the list).
     fn pictures(&self) -> bool {

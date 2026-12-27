@@ -2711,7 +2711,7 @@ impl App {
                         .iter()
                         .enumerate()
                         .map(|(i, filter)| {
-                            Entry::radio(&filter.label, Command::Filter(i), i == p.current)
+                            Entry::radio(filter.name(), Command::Filter(i), i == p.current)
                         })
                         .collect();
                     self.menu

@@ -740,9 +740,8 @@ impl App {
         let h = self.handle.clone();
         self.window.modal(move |_| {
             let file = if import {
-                dialog::pick_files("Import registry file", None, false)
-                    .into_iter()
-                    .next()
+                let kinds = [dialog::Kind { name: "Registry files", endings: &["reg"] }];
+                dialog::pick_files_of("Import registry file", None, false, &kinds).into_iter().next()
             } else {
                 dialog::save_file("Export registry branch", None, "Branch.reg")
             };
