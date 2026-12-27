@@ -504,7 +504,7 @@ pub fn read(file: &[u8], from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Calen
         }
     }
     if !found {
-        bail!("This link doesn't lead to a calendar.");
+        bail!("There is no calendar here.");
     }
     // A day more on both ends, wherever the zone is.
     let (first, last) = (from.date_naive() - TimeDelta::days(1), (to + TimeDelta::days(1)).naive_utc());

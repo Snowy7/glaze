@@ -470,7 +470,7 @@ async fn cloud(
                 });
                 snapshot
                     .sources
-                    .insert(name.into(), format!("{} events · snapshot", events.len()));
+                    .insert(name.into(), ahead(&events));
                 snapshot.events.extend(events);
             }
             Ok(Err(e)) => {
@@ -486,6 +486,16 @@ async fn cloud(
         }
     }
     all
+}
+
+/// What a calendar says of itself: how much in it is still to come.
+fn ahead(events: &[Event]) -> String {
+    let now = Utc::now().timestamp_millis();
+    match events.iter().filter(|e| e.end_ms > now).count() {
+        0 => "Nothing ahead".into(),
+        1 => "1 plan ahead".into(),
+        n => format!("{n} plans ahead"),
+    }
 }
 
 /// The calendars followed by their link. What was read of one stays while it can't be reached.
@@ -504,15 +514,10 @@ async fn followed(snapshot: &mut Snapshot, start: DateTime<Utc>, end: DateTime<U
         let events = events.await.unwrap_or_else(|_| Err(anyhow::anyhow!("It couldn't be read.")));
         let state = match events {
             Ok(events) => {
-                let now = Utc::now().timestamp_millis();
-                let ahead = events.iter().filter(|e| e.end_ms > now).count();
+                let state = ahead(&events);
                 snapshot.events.retain(|e| !of(e, &linked.id));
                 snapshot.events.extend(events);
-                match ahead {
-                    0 => "Nothing ahead".into(),
-                    1 => "1 plan ahead".into(),
-                    n => format!("{n} plans ahead"),
-                }
+                state
             }
             Err(e) => {
                 all = false;
@@ -605,7 +610,7 @@ pub(crate) async fn run(
                         .retain(|e| !e.calendar_id.starts_with("windows:"));
                     snapshot
                         .sources
-                        .insert("Windows".into(), format!("{} events", events.len()));
+                        .insert("Windows".into(), ahead(&events));
                     snapshot.events.extend(events);
                 }
                 Err(e) => {

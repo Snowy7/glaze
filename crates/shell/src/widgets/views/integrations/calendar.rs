@@ -55,7 +55,8 @@ pub(crate) fn controls(c: &mut Ctx, r: Rect) -> Rect {
     // The calendar, how it is, its button and the one that ends it.
     let mut rows = Vec::new();
     let windows = sources.get("Windows").map_or("Off", String::as_str);
-    rows.push(("On this PC", windows, (!windows.ends_with("events")).then_some((WINDOWS, "Read")), None));
+    let unread = windows == "Off" || windows.starts_with("Unavailable");
+    rows.push(("On this PC", windows, unread.then_some((WINDOWS, "Read")), None));
     rows.extend(linked.iter().map(|(name, state)| (name.as_str(), state.as_str(), None, None)));
     for (name, key, id, disconnect) in [
         ("Google Calendar", "Google", GOOGLE, DISCONNECT_GOOGLE),

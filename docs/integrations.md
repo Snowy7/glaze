@@ -111,6 +111,12 @@ Grok routine actions run **only on a click**. A 200 is “accepted”, not “fi
 disabled so an authorization header cannot be forwarded to another endpoint. Completion and
 needs-input notices come through Grok's Windows toasts, when enabled in that application.
 
+## Calendar files
+
+An `.ics` file, such as the invitation in an email or a concert's **Add to calendar**, opens in Clock, which
+shows what it has planned and adds it to your calendar after a yes. What is over or already there is left
+out. A plan that repeats is written down for a year. To keep up with a whole calendar, follow its link:
+
 ## Calendars by their link
 
 Google, Outlook, iCloud and most schools and clubs give a calendar a private address for other programs

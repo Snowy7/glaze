@@ -41,6 +41,7 @@ struct Opener {
     /// Its name in Windows' default apps, which also names its capabilities.
     name: &'static str,
     capabilities: &'static str,
+    /// The file types it is offered for.
     associations: &'static str,
     about: &'static str,
     /// What its files are called.
@@ -77,6 +78,10 @@ const MEDIA: Opener = opener!("Media", "Media", "Music and video", types!(
     "mp3" "m4a" "flac" "wav" "ogg" "opus" "aac" "wma" "aiff" "aif" "mp4" "mkv" "mov" "webm" "avi" "m4v" "wmv"
 ));
 
+const CLOCK: Opener = opener!("Clock", "Calendar", "Alarms, timers, world clocks and calendar files", types!("ics"));
+/// The links Clock opens.
+const CLOCK_LINKS: &str = r"Software\Glaze\Apps\Clock\Capabilities\URLAssociations";
+
 /// The key Windows runs for the keyboard's calculator button (`APPCOMMAND_LAUNCH_APP2`).
 const CALCULATOR_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AppKey\18";
 
@@ -90,10 +95,7 @@ pub fn registered_name(app: Program) -> Option<&'static str> {
 
 fn opener(app: Program) -> Option<Opener> {
     match app {
-        Program::Clock => Some(Opener {
-            associations: r"Software\Glaze\Apps\Clock\Capabilities\URLAssociations",
-            ..opener!("Clock", "Clock link", "Alarms, timers and world clocks", &[])
-        }),
+        Program::Clock => Some(CLOCK),
         Program::Notes => Some(NOTES),
         Program::Photos => Some(PHOTOS),
         Program::Media => Some(MEDIA),
@@ -197,10 +199,10 @@ fn writes(app: Program, executable: &Path, free: impl Fn(&str) -> bool) -> Resul
     ];
     if clock {
         writes.push(text(app.class_key, "URL Protocol", String::new()));
-        writes.push(text(app.associations, "ms-clock", app.class.to_owned()));
+        writes.push(text(CLOCK_LINKS, "ms-clock", app.class.to_owned()));
         // A page's button to follow a calendar.
         for scheme in ["webcal", "webcals"].into_iter().filter(|scheme| free(scheme)) {
-            writes.push(text(app.associations, scheme, app.class.to_owned()));
+            writes.push(text(CLOCK_LINKS, scheme, app.class.to_owned()));
         }
     }
     for &(extension, openers) in app.types.iter().filter(|(extension, _)| free(extension)) {

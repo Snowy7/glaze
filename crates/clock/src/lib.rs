@@ -1,7 +1,7 @@
 //! Glaze Clock. Task Scheduler is the only thing waiting for a closed window.
 mod agent;
 mod app;
-mod follow;
+mod offer;
 mod state;
 mod tasks;
 mod time;
@@ -33,8 +33,8 @@ pub fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    if let Some(link) = args.iter().find(|arg| follow::is_link(arg)) {
-        return follow::window(link.clone());
+    if let Some(offer) = args.iter().find_map(|arg| offer::Offer::read(arg)) {
+        return offer::window(offer);
     }
     let fixture = args
         .iter()

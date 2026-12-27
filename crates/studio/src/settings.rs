@@ -478,7 +478,7 @@ pub static SETTINGS: &[Setting] = &[
         .words("replace windows volume keys sound osd popup overlay mute win space keyboard layout input switch"),
     sw("replace_calculator", "Calculator", "The keyboard's calculator key", C, "/replace/calculator", false, REPLACE)
         .words("replace windows calculator key"),
-    sw("replace_clock", "Clock", "Offers Clock for Windows clock links", C, "/replace/clock", false, REPLACE)
+    sw("replace_clock", "Clock", "Opens calendar files, clock links and pages' calendars", C, "/replace/clock", false, REPLACE)
         .words("replace windows clock alarms timers stopwatch"),
     sw("replace_notes", "Text and documents", "Offers Notes for them", C, "/replace/notes", false, REPLACE)
         .words("replace windows notepad notes txt markdown pdf word book default app"),

@@ -172,7 +172,7 @@ pub struct Replace {
     pub media: bool,
     /// The keyboard's calculator key.
     pub calculator: bool,
-    /// Offer Clock for ms-clock links.
+    /// Offer Clock for clock links and calendar files.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clock: bool,
     /// Alt+Tab opens the window switcher.

@@ -6,9 +6,11 @@ use anyhow::{Context, Result, bail, ensure};
 use glaze_agent::{Answer, Call, SoFar};
 use glaze_config::agenda::Agenda;
 use glaze_integrations::calendar::{self, Snapshot};
+use glaze_integrations::calendar_file;
 use glaze_integrations::calendar_links as links;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +27,7 @@ enum Plan {
     Remove { id: u64 },
     Follow { link: String },
     Unfollow { calendar: String },
+    Import { file: PathBuf },
 }
 
 #[derive(Deserialize)]
@@ -77,6 +80,10 @@ fn plan(call: &Call, now: i64) -> Result<Agenda> {
             links::remove(calendar)?;
             return Agenda::load();
         }
+        Plan::Import { file } => {
+            ensure!(file.is_absolute(), "Give the file's whole path.");
+            return calendar_file::add(calendar_file::read(file)?);
+        }
         _ => {}
     }
     let (agenda, ()) = Agenda::change(|a| match &plan {
@@ -84,7 +91,7 @@ fn plan(call: &Call, now: i64) -> Result<Agenda> {
         Plan::Todo { title } => a.add_todo(title).map(|_| ()),
         Plan::Tick { id } => a.tick(*id, &today),
         Plan::Remove { id } => a.remove(*id),
-        Plan::Follow { .. } | Plan::Unfollow { .. } => Ok(()),
+        Plan::Follow { .. } | Plan::Unfollow { .. } | Plan::Import { .. } => Ok(()),
     })?;
     Ok(agenda)
 }

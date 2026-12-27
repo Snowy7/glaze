@@ -63,6 +63,11 @@ pub fn date(at: &SYSTEMTIME) -> String {
     }
 }
 
+/// [`date`] for a day without a time.
+pub fn day(year: u16, month: u16, day: u16) -> String {
+    date(&SYSTEMTIME { wYear: year, wMonth: month, wDay: day, ..SYSTEMTIME::default() })
+}
+
 /// The time of day, in 12 or 24 hours.
 pub fn time(at: &SYSTEMTIME) -> String {
     clock::time_text(&clock::preferences(), at.wHour.into(), at.wMinute.into(), None)

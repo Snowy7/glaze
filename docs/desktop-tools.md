@@ -226,7 +226,7 @@ Agents can read these six pages with `system_list` and request a single change w
 | Volume and language keys | Small panels over the dock, for Win+Space too, instead of Windows' own |
 | Screenshots | Print Screen and Win+Shift+S |
 | Calculator | The keyboard's calculator key |
-| Clock | Offers Clock for `ms-clock:` links in Windows default apps |
+| Clock | Calendar files (`.ics`), pages' **Subscribe** links (`webcal:`) and `ms-clock:` links, where no other program has them |
 | Text and documents, Pictures, Music and video | What you open in Files, the launcher and the dock opens in Notes, Photos and Media, unless a program you installed opens that type. Other programs ask Windows, and it lets only you change a default it already has: **Choose…** opens its page. Scripts (`.bat`, `.cmd`, `.reg`) keep running |
 
 Turning a switch off gives it back to Windows, and so does removing Glaze. Buttons inside Glaze always open Glaze's own apps.

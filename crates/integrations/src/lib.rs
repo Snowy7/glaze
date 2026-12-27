@@ -3,6 +3,7 @@
 //! tells (players, notifications) is asked for again on its own, a few times (`again`).
 pub mod config;
 pub mod calendar;
+pub mod calendar_file;
 pub mod calendar_http;
 pub mod calendar_links;
 pub mod calendar_oauth;
