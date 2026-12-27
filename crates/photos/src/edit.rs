@@ -1,5 +1,6 @@
 //! What an edit is: a list of changes that touches no pixels until it is shown or saved. All
 //! places are pixels of the upright, turned, uncropped picture at its full size.
+use crate::frame::Frame;
 use glaze_app::{
     glaze_ui::{Image, Point, Rect},
     marks::{Mark, between, drawn},
@@ -17,6 +18,7 @@ pub struct Changes {
     pub light: Light,
     pub angle: f32,
     pub marks: Vec<Mark>,
+    pub frame: Option<Frame>,
     /// The whole picture, turned.
     pub size: (f32, f32),
 }
@@ -41,6 +43,7 @@ impl Changes {
             light: Light::default(),
             angle: 0.,
             marks: Vec::new(),
+            frame: None,
             size,
         }
     }
@@ -95,6 +98,8 @@ impl Changes {
             "Turn or mirror"
         } else if self.crop != old.crop {
             "Crop"
+        } else if self.frame != old.frame {
+            "Frame"
         } else {
             "Markup"
         }
@@ -114,19 +119,23 @@ impl Changes {
             straighten(&image, self.angle)
         }
     }
-    /// The finished picture, from the full-size original.
-    pub fn finish(&self, original: &Image) -> anyhow::Result<Image> {
+    /// The finished picture, from the full-size original. `desktop`: the wallpaper, for a frame
+    /// that shows it.
+    pub fn finish(&self, original: &Image, desktop: Option<Arc<Image>>) -> anyhow::Result<Image> {
         let mut image = self.develop(original);
         if !self.marks.is_empty() {
             image = drawn(Arc::new(image), self.size, &self.marks)?;
         }
         let area = self.crop;
-        if area == self.whole() {
-            return Ok(image);
+        if area != self.whole() {
+            let (x, y) = (area.left.round() as u32, area.top.round() as u32);
+            let (w, h) = (area.width().round() as u32, area.height().round() as u32);
+            image = picture::crop(&image, x, y, w, h);
         }
-        let (x, y) = (area.left.round() as u32, area.top.round() as u32);
-        let (w, h) = (area.width().round() as u32, area.height().round() as u32);
-        Ok(picture::crop(&image, x, y, w, h))
+        match &self.frame {
+            Some(frame) => frame.around(image, desktop),
+            None => Ok(image),
+        }
     }
 }
 
@@ -406,7 +415,7 @@ mod tests {
             width: 2.0,
         });
         changes.crop = Rect::new(10.0, 10.0, 40.0, 20.0);
-        let done = changes.finish(&grey)?;
+        let done = changes.finish(&grey, None)?;
         assert_eq!((done.width, done.height), (40, 20));
         let (plain, marked) = (done.pixel(5, 1), done.pixel(5, 10));
         assert!(plain[0] > 150 && plain[0] == plain[2], "{plain:?}");
@@ -434,7 +443,7 @@ mod tests {
             colour: RED,
             width: 2.0,
         });
-        let done = changes.finish(&stripes)?;
+        let done = changes.finish(&stripes, None)?;
         let inside: Vec<u8> = (20..100).map(|x| done.pixel(x, 30)[1]).collect();
         let spread = inside.iter().max().unwrap() - inside.iter().min().unwrap();
         assert!(spread < 24, "{spread}");

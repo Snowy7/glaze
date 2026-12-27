@@ -29,6 +29,8 @@ pub fn look_size(w: f32, h: f32, scale: f32) -> (u32, u32) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     Edit,
+    /// Photos puts it on a background.
+    Frame,
     Describe,
     Suggest,
     Copy,
@@ -185,6 +187,7 @@ impl Model for Card {
         if self.small.is_some() {
             menu = menu
                 .item(item("Edit", Icon::Edit, Act::Edit))
+                .item(item("Set on a background…", Icon::Photo, Act::Frame))
                 .item(item("Copy", Icon::Copy, Act::Copy))
                 .item(item("Pin on top", Icon::Pin, Act::Pin));
             if self.live {

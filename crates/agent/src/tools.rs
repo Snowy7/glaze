@@ -949,6 +949,7 @@ pub static TOOLS: &[Tool] = &[
             "contrast": share("-1 to 1"),
             "color": share("-1 grey to 1 vivid"),
             "warmth": share("-1 cooler to 1 warmer"),
+            "background": {"type": "string", "enum": ["blurred", "desktop", "white", "mist", "sky", "lilac", "peach", "mint", "sand", "night", "black"], "description": "Puts the picture on it with room, soft corners and a shadow, for showing a screenshot; `blurred`: the picture's own colors"},
             "longest": {"type": "integer", "minimum": 16, "maximum": 16384, "description": "Scale down to this many pixels on the long side"},
             "format": {"type": "string", "enum": ["jpg", "png", "webp"], "description": "The original's when left out"},
         })),

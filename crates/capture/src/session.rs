@@ -1261,8 +1261,9 @@ fn perform(act: Act, owner: HWND, image: &Image, saved: Option<&Path>) -> Result
             };
             open_photos(vec![flag.into(), path.to_owned()]).map(|_| None)
         }
-        (Act::Describe, None) => send_picture(image, None, true).map(|()| None),
-        (Act::Edit, saved) => send_picture(image, saved, false).map(|()| None),
+        (Act::Describe, None) => send_picture(image, None, "--describe-capture", &[]).map(|()| None),
+        (Act::Edit, saved) => send_picture(image, saved, "--capture", &[]).map(|()| None),
+        (Act::Frame, saved) => send_picture(image, saved, "--capture", &["--frame"]).map(|()| None),
         (Act::Reveal | Act::Shelve, None) => Ok(None),
         _ => unreachable!("handled by card"),
     }
@@ -1281,17 +1282,19 @@ fn open_photos(paths: Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Opens the capture in Photos' editor: by its file, or through a pipe when it was never saved.
-fn send_picture(image: &Image, saved: Option<&Path>, describe: bool) -> Result<()> {
+/// Opens the capture in Photos' editor: by its file, or through a pipe with `unsaved` when it never
+/// was one.
+fn send_picture(image: &Image, saved: Option<&Path>, unsaved: &str, then: &[&str]) -> Result<()> {
     const NO_WINDOW: u32 = 0x0800_0000;
     let mut photos = Command::new(std::env::current_exe()?.with_file_name("glaze-photos.exe"));
     photos.creation_flags(NO_WINDOW);
     if let Some(path) = saved {
-        photos.arg("--edit").arg(path).spawn().context("Photos didn't open")?;
+        photos.arg("--edit").arg(path).args(then).spawn().context("Photos didn't open")?;
         return Ok(());
     }
     let mut photos = photos
-        .arg(if describe { "--describe-capture" } else { "--capture" })
+        .arg(unsaved)
+        .args(then)
         .stdin(Stdio::piped())
         .spawn()
         .context("Photos didn't open")?;

@@ -34,6 +34,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF
 use windows::Win32::UI::Shell::{
     DESKTOP_WALLPAPER_POSITION, DWPOS_FILL, DWPOS_SPAN, DesktopWallpaper, IDesktopWallpaper,
 };
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::Rect;
@@ -348,6 +349,25 @@ fn windows_default() -> String {
         .filter(|path| path.exists())
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The picture on the desktop: Glaze's still of its wallpaper on the first screen, or else Windows'
+/// own, of which Windows names an outdated copy while the screens have their own.
+pub fn shown() -> Option<PathBuf> {
+    let stills = std::fs::read_dir(local_dir().ok()?.join(SNAPSHOT_DIR)).into_iter().flatten().flatten().map(|file| file.path());
+    // `<theme>-<screen>-<key>.jpg`
+    let screen = |path: &Path| path.file_stem()?.to_str()?.rsplit('-').nth(1)?.parse::<u32>().ok();
+    if let Some((_, still)) = stills.filter_map(|path| Some((screen(&path)?, path))).min() {
+        return Some(still);
+    }
+    let mut path = [0_u16; 260];
+    // SAFETY: `path` holds MAX_PATH characters, which is what this call writes at most.
+    unsafe {
+        SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr().cast()), Default::default())
+    }
+    .ok()?;
+    let length = path.iter().position(|unit| *unit == 0).filter(|length| *length > 0)?;
+    Some(String::from_utf16_lossy(&path[..length]).into())
 }
 
 /// `%LOCALAPPDATA%\glaze`.

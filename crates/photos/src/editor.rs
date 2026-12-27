@@ -2,6 +2,7 @@
 use crate::{
     app::{Message, Photos},
     edit::{self, Changes, Light},
+    frame::{self, Behind, Frame, PAPERS, SHAPES},
 };
 use glaze_app::{
     Handle, Window,
@@ -19,10 +20,13 @@ use glaze_app::{
     parts::{self, TITLE, TitleBar},
     picture,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, sync::Arc};
 
 const PANEL: f32 = 272.0;
 const MARGIN: f32 = 32.0;
+/// The least the four modes need for their names, and the row they have in the panel.
+const MODES: f32 = 264.0;
+const MODES_HIGH: f32 = 40.0;
 /// How near a press must be to take hold of the crop frame.
 const REACH: f32 = 14.0;
 const RATIOS: [(&str, Option<f32>); 6] = [
@@ -38,6 +42,7 @@ pub enum Mode {
     Crop,
     Light,
     Draw,
+    Frame,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +66,13 @@ enum Held {
 }
 
 type Preview = (Arc<Image>, Changes);
+/// The blurred picture that lies behind itself, and what it was made of.
+struct Soft {
+    of: Arc<Image>,
+    crop: Rect,
+    image: Arc<Image>,
+}
+
 pub struct Editor {
     worker: Option<glaze_app::Pool<Preview>>,
     pub before: bool,
@@ -78,7 +90,10 @@ pub struct Editor {
     redo: Vec<Changes>,
     /// Which slider the last undo step belongs to: one drag is one step.
     sliding: Option<usize>,
-    pub mode: Mode,
+    mode: Mode,
+    /// The desktop's wallpaper, once a frame may show it.
+    desktop: Option<Arc<Image>>,
+    soft: RefCell<Option<Soft>>,
     ratio: usize,
     tool: Tool,
     colour: usize,
@@ -116,6 +131,8 @@ impl Editor {
             redo: Vec::new(),
             sliding: None,
             mode,
+            desktop: None,
+            soft: RefCell::default(),
             ratio: 0,
             tool: Tool::Arrow,
             colour: 0,
@@ -160,6 +177,43 @@ impl Editor {
                 }
             }
         }
+    }
+    pub fn enter(&mut self, mode: Mode, handle: &Handle<Message>) {
+        self.finish_text();
+        self.chosen = None;
+        self.mode = mode;
+        if mode == Mode::Frame && self.desktop.is_none() {
+            handle.spawn("photo-desktop", |h| {
+                if let Some(image) = frame::desktop() {
+                    h.send(Message::Desktop(Arc::new(image)));
+                }
+            });
+        }
+    }
+    pub fn has_desktop(&mut self, image: Arc<Image>) {
+        self.desktop = Some(image);
+    }
+    /// Puts the picture on a background, or changes that. `slider`: which one is being dragged.
+    pub fn frame(&mut self, slider: Option<usize>, how: impl FnOnce(&mut Frame)) {
+        if slider.is_none() || self.sliding != slider {
+            self.step();
+            self.sliding = slider;
+        }
+        how(self.changes.frame.get_or_insert_default());
+    }
+    /// The picture blurred, as it lies behind itself.
+    fn soft(&self) -> Arc<Image> {
+        let (picture, crop) = (&self.shown, self.changes.crop);
+        let mut kept = self.soft.borrow_mut();
+        if let Some(soft) = kept.as_ref().filter(|soft| Arc::ptr_eq(&soft.of, picture) && soft.crop == crop) {
+            return soft.image.clone();
+        }
+        let k = picture.width as f32 / self.changes.size.0;
+        let px = |v: f32| (v * k) as u32;
+        let part = picture::crop(picture, px(crop.left), px(crop.top), px(crop.width()), px(crop.height()));
+        let image = Arc::new(frame::soft(&part));
+        *kept = Some(Soft { of: picture.clone(), crop, image: image.clone() });
+        image
     }
     pub fn developed(&mut self, draft: &Arc<Image>, changes: &Changes, image: Image) {
         if Arc::ptr_eq(&self.draft, draft) && self.changes.same_pixels(changes) {
@@ -308,8 +362,8 @@ impl Editor {
     ) {
         self.finish_text();
         self.saving = true;
-        let (changes, original) = (self.changes.clone(), self.original.clone());
-        handle.spawn("glaze-finish", move |handle| then(changes.finish(&original), handle));
+        let (changes, original, desktop) = (self.changes.clone(), self.original.clone(), self.desktop.clone());
+        handle.spawn("glaze-finish", move |handle| then(changes.finish(&original, desktop), handle));
     }
     /// The part of the picture on show: all of it while cropping.
     fn area(&self) -> Rect {
@@ -319,17 +373,24 @@ impl Editor {
             self.changes.crop
         }
     }
-    /// Where that part goes on the stage, and its scale.
-    fn place(&self, window: &Window) -> (Rect, f32) {
+    /// The frame, where it shows: a crop is of the picture alone.
+    fn framed(&self) -> Option<&Frame> {
+        self.changes.frame.as_ref().filter(|_| self.mode != Mode::Crop)
+    }
+    /// Where the canvas and that part of the picture on it go on the stage, and their scale. They
+    /// are the same without a frame.
+    fn place(&self, window: &Window) -> (Rect, Rect, f32) {
         let (w, h) = stage_size(window);
-        let area = self.area();
+        let area = (self.area().width(), self.area().height());
+        let (canvas, picture) =
+            self.framed().map_or((area, Rect::new(0.0, 0.0, area.0, area.1)), |frame| frame.place(area));
         let room = ((w - MARGIN * 2.0).max(1.0), (h - MARGIN * 2.0).max(1.0));
         // A small screenshot is enlarged a little, so there is something to draw on.
-        let k = (room.0 / area.width())
-            .min(room.1 / area.height())
-            .min(2.0 / window.scale().max(1.0));
-        let (width, height) = (area.width() * k, area.height() * k);
-        (Rect::new((w - width) / 2.0, (h - height) / 2.0, width, height), k)
+        let k = (room.0 / canvas.0).min(room.1 / canvas.1).min(2.0 / window.scale().max(1.0));
+        let (width, height) = (canvas.0 * k, canvas.1 * k);
+        let (left, top) = ((w - width) / 2.0, (h - height) / 2.0);
+        let inner = Rect::new(left + picture.left * k, top + picture.top * k, area.0 * k, area.1 * k);
+        (Rect::new(left, top, width, height), inner, k)
     }
 }
 
@@ -339,14 +400,12 @@ fn stage_size(window: &Window) -> (f32, f32) {
 }
 
 pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
-    let modes = Segmented::new("Edit", ["Crop", "Light", "Draw"], editor.mode as usize)
+    let modes = Segmented::new("Edit", ["Crop", "Light", "Draw", "Frame"], editor.mode as usize)
         .key("mode")
         .disabled(editor.reviewing())
         .on_change(|m: &mut Photos, index| {
             if let Some(editor) = &mut m.editor {
-                editor.finish_text();
-                editor.chosen = None;
-                editor.mode = [Mode::Crop, Mode::Light, Mode::Draw][index];
+                editor.enter([Mode::Crop, Mode::Light, Mode::Draw, Mode::Frame][index], &m.handle);
             }
         })
         .build();
@@ -365,10 +424,16 @@ pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
             there,
         )
     };
-    let compact = m.window.size().0 < 930.;
-    let title = TitleBar::new(if compact { String::new() } else { name })
-        .leading(parts::tool(Icon::ChevronLeft, "Leave the editor (Esc)", Photos::leave))
-        .centre(row().w(if compact { 185. } else { 252. }).child(modes.w_full()))
+    let wide = m.window.size().0;
+    let compact = wide < 930.;
+    // Beside the tools in the title there is room for the modes only from here on.
+    let (above, beside) = if wide < 830. { (None, Some(modes)) } else { (Some(modes), None) };
+    let mut title = TitleBar::new(if compact { String::new() } else { name })
+        .leading(parts::tool(Icon::ChevronLeft, "Leave the editor (Esc)", Photos::leave));
+    if let Some(modes) = above {
+        title = title.centre(row().w(if compact { MODES } else { 320. }).child(modes.w_full()));
+    }
+    let title = title
         .trailing(undo(Icon::Undo, "Undo (Ctrl+Z)", true, !editor.undo.is_empty()))
         .trailing(undo(Icon::Redo, "Redo (Ctrl+Y)", false, !editor.redo.is_empty()))
         .trailing(parts::enabled(
@@ -386,6 +451,7 @@ pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
         Mode::Crop => crop_panel(editor),
         Mode::Light => light_panel(editor),
         Mode::Draw => draw_panel(editor),
+        Mode::Frame => frame_panel(editor, m.window.scale()),
     };
     if !editor.reviewing() {
         panel.push(
@@ -436,14 +502,20 @@ pub fn view(m: &Photos, editor: &Editor) -> El<Photos> {
         .child(stage(m, editor).grow(1.0).min_w(0.0).h_full())
         .child(
             col()
-                .key(format!("panel/{:?}", editor.mode))
                 .w(PANEL)
                 .h_full()
                 .fill(parts::SIDE)
-                .pad(20.0)
-                .gap(if m.window.size().1 < 540. { 9. } else { 12. })
-                .scroll(el::Axis::Vertical)
-                .children(panel),
+                .children(beside.map(|modes| row().h(MODES_HIGH).min_h(MODES_HIGH).align(Align::End).justify(Justify::Center).child(modes.w(MODES))))
+                .child(
+                    col()
+                        .key(format!("panel/{:?}", editor.mode))
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .pad(20.0)
+                        .gap(if m.window.size().1 < 540. { 9. } else { 12. })
+                        .scroll(el::Axis::Vertical)
+                        .children(panel),
+                ),
         );
     parts::page(&m.window, title, body).overlay(
         Dialog::new(
@@ -555,6 +627,108 @@ fn crop_panel(editor: &Editor) -> Vec<El<Photos>> {
                 editor.changes.angle != 0. && editor.changes.marks.is_empty(),
             )),
     ]
+}
+
+fn frame_panel(editor: &Editor, s: f32) -> Vec<El<Photos>> {
+    let now = editor.changes.frame;
+    // Its look, or nothing for the picture alone.
+    let swatch = |name: &'static str, on: bool, look: El<Photos>, behind: Option<Behind>| {
+        el().key(format!("behind/{name}"))
+            .h(44.0)
+            .pad(3.0)
+            .radius(11.0)
+            .border(2.0, if on { token::ACCENT } else { Rgba::TRANSPARENT.into() })
+            .role(Role::RadioButton)
+            .label(name)
+            .tooltip(name)
+            .checked(on)
+            .on_press(move |m: &mut Photos| {
+                if let Some(editor) = &mut m.editor {
+                    match behind {
+                        Some(behind) => editor.frame(None, |frame| frame.behind = behind),
+                        None if editor.changes.frame.is_some() => {
+                            editor.step();
+                            editor.changes.frame = None;
+                        }
+                        None => {}
+                    }
+                }
+            })
+            .child(look.w_full().h_full().radius(8.0))
+    };
+    let image = |image: Arc<Image>| {
+        el::paint(move |f, rect, _| {
+            f.push(Op::RoundedImage {
+                rect,
+                source: Some(frame::middle(&image, rect.width() / rect.height())),
+                image: image.clone(),
+                opacity: 1.0,
+                radius: 8.0 * s,
+            });
+        })
+    };
+    let is = |behind| now.is_some_and(|frame| frame.behind == behind);
+    let none = row()
+        .fill(token::FILL)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .color(token::SECONDARY)
+        .child(text("None").font(TextRole::Callout));
+    let mut behind = vec![
+        swatch("None", now.is_none(), none, None),
+        swatch("The picture, blurred", is(Behind::Itself), image(editor.soft()), Some(Behind::Itself)),
+    ];
+    if let Some(desktop) = &editor.desktop {
+        behind.push(swatch("Your desktop", is(Behind::Desktop), image(desktop.clone()), Some(Behind::Desktop)));
+    }
+    behind.extend(PAPERS.iter().enumerate().map(|(i, paper)| {
+        let look = el().fill(el::Paint::Linear { stops: &paper.stops, angle: frame::SLANT }).border(1.0, token::SEPARATOR);
+        swatch(paper.name, is(Behind::Paper(i)), look, Some(Behind::Paper(i)))
+    }));
+    let mut rows = vec![label("Background"), grid(4).gap(4.0).children(behind)];
+    let Some(frame) = now else {
+        rows.push(
+            text("Gives a screenshot room, soft corners and a shadow, to show it to others.")
+                .font(TextRole::Callout)
+                .color(token::SECONDARY)
+                .wrap(4),
+        );
+        return rows;
+    };
+    let shapes = SHAPES.iter().enumerate().map(|(i, (name, _))| {
+        choice(format!("canvas/{i}"), name, i == frame.shape, text(*name).font(TextRole::Callout), move |e| {
+            e.frame(None, |frame| frame.shape = i);
+        })
+    });
+    rows.extend([el().h(4.0), label("Shape"), grid(3).gap(8.0).children(shapes), el().h(4.0)]);
+    let set: [fn(&mut Frame, f32); 3] = [|f, v| f.room = v, |f, v| f.corners = v, |f, v| f.shadow = v];
+    let values = [("Room", frame.room), ("Corners", frame.corners), ("Shadow", frame.shadow)];
+    for (i, ((name, value), set)) in values.into_iter().zip(set).enumerate() {
+        rows.push(
+            col()
+                .gap(2.0)
+                .child(
+                    row().align(Align::Center).child(text(name).grow(1.0)).child(
+                        text(format!("{:.0}", value * 100.0)).font(TextRole::Callout).color(token::SECONDARY),
+                    ),
+                )
+                .child(
+                    Slider::new(name, value)
+                        .key(format!("frame/{i}"))
+                        .step(0.01)
+                        .on_change(move |m: &mut Photos, value| {
+                            if let Some(editor) = &mut m.editor {
+                                // After those of the light.
+                                editor.frame(Some(10 + i), |frame| set(frame, value));
+                            }
+                        })
+                        .build(),
+                ),
+        );
+    }
+    let ((w, h), _) = frame.place((editor.changes.crop.width().round(), editor.changes.crop.height().round()));
+    rows.push(text(format!("{w} × {h}")).color(token::SECONDARY));
+    rows
 }
 
 fn straighten_dial(editor: &Editor) -> El<Photos> {
@@ -911,9 +1085,21 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
             .pad(MARGIN)
             .child(el::image(editor.draft.clone()).w_full().h_full());
     }
-    let (frame, k) = editor.place(&m.window);
+    let (canvas, frame, k) = editor.place(&m.window);
     let area = editor.area();
     let s = m.window.scale();
+    let device = |r: Rect| Rect::new(r.left * s, r.top * s, r.width() * s, r.height() * s);
+    let mut under = Vec::new();
+    let mut radius = 0.0;
+    if let Some(set) = editor.framed() {
+        let back = match set.behind {
+            Behind::Itself => Some(editor.soft()),
+            Behind::Desktop => editor.desktop.clone(),
+            Behind::Paper(_) => None,
+        };
+        set.draw(&mut under, device(canvas), device(frame), back);
+        radius = set.radius(frame);
+    }
     let paper = Paper {
         picture: &editor.shown,
         full: editor.changes.size,
@@ -930,9 +1116,10 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
         }
     }
     // Marks end where the picture does.
-    let cut = Rect::new(frame.left * s, frame.top * s, frame.width() * s, frame.height() * s);
-    let mut over = vec![Op::Clipped {
+    let cut = device(frame);
+    let mut over = vec![Op::RoundedClipped {
         rect: cut,
+        radius: radius * s,
         ops: ops.into(),
     }];
     if let Some(mark) = editor.chosen.and_then(|i| editor.changes.marks.get(i)) {
@@ -966,23 +1153,36 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
             editor.held.is_some() || editor.changes.angle.abs() > 0.01,
         );
     }
-    let over: Arc<[Op]> = over.into();
+    let layer = |ops: Vec<Op>| {
+        el::paint(move |f, rect, _| {
+            for op in &ops {
+                let mut op = op.clone();
+                op.translate(rect.left, rect.top);
+                f.push(op);
+            }
+        })
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+    };
     let size = (editor.changes.size.0 * k, editor.changes.size.1 * k);
     let mut stage = el()
         .key("canvas")
         .clip()
         .fill(parts::STAGE)
         .cursor(match (editor.mode, editor.tool) {
-            (Mode::Light, _) => Cursor::Arrow,
+            (Mode::Light | Mode::Frame, _) => Cursor::Arrow,
             (Mode::Crop, _) | (_, Tool::Move) => Cursor::Move,
             (_, Tool::Text) => Cursor::Text,
             _ => Cursor::Crosshair,
         })
         .on_pointer(pointer)
+        .children((!under.is_empty()).then(|| layer(under)))
         .child(
             el().absolute(frame.left, frame.top)
                 .w(frame.width())
                 .h(frame.height())
+                .radius(radius)
                 .clip()
                 .child(
                     el::image(editor.shown.clone())
@@ -993,18 +1193,7 @@ fn stage(m: &Photos, editor: &Editor) -> El<Photos> {
                         .h(size.1),
                 ),
         )
-        .child(
-            el::paint(move |f, rect, _| {
-                for op in over.iter() {
-                    let mut op = op.clone();
-                    op.translate(rect.left, rect.top);
-                    f.push(op);
-                }
-            })
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full(),
-        );
+        .child(layer(over));
     if let Some((at, typed)) = &editor.typing {
         // As wide as what is typed, with room for the next letter.
         let style = editor.mark(Shape::Text(*at, format!("{typed}mm").into()));
@@ -1117,14 +1306,14 @@ fn pointer(m: &mut Photos, e: &PointerEvent, tx: &mut Tx) -> bool {
     if editor.before {
         return false;
     }
-    let (frame, k) = editor.place(&m.window);
+    let (_, frame, k) = editor.place(&m.window);
     let area = editor.area();
     let at = Point::new(
         (e.local.x - frame.left) / k + area.left,
         (e.local.y - frame.top) / k + area.top,
     );
     match (e.phase, editor.mode) {
-        (PointerPhase::Hover, _) | (_, Mode::Light) => false,
+        (PointerPhase::Hover, _) | (_, Mode::Light | Mode::Frame) => false,
         (PointerPhase::Down, Mode::Crop) => {
             let Some(grip) = marks::grip(editor.changes.crop, at, REACH / k) else {
                 return false;
@@ -1295,7 +1484,7 @@ mod tests {
         e.proposals[0].selected = false;
         e.apply_covers();
         assert_eq!(e.changes.marks.len(), 4);
-        let result = e.changes.finish(&e.original).unwrap();
+        let result = e.changes.finish(&e.original, None).unwrap();
         assert_eq!(result.pixel(40, 6), e.original.pixel(40, 6));
         assert!(result.pixel(40, 22)[0] < 32);
         e.undo(true);

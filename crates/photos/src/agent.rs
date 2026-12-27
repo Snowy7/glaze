@@ -1,6 +1,9 @@
 //! What the person's own agents can ask of Photos (`glaze_agent`, `--agent`): edits, always saved
 //! as a new copy. The original is only ever read.
-use crate::edit::Changes;
+use crate::{
+    edit::Changes,
+    frame::{self, Behind, Frame, PAPERS},
+};
 use anyhow::{Context, Result, bail, ensure};
 use glaze_agent::{Answer, Call, Picture, SoFar};
 use glaze_app::{
@@ -11,6 +14,7 @@ use glaze_app::{
 use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub fn answer(call: &Call, so_far: SoFar) -> Result<Answer> {
     match call.tool.as_str() {
@@ -32,6 +36,7 @@ struct Edit {
     contrast: f32,
     color: f32,
     warmth: f32,
+    background: Option<String>,
     longest: Option<u32>,
     format: Option<Ending>,
 }
@@ -69,7 +74,14 @@ fn edit(input: &Edit, so_far: SoFar) -> Result<Answer> {
 
 fn one(input: &Edit, path: &Path) -> Result<(PathBuf, Image)> {
     let original = picture::open(path)?.image;
-    let mut image = input.changes((original.width, original.height))?.finish(&original)?;
+    let changes = input.changes((original.width, original.height))?;
+    let desktop = match &changes.frame {
+        Some(Frame { behind: Behind::Desktop, .. }) => {
+            Some(Arc::new(frame::desktop().context("The desktop has no picture; choose another background.")?))
+        }
+        _ => None,
+    };
+    let mut image = changes.finish(&original, desktop)?;
     if let Some(longest) = input.longest {
         image = smaller(image, longest);
     }
@@ -134,6 +146,16 @@ impl Edit {
             );
             let (w, h) = changes.size;
             changes.crop = glaze_app::glaze_ui::Rect::new(left * w, top * h, (right - left) * w, (bottom - top) * h);
+        }
+        if let Some(name) = &self.background {
+            let behind = match name.as_str() {
+                "blurred" => Behind::Itself,
+                "desktop" => Behind::Desktop,
+                name => Behind::Paper(
+                    PAPERS.iter().position(|paper| paper.name.eq_ignore_ascii_case(name)).with_context(|| format!("There is no background {name}."))?,
+                ),
+            };
+            changes.frame = Some(Frame { behind, ..Frame::default() });
         }
         ensure!(changes != Changes::new(size) || self.longest.is_some() || self.format.is_some(), "Say what to change.");
         Ok(changes)

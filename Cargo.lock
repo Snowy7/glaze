@@ -1917,6 +1917,7 @@ dependencies = [
  "glaze-app",
  "glaze-assist",
  "glaze-config",
+ "glaze-desktop",
  "glaze-files",
  "glaze-index",
  "glaze-tweaks",

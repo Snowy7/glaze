@@ -77,6 +77,8 @@ pub enum Message {
     /// Files or a folder to show: dropped, or picked in a dialog.
     Show(PathBuf),
     Edit(Option<PathBuf>, Box<Image>),
+    /// The wallpaper, to put a picture on.
+    Desktop(Arc<Image>),
     Prepared(Option<PathBuf>, Result<Image>),
     Estimate(u64, bool, Result<String>),
     Exported(Result<Vec<PathBuf>>),
@@ -123,6 +125,8 @@ pub struct Photos {
     opener: Pool<viewer::Job>,
     pub viewer: Option<Viewer>,
     pub editor: Option<Editor>,
+    /// The next picture in the editor is put on a background at once.
+    framed: bool,
     /// A picture's menu, where it was asked for.
     pub menu: Option<(PathBuf, (f32, f32))>,
     /// The list of folders to leave out, or to take back.
@@ -172,6 +176,7 @@ impl Photos {
             opener: viewer::pool(&handle),
             viewer: None,
             editor: None,
+            framed: false,
             menu: None,
             leaving: None,
             narrowing: false,
@@ -185,6 +190,13 @@ impl Photos {
                 h.send(Message::Estimate(e.generation, picture::webp_encoder(), e.preview()));
             }),
             handle,
+        };
+        let args = match args {
+            [rest @ .., flag] if flag == "--frame" => {
+                app.framed = true;
+                rest
+            }
+            all => all,
         };
         match args {
             [] => app.reload(),
@@ -1158,12 +1170,21 @@ impl Model for Photos {
                     }
                 }
             }
+            Message::Desktop(image) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.has_desktop(image);
+                }
+            }
             Message::Edit(path, image) => {
                 // A screenshot is opened to be marked up, a photo to be cropped.
                 let mode = if path.is_none() { Mode::Draw } else { Mode::Crop };
                 self.menu = None;
                 let mut editor = Editor::new(path, *image, mode);
                 editor.attach(&self.handle, &self.window);
+                if std::mem::take(&mut self.framed) {
+                    editor.enter(Mode::Frame, &self.handle);
+                    editor.frame(None, |_| {});
+                }
                 if let Some(v) = &mut self.viewer {
                     v.suspend();
                 }
