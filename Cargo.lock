@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "git+https://github.com/Snowy7/stillkit?rev=26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9#26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9"
+source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-agent"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-bars",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-app-styler"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-apps"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "glaze-calculator",
  "glaze-capture",
@@ -1597,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-assist"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-bars"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -1627,11 +1627,11 @@ dependencies = [
 
 [[package]]
 name = "glaze-calc"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "glaze-calculator"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1648,7 +1648,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-capture"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1669,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-clock"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1684,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-config"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-tiling",
@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-desktop"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-files"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-fswatch"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "log",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-gallery"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-app",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-glass-ipc"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "windows",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-index"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1811,14 +1811,14 @@ dependencies = [
 
 [[package]]
 name = "glaze-inject"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "glaze-integrations"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-logon"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-bars",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-media"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1869,14 +1869,14 @@ dependencies = [
 
 [[package]]
 name = "glaze-native-host"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "glaze-telemetry",
 ]
 
 [[package]]
 name = "glaze-notes"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1897,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-perf"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-bars",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-photos"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-api"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "glaze-plugin-sdk",
  "postcard",
@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-rss"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-sdk"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1958,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugin-weather"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-plugins"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-desktop",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-reading"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-theme",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-session"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-app",
@@ -2011,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-settings"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-shell"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2064,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-sound"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "log",
  "windows",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-studio"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-tasks"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-telemetry"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -2131,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-theme"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-tiling"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-tools"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-agent",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-tweaks"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -2181,7 +2181,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-wallpaper"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-widgets"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-wording"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "regex",
@@ -2245,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-workshop"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-theme",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-writing"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "pulldown-cmark",
@@ -4417,7 +4417,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "stillkit"
 version = "0.0.1"
-source = "git+https://github.com/Snowy7/stillkit?rev=26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9#26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9"
+source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -4455,7 +4455,7 @@ dependencies = [
 [[package]]
 name = "stillkit-glass"
 version = "0.0.1"
-source = "git+https://github.com/Snowy7/stillkit?rev=26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9#26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9"
+source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
 dependencies = [
  "bytemuck",
  "glam",
@@ -4466,7 +4466,7 @@ dependencies = [
 [[package]]
 name = "stillkit-kit"
 version = "0.0.1"
-source = "git+https://github.com/Snowy7/stillkit?rev=26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9#26ba9bfb685ed2e4f950380ad0c8b8e1a60ae1a9"
+source = "git+https://github.com/Snowy7/stillkit?rev=9945c8c79b818c87db6e02627a009c6d1406abaf#9945c8c79b818c87db6e02627a009c6d1406abaf"
 dependencies = [
  "stillkit",
 ]

@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-assist"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-config",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-assistant"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anthropic",
  "anyhow",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-config"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "glaze-tiling",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "glaze-tiling"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
 ]

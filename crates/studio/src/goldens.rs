@@ -412,9 +412,11 @@ fn render_onboarding_steps() {
                 (first_run::EXTRAS, "extras"),
                 (first_run::DONE, "done"),
                 (whats_new::OPENING, "news"),
-                (whats_new::STEPS[0], "news-windows"),
-                (whats_new::STEPS[1], "news-words"),
-                (whats_new::STEPS[2], "news-closer"),
+                (whats_new::STEPS[0], "news-desktop"),
+                (whats_new::STEPS[1], "news-apps"),
+                (whats_new::STEPS[2], "news-windows"),
+                (whats_new::STEPS[3], "news-words"),
+                (whats_new::STEPS[4], "news-closer"),
             ] {
                 app.overlay = Some(crate::app::Overlay::FirstRun { step, starter: None, taskbar: 0 });
                 app.toast = None;
@@ -422,7 +424,7 @@ fn render_onboarding_steps() {
                 assert!(app.frame.targets.iter().any(|t| t.action == Action::FirstRunNext));
                 assert_eq!(
                     app.frame.targets.iter().any(|t| t.action == Action::FirstRunSkip),
-                    !matches!(step, first_run::DONE | whats_new::LAST)
+                    !first_run::last(&app, step)
                 );
                 let file = format!(
                     "onboarding-{name}-{}x{}-{}.png",

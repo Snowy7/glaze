@@ -1,5 +1,6 @@
-//! "What's new" after an update: an opening and three steps in the first run's own screens. Each
-//! new thing has its switch beside it, and nothing changes until one is flipped.
+//! "What's new" after an update: an opening and a few steps in the first run's own screens. Each
+//! new thing has its switch beside it, and nothing changes until one is flipped. Whoever skipped a
+//! version sees that one's steps after the newest.
 
 use super::{
     controls::{group, height, info_row, setting, switch_row, text},
@@ -16,25 +17,49 @@ use glaze_ui::controls::Align;
 use glaze_ui::{Rect, Rgba};
 
 /// Advance when a release brings things worth showing to people who already have Glaze.
-pub const REVISION: u64 = 3;
+pub const REVISION: u64 = 4;
 
 /// The steps share the first run's overlay, after its own.
 pub const OPENING: u8 = 16;
-const WINDOWS: u8 = 17;
-const WORDS: u8 = 18;
-pub const LAST: u8 = 19;
+const DESKTOP: u8 = 17;
+const APPS: u8 = 18;
+// 0.7.0's, revision 3.
+const WINDOWS: u8 = 19;
+const WORDS: u8 = 20;
+const CLOSER: u8 = 21;
 
-pub const STEPS: [u8; 3] = [WINDOWS, WORDS, LAST];
+pub const STEPS: [u8; 5] = [DESKTOP, APPS, WINDOWS, WORDS, CLOSER];
+
+fn seen(docs: &crate::docs::Docs) -> u64 {
+    docs.get(crate::docs::DocId::Studio, "/whats_new_revision").and_then(serde_json::Value::as_u64).unwrap_or(0)
+}
 
 pub fn due(docs: &crate::docs::Docs) -> bool {
-    docs.get(crate::docs::DocId::Studio, "/whats_new_revision").and_then(serde_json::Value::as_u64).unwrap_or(0) < REVISION
+    seen(docs) < REVISION
+}
+
+/// The steps after the opening: this version's, and 0.7.0's for whoever comes from before it.
+pub fn steps(docs: &crate::docs::Docs) -> &'static [u8] {
+    if seen(docs) < 3 { &STEPS } else { &STEPS[..2] }
+}
+
+pub fn is_last(docs: &crate::docs::Docs, step: u8) -> bool {
+    steps(docs).last() == Some(&step)
 }
 
 pub fn copy(step: u8) -> (&'static str, &'static str) {
     match step {
         OPENING => (
             "What's new in Glaze",
-            "Windows that find their place, words you speak instead of type, and your day a click away.",
+            "Photos made anew, widgets that share a place, and folders you can compare.",
+        ),
+        DESKTOP => (
+            "On the desktop",
+            "Widgets do more in less room, and calendars come by their link.",
+        ),
+        APPS => (
+            "In the apps",
+            "Files asks before it replaces anything, and recordings show where you click.",
         ),
         WINDOWS => (
             "In their place",
@@ -51,19 +76,19 @@ pub fn copy(step: u8) -> (&'static str, &'static str) {
     }
 }
 
-pub fn next_label(step: u8) -> &'static str {
+pub fn next_label(docs: &crate::docs::Docs, step: u8) -> &'static str {
     match step {
         OPENING => "Take a look",
-        LAST => "Done",
+        step if is_last(docs, step) => "Done",
         _ => "Continue",
     }
 }
 
 /// The opening's three pictures.
 const FEATURES: [(&str, &str); 3] = [
-    ("Windows that arrange themselves", "Side by side, or in a row that scrolls"),
-    ("Speak instead of typing", "Hold Ctrl+Win, in any program and many languages"),
-    ("Your day in the bar", "Plans, to-dos, music and messages in one place"),
+    ("Photos in their own shapes", "With years to drag through at the side"),
+    ("Several widgets in one place", "Stack them, and turn the wheel for the next"),
+    ("Two folders, compared", "What is missing or newer, ready to copy across"),
 ];
 
 /// The opening: the logo, the words, then three pictures and the button, one after another.
@@ -92,7 +117,7 @@ pub fn opening(app: &App, b: &mut B, full: Rect, t: f32) {
     if t >= 2.0 {
         let (w, h) = (b.px(196.0), height(b, 46.0));
         let at = Rect::new(full.left + (full.width() - w) / 2.0, y.min(full.bottom - h - b.px(48.0)), w, h);
-        super::controls::button(b, at, next_label(OPENING), None, true, true, Action::FirstRunNext);
+        super::controls::button(b, at, next_label(&app.docs, OPENING), None, true, true, Action::FirstRunNext);
         centered(b, Rect::new(left, at.bottom + b.px(10.0), width, b.px(22.0)), "Nothing changes until you switch it on", 12.0, 400, b.p.ink3);
     }
 }
@@ -106,9 +131,9 @@ fn feature(app: &App, b: &mut B, r: Rect, alpha: f32, index: usize) {
     let (name, line) = FEATURES[index];
     let start = b.list.ops.len();
     super::controls::card_picture(b, pic, false, |b, r| match index {
-        0 => windows_picture(app, b, r),
-        1 => words_picture(app, b, r),
-        _ => day_picture(app, b, r),
+        0 => photos_picture(app, b, r),
+        1 => stack_picture(app, b, r),
+        _ => folders_picture(app, b, r),
     });
     if alpha < 1.0 {
         let ops = b.list.ops.split_off(start);
@@ -129,6 +154,28 @@ pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
         setting(app, b, c, id, s.label, s.hint);
     };
     match step {
+        DESKTOP => {
+            group(b, c, "", |b, c| offer(b, c, "terminal_colors"));
+            group(b, c, "Already yours", |b, c| {
+                info_row(b, c, glyph::LAYERS, "Widgets that share a place", "Drag one onto another with Ctrl held, then turn the wheel or click a dot to see the next");
+                info_row(b, c, glyph::EYE, "A widget on top of your windows", "Right-click it and choose Stay on top. It steps aside for films and games");
+                info_row(b, c, glyph::CALENDAR, "Calendars by their link", "Google, Outlook, iCloud or a school's, without an account. Under Calendars in Studio's settings");
+                info_row(b, c, glyph::KEYBOARD, "Typed in the wrong language?", "Win+Backspace types the last words again with the next keyboard");
+            });
+        }
+        APPS => {
+            group(b, c, "When you record your screen", |b, c| {
+                for id in ["record_clicks", "record_zoom"] {
+                    offer(b, c, id);
+                }
+            });
+            group(b, c, "Already yours", |b, c| {
+                info_row(b, c, glyph::PHOTO, "Photos, made anew", "Pictures in their own shapes, a line of months to drag through, and Undo after deleting");
+                info_row(b, c, glyph::CHECK, "Files asks once", "When names already exist, you see both and choose. What is replaced comes back with Ctrl+Z");
+                info_row(b, c, glyph::SEARCH, "Two folders, compared", "Open them side by side in Files and press Compare, then copy what is missing");
+                info_row(b, c, glyph::SOUND, "Quiet, from the launcher", "\"mute spotify\" or \"volume chrome 40\"");
+            });
+        }
         WINDOWS => {
             let arranged = super::editors::tiling(app, b, c);
             group(b, c, "With the Windows key", |b, c| {
@@ -156,7 +203,7 @@ pub fn choices(app: &App, b: &mut B, c: &mut Col, step: u8) {
                 info_row(b, c, glyph::CALENDAR, "Plans by typing them", "\"dentist friday 15:30\" in the launcher, or \"tea 5 min\" for a timer");
             });
         }
-        LAST => {
+        CLOSER => {
             group(b, c, "", |b, c| {
                 let on = super::editors::module_shown(app, "live", Bar::Top);
                 switch_row(b, c, "What matters now, in the top bar", "The song, a timer, a message or the next plan. A click opens your day", on,
@@ -220,86 +267,85 @@ fn page(app: &App, b: &mut B, r: Rect, index: usize) {
     }
 }
 
-/// Lines of writing: how long each is, of `r`'s width.
-fn writing(b: &mut B, r: Rect, lengths: &[f32], unit: f32) {
-    for (line, length) in lengths.iter().enumerate() {
-        let thick = if line == 0 { 5.0 } else { 3.0 } * unit;
-        let ink = if line == 0 { INK } else { DIM };
-        b.fill(Rect::new(r.left, r.top + line as f32 * 13.0 * unit, r.width() * length, thick), thick / 2.0, ink);
+/// Photos' rows, each picture in its own shape, and the line of years beside them.
+fn photos_picture(app: &App, b: &mut B, r: Rect) {
+    super::specimens::backdrop(app, b, r);
+    let u = r.width() / 330.0;
+    let window = Rect::new(r.left + 16.0 * u, r.top + 16.0 * u, r.width() - 32.0 * u, r.height() - 32.0 * u);
+    plate(b, window, 11.0, u);
+    let gap = 4.0 * u;
+    let rows = Rect::new(window.left + 10.0 * u, window.top + 10.0 * u, window.width() - 50.0 * u, window.height() - 20.0 * u);
+    let tall = (rows.height() - gap * 2.0) / 3.0;
+    let mut index = 0;
+    for (row, shares) in [&[0.42, 0.24, 0.34][..], &[0.3, 0.7], &[0.36, 0.4, 0.24]].into_iter().enumerate() {
+        let wide = rows.width() - gap * (shares.len() - 1) as f32;
+        let mut x = rows.left;
+        for share in shares {
+            page(app, b, Rect::new(x, rows.top + row as f32 * (tall + gap), wide * share, tall), index);
+            x += wide * share + gap;
+            index += 1;
+        }
+    }
+    let line = Rect::new(rows.right + 8.0 * u, rows.top, window.right - rows.right - 16.0 * u, rows.height());
+    for (i, year) in ["2026", "2025", "2024", "2023"].into_iter().enumerate() {
+        let y = line.top + i as f32 * (line.height() - 14.0 * u) / 3.0;
+        label(b, Rect::new(line.left, y, line.width(), 14.0 * u), year, 9.0, if i == 1 { INK } else { DIM }, Align::End, u);
     }
 }
 
-/// Three windows that share the screen, the one in use with a frame.
-fn windows_picture(app: &App, b: &mut B, r: Rect) {
+/// A widget in front, the edges of two behind it, and the dots that say which one shows.
+fn stack_picture(app: &App, b: &mut B, r: Rect) {
     super::specimens::backdrop(app, b, r);
     let u = r.width() / 330.0;
-    let screen = r.inflate(-14.0 * u);
-    let (gap, side) = (7.0 * u, screen.width() * 0.56);
-    let right = Rect::new(screen.left + side + gap, screen.top, screen.width() - side - gap, screen.height());
-    let half = (right.height() - gap) / 2.0;
-    let main = Rect::new(screen.left, screen.top, side, screen.height());
-    let above = Rect::new(right.left, right.top, right.width(), half);
-    let below = Rect::new(right.left, right.top + half + gap, right.width(), half);
-    for (window, lines) in [(main, &[0.55, 1.0, 0.92, 1.0, 0.4][..]), (below, &[0.6, 1.0, 0.8][..])] {
-        plate(b, window, 9.0, u);
-        writing(b, Rect::new(window.left + 14.0 * u, window.top + 18.0 * u, window.width() - 28.0 * u, 0.0), lines, u);
+    let card = Rect::new(r.left + (r.width() - 178.0 * u) / 2.0, r.top + 48.0 * u, 178.0 * u, 126.0 * u);
+    for (up, inset, alpha) in [(22.0, 24.0, 0.45), (11.0, 12.0, 0.65)] {
+        let behind = Rect::new(card.left + inset * u, card.top - up * u, card.width() - 2.0 * inset * u, 40.0 * u);
+        b.fill(behind, 13.0 * u, Rgba::new(PLATE.r, PLATE.g, PLATE.b, alpha));
+        b.stroke(behind, 13.0 * u, u, EDGE);
     }
-    let picture = Rect::new(main.left + 14.0 * u, main.top + 88.0 * u, main.width() - 28.0 * u, main.height() - 102.0 * u);
-    page(app, b, picture, 2);
-    plate(b, above, 9.0, u);
-    page(app, b, above.inflate(-9.0 * u), 3);
-    b.stroke(main.inflate(1.5 * u), 10.0 * u, 1.5 * u, INK);
-}
-
-/// Words that appear where somebody types, and the pill that listens.
-fn words_picture(app: &App, b: &mut B, r: Rect) {
-    super::specimens::backdrop(app, b, r);
-    let u = r.width() / 330.0;
-    let note = Rect::new(r.left + (r.width() - 244.0 * u) / 2.0, r.top + 24.0 * u, 244.0 * u, 104.0 * u);
-    plate(b, note, 11.0, u);
-    for (i, line) in ["Let's meet at the harbour at six,", "and bring the photos from"].into_iter().enumerate() {
-        label(b, Rect::new(note.left + 18.0 * u, note.top + (20.0 + i as f32 * 24.0) * u, note.width() - 36.0 * u, 22.0 * u), line, 13.0, INK, Align::Start, u);
+    b.fill(card, 15.0 * u, Rgba::new(PLATE.r, PLATE.g, PLATE.b, 1.0));
+    b.stroke(card, 15.0 * u, u, EDGE);
+    let row = |line: f32, tall: f32| Rect::new(card.left + 16.0 * u, card.top + line * u, card.width() - 48.0 * u, tall * u);
+    label(b, row(13.0, 18.0), "To-do", 13.0, INK, Align::Start, u);
+    for (i, (what, done)) in [("Water the plants", false), ("Call the harbour", false), ("Buy milk", true)].into_iter().enumerate() {
+        let r = row(42.0 + i as f32 * 24.0, 18.0);
+        let ring = Rect::new(r.left, r.top + 3.0 * u, 12.0 * u, 12.0 * u);
+        if done { b.fill(ring, 6.0 * u, DIM) } else { b.stroke(ring, 6.0 * u, u, DIM) }
+        label(b, Rect::new(r.left + 20.0 * u, r.top, r.width(), r.height()), what, 11.5, if done { DIM } else { INK }, Align::Start, u);
     }
-    let written = b.measure("and bring the photos from", &super::controls::font(b, 13.0 * u / b.s, 500)).0;
-    b.fill(Rect::new(note.left + 21.0 * u + written, note.top + 47.0 * u, 1.5 * u, 17.0 * u), 0.0, INK);
-    let pill = Rect::new(r.left + (r.width() - 128.0 * u) / 2.0, r.bottom - 58.0 * u, 128.0 * u, 36.0 * u);
-    plate(b, pill, 18.0, u);
-    b.fill(Rect::new(pill.left + 14.0 * u, pill.top + 14.0 * u, 8.0 * u, 8.0 * u), 4.0 * u, Rgba::new(1.0, 0.35, 0.32, 1.0));
-    for (i, tall) in [6.0, 12.0, 20.0, 14.0, 22.0, 10.0, 17.0, 24.0, 13.0, 8.0, 15.0, 6.0].into_iter().enumerate() {
-        let bar = Rect::new(pill.left + (34.0 + i as f32 * 7.0) * u, pill.top + (18.0 - tall / 2.0) * u, 3.0 * u, tall * u);
-        b.fill(bar, 1.5 * u, INK);
+    for i in 0..3 {
+        let tall = if i == 1 { 14.0 } else { 5.0 };
+        let above = [0.0, 10.0, 29.0][i];
+        let dot = Rect::new(card.right - 14.0 * u, card.top + (46.0 + above) * u, 5.0 * u, tall * u);
+        b.fill(dot, 2.5 * u, if i == 1 { INK } else { DIM });
     }
 }
 
-/// The top bar with its pill, and the day under it.
-fn day_picture(app: &App, b: &mut B, r: Rect) {
+/// Two folders beside each other, with what differs marked.
+fn folders_picture(app: &App, b: &mut B, r: Rect) {
     super::specimens::backdrop(app, b, r);
     let u = r.width() / 330.0;
-    b.fill(Rect::new(r.left, r.top, r.width(), 24.0 * u), 0.0, PLATE);
-    let pill = Rect::new(r.left + (r.width() - 116.0 * u) / 2.0, r.top + 4.0 * u, 116.0 * u, 16.0 * u);
-    b.fill(pill, 8.0 * u, Rgba::new(1.0, 1.0, 1.0, 0.16));
-    b.icon(Rect::new(pill.left + 6.0 * u, pill.top, 12.0 * u, pill.height()), glyph::CALENDAR, 9.0 * u / b.s, INK);
-    label(b, Rect::new(pill.left + 22.0 * u, pill.top, 88.0 * u, pill.height()), "Standup in 10 min", 9.0, INK, Align::Start, u);
-    let panel = Rect::new(r.left + (r.width() - 196.0 * u) / 2.0, r.top + 32.0 * u, 196.0 * u, r.height() - 44.0 * u);
-    plate(b, panel, 13.0, u);
-    let row = |line: f32, tall: f32| Rect::new(panel.left + 14.0 * u, panel.top + line * u, panel.width() - 28.0 * u, tall * u);
-    label(b, row(9.0, 16.0), "Friday", 12.0, INK, Align::Start, u);
-    label(b, row(9.0, 16.0), "09:50", 12.0, INK, Align::End, u);
-    for (i, (what, when)) in [("Standup", "10:00"), ("Dentist", "15:30")].into_iter().enumerate() {
-        let r = row(32.0 + i as f32 * 19.0, 17.0);
-        b.fill(Rect::new(r.left, r.top + 3.0 * u, 2.5 * u, 11.0 * u), 1.0 * u, INK);
-        label(b, Rect::new(r.left + 9.0 * u, r.top, r.width(), r.height()), what, 10.5, INK, Align::Start, u);
-        label(b, r, when, 9.5, DIM, Align::End, u);
+    let window = Rect::new(r.left + 16.0 * u, r.top + 24.0 * u, r.width() - 32.0 * u, r.height() - 48.0 * u);
+    plate(b, window, 11.0, u);
+    let half = window.width() / 2.0;
+    let panes: [(&str, [(&str, &str); 4]); 2] = [
+        ("Work plans", [("Budget", "Newer"), ("Harbour", ""), ("Sketches", "Only here"), ("Timetable", "")]),
+        ("Backup", [("Budget", "Older"), ("Harbour", ""), ("Notes", "Only here"), ("Timetable", "")]),
+    ];
+    for (side, (name, rows)) in panes.into_iter().enumerate() {
+        let left = window.left + side as f32 * half + 12.0 * u;
+        let wide = half - 24.0 * u;
+        label(b, Rect::new(left, window.top + 10.0 * u, wide, 18.0 * u), name, 11.5, INK, Align::Start, u);
+        for (i, (file, mark)) in rows.into_iter().enumerate() {
+            let r = Rect::new(left, window.top + (36.0 + i as f32 * 26.0) * u, wide, 22.0 * u);
+            if !mark.is_empty() {
+                b.fill(Rect::new(r.left - 5.0 * u, r.top, r.width() + 10.0 * u, r.height()), 5.0 * u, LIFT);
+            }
+            label(b, r, file, 10.5, if mark.is_empty() { DIM } else { INK }, Align::Start, u);
+            label(b, r, mark, 9.0, DIM, Align::End, u);
+        }
     }
-    for (i, (what, done)) in [("Water the plants", false), ("Buy milk", true)].into_iter().enumerate() {
-        let r = row(76.0 + i as f32 * 19.0, 17.0);
-        let ring = Rect::new(r.left, r.top + 3.5 * u, 10.0 * u, 10.0 * u);
-        if done { b.fill(ring, 5.0 * u, DIM) } else { b.stroke(ring, 5.0 * u, u, DIM) }
-        label(b, Rect::new(r.left + 17.0 * u, r.top, r.width() - 17.0 * u, r.height()), what, 10.5, if done { DIM } else { INK }, Align::Start, u);
-    }
-    let field = row(121.0, 20.0);
-    b.stroke(field, 10.0 * u, u, EDGE);
-    label(b, Rect::new(field.left + 9.0 * u, field.top, field.width(), field.height()), "Add a plan, a to-do or a timer", 9.5, DIM, Align::Start, u);
+    b.fill(Rect::new(window.left + half - u / 2.0, window.top + 10.0 * u, u, window.height() - 20.0 * u), 0.0, EDGE);
 }
 
 #[cfg(test)]
@@ -316,6 +362,8 @@ mod tests {
         app.overlay = Some(Overlay::FirstRun { step: OPENING, starter: None, taskbar: 0 });
         app.panel.as_mut().unwrap().page = super::super::Page::FirstRun;
         let before = [DocId::Config, DocId::Bars, DocId::Widgets].map(|doc| app.docs.doc(doc).raw.clone());
+        // Somebody from before 0.7.0 sees its steps too.
+        assert_eq!(steps(&app.docs), STEPS);
         for step in STEPS {
             // Enter is the main button.
             crate::goldens::shot(&mut app, &mut ui);
@@ -327,6 +375,7 @@ mod tests {
         app.run(Action::FirstRunNext);
         app.run(Action::FirstRunNext);
         assert!(app.overlay.is_none() && !due(&app.docs));
+        assert_eq!(steps(&app.docs), [DESKTOP, APPS]);
         assert_eq!(before, [DocId::Config, DocId::Bars, DocId::Widgets].map(|doc| app.docs.doc(doc).raw.clone()));
         // About shows it again.
         app.run(Action::Panel(super::super::Command::Introduce(OPENING)));

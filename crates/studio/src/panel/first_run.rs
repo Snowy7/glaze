@@ -83,9 +83,14 @@ fn prompt(app: &App) -> bool {
         && privacy(app).unanswered()
 }
 
+/// The step whose button closes the run: there is nothing left to skip.
+pub fn last(app: &App, step: u8) -> bool {
+    step == DONE || whats_new::is_last(&app.docs, step)
+}
+
 /// The steps this run counts.
 fn counted(app: &App) -> Vec<u8> {
-    if current(app).0 >= whats_new::OPENING { return whats_new::STEPS.into(); }
+    if current(app).0 >= whats_new::OPENING { return whats_new::steps(&app.docs).into(); }
     let privacy = app.panel.as_ref().unwrap().first_run.borrow().as_ref().is_some_and(|s| s.privacy_step);
     steps(current(app).2, privacy)
 }
@@ -166,7 +171,7 @@ pub fn run(app: &mut App, action: Action) {
             });
             Some((starter, choice))
         }
-        Action::FirstRunNext if matches!(step, DONE | whats_new::LAST) => return finish(app),
+        Action::FirstRunNext if last(app, step) => return finish(app),
         Action::FirstRunNext if step >= whats_new::OPENING => {
             app.overlay = Some(Overlay::FirstRun { step: step + 1, starter, taskbar });
             None
@@ -320,7 +325,7 @@ pub(super) fn current(app: &App) -> (u8, Option<usize>, usize) {
 /// The primary button's label: optional steps read "Skip" until something is picked.
 pub fn next_label(app: &App) -> &'static str {
     match current(app) {
-        (step, ..) if step >= whats_new::OPENING => whats_new::next_label(step),
+        (step, ..) if step >= whats_new::OPENING => whats_new::next_label(&app.docs, step),
         (WELCOME, ..) => "Get started",
         (DONE, ..) => "Open Studio",
         (PRIVACY, ..) => "Maybe later",
@@ -754,7 +759,7 @@ pub fn fullscreen(app: &App, b: &mut B, full: Rect) {
         return welcome::draw(app, b, full, t);
     }
     welcome::behind(app, b, full);
-    if !matches!(step, DONE | whats_new::LAST) && (!opening(step) || t >= 2.0) {
+    if !last(app, step) && (!opening(step) || t >= 2.0) {
         let label = if step < whats_new::OPENING { "Skip setup" } else { "Skip" };
         let width = b.button_width(label, false, true);
         // Below a top bar, which lies over this page.

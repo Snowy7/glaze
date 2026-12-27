@@ -45,7 +45,7 @@
 One click changes the wallpaper, bars, widgets, windows and apps together: Catppuccin, Tokyo Night,
 Nord, Dracula, Gruvbox, Rosé Pine, Everforest, Solarized and more, clear glass ones, and two made
 from your own wallpaper. Point at one in Studio to see it on your desktop first, then change any color.
-Your pinned apps stay where they are.
+Your pinned apps stay where they are, and Windows Terminal can follow too.
 
 ## Apps in place of Windows' own
 
@@ -64,13 +64,13 @@ Your pinned apps stay where they are.
 
 | Glaze | In place of | What it does |
 |---|---|---|
-| **Files** | Explorer's windows | Tabs, two panes, previews, archives, batch rename, search over every drive, and a map of what fills the disk |
+| **Files** | Explorer's windows | Tabs, two folders side by side and compared, previews, archives, batch rename, search over every drive, and a map of what fills the disk |
 | **Tasks** | Task Manager | Processes, graphs, startup programs, services, and what slows this PC down right now |
 | **Settings** | Settings | Displays, sound, network, Bluetooth, power, updates, and Windows' own apps |
 | **Notes** | Notepad | Markdown, text and code; reads PDF, Word, Excel and e-books |
-| **Photos** | Photos | Every picture on the PC, by date, type or the words in it; compare, crop, draw |
+| **Photos** | Photos | Every picture on the PC in its own shape, by date, type or the words in it; compare, crop, draw, put on a background |
 | **Media** | Media Player | Video and music with a queue, subtitles, lyrics and a small player on top |
-| **Capture** | Snipping Tool | Areas, windows, long pages, drawing before you copy, text in many languages, QR codes, recordings with sound |
+| **Capture** | Snipping Tool | Areas, windows, long pages, drawing before you copy, text in many languages, QR codes, recordings with sound that can zoom to your clicks |
 | **Calculator** · **Clock** | The same | Sums you can read back, units, money and dates; alarms, timers, focus rounds |
 | **System Tools** | Registry Editor, Event Viewer, Device and Disk Management | One window for all of them |
 
@@ -146,6 +146,7 @@ You can also keep Windows' taskbar. [More about bars](docs/bars.md).
   the ums, with the last thing you meant, and with lists where you count. English, Arabic as it is
   spoken, and more.
 - **Snippets:** `;addr` becomes your address in any program.
+- **The wrong keyboard language:** **Win+Backspace** types the last words again with the right one.
 
 The first two stay off until you switch them on.
 
@@ -155,6 +156,9 @@ The first two stay off until you switch them on.
 pill, weather, news, crypto, system monitor, quick toggles, launcher, photos, notes, to-do, activity and quote. Others
 show T3 Code, Discord, Docker, OBS, Tailscale, Steam and Epic Games. They talk to an app only while you
 can see them.
+
+Several can share one place as a stack, and any of them can stay on top of your windows. Calendars from
+Google, Outlook, iCloud or a school join yours by their link, without an account.
 
 <p align="center">
   <img src="docs/media/readme/edit-mode.webp" alt="Widgets in edit mode on the desktop, with Add widget, undo and Done above them" width="60%"><br>
