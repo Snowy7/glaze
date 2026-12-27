@@ -3,7 +3,7 @@
 use crate::{model::Entry, trash};
 use anyhow::{Context, Result, ensure};
 use glaze_ui::Image;
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
 use windows::{
     Win32::{
         Foundation::*,
@@ -131,6 +131,12 @@ pub fn resolve(path: &str, base: Option<&str>) -> Result<Location> {
             .unwrap_or_else(|| path.to_owned())
     } else {
         path.to_owned()
+    };
+    // As programs and code write it: C:/Users, C:\\Users.
+    let path = if Path::new(&path).is_absolute() {
+        Path::new(&path).components().collect::<PathBuf>().to_string_lossy().into_owned()
+    } else {
+        path
     };
     let file = Path::new(&path);
     if file.is_absolute() && crate::archive::source(file).is_some() {
@@ -1063,6 +1069,9 @@ mod tests {
         std::fs::write(path("source.txt"), b"file operation fixture").unwrap();
         std::fs::create_dir_all(path("destination")).unwrap();
         let location = resolve(&root.to_string_lossy(), None).unwrap();
+        for written in [root.to_string_lossy().replace('\\', "/"), root.to_string_lossy().replace('\\', r"\\")] {
+            assert_eq!(resolve(&written, None).unwrap().path, location.path, "{written}");
+        }
         let entries = enumerate(&location, || false, |_| {}).unwrap();
         assert_eq!(entries.len(), 2);
         let image = decorate(&path("source.txt"), 20, false).unwrap();

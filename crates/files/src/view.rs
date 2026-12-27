@@ -1616,21 +1616,16 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
     let mut rows = Vec::new();
     let (mut editing, mut edit, mut chosen) = (None, None, None);
     let mut size_tooltip = None;
-    let max_exact = if p.indexed || p.bin {
-        p.shown
-            .iter()
-            .filter(|e| e.directory)
-            .filter_map(|e| e.size.and_then(model::Size::exact))
-            .max()
+    let size_of = |e: &model::Entry| {
+        let cached = if e.directory { p.sizes.get(&e.path).copied() } else { None };
+        model::Size::resolve(e.size, cached, p.indexed)
+    };
+    // Sorted by size, a line under each number shows its share of the largest.
+    let largest = if p.sort.column == model::Column::Size {
+        p.shown.iter().filter_map(size_of).map(model::Size::bytes).max().unwrap_or(0)
     } else {
-        p.sizes
-            .values()
-            .copied()
-            .filter_map(model::Size::exact)
-            .max()
-    }
-    .unwrap_or(1)
-    .max(1);
+        0
+    };
     let (row_height, columns) = if p.this_pc {
         (
             px(100.0),
@@ -1963,24 +1958,20 @@ fn draw_pane(f: &mut Frame<'_>, p: PaneInput<'_>) -> PaneOutput {
                         Align::Start,
                     );
                     x += widths[2];
-                    let size = model::Size::resolve(
-                        entry.size,
-                        p.sizes.get(&entry.path).copied(),
-                        p.indexed,
-                    );
+                    let size = size_of(entry);
                     let size_rect =
                         Rect::new(x + px(3.0), rect.top, widths[3] - px(17.0), rect.height());
-                    if entry.directory
-                        && let Some(bytes) = size.and_then(model::Size::exact)
-                    {
-                        let bar = ((widths[3] - px(24.0))
-                            * (bytes as f64 / max_exact as f64).min(1.0) as f32)
-                            .max(px(2.0));
-                        f.fill(
-                            Rect::new(x + px(10.0), rect.bottom - px(5.0), bar, px(2.0)),
-                            px(1.0),
-                            color.accent.with_alpha(0.28),
-                        );
+                    if largest > 0 {
+                        let bytes = size.map_or(0, model::Size::bytes);
+                        let bar = (widths[3] - px(24.0)) * (bytes as f64 / largest as f64) as f32;
+                        // A speck says nothing.
+                        if bar >= px(4.0) {
+                            f.fill(
+                                Rect::new(size_rect.right - bar, rect.bottom - px(5.0), bar, px(2.0)),
+                                px(1.0),
+                                color.accent.with_alpha(0.28),
+                            );
+                        }
                     }
                     if size == Some(model::Size::Excluded) && p.hover == Some(id) {
                         size_tooltip = Some(size_rect.intersect(content));
