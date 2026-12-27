@@ -598,7 +598,11 @@ fn look_stage(app: &App, b: &mut B, viewport: Rect) -> f32 {
     if two_up {
         let card2 = Rect::new(card1.right + gap, cards_y, card_w, card_h);
         let dark_desktop = specimens::desktop_dark(app);
-        let accent = specimens::highlight_color(app, specimens::surface_color(app, sample));
+        let accent = match sample.style {
+            // Has no color but its ink.
+            Style::Mono => specimens::style_theme(app, sample.style).color.accent,
+            _ => specimens::highlight_color(app, specimens::surface_color(app, sample)),
+        };
         let on_accent = glaze_ui::theme::on(accent);
         let ink1 = if dark_desktop {
             hex(0xf5f7fa)
