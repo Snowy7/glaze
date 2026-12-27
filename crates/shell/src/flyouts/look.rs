@@ -256,15 +256,13 @@ impl Look {
         let accent = tokens.theme.color.accent;
         let on_accent = tokens.theme.color.on_accent;
         let kit = crate::bars::look::style(style);
-        let fill = tokens.fill.unwrap_or_else(|| {
-            tint.with_alpha(bar.tint.or(appearance.opacity).unwrap_or(
-                if style == NativeStyle::Solid {
-                    1.0
-                } else {
-                    0.92
-                },
-            ))
-        });
+        let asked = bar.tint.or(appearance.opacity);
+        let mut fill = tokens.fill.unwrap_or_else(|| tint.with_alpha(asked.unwrap_or(COVERING)));
+        // A flat bar lets the wallpaper through; under a panel there are widgets and windows with
+        // text of their own, so only an opacity or a paint someone chose stays as clear.
+        if asked.is_none() && bar.background.is_none() {
+            fill.a = fill.a.max(if style == NativeStyle::Solid { 1.0 } else { COVERING });
+        }
         let glass_tint = appearance.tint.unwrap_or(glaze_widgets::look::DEFAULT_TINT);
         // Start with the widgets' material. A bar's surface fill is not a popup tint colour.
         let liquid = crate::glass::liquid_material(glass_tint);
@@ -315,7 +313,7 @@ impl Look {
         let radius = panel_radius(kit);
         let mut resolved = tokens.theme.clone().with_surface_radius(radius);
         resolved.glass = glass;
-        if appearance.tint.is_some() || appearance.opacity.is_some() || tokens.fill.is_some() {
+        if glass.is_none() || appearance.tint.is_some() || appearance.opacity.is_some() || tokens.fill.is_some() {
             resolved.color.surface = fill;
         }
         resolved.font.family = tokens.font.family.clone();
@@ -390,7 +388,7 @@ impl Look {
     pub(super) fn body_theme(&self, mut theme: Theme, glass: bool) -> Theme {
         if !glass && self.glass.is_some() {
             let surface = &mut theme.color.surface;
-            surface.a = surface.a.max(0.97);
+            surface.a = surface.a.max(COVERING);
         }
         theme
     }
@@ -413,6 +411,9 @@ impl Look {
         }
     }
 }
+
+/// How opaque a panel is with nothing blurring what is behind it.
+const COVERING: f32 = 0.97;
 
 /// The rounded styles' panels are islands of their own; the others keep to Windows' corners.
 fn panel_radius(style: glaze_ui::Style) -> f32 {
@@ -472,7 +473,12 @@ mod tests {
             };
             let look = Look::resolve(&bar, &Appearance::default(), &system);
             assert_eq!(look.glass, None, "{style:?} draws its own fill");
-            assert!(look.fill.a >= 0.85, "{style:?}: a readable fill");
+            for tint in [None, Some(glaze_widgets::look::DEFAULT_TINT)] {
+                let look = Look::resolve(&bar, &Appearance { tint, ..Default::default() }, &system);
+                let theme = look.theme();
+                assert!(theme.color.surface.a >= COVERING, "{style:?}: covers the text behind it");
+                assert_eq!(theme.color.surface, look.fill, "{style:?}");
+            }
         }
         // One UI and Fluent: flat frosted glass, and the flyout's theme is the bar's style.
         for (style, kit) in [
