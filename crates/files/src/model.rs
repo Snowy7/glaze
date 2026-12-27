@@ -431,7 +431,9 @@ impl Preferences {
     pub fn save(&self) -> anyhow::Result<()> {
         let dir = glaze_config::dir()?;
         std::fs::create_dir_all(&dir)?;
-        // Distinct temp names allow multiple independent browser windows to save safely.
+        // Windows of other processes write files of their own names, those of this one take turns.
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let temp = dir.join(format!("files.{}.tmp", std::process::id()));
         std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(temp, dir.join("files.json"))?;

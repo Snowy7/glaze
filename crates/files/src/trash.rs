@@ -115,10 +115,12 @@ fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-/// A moment to look back to with [`Which::Undo`].
+/// A moment to look back to with [`Which::Undo`]. The bin keeps whole milliseconds, so what is
+/// deleted at once would otherwise seem to have been there before.
 pub fn now() -> u64 {
     // SAFETY: returns the time by value.
-    ticks(unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() })
+    let now = ticks(unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() });
+    now - now % 10_000
 }
 
 /// Goes through the bins of all drives until `take` has had enough.
@@ -249,19 +251,20 @@ pub fn undo(which: &Which, owner: HWND) -> Result<Vec<Original>> {
         Which::Undo { paths, since } => {
             let old = |path: &str| path.replace('/', "\\").to_lowercase();
             let wanted: HashSet<_> = paths.iter().map(|path| old(path)).collect();
-            let mut newest: HashMap<String, (u64, Deleted)> = HashMap::new();
+            // The first since then: taking back a replacement bins the new one under the same name.
+            let mut first: HashMap<String, (u64, Deleted)> = HashMap::new();
             each(|deleted| {
                 let from = deleted.text(&FROM).unwrap_or_default();
                 let was = old(&Path::new(&from).join(deleted.name()).to_string_lossy());
                 if wanted.contains(&was) {
                     let at = deleted.deleted_exactly();
-                    if at >= *since && newest.get(&was).is_none_or(|(other, _)| *other < at) {
-                        newest.insert(was, (at, deleted));
+                    if at >= *since && first.get(&was).is_none_or(|(other, _)| *other > at) {
+                        first.insert(was, (at, deleted));
                     }
                 }
                 true
             })?;
-            found.extend(newest.into_values().map(|(_, deleted)| deleted));
+            found.extend(first.into_values().map(|(_, deleted)| deleted));
         }
     }
     ensure!(
@@ -281,6 +284,7 @@ pub fn undo(which: &Which, owner: HWND) -> Result<Vec<Original>> {
     } else {
         Vec::new()
     };
+    let gone = if let Which::Undo { paths, .. } = which { paths.len().saturating_sub(found.len()) } else { 0 };
     let items: Vec<IShellItem> = found.iter().map(|d| d.item.clone().into()).collect();
     native::run_verb(owner, &items, s!("undelete"), true)?;
     // The shell does not say what became of them.
@@ -289,6 +293,7 @@ pub fn undo(which: &Which, owner: HWND) -> Result<Vec<Original>> {
         .filter(|deleted| Path::new(&deleted.path).symlink_metadata().is_ok())
         .count();
     match (left, found.len()) {
+        (0, _) if gone > 0 => bail!("{gone} of {} items are no longer in the Recycle Bin", gone + found.len()),
         (0, _) if originals.iter().all(Original::unchanged) => Ok(originals),
         (0, _) => Ok(Vec::new()),
         (left, all) if left == all => bail!("Nothing was put back"),
@@ -413,7 +418,7 @@ mod tests {
         assert_eq!(list[0].size, Some(Size::Exact(6)));
         assert!(list[0].modified + 10_000_000 > since && list[0].modified <= now());
 
-        // Undo takes the newest one, and makes the folder it was in again.
+        // Undo takes the one deleted since then, and makes the folder it was in again.
         let paths = vec![text(&note), text(&hidden)];
         restore(&Which::Undo { paths, since }, HWND::default())?;
         assert_eq!(fs::read_to_string(&note)?, "note");

@@ -153,7 +153,7 @@ fn place(mut operation: Operation, owner: HWND, dialog: Option<IOperationsProgre
         // Those that still hold something stay.
         emptied.iter().rev().for_each(|folder| drop(std::fs::remove_dir(folder)));
     }
-    let replaced = (placed.is_some() && !replaced.is_empty()).then(|| Operation::Restore(Which::Undo { paths: replaced, since }));
+    let replaced = (placed.is_some() && !replaced.is_empty()).then_some(Operation::Restore(Which::Undo { paths: replaced, since }));
     (result, all_back(replaced.into_iter().chain(placed).collect()))
 }
 
