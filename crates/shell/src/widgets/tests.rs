@@ -458,16 +458,62 @@ fn gallery_fits_small_displays_and_reveals_keyboard_selection_across_groups() {
 }
 
 #[test]
-fn a_bleed_photo_is_cropped_to_the_body_and_rounded_like_the_plate() {
-    let root = temp("photo-round");
-    let m = fixture("photo", root.clone());
-    let photo = glaze_ui::Image { width: 300, height: 200, pixels: [90, 90, 90, 255].repeat(300 * 200) };
-    // A square widget: a square body, so a square crop with transparent corners.
-    let out = photo_bitmap(&m, Rect::new(0.0, 0.0, 200.0, 200.0), 1.0, photo);
-    assert_eq!((out.width, out.height), (200, 200));
-    assert_eq!(out.pixels[3], 0, "the corner is cut");
-    assert_eq!(out.pixels[((100 * 200 + 100) * 4 + 3) as usize], 255);
-    let _ = std::fs::remove_dir_all(root);
+fn the_spectrum_is_drawn_as_bars_from_the_middle_or_as_a_line() {
+    let mut ui = Ui::new().unwrap();
+    let mut m = fixture("now-playing", temp("spectrum"));
+    m.placed.settings.insert("variant".into(), json!("viz"));
+    m.spectrum = (0..32).map(|i| (i % 8) as f32 / 8.0).collect();
+    let tokens = tokens(&m.placed.appearance);
+    let mut drawn = |style: &str| {
+        m.placed.settings.insert("viz".into(), json!(style));
+        let frame = view::Frame { size: (420, 260), scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        view::view(&m, &tokens, frame, &mut ui.text).ops
+    };
+    let lines = |ops: &[Op]| ops.iter().filter(|op| matches!(op, Op::Line { .. })).count();
+    let (bars, mirror, wave) = (drawn("bars"), drawn("mirror"), drawn("wave"));
+    assert_eq!((bars.len(), lines(&bars)), (mirror.len(), lines(&mirror)));
+    assert_ne!(bars, mirror);
+    assert_eq!(lines(&wave) - lines(&bars), 31);
+}
+
+#[test]
+fn a_photos_widget_says_that_its_folder_is_empty_only_once_it_has_looked() {
+    let mut ui = Ui::new().unwrap();
+    let mut m = fixture("photo", temp("no-photos"));
+    m.photo.current = None;
+    m.placed.settings.insert("folder".into(), json!(r"D:\Trip"));
+    let tokens = tokens(&m.placed.appearance);
+    let mut said = |m: &model::Model| {
+        let frame = view::Frame { size: (420, 260), scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        let list = view::view(m, &tokens, frame, &mut ui.text);
+        list.ops.iter().filter_map(|op| match op { Op::Text { text, .. } => Some(text.to_string()), _ => None }).collect::<Vec<_>>()
+    };
+    assert!(said(&m).is_empty());
+    m.photo.looked = Some(Instant::now());
+    assert_eq!(said(&m)[0], "No pictures in Trip");
+}
+
+#[test]
+fn a_photo_fills_its_widget_to_the_edges_and_a_whole_one_keeps_its_shape() {
+    let mut ui = Ui::new().unwrap();
+    let mut m = fixture("photo", temp("photo-fit"));
+    let tokens = tokens(&m.placed.appearance);
+    let mut drawn = |m: &model::Model| {
+        let frame = view::Frame { size: (300, 300), scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+        view::view(m, &tokens, frame, &mut ui.text).ops.iter().find_map(|op| match op {
+            Op::RoundedImage { rect, source, radius, .. } => Some((*rect, *source, *radius)),
+            _ => None,
+        })
+    };
+    let (rect, source, radius) = drawn(&m).unwrap();
+    assert_eq!(rect, Rect::new(0.0, 0.0, 300.0, 300.0));
+    // The 320 x 200 picture's middle square.
+    assert_eq!(source, Some(Rect::new(60.0, 0.0, 200.0, 200.0)));
+    assert_eq!(radius, view::plate_radius(&m, rect, 1.0));
+    m.placed.settings.insert("fit".into(), json!("contain"));
+    let (rect, source, _) = drawn(&m).unwrap();
+    assert_eq!(source, None);
+    assert!((rect.width() / rect.height() - 1.6).abs() < 0.02 && rect.left > 0.0, "{rect:?}");
 }
 
 #[test]
@@ -682,7 +728,7 @@ fn a_recent_forecast_stands_in_until_the_first_answer() {
     assert!(!shown("Oslo", 9 * 60));
 }
 
-fn temp(name: &str) -> PathBuf {
+pub(super) fn temp(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("glaze-n4-{name}-{}", std::process::id()))
 }
 

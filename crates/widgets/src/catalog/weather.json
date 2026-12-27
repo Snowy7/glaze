@@ -71,13 +71,6 @@
         }
       ],
       "default": "metric"
-    },
-    {
-      "key": "animate",
-      "type": "boolean",
-      "label": "Animated illustration",
-      "group": "Look",
-      "default": true
     }
   ]
 }

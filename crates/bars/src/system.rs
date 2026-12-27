@@ -152,34 +152,38 @@ pub fn folder_of(path: &str) -> Option<HSTRING> {
     Some(HSTRING::from(folder))
 }
 
-/// Opens a path, `shell:` path or URI with its default handler, off the main thread (shell
-/// execution can block on slow shares and shell extensions). A tool of Windows that Glaze has an
-/// app for opens in that app, and so does a file one of Glaze's apps is for.
+/// [`open_now`], off the main thread.
 pub fn open(target: String) {
     let spawned = std::thread::Builder::new()
         .name("open".into())
         .spawn(move || {
-            if let Some((app, page)) = Program::in_place_of(&target)
-                && open_app(app, page.as_slice())
-            {
-                return;
-            }
-            if open_file(&target) {
-                return;
-            }
-            let run = |file: &str, args| glaze_desktop::opening::open("open", file, args, folder_of(file).as_ref());
-            let opened = run(&target, None).or_else(|e| match target.starts_with("shell:") {
-                // `shell:AppsFolder\…` items open through Explorer when the direct way fails.
-                true => run("explorer.exe", Some(&target)),
-                false => Err(e),
-            });
-            if let Err(e) = opened {
+            if let Err(e) = open_now(&target) {
                 log::warn!("couldn't open {target:?}: {e}");
             }
         });
     if let Err(e) = spawned {
         log::warn!("open: {e}");
     }
+}
+
+/// Opens a path, `shell:` path or URI with its default handler; not on a thread that draws, as
+/// shell execution can block on slow shares and shell extensions. A tool of Windows that Glaze
+/// has an app for opens in that app, and so does a file one of Glaze's apps is for.
+pub fn open_now(target: &str) -> windows::core::Result<()> {
+    if let Some((app, page)) = Program::in_place_of(target)
+        && open_app(app, page.as_slice())
+    {
+        return Ok(());
+    }
+    if open_file(target) {
+        return Ok(());
+    }
+    let run = |file: &str, args| glaze_desktop::opening::open("open", file, args, folder_of(file).as_ref());
+    run(target, None).or_else(|e| match target.starts_with("shell:") {
+        // `shell:AppsFolder\…` items open through Explorer when the direct way fails.
+        true => run("explorer.exe", Some(target)),
+        false => Err(e),
+    })
 }
 
 /// Opens the Start menu.

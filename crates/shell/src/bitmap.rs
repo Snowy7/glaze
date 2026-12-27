@@ -1,6 +1,6 @@
 use glaze_ui::Image;
 
-/// Decode at a display-sized bound, retaining native dimensions for pixel-for-pixel Center.
+/// Decode upright at a display-sized bound, retaining native dimensions for pixel-for-pixel Center.
 pub(crate) fn decode(
     path: &std::path::Path,
     max: (u32, u32),
@@ -11,6 +11,7 @@ pub(crate) fn decode(
         Graphics::Imaging::*,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     };
+    use windows::core::Interface;
     // SAFETY: The caller initialized COM on this thread; local WIC objects copy into a bounded BGRA buffer.
     unsafe {
         let wic: IWICImagingFactory =
@@ -28,7 +29,8 @@ pub(crate) fn decode(
             w > 0 && h > 0 && w <= limit && h <= limit,
             "invalid image dimensions"
         );
-        let native = (w as f32, h as f32);
+        let turn = glaze_app::picture::Turn::of(&frame);
+        let (native, max) = if turn.sideways() { ((h as f32, w as f32), (max.1, max.0)) } else { ((w as f32, h as f32), max) };
         let scale = (max.0.min(4096) as f64 / w as f64)
             .min(max.1.min(4096) as f64 / h as f64)
             .min(1.);
@@ -45,8 +47,9 @@ pub(crate) fn decode(
             0.,
             WICBitmapPaletteTypeCustom,
         )?;
+        let (width, height) = if turn.sideways() { (height, width) } else { (width, height) };
         let mut pixels = vec![0; width as usize * height as usize * 4];
-        converter.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
+        turn.apply(&wic, converter.cast()?)?.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
         Ok((
             Image {
                 width,

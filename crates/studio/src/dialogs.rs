@@ -7,21 +7,27 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
+    IFileOpenDialog, SIGDN_FILESYSPATH,
 };
 use windows::core::{HSTRING, PCWSTR};
 
-/// What to pick: files matching `filters` (name, pattern like `*.png;*.jpg`), or a folder.
+/// What to pick: a file matching `filters` (name, pattern like `*.png;*.jpg`), or a folder.
 pub fn pick(hwnd: Option<HWND>, title: &str, folder: bool, filters: &[(&str, &str)]) -> Option<PathBuf> {
+    open(hwnd, title, if folder { FOS_PICKFOLDERS } else { Default::default() }, filters)?.pop()
+}
+
+/// Files matching `filters`, as many as the person marks.
+pub fn pick_several(hwnd: Option<HWND>, title: &str, filters: &[(&str, &str)]) -> Vec<PathBuf> {
+    open(hwnd, title, FOS_ALLOWMULTISELECT, filters).unwrap_or_default()
+}
+
+fn open(hwnd: Option<HWND>, title: &str, kind: FILEOPENDIALOGOPTIONS, filters: &[(&str, &str)]) -> Option<Vec<PathBuf>> {
     // SAFETY: a COM dialog created, shown modally and released here; the filter strings live
     // until `Show` returns.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let mut options = dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM;
-        if folder {
-            options |= FOS_PICKFOLDERS;
-        }
-        dialog.SetOptions(options).ok()?;
+        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FORCEFILESYSTEM | kind).ok()?;
         let _ = dialog.SetTitle(&HSTRING::from(title));
         let names: Vec<HSTRING> = filters.iter().map(|(n, _)| HSTRING::from(*n)).collect();
         let specs: Vec<HSTRING> = filters.iter().map(|(_, s)| HSTRING::from(*s)).collect();
@@ -34,15 +40,19 @@ pub fn pick(hwnd: Option<HWND>, title: &str, folder: bool, filters: &[(&str, &st
             })
             .collect();
         glaze_desktop::file_dialogs::begin(&dialog, filters.first().map_or("", |(_, endings)| endings));
-        if !folder && !spec.is_empty() {
+        if kind != FOS_PICKFOLDERS && !spec.is_empty() {
             let _ = dialog.SetFileTypes(&spec);
         }
         glaze_desktop::file_dialogs::own(|| dialog.Show(hwnd)).ok()?;
-        let item = dialog.GetResult().ok()?;
-        let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let text = path.to_string().ok();
-        windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as *const _));
-        text.map(PathBuf::from)
+        let items = dialog.GetResults().ok()?;
+        (0..items.GetCount().ok()?)
+            .map(|i| {
+                let path = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                let text = path.to_string().ok();
+                windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as *const _));
+                text.map(PathBuf::from)
+            })
+            .collect()
     }
 }
 

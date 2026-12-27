@@ -10,6 +10,7 @@ glaze-calc = { path = "../calc" }
 glaze-telemetry = { path = "../telemetry" }
 glaze-plugin-api = { path = "../plugin-api" }
 glaze-plugin-sdk = { path = "../plugin-sdk" }
+glaze-app.workspace = true
 glaze-assist.workspace = true
 glaze-config.workspace = true
 glaze-fswatch.workspace = true

@@ -338,6 +338,7 @@ impl Studio {
             // Windows says nothing when its background changes: look again on coming back.
             if matches!(event, glaze_ui::Event::Activated) {
                 self.app.read_backgrounds();
+                self.app.pictures.borrow_mut().retain(|_, found| !matches!(found, Some((_, 0))));
             }
             let accessibility = if let glaze_ui::Event::Invoke(hit) = event {
                 self.surface.take_accessibility_action(hit).map(|action| (hit, action))

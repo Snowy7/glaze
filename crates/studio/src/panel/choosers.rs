@@ -236,7 +236,7 @@ fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option
         .max(1);
     let label_height = height(b, 22.0 * label_lines as f32);
     let caption_font = super::controls::font(b, 11.0, 400);
-    let caption_lines = captions.map_or(usize::from(!strip), |captions| {
+    let caption_lines = captions.map_or(0, |captions| {
         captions
             .iter()
             .map(|caption| b.text.lines(caption, &caption_font, width - b.px(16.0), 2).len())
@@ -244,7 +244,6 @@ fn metrics(b: &mut B, w: f32, choices: &[(&str, bool, Action)], captions: Option
             .unwrap_or(1)
             .max(1)
     });
-    // Reserve the preview caption so hovering never moves another card.
     let row_height = picture_height
         + b.px(12.0)
         + label_height
@@ -377,27 +376,9 @@ fn cards(
                     }
                 }
                 if hovered && index < choices.len() {
-                    if strip && label.width() - b.measure(name, &title_font).0 > height(b, 100.0) {
-                        text(b, label, "Previewing", 11.0, 400, b.p.ink2, Align::End);
-                    } else if !strip && captions.is_none() {
-                        text(
-                            b,
-                            Rect::new(
-                                label.left,
-                                label.bottom,
-                                width - b.px(16.0),
-                                height(b, 18.0),
-                            ),
-                            if width < b.px(175.0) || b.t.text_scale > 1.0 {
-                                "Previewing"
-                            } else {
-                                "Previewing · Apply"
-                            },
-                            11.0,
-                            400,
-                            b.p.ink2,
-                            Align::Start,
-                        );
+                    // Beside the name, where it fits, so hovering never moves another card.
+                    if width - b.measure(name, &title_font).0 > height(b, 80.0) {
+                        text(b, Rect { right: rect.right, ..label }, "Previewing", 11.0, 400, b.p.ink2, Align::End);
                     }
                     b.announce(&format!("Previewing {name} · Click to apply"), id);
                 }

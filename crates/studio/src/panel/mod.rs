@@ -292,6 +292,10 @@ pub enum Command {
     MoveModuleTo(crate::actions::Bar, &'static str),
     Side(bool),
     PickAsset(String),
+    /// Puts photos into the widget that is open.
+    AddPhotos,
+    /// Chooses the folder its photos come from.
+    PhotoFolder,
     PickModule(String),
     AddModule,
     Display(usize),
@@ -667,6 +671,8 @@ pub fn run(app: &mut App, command: Command) {
             move_to_display(app);
         }
         Command::PickAsset(path) => editors::pick_asset(app, &path),
+        Command::AddPhotos => editors::add_photos(app),
+        Command::PhotoFolder => editors::photo_folder(app),
         Command::PickModule(id) => app.panel.as_mut().unwrap().add_module = Some(id),
         Command::AddModule => editors::insert_module(app),
         Command::MoveWidget(dx, dy) => crate::editing::widgets::nudge(app, dx, dy, 0, 0),

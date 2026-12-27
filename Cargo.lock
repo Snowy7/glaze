@@ -2031,6 +2031,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bytemuck",
+ "glaze-app",
  "glaze-assist",
  "glaze-bars",
  "glaze-calc",

@@ -29,10 +29,9 @@ pub(super) enum Command {
     ClearDone,
     /// Opens the Settings page of the tile that was right-clicked.
     Page(&'static str),
+    /// Opens the photo that is shown.
+    Photo,
 }
-
-/// Options a widget still reads from old layouts but no longer draws; the menu leaves them out.
-const INERT: [(&str, &str); 1] = [("weather", "animate")];
 
 /// The menu's rows: the widget's name, what can be done to its text now (`first`), its quick sizes (when it has more than one), its options,
 /// then the actions. Edit widgets is offered only outside edit mode.
@@ -83,8 +82,7 @@ impl Widgets {
         let plugin = entry.model.kind == Widget::Plugin;
         let face = values.get("variant").and_then(Value::as_str);
         let shown = manifest.settings.iter().filter(|setting| {
-            !INERT.contains(&(instance.widget.as_str(), setting.key()))
-                && (plugin || setting.visible_on(face, &values))
+            plugin || setting.visible_on(face, &values)
         });
         let mut options = plugin_options::entries(shown, &values, |key, value| Command::Set(key.to_owned(), value));
         if plugin && let Some(glaze_plugin_sdk::View::Panel { menu: Some(item), .. }) = self.plugins.face_view(id).map(|face| &face.body) {
@@ -111,6 +109,8 @@ impl Widgets {
             && let Some((_, title, page)) = entry.model.hover.and_then(super::views::toggle_at)
         {
             first.push(Entry::action(&format!("{title} settings…"), Command::Page(page)));
+        } else if entry.model.photo.current.is_some() {
+            first.push(Entry::action("Open photo", Command::Photo));
         }
         let rows = items(&manifest.name, first, &sizes, entry.model.placed.size, options, self.editing)
             .into_iter()
@@ -149,6 +149,11 @@ impl Widgets {
                 }
             }
             Command::Page(page) => self.worker.send(super::data::Work::Launch(page.into())),
+            Command::Photo => {
+                if let Some(file) = self.entries.get(id).and_then(|entry| entry.model.photo.file.as_ref()) {
+                    self.worker.send(super::data::Work::Launch(file.to_string_lossy().into_owned()));
+                }
+            }
             Command::ClearDone => {
                 let Some(entry) = self.entries.get_mut(id) else { return };
                 let m = &mut entry.model;

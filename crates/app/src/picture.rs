@@ -97,8 +97,7 @@ pub fn size(path: &Path) -> Option<(u32, u32)> {
         let frame = decoder.GetFrame(0).ok()?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h).ok()?;
-        let turn = upright(frame.GetMetadataQueryReader().ok().as_ref());
-        (w > 0 && h > 0).then_some(if turn.0 & 1 == 1 { (h, w) } else { (w, h) })
+        (w > 0 && h > 0).then_some(if Turn::of(&frame).sideways() { (h, w) } else { (w, h) })
     }
 }
 
@@ -164,8 +163,7 @@ fn decode(wic: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, most: u64) ->
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
         ensure!(w > 0 && h > 0, "the picture is empty");
-        let meta = frame.GetMetadataQueryReader().ok();
-        let turn = upright(meta.as_ref());
+        let turn = Turn::of(frame);
         let mut source: IWICBitmapSource = frame.cast()?;
         let pixels = u64::from(w) * u64::from(h);
         if pixels > most {
@@ -185,26 +183,42 @@ fn decode(wic: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, most: u64) ->
             0.0,
             WICBitmapPaletteTypeCustom,
         )?;
-        source = converter.cast()?;
-        if turn != WICBitmapTransformRotate0 {
-            // The rotator reads by pixel, so it needs the decoded picture rather than the codec.
-            let kept = wic.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad)?;
-            let rotator = wic.CreateBitmapFlipRotator()?;
-            rotator.Initialize(&kept, turn)?;
-            source = rotator.cast()?;
-        }
-        let sideways = turn.0 & 1 == 1;
+        source = turn.apply(wic, converter.cast()?)?;
         Ok(Picture {
             image: pixels_of(&source)?,
-            size: if sideways { (h, w) } else { (w, h) },
-            details: meta.map(|m| details(&m)).unwrap_or_default(),
+            size: if turn.sideways() { (h, w) } else { (w, h) },
+            details: frame.GetMetadataQueryReader().map(|m| details(&m)).unwrap_or_default(),
         })
     }
 }
 
 /// How a picture has to be turned to stand upright, by what the camera wrote.
-fn upright(meta: Option<&IWICMetadataQueryReader>) -> WICBitmapTransformOptions {
-    turn(meta.and_then(|m| field::<u16>(m, w!("System.Photo.Orientation"))))
+pub struct Turn(WICBitmapTransformOptions);
+
+impl Turn {
+    pub fn of(frame: &IWICBitmapFrameDecode) -> Self {
+        // SAFETY: a query on the caller's frame; pictures without such data have no reader.
+        let meta = unsafe { frame.GetMetadataQueryReader() }.ok();
+        Self(turn(meta.and_then(|m| field::<u16>(&m, w!("System.Photo.Orientation")))))
+    }
+    /// Whether it lies on its side, so that its height in the file is its width.
+    pub fn sideways(&self) -> bool {
+        self.0.0 & 1 == 1
+    }
+    /// `source`, taken from that frame, upright.
+    pub fn apply(&self, wic: &IWICImagingFactory, source: IWICBitmapSource) -> Result<IWICBitmapSource> {
+        if self.0 == WICBitmapTransformRotate0 {
+            return Ok(source);
+        }
+        // SAFETY: objects of the caller's factory. The rotator reads by pixel, so it needs the
+        // decoded picture rather than the codec.
+        unsafe {
+            let kept = wic.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad)?;
+            let rotator = wic.CreateBitmapFlipRotator()?;
+            rotator.Initialize(&kept, self.0)?;
+            Ok(rotator.cast()?)
+        }
+    }
 }
 
 /// EXIF orientation 1..=8 as WIC's clockwise turn, with its mirror.
@@ -909,6 +923,22 @@ mod tests {
         let corner = crop(&image, 4, 2, 10, 10);
         assert_eq!((corner.width, corner.height), (1, 1));
         assert_eq!(corner.pixels, image.pixel(4, 2));
+    }
+
+    #[test]
+    fn a_photo_taken_sideways_opens_upright() -> Result<()> {
+        let mut jpeg = encode(&checks(40, 20), Format::Jpeg)?;
+        // What a phone writes behind the first two bytes: one Exif field, orientation 6.
+        let exif = b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let path = std::env::temp_dir().join(format!("glaze-sideways-{}.jpg", std::process::id()));
+        std::fs::write(&path, &jpeg)?;
+        let (picture, size, small) = (open(&path)?, size(&path), open_within(&path, 200)?);
+        std::fs::remove_file(&path)?;
+        assert_eq!((picture.size, size), ((20, 40), Some((20, 40))));
+        assert_eq!((picture.image.width, picture.image.height), (20, 40));
+        assert_eq!((small.image.width, small.image.height), (10, 20));
+        Ok(())
     }
 
     #[test]

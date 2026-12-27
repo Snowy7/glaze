@@ -406,6 +406,7 @@ impl Decoder {
                 WICDecodeMetadataCacheOnLoad,
             },
         };
+        use windows::core::Interface;
         // SAFETY: valid local COM objects, bounded dimensions and a correctly sized BGRA buffer.
         unsafe {
             let decoder = self.factory.CreateDecoderFromFilename(
@@ -417,7 +418,9 @@ impl Decoder {
             let frame = decoder.GetFrame(0)?;
             let (mut width, mut height) = (0, 0);
             frame.GetSize(&mut width, &mut height)?;
-            let source_size = (width, height);
+            let turn = glaze_app::picture::Turn::of(&frame);
+            let (source_size, max) =
+                if turn.sideways() { ((height, width), (max.1, max.0)) } else { ((width, height), max) };
             anyhow::ensure!(
                 width > 0 && height > 0 && width <= 32768 && height <= 32768,
                 "invalid image dimensions"
@@ -438,8 +441,9 @@ impl Decoder {
                 0.0,
                 WICBitmapPaletteTypeCustom,
             )?;
+            let (width, height) = if turn.sideways() { (height, width) } else { (width, height) };
             let mut pixels = vec![0; width as usize * height as usize * 4];
-            converter.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
+            turn.apply(&self.factory, converter.cast()?)?.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
             Ok((
                 Image {
                     width,

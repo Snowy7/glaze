@@ -150,6 +150,9 @@ pub enum Msg {
 /// What the image workers post back to wake the loop.
 pub const WM_STUDIO: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 41;
 
+/// A folder's newest picture, and how many it has.
+pub type InFolder = (Option<std::path::PathBuf>, usize);
+
 pub struct App {
     /// Shared page state; `windowed` selects the standalone host instead of docking.
     pub panel: Option<crate::panel::State>,
@@ -182,6 +185,8 @@ pub struct App {
     /// Windows' own background on each display, by the name `display_ids` has for it; none for a
     /// plain color.
     pub backgrounds: Vec<(String, Option<std::path::PathBuf>)>,
+    /// What a Photos widget finds in a folder; none while Studio is still looking.
+    pub(crate) pictures: RefCell<HashMap<String, Option<InFolder>>>,
     pub input: Input,
     pub frame: Frame,
     pub drag: Option<Drag>,
@@ -313,6 +318,7 @@ impl App {
             monitors: Vec::new(),
             display_ids: Vec::new(),
             backgrounds: Vec::new(),
+            pictures: Default::default(),
             input: Input::default(),
             frame: Frame::default(),
             drag: None,
@@ -398,6 +404,23 @@ impl App {
             }
             Err(e) => log::info!("Windows does not tell the background of each display: {e:#}"),
         });
+    }
+
+    /// What a Photos widget finds in `folder`, once Studio has looked: [`Self::pictures`].
+    pub fn pictures_in(&self, folder: &str) -> Option<InFolder> {
+        if self.fixture {
+            return Some((None, 214));
+        }
+        if let Some(known) = self.pictures.borrow().get(folder) {
+            return known.clone();
+        }
+        self.pictures.borrow_mut().insert(folder.to_owned(), None);
+        let folder = folder.to_owned();
+        self.work(move || (glaze_shell::preview::widgets::pictures::find(&folder), folder), |app, (found, folder)| {
+            app.pictures.borrow_mut().insert(folder, Some((found.first().cloned(), found.len())));
+            app.dirty = true;
+        });
+        None
     }
 
     /// The display the stages show.

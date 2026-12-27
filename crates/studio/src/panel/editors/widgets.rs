@@ -896,29 +896,20 @@ pub(crate) fn face(
     if instance.widget == "clock" && value == "words" {
         resolved_settings.insert("name".into(), json!("Ada"));
     }
-    let photo = (instance.widget == "photo")
-        .then(|| {
-            let stored = (!app.fixture)
-                .then(|| {
-                    let name = (1..=6)
-                        .find_map(|n| {
-                            resolved_settings
-                                .get(&format!("image{n}"))
-                                .and_then(Value::as_str)
-                                .and_then(glaze_widgets::pick::parse_data_url)
-                        })?
-                        .name;
-                    let path = glaze_widgets::files::user("widget-data")
-                        .ok()?
-                        .join(&instance.instance)
-                        .join("files")
-                        .join(name);
-                    app.images.borrow_mut().get(&path, (360, 280))
-                })
-                .flatten();
-            stored.or_else(|| crate::panel::specimens::wallpaper(app))
-        })
-        .flatten();
+    // The picture the desktop starts with, and whether Studio knows that there is none.
+    let (photo, no_photo) = if instance.widget != "photo" {
+        (None, false)
+    } else if app.fixture {
+        (crate::panel::specimens::wallpaper(app), false)
+    } else {
+        let found = match photo_files(instance, &resolved_settings).into_iter().next() {
+            Some(file) => Some(Some(file)),
+            None => app.pictures_in(photo_folder_of(&resolved_settings)).map(|(first, _)| first),
+        };
+        let image = found.as_ref().and_then(Option::as_ref)
+            .and_then(|path| app.images.borrow_mut().get(path, (360, 280)));
+        (image, matches!(found, Some(None)))
+    };
     // Render at native scale before reducing. The shell's text fitting works in DIPs;
     // tiny fractional scales can otherwise turn the greeting into “Good…”.
     let variant = resolved_settings
@@ -950,7 +941,7 @@ pub(crate) fn face(
     .then(|| crate::panel::specimens::wallpaper(app))
     .flatten();
     let cache_key = format!(
-        "face:{}:{setting}:{value}:{width}:{height}:{corner_override:?}:{local_plate}:{:.0}x{:.0}:{}:{}:{}:{:p}:{:p}:{}",
+        "face:{}:{setting}:{value}:{width}:{height}:{corner_override:?}:{local_plate}:{no_photo}:{:.0}x{:.0}:{}:{}:{}:{:p}:{:p}:{}",
         instance.widget,
         pic.width(),
         pic.height(),
@@ -1031,6 +1022,7 @@ pub(crate) fn face(
         model.data = json!({"current":{"temperature":22,"condition":"Partly cloudy","code":2,"isDay":true,"location":{"name":"Hong Kong"}},"forecast":{"days":[{"date":"2026-11-06","max":24,"min":19,"code":2},{"date":"2026-11-07","max":23,"min":18,"code":3},{"date":"2026-11-08","max":25,"min":20,"code":0}]}});
     }
     model.photo.current = photo;
+    model.photo.looked = no_photo.then(std::time::Instant::now);
         // Unavailable plugin artwork does not allocate a canvas or consume the frame's budget.
         if !crate::panel::choosers::claim_raster(app) { return None; }
         b.text.clear_cache();
@@ -1090,12 +1082,6 @@ pub(crate) fn face(
                 },
             );
         }
-        // The shell pads photo content. Crop to that content so Full bleed reaches every edge.
-        let (width, height) = if instance.widget == "photo" {
-            let pad = (width.min(height) as f32 * 0.09).clamp(12.0, 20.0).round();
-            list.ops = crate::stage::offset(&list.ops, -pad, -pad).collect();
-            (width - 2 * pad as u32, height - 2 * pad as u32)
-        } else { (width, height) };
         let inset = if standalone { 0.0 } else { (pic.height() * 0.085).min(b.px(16.0)) };
         let scale = ((pic.width() - 2.0 * inset) / width as f32)
             .min((pic.height() - 2.0 * inset) / height as f32);
@@ -1263,22 +1249,36 @@ fn photos(
     resolved: &Map<String, Value>,
     base: &str,
 ) {
-    let photos: Vec<_> = (1..=6)
-        .filter_map(|n| {
-            resolved
-                .get(&format!("image{n}"))
-                .and_then(Value::as_str)
-                .and_then(glaze_widgets::pick::parse_data_url)
-        })
-        .collect();
-    for (index, url) in photos.iter().enumerate() {
+    let photos = photo_files(instance, resolved);
+    if photos.is_empty() {
+        let folder = photo_folder_of(resolved);
+        let name = std::path::Path::new(folder).file_name()
+            .map_or(if folder.is_empty() { "Pictures".into() } else { folder.into() }, |name| name.to_string_lossy());
+        let found = match app.pictures_in(folder) {
+            None => "Looking for pictures…".to_owned(),
+            Some((_, 0)) => "No pictures in it".into(),
+            Some((_, 1)) => "1 picture".into(),
+            Some((_, n)) if n >= glaze_shell::preview::widgets::pictures::MOST => format!("Its newest {n} pictures"),
+            Some((_, n)) => format!("{n} pictures"),
+        };
+        let from = |folder: &str| Action::Set(Edit::new(DocId::Widgets, format!("{base}/settings/folder"), "Photo folder"), json!(folder));
+        let mut menu = vec![crate::actions::MenuItem::choice("Pictures", folder.is_empty(), from(""))];
+        if !folder.is_empty() {
+            menu.push(crate::actions::MenuItem::choice(name.clone(), true, from(folder)));
+        }
+        menu.push(crate::actions::MenuItem::new("Another folder…", Action::Panel(Command::PhotoFolder)));
+        row(b, c, Some(glyph::FOLDER), "Folder", &name, &found, None, Action::Menu(menu));
+        action_button(b, c, "Choose photos instead", Action::Panel(Command::AddPhotos));
+        return;
+    }
+    for (index, file) in photos.iter().enumerate() {
         let pic = crate::panel::lists::row(
             app,
             b,
             c,
             &crate::panel::SortList::Photos,
             index,
-            &url.name,
+            &file.file_name().unwrap_or_default().to_string_lossy(),
             false,
             Some(glyph::PHOTO),
             None,
@@ -1290,9 +1290,7 @@ fn photos(
                 .filter_map(|w| w.preview.clone())
                 .nth(index)
         } else {
-            glaze_widgets::files::user("widget-data")
-                .ok()
-                .map(|root| root.join(&instance.instance).join("files").join(&url.name))
+            Some(file.clone())
         };
         if let Some(path) = path
             && let Some(image) = app.images.borrow_mut().get(&path, (72, 56))
@@ -1300,18 +1298,73 @@ fn photos(
             crate::stage::image_round(b, pic, &image, 1.0, b.px(4.0));
         }
     }
-    if let Some(n) = (1..=6).find(|n| {
-        resolved
-            .get(&format!("image{n}"))
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-    }) {
-        action_button(
-            b,
-            c,
-            "Add photo",
-            Action::Panel(Command::PickAsset(format!("{base}/settings/image{n}"))),
-        );
+    if photos.len() < PHOTOS {
+        action_button(b, c, "Add photos", Action::Panel(Command::AddPhotos));
+    }
+}
+
+/// How many photos can be chosen for one widget.
+const PHOTOS: usize = 6;
+
+/// The photos chosen for a Photos widget.
+fn photo_files(instance: &Instance, settings: &Map<String, Value>) -> Vec<std::path::PathBuf> {
+    let Ok(root) = glaze_widgets::files::user("widget-data") else { return Vec::new() };
+    (1..=PHOTOS)
+        .filter_map(|n| glaze_widgets::pick::parse_data_url(settings.get(&format!("image{n}"))?.as_str()?))
+        .map(|url| root.join(&instance.instance).join("files").join(url.name))
+        .collect()
+}
+
+/// The folder a Photos widget shows while none are chosen; empty for Windows' Pictures.
+fn photo_folder_of(settings: &Map<String, Value>) -> &str {
+    settings.get("folder").and_then(Value::as_str).unwrap_or("")
+}
+
+/// Where the settings of the widget that is open are, and the widget.
+fn open_widget(app: &App) -> Option<(String, Instance)> {
+    let layout = legacy::layout(app);
+    let at = layout.instances.iter().position(|i| Some(i.instance.as_str()) == app.nav.widget.as_deref())?;
+    Some((format!("/instances/{at}/settings"), layout.instances[at].clone()))
+}
+
+pub fn photo_folder(app: &mut App) {
+    if !app.fixture
+        && let Some((settings, _)) = open_widget(app)
+        && let Some(folder) = crate::dialogs::pick(app.window, "Choose a folder with pictures", true, &[])
+    {
+        app.set(&Edit::new(DocId::Widgets, format!("{settings}/folder"), "Photo folder"), json!(folder));
+    }
+}
+
+/// Copies photos the person picks into the widget's own folder, as many as it has room for.
+pub fn add_photos(app: &mut App) {
+    if app.fixture {
+        return;
+    }
+    let Some((settings, instance)) = open_widget(app) else { return };
+    let free: Vec<usize> = (1..=PHOTOS)
+        .filter(|n| instance.settings.get(&format!("image{n}")).and_then(Value::as_str).is_none_or(str::is_empty))
+        .collect();
+    let files = crate::dialogs::pick_several(app.window, "Choose photos", crate::dialogs::PICTURES);
+    let Ok(root) = glaze_widgets::files::user("widget-data") else { return };
+    let mut problem = (files.len() > free.len())
+        .then(|| format!("It holds {PHOTOS} photos. For more, put them in a folder and choose that."));
+    let mut ops = Vec::new();
+    for (n, file) in free.into_iter().zip(&files) {
+        match glaze_widgets::pick::import(&root, &instance.widget, &instance.instance, file) {
+            Ok(picked) => ops.push(crate::docs::Op {
+                doc: DocId::Widgets,
+                path: format!("{settings}/image{n}"),
+                value: Some(json!(picked.url)),
+            }),
+            Err(error) => problem = Some(error.message),
+        }
+    }
+    if !ops.is_empty() {
+        app.apply("Photos", ops);
+    }
+    if let Some(problem) = problem {
+        app.alert(problem);
     }
 }
 

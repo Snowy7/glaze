@@ -32,7 +32,14 @@ pub enum Work {
         instance: String,
         generation: u64,
         path: PathBuf,
-        max: (u32, u32),
+        /// How many pixels it needs at most.
+        pixels: u64,
+    },
+    /// The pictures in a folder ([`super::pictures::find`]).
+    Pictures {
+        instance: String,
+        generation: u64,
+        folder: String,
     },
     Launch(String),
 }
@@ -52,6 +59,11 @@ pub enum Answer {
         instance: String,
         generation: u64,
         result: Result<glaze_ui::Image, String>,
+    },
+    Pictures {
+        instance: String,
+        generation: u64,
+        found: Vec<PathBuf>,
     },
     /// What Quick toggles' request `ask` read back, and why its change failed.
     Switches {
@@ -157,7 +169,7 @@ impl Worker {
                                 instance,
                                 generation,
                                 path,
-                                max,
+                                pixels,
                             } => {
                                 let result = std::fs::metadata(&path)
                                     .map_err(|e| e.to_string())
@@ -165,8 +177,8 @@ impl Worker {
                                         if m.len() > glaze_widgets::pick::MAX_BYTES {
                                             Err("Photo exceeds 64 MB".into())
                                         } else {
-                                            crate::bitmap::decode(&path, max, 32768)
-                                                .map(|(image, _)| image).map_err(|e| e.to_string())
+                                            glaze_app::picture::open_within(&path, pixels)
+                                                .map(|picture| picture.image).map_err(|e| e.to_string())
                                         }
                                     });
                                 Answer::Photo {
@@ -174,6 +186,9 @@ impl Worker {
                                     generation,
                                     result,
                                 }
+                            }
+                            Work::Pictures { instance, generation, folder } => {
+                                Answer::Pictures { instance, generation, found: super::pictures::find(&folder) }
                             }
                             Work::Launch(target) => {
                                 if let Err(error) = launch(&target) {
@@ -293,12 +308,7 @@ fn fetch_rss(http: &Http, settings: &Map<String, Value>) -> Result<Value, String
     Ok(json!({"key":urls.join("|"),"items":items,"errors":errors,"at":super::time::epoch_ms()}))
 }
 fn launch(target: &str) -> Result<(), String> {
-    if let Some((app, page)) = glaze_config::programs::Program::in_place_of(target)
-        && glaze_bars::system::open_app(app, page.as_slice())
-    {
-        return Ok(());
-    }
-    glaze_desktop::opening::open("open", target, None, None).map_err(|e| format!("Could not open {target}: {}", e.message()))
+    glaze_bars::system::open_now(target).map_err(|e| format!("Could not open {target}: {}", e.message()))
 }
 
 fn deduplicate(items: &mut Vec<Value>) {

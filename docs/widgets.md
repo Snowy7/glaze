@@ -112,10 +112,9 @@ With the pointer on a day of Activity, the total's place says that day's count a
 **The widget menu.** Right-click any widget, in edit mode or not (or use "…", Enter or the menu
 key on the selected one), for a kit menu: the widget's name, its quick sizes, its quick options
 (switches for booleans, a submenu of choices for selects, presets for numbers, from the
-manifest's settings schema and its `when` conditions; options a widget no longer draws, such as
-weather's `animate`, are left out), Edit widgets (outside edit mode), Duplicate, Remove widget
-and "More settings…", which opens this widget's page in Studio (`glaze-studio --widget <instance>`)
-for text, lists, pictures and everything else. Remove
+manifest's settings schema and its `when` conditions), Edit widgets (outside edit mode), Duplicate,
+Remove widget and "More settings…", which opens this widget's page in Studio
+(`glaze-studio --widget <instance>`) for text, lists, pictures and everything else. Remove
 and Duplicate from outside edit mode open edit mode first, so the pill can offer the undo.
 A plugin's options use the same rows and reach it as `event::options`.
 
@@ -200,7 +199,7 @@ Each widget repaints once when a hold starts or ends; an unchanged list presents
 | `system-monitor` | CPU, memory, GPU and network snapshots; visible-only 2 s samples |
 | `timer` | focus/break/custom modes, start/pause/reset/skip and shared activity counts |
 | `countdown` | wall-clock remaining digits at the displayed resolution |
-| `photo` | bounded WIC decode, cover/contain and finite crossfade |
+| `photo` | the chosen photos, or else the newest 500 pictures of a folder (Pictures when none is set, without screenshots), looked up again every half hour; bounded upright decode, cover/contain and finite crossfade; the menu opens the photo |
 | `notes` | native reading view and windowless RichEdit editing |
 | `todo` | check, edit, remove and add with the same native text component |
 | `rss` | parsed feeds, cached items and native link actions |
@@ -211,11 +210,9 @@ Each widget repaints once when a hold starts or ends; an unchanged list presents
 There is no ambient animation. Media spectrum capture is opt-in (`variant = "viz"`); otherwise
 there is no audio capture worker. Media uses the [shared integration provider](integrations.md);
 the provider changes on SMTC events. Visible playing widgets interpolate their displayed timeline
-once per second; paused media has no progress tick. Legacy photo motion, weather animation and
-media glow settings remain readable data but
-produce no ambient animation. A default clock schedules the next minute boundary, calendars the
-next day, running timers the next displayed second, and paused timers nothing. Photo fades last
-350 ms. Network workers block on a channel between requests; HTTP never blocks the UI thread.
+once per second; paused media has no progress tick. A default clock schedules the next minute
+boundary, calendars the next day, running timers the next displayed second, and paused timers
+nothing. Photo fades last 350 ms. Network workers block on a channel between requests; HTTP never blocks the UI thread.
 Cover, display and hold facts stop subscriptions, timers and transient text fields and release
 hidden surface bitmaps. Stats subscriptions request only fields actually shown; hidden disks and
 connection details incur no query. Waits round up to whole milliseconds, avoiding early-wake spins.
@@ -339,14 +336,14 @@ writes. Empty file selections are retained, and private image URLs keep their ex
 | `media-pill` | `variant` (select), `progress` (boolean) | [schema](../crates/widgets/src/catalog/media-pill.json) |
 | `notes` | `fontScale` (slider) | [schema](../crates/widgets/src/catalog/notes.json) |
 | `now-playing` | `variant` (select), `tint` (boolean), `glow` (slider), `viz` (select), `sensitivity` (slider) | [schema](../crates/widgets/src/catalog/now-playing.json) |
-| `photo` | `variant` (select), `image1` (image), `image2` (image), `image3` (image), `image4` (image), `image5` (image), `image6` (image), `interval` (slider), `motion` (slider), `shuffle` (boolean), `fit` (select), `caption` (string) | [schema](../crates/widgets/src/catalog/photo.json) |
+| `photo` | `variant` (select), `folder` (string), `image1` (image), `image2` (image), `image3` (image), `image4` (image), `image5` (image), `image6` (image), `interval` (slider), `shuffle` (boolean), `fit` (select), `caption` (string) | [schema](../crates/widgets/src/catalog/photo.json) |
 | `quick-toggles` | `variant` (select), `wifi` (boolean), `bluetooth` (boolean), `focus` (boolean), `airplane` (boolean), `nightlight` (boolean), `sound` (boolean), `display` (boolean), `battery` (boolean) | [schema](../crates/widgets/src/catalog/quick-toggles.json) |
 | `quote` | `mode` (select), `source` (select), `custom` (list) | [schema](../crates/widgets/src/catalog/quote.json) |
 | `rss` | `feeds` (list), `variant` (select), `maxItems` (number), `showSource` (boolean), `showTime` (boolean), `refreshMinutes` (number) | [schema](../crates/widgets/src/catalog/rss.json) |
 | `system-monitor` | `variant` (select), `cpu` (boolean), `ram` (boolean), `gpu` (boolean), `net` (boolean), `disk` (boolean), `battery` (boolean), `drives` (string), `interval` (select), `vary` (boolean) | [schema](../crates/widgets/src/catalog/system-monitor.json) |
 | `timer` | `focusMinutes` (number), `shortMinutes` (number), `longMinutes` (number), `customMinutes` (number), `sessionsBeforeLong` (number), `autoAdvance` (boolean) | [schema](../crates/widgets/src/catalog/timer.json) |
 | `todo` | `title` (string), `addPosition` (select), `list` (select), `hideDone` (boolean) | [schema](../crates/widgets/src/catalog/todo.json) |
-| `weather` | `variant` (select), `city` (place), `units` (select), `animate` (boolean) | [schema](../crates/widgets/src/catalog/weather.json) |
+| `weather` | `variant` (select), `city` (place), `units` (select) | [schema](../crates/widgets/src/catalog/weather.json) |
 
 Per-instance files remain JSON objects at `widget-data/<instance>.json`. Notes store `text`; tasks
 store `items: [{ text, done }]` (300 maximum), unless their `list` is `shared`. Calendars and shared

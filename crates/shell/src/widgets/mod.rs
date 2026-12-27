@@ -8,6 +8,7 @@ pub mod health;
 mod markdown;
 mod menu;
 mod metrics;
+pub mod pictures;
 pub(crate) mod model;
 mod plugin_faces;
 mod plugin_options;
@@ -84,6 +85,9 @@ const WM_ADD_AT: u32 = WM_APP + 106;
 pub fn request_add_at((x, y): (i32, i32)) {
     inbox::post(WM_ADD_AT, ((i64::from(x) << 32) | i64::from(y as u32)) as isize);
 }
+
+/// How long a Photos widget goes by what it found in its folder.
+const LOOK_AGAIN: Duration = Duration::from_secs(1800);
 
 struct Entry {
     stats_listening: bool,
@@ -1698,7 +1702,7 @@ impl Widgets {
                     entry.model.artwork_backdrop = None;
                     entry.model.artwork_tint = None;
                     entry.model.icons.clear();
-                    entry.model.photo = model::Photo::default();
+                    entry.model.photo.rest();
                 }
                 entry.model.next = None;
                 entry.model.fetch_at = None;
@@ -1962,7 +1966,6 @@ impl Widgets {
                 }
                 match result {
                     Ok(image) => {
-                        let image = photo_bitmap(m, entry.rect, entry.dpi_scale, image);
                         m.photo.previous = m.photo.current.take();
                         m.photo.current = Some(Arc::new(image));
                         m.photo.fade = m.photo.previous.is_some().then_some(instant);
@@ -1970,16 +1973,46 @@ impl Widgets {
                     }
                     Err(e) => m.error = Some(e),
                 }
-                m.photo.change = (m.photo_paths().len() > 1 || m.error.is_some()).then_some(
-                    instant
-                        + Duration::from_secs_f64(if m.error.is_some() {
-                            5.0
-                        } else {
-                            m.num("interval", 15.0).clamp(5.0, 120.0)
-                        }),
-                );
+                let chosen = m.photo_paths().len();
+                let pictures = if chosen == 0 { m.photo.found.len() } else { chosen };
+                m.photo.change = if m.error.is_some() {
+                    Some(Duration::from_secs(5))
+                } else if pictures > 1 {
+                    Some(Duration::from_secs_f64(m.num("interval", 15.0).clamp(5.0, 120.0)))
+                } else {
+                    (chosen == 0).then_some(LOOK_AGAIN)
+                }
+                .map(|wait| instant + wait);
                 m.dirty = true;
                 m.schedule(now, instant);
+            }
+            data::Answer::Pictures { instance, generation, found } => {
+                let Some(entry) = self
+                    .entries
+                    .get_mut(&instance)
+                    .filter(|e| e.model.generation == generation)
+                else {
+                    return;
+                };
+                let m = &mut entry.model;
+                m.fetching = false;
+                m.dirty = true;
+                if !m.visible {
+                    return;
+                }
+                // A new picture is shown first.
+                let new = m.photo.found.first() != found.first();
+                m.photo.found = found;
+                if m.photo.found.is_empty() {
+                    m.photo.rest();
+                    m.photo.change = Some(instant + LOOK_AGAIN);
+                    m.schedule(now, instant);
+                    return;
+                }
+                if new {
+                    m.photo.index = 0;
+                }
+                self.load_photo(&instance, !new);
             }
         }
     }
@@ -2026,13 +2059,27 @@ impl Widgets {
             return;
         };
         let m = &mut entry.model;
-        let paths = m.photo_paths();
+        let mut paths = m.photo_paths();
         m.photo.change = None;
+        if paths.is_empty() {
+            if m.photo.looked.is_none_or(|at| at.elapsed() >= LOOK_AGAIN) {
+                m.photo.looked = Some(Instant::now());
+                m.fetching = true;
+                m.generation += 1;
+                self.worker.send(data::Work::Pictures {
+                    instance: id.into(),
+                    generation: m.generation,
+                    folder: m.str("folder", ""),
+                });
+                return;
+            }
+            paths = m.photo.found.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        }
         if paths.is_empty() {
             m.next = None;
             return;
         }
-        if advance {
+        if advance && m.photo.file.is_some() {
             let step = if m.flag("shuffle", false) && paths.len() > 2 {
                 1 + (time::epoch_ms().unsigned_abs() as usize % (paths.len() - 1))
             } else {
@@ -2059,15 +2106,14 @@ impl Widgets {
             PathBuf::from(value)
         };
         m.fetching = true;
+        m.photo.file = Some(path.clone());
         // A second click can advance the slideshow before the previous decode returns.
         m.generation += 1;
         self.worker.send(data::Work::Photo {
             instance: id.into(),
             generation: m.generation,
-            max: (
-                (entry.rect.width() * 1.5).min(1200.0) as u32,
-                (entry.rect.height() * 1.5).min(1200.0) as u32,
-            ),
+            // Enough to fill the widget with a picture of another shape.
+            pixels: ((entry.rect.width() * 1.5).min(1200.0) * (entry.rect.height() * 1.5).min(1200.0)) as u64,
             path,
         });
     }
@@ -4737,27 +4783,6 @@ fn widget_scale(m: &Model, dpi: f32) -> f32 {
         .and_then(Value::as_f64)
         .unwrap_or(1.0) as f32
         * dpi
-}
-
-/// A photo as its frame draws it: filling the widget's padded body (**bleed**, covering), it is
-/// cropped to the body's shape and its corners rounded concentric with the plate, so it never
-/// shows square corners inside rounded glass. Mounts, prints and `contain` keep it as is.
-fn photo_bitmap(m: &Model, rect: Rect, dpi: f32, image: glaze_ui::Image) -> glaze_ui::Image {
-    if m.str("variant", "bleed") != "bleed" || m.str("fit", "cover") == "contain" {
-        return image;
-    }
-    // The view's padding and inner radius (`views::Ctx::body`, `inner_radius`).
-    let s = widget_scale(m, dpi);
-    let pad = s * (rect.width().min(rect.height()) / s * 0.09).clamp(12.0, 20.0);
-    let body = rect.inflate(-pad);
-    if body.width() < 1.0 || body.height() < 1.0 {
-        return image;
-    }
-    let radius = (views::plate_radius(m, rect, s) - pad).max(6.0 * s);
-    let mut crop = crop_to(&image, body.width() / body.height());
-    let r = radius * crop.width as f32 / body.width();
-    round_corners(&mut crop, r);
-    crop
 }
 
 /// A centred square crop of `image` with its corners cut round (radius = `radius` × side).

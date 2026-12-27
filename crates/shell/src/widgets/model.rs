@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -167,6 +168,17 @@ pub struct Photo {
     pub index: usize,
     pub fade: Option<Instant>,
     pub change: Option<Instant>,
+    /// The file last asked for.
+    pub file: Option<PathBuf>,
+    /// The folder's pictures, while none are chosen, and when they were last looked up.
+    pub found: Vec<PathBuf>,
+    pub looked: Option<Instant>,
+}
+impl Photo {
+    /// Drops the pixels while nobody sees them; it goes on where it was.
+    pub fn rest(&mut self) {
+        (self.current, self.previous, self.fade, self.change) = (None, None, None, None);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

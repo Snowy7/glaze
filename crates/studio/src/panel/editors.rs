@@ -20,7 +20,7 @@ pub use settings::add_menu_item;
 pub use settings::{dictation, forget, frame_cap, replace_all, replace_from_the_start, replace_switch, replaces_all, tiling};
 pub(crate) mod wallpapers;
 pub(crate) mod widgets;
-pub use widgets::{can_add_widget, pick_asset};
+pub use widgets::{add_photos, can_add_widget, photo_folder, pick_asset};
 
 use glaze_ui::controls::{Align, Behavior, key};
 use glaze_ui::{Rect, Role};

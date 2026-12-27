@@ -11,7 +11,7 @@
 use super::{Ctx, NEXT, PREVIOUS, PRIMARY};
 use crate::widgets::media_time;
 use glaze_ui::icons::Icon;
-use glaze_ui::{Align, Op, Rect, Rgba, Role, TextRole, TextStyle};
+use glaze_ui::{Align, Op, Point, Rect, Rgba, Role, TextRole, TextStyle};
 
 /// What every layout shows.
 struct Track<'a> {
@@ -445,20 +445,27 @@ fn pill(c: &mut Ctx, t: &Track) {
     }
 }
 
-/// The visualizer: rounded bars along the bottom, in the cover's colour.
+/// The visualizer along the bottom, in the cover's colour: rounded bars, bars from the middle, or
+/// one line.
 fn spectrum(c: &mut Ctx, r: Rect, tint: Rgba) {
     let band = Rect { top: r.bottom - c.px(26.0), ..r };
     let n = c.m.spectrum.len();
     let w = band.width() / n as f32;
     let gain = c.m.num("sensitivity", 1.2) as f32;
     let bar = (w - c.px(2.0)).max(c.px(2.0));
-    for (i, level) in c.m.spectrum.iter().enumerate() {
-        let h = ((level * gain).clamp(0.06, 1.0) * band.height()).round();
-        c.f.fill(
-            Rect::new((band.left + i as f32 * w).round(), band.bottom - h, bar, h),
-            bar / 2.0,
-            tint.with_alpha(0.45),
-        );
+    let heights: Vec<f32> = c.m.spectrum.iter().map(|level| (level * gain).clamp(0.06, 1.0) * band.height()).collect();
+    let style = c.m.str("viz", "bars");
+    if style == "wave" {
+        let at = |i: usize| Point { x: band.left + (i as f32 + 0.5) * w, y: band.bottom - heights[i] };
+        for i in 1..n {
+            c.f.push(Op::Line { from: at(i - 1), to: at(i), width: c.px(2.0), color: tint });
+        }
+        return;
+    }
+    for (i, h) in heights.into_iter().enumerate() {
+        let h = h.round();
+        let top = if style == "mirror" { (band.top + (band.height() - h) / 2.0).round() } else { band.bottom - h };
+        c.f.fill(Rect::new((band.left + i as f32 * w).round(), top, bar, h), bar / 2.0, tint.with_alpha(0.45));
     }
 }
 

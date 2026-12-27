@@ -4,7 +4,7 @@
   "category": "Media",
   "version": "3.0.0",
   "author": "Glaze",
-  "description": "Your pictures, full bleed, matted or as a polaroid, with a slow Ken Burns drift and soft crossfades.",
+  "description": "The pictures of a folder, or a few you choose, full bleed, matted or as a polaroid.",
   "size": {
     "default": [6, 4],
     "min": [2, 2],
@@ -36,6 +36,13 @@
         }
       ],
       "default": "bleed"
+    },
+    {
+      "key": "folder",
+      "type": "string",
+      "label": "Folder",
+      "group": "Photos",
+      "default": ""
     },
     {
       "key": "image1",
@@ -89,17 +96,6 @@
       "step": 5,
       "unit": "s",
       "default": 15
-    },
-    {
-      "key": "motion",
-      "type": "slider",
-      "label": "Motion",
-      "group": "Playback",
-      "min": 0,
-      "max": 100,
-      "step": 5,
-      "unit": "%",
-      "default": 40
     },
     {
       "key": "shuffle",
