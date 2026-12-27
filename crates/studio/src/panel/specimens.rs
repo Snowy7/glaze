@@ -402,15 +402,28 @@ pub(super) fn soft(image: &Image, radius: usize, size: (u32, u32)) -> Image {
 }
 
 /// Native style defaults, shared by the pictures and the widget look projection.
+fn kit_style(style: Style) -> glaze_ui::Style {
+    match style {
+        Style::Liquid => glaze_ui::Style::Liquid,
+        Style::Oneui => glaze_ui::Style::OneUi,
+        Style::Fluent => glaze_ui::Style::Fluent,
+        Style::Solid => glaze_ui::Style::Solid,
+        Style::Mono => glaze_ui::Style::Mono,
+    }
+}
+
+/// The glass the shell gives a widget in `style` until someone tunes it; none in a flat style.
+fn shell_glass(style: Style, tint: glaze_config::Color) -> Option<glaze_ui::GlassMaterial> {
+    if style == Style::Liquid {
+        return Some(glaze_shell::glass::liquid_material(tint));
+    }
+    let strength = glaze_widgets::look::defaults().opacity.unwrap_or_default();
+    glaze_ui::theme::material(kit_style(style), Rgba::rgb8(tint.0, strength))
+}
+
 pub fn style_theme(app: &App, style: Style) -> glaze_ui::Theme {
     glaze_ui::Theme::new(
-        match style {
-            Style::Liquid => glaze_ui::Style::Liquid,
-            Style::Oneui => glaze_ui::Style::OneUi,
-            Style::Fluent => glaze_ui::Style::Fluent,
-            Style::Solid => glaze_ui::Style::Solid,
-            Style::Mono => glaze_ui::Style::Mono,
-        },
+        kit_style(style),
         if desktop_dark(app) {
             glaze_ui::Scheme::Dark
         } else {
@@ -575,18 +588,44 @@ pub struct MaterialSample {
 
 impl MaterialSample {
     pub fn defaults(app: &App, style: Style) -> Self {
-        let theme = style_theme(app, style);
-        let material = glaze_ui::theme::material(theme.style, theme.color.surface);
+        let radius = glaze_shell::widgets::style_corners(kit_style(style), None);
+        let tint = glaze_widgets::look::default_tint(desktop_dark(app));
+        if let Some(glass) = shell_glass(style, tint) {
+            return Self {
+                style,
+                clarity: glass.clarity,
+                blur: glass.blur,
+                refraction: glass.refraction,
+                highlight: glass.highlight,
+                tint: Rgba::rgb8(tint.0, 1.0),
+                radius,
+                edge: false,
+            };
+        }
+        let surface = style_theme(app, style).color.surface;
         Self {
             style,
-            clarity: material.map_or(1.0 - theme.color.surface.a, |m| m.clarity),
-            blur: material.map_or(0.0, |m| m.blur),
-            refraction: material.map_or(0.0, |m| m.refraction),
-            highlight: material.map_or(0.0, |m| m.highlight),
-            tint: theme.color.surface,
-            radius: glaze_shell::widgets::style_corners(theme.style, None),
+            clarity: 1.0 - surface.a,
+            blur: 0.0,
+            refraction: 0.0,
+            highlight: 0.0,
+            tint: surface,
+            radius,
             edge: false,
         }
+    }
+
+    /// The desktop's glass at these settings; none for a flat or opaque plate. A clarity someone
+    /// chose is also how strong the tint is, as in the shell.
+    fn glass(&self) -> Option<glaze_ui::GlassMaterial> {
+        let tint = glaze_config::Color([self.tint.r, self.tint.g, self.tint.b].map(|v| (v * 255.0).round() as u8));
+        let base = shell_glass(self.style, tint).filter(|_| self.clarity > 0.0)?;
+        Some(base.tuned(kit_style(self.style), &glaze_ui::theme::Knobs {
+            clarity: ((self.clarity - base.clarity).abs() > 0.001).then_some(self.clarity),
+            blur: Some(self.blur),
+            refraction: Some(self.refraction),
+            highlight: Some(self.highlight),
+        }))
     }
 
     pub fn look(app: &App, style: Style, applied: bool) -> Self {
@@ -640,11 +679,14 @@ pub fn highlight_color(app: &App, surface: Rgba) -> Rgba {
 /// The opaque color a sample's surface comes out as over the current wallpaper.
 pub fn surface_color(app: &App, sample: MaterialSample) -> Rgba {
     let under = wallpaper_color(app).unwrap_or(hex(0x26262a));
-    glaze_ui::theme::over(sample.tint.with_alpha(1.0 - sample.clarity), under)
+    sample.glass().map_or_else(
+        || glaze_ui::theme::over(sample.tint.with_alpha(1.0 - sample.clarity), under),
+        |glass| glaze_shell::glass::tone::face(&glass, under, 160.0),
+    )
 }
 
-/// Optical details need pixel coverage even in a 130-pixel card. The material values
-/// still come from the kit; the lens is drawn here rather than by the engine.
+/// A plate as the desktop shows it: the colors are the shell's own, the lens and the thin light
+/// at its rim are drawn here rather than by the engine. `scale` is pixels per desktop pixel.
 fn paint_material(
     background: &Image,
     sample: MaterialSample,
@@ -654,11 +696,9 @@ fn paint_material(
 ) -> Image {
     let (width, height) = (background.width as usize, background.height as usize);
     let style = sample.style;
-    let alpha = match style {
-        Style::Solid => 1.0,
-        Style::Oneui => (1.0 - sample.clarity) * (1.0 + sample.clarity * sample.tint.a),
-        _ => 1.0 - sample.clarity,
-    };
+    let alpha = if style == Style::Solid { 1.0 } else { 1.0 - sample.clarity };
+    let glass = sample.glass();
+    let side = surface.width().min(surface.height()) / scale.max(0.01);
     let frost = if style == Style::Liquid { 0.16 } else { 0.6 };
     let frosted = blur_crop(
         background.clone(),
@@ -701,17 +741,19 @@ fn paint_material(
                 // The hairline lightens a dark plate and darkens a light one.
                 if sample.tint.g < 0.5 { 0.16 } else { -0.12 }
             } else if style == Style::Liquid {
-                rim * rim * rim * sample.highlight * if dx + dy < 0.0 { 1.15 } else { 0.5 }
+                let line = (1.0 + distance / (1.5 * scale).max(1.0)).clamp(0.0, 1.0);
+                line * sample.highlight * if dx + dy < 0.0 { 0.4 } else { 0.18 }
             } else {
                 0.0
             };
             let at = x * 4;
-            for (channel, color) in [sample.tint.b, sample.tint.g, sample.tint.r]
-                .into_iter()
-                .enumerate()
-            {
-                let body =
-                    frosted[from + channel] as f32 * (1.0 - alpha) + color * 255.0 * alpha;
+            let under = |channel: usize| frosted[from + channel] as f32 / 255.0;
+            let face = match &glass {
+                Some(glass) => glaze_shell::glass::tone::face(glass, Rgba::new(under(2), under(1), under(0), 1.0), side),
+                None => glaze_ui::theme::over(sample.tint.with_alpha(alpha), Rgba::new(under(2), under(1), under(0), 1.0)),
+            };
+            for (channel, color) in [face.b, face.g, face.r].into_iter().enumerate() {
+                let body = color * 255.0;
                 let body = if edge < 0.0 {
                     body * (1.0 + edge)
                 } else {
@@ -1966,16 +2008,26 @@ mod tests {
             .pixels
         );
         let oneui = MaterialSample::defaults(&app, Style::Oneui);
-        assert_eq!(
-            &draw(MaterialSample {
-                clarity: 1.0,
-                blur: 0.0,
-                ..oneui
-            })
-            .pixels[center..center + 3],
-            &background.pixels[center..center + 3],
-            "the clarity control still reaches clear"
-        );
+        // Columns 63 and 69 are neighboring stripes, at the plate's middle.
+        let contrast = |clarity| {
+            let image = draw(MaterialSample { clarity, blur: 0.0, ..oneui });
+            let at = |x: usize| image.pixels[(41 * 130 + x) * 4] as i32;
+            (at(63) - at(69)).abs()
+        };
+        assert!(contrast(1.0) > 100, "a clear plate lets the backdrop through: {}", contrast(1.0));
+        assert!(contrast(1.0) > contrast(0.5) && contrast(0.5) > contrast(0.05));
+    }
+
+    #[test]
+    fn liquid_starts_from_the_glass_the_shell_gives_it() {
+        let ui = Ui::new().unwrap();
+        for dark in [true, false] {
+            let app = crate::goldens::app(dark, &ui);
+            let sample = MaterialSample::defaults(&app, Style::Liquid);
+            let shell = glaze_shell::glass::liquid_material(glaze_widgets::look::default_tint(desktop_dark(&app)));
+            assert_eq!(sample.glass(), Some(shell));
+            assert_eq!(super::super::material::look_value(&app, Style::Liquid, "clarity"), 0.94);
+        }
     }
 
     #[test]

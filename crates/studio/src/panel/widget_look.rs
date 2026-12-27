@@ -31,7 +31,8 @@ pub fn selected(own: &Appearance) -> Option<Style> {
 
 pub fn appearance(app: &App, instance: &Instance, style: Style) -> Value {
     let theme = super::specimens::style_theme(app, style);
-    let material = glaze_ui::theme::material(theme.style, theme.color.surface);
+    let sample = super::specimens::MaterialSample::defaults(app, style);
+    let written = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
     let mut own = glaze_widgets::look::json_of(&instance.appearance);
     own.extend([
         (
@@ -53,16 +54,9 @@ pub fn appearance(app: &App, instance: &Instance, style: Style) -> Value {
         ("radius".into(), json!(theme.radius.surface)),
         (
             "opacity".into(),
-            json!(material.map_or(
-                if style == Style::Solid {
-                    1.0
-                } else {
-                    theme.color.surface.a
-                },
-                |m| 1.0 - m.clarity
-            )),
+            json!(if style == Style::Solid { 1.0 } else { written(1.0 - sample.clarity) }),
         ),
-        ("blur".into(), json!(material.map_or(0.0, |m| m.blur))),
+        ("blur".into(), json!(written(sample.blur))),
         ("border".into(), json!(style == Style::Fluent)),
     ]);
     Value::Object(own)

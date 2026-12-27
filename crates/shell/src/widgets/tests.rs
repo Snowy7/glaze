@@ -1771,6 +1771,27 @@ fn a_widget_without_glass_draws_the_looks_own_plate() {
     assert_eq!(body(&placed, None, glaze_ui::Style::Mono), None);
 }
 
+/// Studio writes a wallpaper's clarity and blur both as its glass and as its plate.
+#[test]
+fn a_wallpapers_glass_counts_once() {
+    let placed = fixture("clock", temp("design-glass")).placed;
+    let material = |skin: &look::Skin, opacity: f32, blur: f32| {
+        let mut placed = placed.clone();
+        placed.appearance.insert("opacity".into(), json!(opacity));
+        placed.appearance.insert("blur".into(), json!(blur));
+        plate_material(&placed, skin, &Knobs::default(), 1.0).unwrap()
+    };
+    let plain = material(&look::Skin::default(), 0.46, 12.0);
+    assert!((plain.clarity - 0.94).abs() < 0.001 && (plain.blur - 12.0).abs() < 0.001);
+    let skin = look::Skin {
+        glass: glaze_theme::Liquid { tint: Some(0.25), blur: Some(18.0), ..Default::default() },
+        appearance: glaze_theme::Appearance { opacity: Some(0.25), blur: Some(18.0), ..Default::default() },
+        ..Default::default()
+    };
+    let design = material(&skin, 0.25, 18.0);
+    assert!((design.clarity - 0.75).abs() < 0.001 && (design.blur - 18.0).abs() < 0.001, "{design:?}");
+}
+
 /// A second display that drops out while it wakes must not send its widgets across and back.
 #[test]
 fn widgets_wait_a_moment_for_a_display_that_left() {

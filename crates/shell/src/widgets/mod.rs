@@ -5071,9 +5071,13 @@ fn plate_material(
         let liquid = &skin.glass;
         let intensity = liquid.intensity.unwrap_or(1.0);
         let skin_tint = liquid.tint.unwrap_or(defaults.tint.a);
+        // A wallpaper's glass is meant at its own opacity and blur, which only what lies over the
+        // wallpaper scales: a design that writes both must not count twice.
+        let own = |glass: Option<f32>, plate: Option<f32>, built_in: f32| glass.and(plate).filter(|v| *v > 0.0).unwrap_or(built_in);
         Material {
-            clarity: 1.0 - (skin_tint * opacity / 0.46).clamp(0.0, 1.0),
-            blur: number(a, "blur").unwrap_or(defaults.blur) * liquid.blur.unwrap_or(defaults.blur) / defaults.blur,
+            clarity: 1.0 - (skin_tint * opacity / own(liquid.tint, skin.appearance.opacity, 0.46)).clamp(0.0, 1.0),
+            blur: number(a, "blur").unwrap_or(defaults.blur) * liquid.blur.unwrap_or(defaults.blur)
+                / own(liquid.blur, skin.appearance.blur, defaults.blur),
             refraction: liquid.refraction.unwrap_or(defaults.refraction) * intensity,
             highlight: liquid.highlight.unwrap_or(defaults.highlight) * intensity,
             tint: Rgba::rgb8(tint.0, skin_tint),

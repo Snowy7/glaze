@@ -160,7 +160,8 @@ pub fn look_value(app: &App, style: glaze_config::look::Style, id: &str) -> f64 
     {
         return value;
     }
-    if app.get(DocId::Config, "/look/style").is_none()
+    // Only Liquid takes a wallpaper's own glass.
+    if style == glaze_config::look::Style::Liquid
         && let Some(wallpaper) = app
             .library
             .active()
@@ -175,21 +176,22 @@ pub fn look_value(app: &App, style: glaze_config::look::Style, id: &str) -> f64 
             return if id == "clarity" { 1.0 - value } else { value };
         }
     }
-    let theme = super::specimens::style_theme(app, style);
-    let defaults = glaze_ui::theme::material(theme.style, theme.color.surface);
-    (match id {
-        "clarity" => defaults.map_or(1.0 - theme.color.surface.a, |m| m.clarity),
-        "blur" => defaults.map_or(0.0, |m| m.blur),
-        "refraction" => defaults.map_or(0.0, |m| m.refraction),
-        "highlight" => defaults.map_or(0.0, |m| m.highlight),
+    let defaults = super::specimens::MaterialSample::defaults(app, style);
+    // As the setting would be written, not the nearest f32.
+    let shown = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
+    match id {
+        "clarity" => shown(defaults.clarity),
+        "blur" => shown(defaults.blur),
+        "refraction" => shown(defaults.refraction),
+        "highlight" => shown(defaults.highlight),
         _ => 0.0,
-    }) as f64
+    }
 }
 
 /// The Windows matching specimen uses the same tint source as the desktop's current material.
 pub fn look_tint(app: &App, style: glaze_config::look::Style) -> glaze_ui::Rgba {
     use crate::docs::DocId;
-    let theme = super::specimens::style_theme(app, style);
+    let own = super::specimens::MaterialSample::defaults(app, style).tint;
     let current = app
         .pending_value
         .as_ref()
@@ -200,13 +202,13 @@ pub fn look_tint(app: &App, style: glaze_config::look::Style) -> glaze_ui::Rgba 
         .or_else(|| app.get(DocId::Config, "/look/material/tint"))
         .and_then(Value::as_str);
     if current == Some("auto") {
-        return super::specimens::wallpaper_color(app).unwrap_or(theme.color.surface);
+        // The wallpaper's color comes through the glass itself.
+        return own;
     }
     if let Some(color) = current.and_then(glaze_config::Color::parse) {
         return glaze_ui::Rgba::rgb8(color.0, 1.0);
     }
-    if app.get(DocId::Config, "/look/style").is_none()
-        && let Some(wallpaper) = app
+    if let Some(wallpaper) = app
             .library
             .active()
             .and_then(|index| app.library.items.get(index))
@@ -217,5 +219,5 @@ pub fn look_tint(app: &App, style: glaze_config::look::Style) -> glaze_ui::Rgba 
     {
         return glaze_ui::Rgba::rgb8(color.0, 1.0);
     }
-    theme.color.surface
+    own
 }

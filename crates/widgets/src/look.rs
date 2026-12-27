@@ -103,6 +103,11 @@ const DARK_TEXT_TINT: Color = Color([0xf2, 0xf2, 0xf2]);
 /// What the default accent (white) becomes with dark text: the ink, since white would vanish.
 const DARK_TEXT_ACCENT: Color = Color([0x0a, 0x0a, 0x0c]);
 
+/// The built-in tint under light text, or under dark text.
+pub fn default_tint(light_text: bool) -> Color {
+    if light_text { DEFAULT_TINT } else { DARK_TEXT_TINT }
+}
+
 /// The tint someone chose; the built-in ones only give glass its shade.
 pub fn chosen_tint(tint: Color) -> Option<Color> {
     (tint != DEFAULT_TINT && tint != DARK_TEXT_TINT).then_some(tint)
