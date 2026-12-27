@@ -360,6 +360,12 @@ pub struct Preferences {
     pub tabs: Vec<String>,
     pub active_tab: usize,
     pub preview: bool,
+    /// How wide the places are, where that was changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<f32>,
+    /// The folders unfolded at the side, each after the place it is under.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unfolded: Vec<(String, String)>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -373,6 +379,8 @@ impl Default for Preferences {
             tabs: Vec::new(),
             active_tab: 0,
             preview: false,
+            side: None,
+            unfolded: Vec::new(),
         }
     }
 }

@@ -53,6 +53,8 @@ pub enum Reply {
     /// A new file made of the clipboard's text or picture.
     Made(String),
     Places(Vec<crate::places::Place>),
+    /// The folders in one that is unfolded at the side.
+    Under(String, Vec<crate::tree::Folder>),
     /// Windows' own menu is closed, and what it did is done.
     ShellMenu(Result<(), String>),
     /// Another program wants an item of this folder shown.

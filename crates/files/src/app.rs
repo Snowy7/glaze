@@ -8,6 +8,7 @@ use crate::{
     storage,
     transfer::{self, DropTarget},
     trash,
+    tree::{self, Row, Tree},
 };
 use anyhow::Result;
 pub(crate) use glaze_desktop::clipboard_file::Kind as Clip;
@@ -59,7 +60,9 @@ pub const RESTORE: u32 = 34;
 pub const RESTORE_ALL: u32 = 35;
 pub const EMPTY_BIN: u32 = 36;
 pub const HEADER: u32 = 100;
+/// The rows at the side that are in view ([`App::side_row`]), and what unfolds each.
 pub const SIDEBAR: u32 = 200;
+pub const UNFOLD: u32 = 2500;
 pub const CRUMB: u32 = 500;
 pub const TAB: u32 = 1000;
 pub const TAB_CLOSE: u32 = 2000;
@@ -69,6 +72,8 @@ pub const ITEM: u32 = 10_000;
 pub enum Command {
     Filter(usize),
     Windows,
+    /// For the row at the side whose menu is open.
+    Side(Side),
     /// One of the buttons of the program that asked for a file.
     Extra(usize),
     Storage,
@@ -124,6 +129,29 @@ pub enum Command {
     GroupBy(Option<Column>),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Side {
+    Tab,
+    Window,
+    Unfold,
+    Pin,
+    Terminal,
+    CopyPath,
+    Properties,
+}
+
+/// The menu of a row at the side is for this folder.
+struct SideTarget {
+    place: String,
+    path: String,
+    open: bool,
+}
+impl SideTarget {
+    fn of(row: Row<'_>) -> Self {
+        Self { place: row.place.to_owned(), path: row.path.to_owned(), open: row.open == Some(true) }
+    }
+}
+
 fn action(label: &str, command: Command, glyph: char, enabled: bool) -> Entry<Command> {
     Entry::Action {
         label: label.into(),
@@ -161,10 +189,16 @@ pub enum Drag {
         now: Point,
         initial: BTreeSet<usize>,
     },
+    /// How wide the places are; from where it was taken hold of to their edge.
+    Side(f32),
 }
 
 #[derive(Default)]
 pub struct Geometry {
+    /// The first row at the side that is in view.
+    pub side_first: usize,
+    /// The places, down to the end of the window.
+    pub side: Rect,
     pub preview: Rect,
     pub preview_pane: Rect,
     pub viewport: Rect,
@@ -259,6 +293,8 @@ pub struct App {
     pub sidebar_scroll: Scroll,
     pub sidebar: Vec<(String, String, Icon)>,
     places: Vec<crate::places::Place>,
+    pub tree: Tree,
+    side_target: Option<SideTarget>,
     pub field: Field,
     pub address: TextField,
     pub search: TextField,
@@ -431,9 +467,11 @@ impl App {
             history: History::default(),
             selection: Selection::default(),
             sort: Sort::default(),
+            tree: Tree::new(preferences.unfolded.clone()),
             preferences,
             sidebar: Vec::new(),
             places: Vec::new(),
+            side_target: None,
             field: Field::None,
             address,
             search,
@@ -550,6 +588,77 @@ impl App {
             sidebar.insert(0, ("Recent".into(), RECENT.into(), Icon::Clock));
         }
         self.sidebar = sidebar;
+    }
+
+    /// The row at the side with this hit, which counts from `base`.
+    fn side_row(&self, id: u32, base: u32) -> Option<Row<'_>> {
+        let index = tree::index(id.checked_sub(base).filter(|slot| *slot < tree::SLOTS as u32)?, self.geometry.side_first);
+        self.tree.rows(&self.sidebar, &self.tabs[self.active_tab].path).get(index).copied()
+    }
+
+    /// Looks at the folders that are unfolded at the side and weren't looked at yet.
+    pub fn grow_tree(&mut self) {
+        if self.headless {
+            return;
+        }
+        for path in self.tree.wanted(&self.sidebar, &self.tabs[self.active_tab].path) {
+            self.look_under(path);
+        }
+    }
+
+    /// On a thread of its own: a folder that doesn't answer holds up no other.
+    fn look_under(&self, path: String) {
+        self.backend.ask_shell(move |_| {
+            let folders = tree::folders(&path);
+            Ok(Some(Reply::Under(path, folders)))
+        });
+    }
+
+    fn unfold(&mut self, SideTarget { place, path, open }: SideTarget) -> Result<()> {
+        self.tree.toggle(&place, &path, !open);
+        self.preferences.unfolded.clone_from(&self.tree.open);
+        self.save_preferences()
+    }
+
+    /// The menu of a row at the side.
+    fn side_menu(&self, row: Row<'_>) -> Vec<Entry<Command>> {
+        let mut items = vec![
+            action("Open in new tab", Command::Side(Side::Tab), Icon::Add.glyph(), self.tabs.len() < 32),
+            action("Open in new window", Command::Side(Side::Window), '\u{E8A7}', true),
+        ];
+        if let Some(open) = row.open {
+            let (label, glyph) = if open { ("Fold", Icon::ChevronDown) } else { ("Unfold", Icon::ChevronRight) };
+            items.push(action(label, Command::Side(Side::Unfold), glyph.glyph(), true));
+        }
+        if !Path::new(row.path).is_absolute() {
+            return items;
+        }
+        items.push(Entry::Separator);
+        let pinned = self.preferences.pins.iter().any(|pin| pin.eq_ignore_ascii_case(row.path));
+        if pinned || row.path != row.place {
+            let label = if pinned { "Unpin this folder" } else { "Pin this folder" };
+            items.push(action(label, Command::Side(Side::Pin), Icon::Pin.glyph(), true));
+        }
+        items.extend([
+            action("Open in Terminal", Command::Side(Side::Terminal), '\u{E756}', true),
+            action("Copy path", Command::Side(Side::CopyPath), '\u{E71B}', true),
+            action("Properties", Command::Side(Side::Properties), Icon::Info.glyph(), true),
+        ]);
+        items
+    }
+
+    /// Whether the edge between the places and what a folder holds is there, to be dragged.
+    fn side_edge(&self, at: Point) -> bool {
+        let (side, s) = (self.geometry.side, self.surface.scale());
+        let covered = self.palette.is_some() || self.batch_rename.is_some() || self.quick_look;
+        !covered && (-3.0 * s..5.0 * s).contains(&(at.x - side.right)) && at.y > side.top && at.y < side.bottom
+    }
+
+    /// The column whose right edge is there, in the heads above a list.
+    fn column_edge(&self, at: Point) -> Option<usize> {
+        let (s, top) = (self.surface.scale(), self.geometry.viewport.top);
+        (self.preferences.view == View::Details && at.y >= top - 40.0 * s && at.y < top)
+            .then(|| self.geometry.columns.iter().position(|x| (at.x - x).abs() < 5.0 * s))?
     }
 
     /// A drive as Windows calls it, such as "Windows (C:)".
@@ -1566,6 +1675,22 @@ impl App {
                 }
             }
             Command::StorageAction(a) => self.storage_action(a)?,
+            Command::Side(what) => {
+                let Some(target) = self.side_target.take() else { return Ok(()) };
+                let path = target.path.clone();
+                match what {
+                    Side::Tab => self.new_tab(path)?,
+                    Side::Window => Self::new_window(&path)?,
+                    Side::Unfold => self.unfold(target)?,
+                    Side::Pin => self.pin(path)?,
+                    Side::Terminal => self.ask_shell(move |_| shell::terminal(&path)),
+                    Side::CopyPath => {
+                        native::copy_text(self.surface.hwnd(), &path)?;
+                        self.status = "Path copied".into();
+                    }
+                    Side::Properties => self.ask_shell(move |owner| shell::properties(owner, &[path])),
+                }
+            }
             Command::Storage => {
                 glaze_telemetry::used(glaze_telemetry::Feature::StorageMap);
                 let path = self
@@ -1726,6 +1851,7 @@ impl App {
             Command::HiddenItems => {
                 shell::show_hidden(!shell::hidden_settings().0);
                 self.columns.forget();
+                self.tree.forget();
                 self.refresh()?;
                 if self.split.is_some() {
                     self.refresh_other_pane();
@@ -1733,13 +1859,7 @@ impl App {
             }
             Command::Pin => {
                 if let Some(path) = self.folder_target().map(str::to_owned) {
-                    if self.preferences.pins.contains(&path) {
-                        self.preferences.pins.retain(|p| p != &path);
-                    } else {
-                        self.preferences.pins.push(path);
-                    }
-                    self.save_preferences()?;
-                    self.rebuild_sidebar();
+                    self.pin(path)?;
                 }
             }
             Command::Refresh => self.refresh()?,
@@ -2420,6 +2540,19 @@ impl App {
             .open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())
     }
 
+    /// Adds a folder to the places, or takes it off them.
+    fn pin(&mut self, path: String) -> Result<()> {
+        let pins = &mut self.preferences.pins;
+        let before = pins.len();
+        pins.retain(|pin| !pin.eq_ignore_ascii_case(&path));
+        if pins.len() == before {
+            pins.push(path);
+        }
+        self.save_preferences()?;
+        self.rebuild_sidebar();
+        Ok(())
+    }
+
     fn menu_items(&self) -> Vec<Entry<Command>> {
         if let Some(p) = &self.picker {
             let extras = p.extras.iter().enumerate().map(|(i, label)| Entry::action(label, Command::Extra(i)));
@@ -2752,12 +2885,18 @@ impl App {
                 self.command(Command::SortBy(column))?;
             }
             id if (SIDEBAR..CRUMB).contains(&id) => {
-                if let Some((_, path, _)) = self.sidebar.get((id - SIDEBAR) as usize) {
+                if let Some((place, path)) = self.side_row(id, SIDEBAR).map(|row| (row.place.to_owned(), row.path.to_owned())) {
+                    self.tree.from = place;
                     if control() && self.picker.is_none() {
-                        self.new_tab(path.clone())?;
+                        self.new_tab(path)?;
                     } else {
-                        self.navigate(path.clone(), true)?;
+                        self.navigate(path, true)?;
                     }
+                }
+            }
+            id if (UNFOLD..UNFOLD + tree::SLOTS as u32).contains(&id) => {
+                if let Some(target) = self.side_row(id, UNFOLD).map(SideTarget::of) {
+                    self.unfold(target)?;
                 }
             }
             id if (CRUMB..TAB).contains(&id) => {
@@ -3141,7 +3280,9 @@ impl App {
         if matches!(event, Event::Press(..) | Event::DoubleClick(..) | Event::Wheel(..)) {
             self.name_at = None;
         }
-        let bars = if self.menu.is_open() || self.drag.is_some() || self.tab_drag.carry.is_some() {
+        // The places' edge lies beside their scrollbar.
+        let edge = matches!(event, Event::Press(pointer, Button::Left) if self.side_edge(pointer.at));
+        let bars = if edge || self.menu.is_open() || self.drag.is_some() || self.tab_drag.carry.is_some() {
             glaze_ui::Touch::None
         } else {
             self.scrollbars(&event)
@@ -3317,15 +3458,12 @@ impl App {
                     }
                     // Only the modal's own hits remain in the display list.
                     return Ok(true);
-                } else if let Some(index) = self
-                    .geometry
-                    .columns
-                    .iter()
-                    .position(|x| (pointer.at.x - x).abs() < 5.0 * self.surface.scale())
-                    && pointer.at.y >= self.geometry.viewport.top - 40.0 * self.surface.scale()
-                    && pointer.at.y < self.geometry.viewport.top
-                    && self.preferences.view == View::Details
-                {
+                } else if self.side_edge(pointer.at) {
+                    // SAFETY: as for a column below.
+                    unsafe { SetCapture(self.surface.hwnd()) };
+                    self.interaction.pressed = None;
+                    self.drag = Some(Drag::Side(self.geometry.side.right - pointer.at.x));
+                } else if let Some(index) = self.column_edge(pointer.at) {
                     let widths = crate::view::column_widths(self, self.geometry.viewport.width());
                     // SAFETY: the separator drag stays with this live Files window.
                     unsafe {
@@ -3421,7 +3559,20 @@ impl App {
                 let hover = hit(self, pointer.at);
                 let changed = self.interaction.hover != hover;
                 self.interaction.hover = hover;
+                let sizing = match self.drag {
+                    Some(Drag::Side(_) | Drag::Column { .. }) => true,
+                    Some(_) => false,
+                    None => self.side_edge(pointer.at) || self.column_edge(pointer.at).is_some(),
+                };
+                self.surface.set_cursor(match hover {
+                    _ if sizing => glaze_ui::Cursor::ResizeHorizontal,
+                    Some(EDIT_FIELD | ADDRESS | SEARCH | NAME) => glaze_ui::Cursor::Text,
+                    _ => glaze_ui::Cursor::Arrow,
+                });
                 match self.drag.as_mut() {
+                    Some(Drag::Side(held)) => {
+                        self.preferences.side = Some((pointer.at.x + *held) / self.surface.scale());
+                    }
                     Some(Drag::Column {
                         index,
                         start,
@@ -3462,7 +3613,7 @@ impl App {
             Event::Release(pointer, Button::Left) => {
                 let target = hit(self, pointer.at);
                 let drag = self.drag.take();
-                if matches!(drag, Some(Drag::Column { .. })) {
+                if matches!(drag, Some(Drag::Column { .. } | Drag::Side(_))) {
                     // SAFETY: release the header drag capture before persisting.
                     let _ = unsafe { ReleaseCapture() };
                     self.save_preferences()?;
@@ -3521,6 +3672,15 @@ impl App {
                             origin.1 + pointer.at.y as i32,
                         ),
                     )?;
+                    return Ok(true);
+                }
+                if let Some(row) = target.and_then(|id| self.side_row(id, SIDEBAR).or_else(|| self.side_row(id, UNFOLD))) {
+                    let items = self.side_menu(row);
+                    self.side_target = Some(SideTarget::of(row));
+                    let origin = native::origin(self.surface.hwnd());
+                    let at = (origin.0 + pointer.at.x as i32, origin.1 + pointer.at.y as i32);
+                    self.focus(Field::None)?;
+                    self.menu.open(ui, items, at, screen_at(at.0, at.1), &self.theme.tokens())?;
                     return Ok(true);
                 }
                 if let Some(id) = target.filter(|id| (TAB..TAB + 32).contains(id) || *id == NEW_TAB)
@@ -3597,10 +3757,8 @@ impl App {
                 if let Some(id) = hit(self, pointer.at) {
                     if (TAB..TAB + 32).contains(&id) {
                         self.close_tab((id - TAB) as usize)?;
-                    } else if (SIDEBAR..CRUMB).contains(&id)
-                        && let Some((_, path, _)) = self.sidebar.get((id - SIDEBAR) as usize)
-                    {
-                        self.new_tab(path.clone())?;
+                    } else if let Some(path) = self.side_row(id, SIDEBAR).map(|row| row.path.to_owned()) {
+                        self.new_tab(path)?;
                     } else if (CRUMB..TAB).contains(&id)
                         && let Some(path) = self.geometry.crumbs.get((id - CRUMB) as usize)
                     {
@@ -3886,6 +4044,10 @@ impl App {
                     }
                     self.loading = !complete;
                     if complete {
+                        let path = &self.tabs[self.active_tab].path;
+                        if self.tree.stale(path, entries.iter().filter(|e| e.directory).map(|e| &*e.name)) {
+                            self.look_under(path.clone());
+                        }
                         if let Some(location) = &self.location
                             && location.filesystem
                             && self.picker.is_none()
@@ -4032,6 +4194,10 @@ impl App {
                     self.rebuild_sidebar();
                     changed = true;
                 }
+                Reply::Under(path, folders) => {
+                    self.tree.learn(&path, folders);
+                    changed = true;
+                }
                 Reply::Operation(result, back) => {
                     changed = true;
                     self.done(back, self.undoing);
@@ -4171,21 +4337,20 @@ impl App {
                     .map(|e| region(*rect, e.path.clone()))
             })
             .collect::<Vec<_>>();
+        let side = self.tree.rows(&self.sidebar, &self.tabs[self.active_tab].path);
         for hit in hits {
             let (path, opens) = match hit.id {
                 id @ SIDEBAR..CRUMB => (
-                    self.sidebar
-                        .get((id - SIDEBAR) as usize)
-                        .map(|(_, path, _)| path),
+                    side.get(tree::index(id - SIDEBAR, self.geometry.side_first)).map(|row| row.path),
                     Opens::Folder,
                 ),
                 id @ CRUMB..TAB => (
-                    self.geometry.crumbs.get((id - CRUMB) as usize),
+                    self.geometry.crumbs.get((id - CRUMB) as usize).map(|path| &**path),
                     Opens::Folder,
                 ),
                 id @ TAB..TAB_CLOSE => {
                     let index = (id - TAB) as usize;
-                    (self.tabs.get(index).map(|t| &t.path), Opens::Tab(index))
+                    (self.tabs.get(index).map(|t| &*t.path), Opens::Tab(index))
                 }
                 _ => continue,
             };
@@ -4195,7 +4360,7 @@ impl App {
             {
                 regions.push(transfer::DropRegion {
                     rect: hit.rect,
-                    path: path.clone(),
+                    path: path.to_owned(),
                     opens: if open == Some(path) || trash::is(path) && self.in_bin() {
                         Opens::Nothing
                     } else {
@@ -5635,6 +5800,41 @@ pub(super) mod tests {
         app.drag_over(tab, false, after(950))?;
         assert_eq!(app.active_tab, 1);
         assert!(app.drag_end() && !app.drag_end());
+        Ok(())
+    }
+
+    #[test]
+    fn a_place_unfolds_and_what_is_under_it_takes_clicks_and_drops() -> Result<()> {
+        let _ole = OleGuard::init();
+        let mut ui = Ui::new()?;
+        let mut app = grouped(5)?;
+        app.sidebar = vec![
+            ("Recycle Bin".into(), trash::PATH.into(), Icon::Delete),
+            ("Work".into(), r"D:\Work".into(), Icon::Pin),
+        ];
+        let size = (1000, 700);
+        let draw = |app: &mut App, ui: &mut Ui| crate::view::compose_scaled(app, ui, size, 12.0, false, 1.0).hits;
+        let ids = |hits: &[glaze_ui::Hit]| hits.iter().filter(|h| (UNFOLD..UNFOLD + 300).contains(&h.id)).count();
+        assert_eq!(ids(&draw(&mut app, &mut ui)), 0, "only where the pointer is");
+        app.interaction.hover = Some(SIDEBAR);
+        assert_eq!(ids(&draw(&mut app, &mut ui)), 0, "there is nothing under the bin");
+        app.interaction.hover = Some(SIDEBAR + 1);
+        assert_eq!(ids(&draw(&mut app, &mut ui)), 1);
+        app.activate(&mut ui, UNFOLD + 1)?;
+        assert_eq!(app.preferences.unfolded, [(r"D:\Work".into(), r"D:\Work".into())]);
+        let folder = |name: &str| tree::Folder { name: name.into(), path: format!(r"D:\Work\{name}"), last: true };
+        app.tree.learn(r"D:\Work", vec![folder("Plans"), folder("Reports")]);
+        let hits = draw(&mut app, &mut ui);
+        let row = |name: &str| hits.iter().find(|h| &*h.label == name && h.id < CRUMB).unwrap();
+        assert_eq!(row("Reports").id, SIDEBAR + 3);
+        assert!(app.drop_regions(&hits).iter().any(|r| r.path == r"D:\Work\Reports" && r.rect == row("Reports").rect));
+        assert_eq!(app.side_row(SIDEBAR + 3, SIDEBAR).unwrap().path, r"D:\Work\Reports");
+        app.activate(&mut ui, UNFOLD + 1)?;
+        assert!(app.preferences.unfolded.is_empty());
+        app.preferences.side = Some(300.0);
+        draw(&mut app, &mut ui);
+        assert_eq!(app.geometry.side.width(), 300.0);
+        assert!(app.side_edge(Point::new(301.0, 400.0)) && !app.side_edge(Point::new(310.0, 400.0)));
         Ok(())
     }
 

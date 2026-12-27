@@ -51,6 +51,12 @@ Bar redraw median/p95 and menu-open/startup/wake budgets still need an isolated 
 ## Browsing
 
 - Press `F11` to enter or leave full screen. Compact rows also tighten the spacing in Places.
+- Places unfold into their folders with the arrow at the end of a row, so a drive or a folder can
+  be walked through at the side. In a place that is unfolded the branch follows the folder that is
+  open, and folds again when you go elsewhere. Rows take drops and a middle click for a new tab,
+  a right-click has the rest (new window, pin, Terminal, path, properties), and the edge beside
+  them can be dragged. What is unfolded stays so for the next window. Folders are looked at only
+  once they are unfolded, on a thread of their own.
 - Places includes the current user's registered cloud folders, including OneDrive and
   Google Drive when registered with Windows. WSL names come from the current user's
   `Lxss` registry entries. Opening a distribution visits `\\wsl.localhost\<name>\`.

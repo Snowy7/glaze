@@ -4,7 +4,7 @@ use crate::{
     app::*,
     model::{self, View},
     rows::{Grouping, Rows},
-    shell, tabs, trash,
+    shell, tabs, trash, tree,
 };
 use anyhow::Result;
 use glaze_ui::{
@@ -201,6 +201,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) -> Result<()> {
         app.picker_selection()?;
     }
     app.update_preview()?;
+    app.grow_tree();
     let ((width, height), ready) = app.prepare_backdrop();
     if width == 0 || height == 0 {
         return Ok(());
@@ -282,10 +283,10 @@ pub(crate) fn compose_scaled(
     let choosing = app.picker.as_ref().is_some_and(|p| p.mode != picker::Mode::Save);
     let show_preview = app.preferences.preview && (!picking || width as f32 >= px(890.));
     let (sidebar, main) = body.take_left(
-        px(if bounds.width() < px(950.) {
-            176.
-        } else {
-            212.
+        px(match app.preferences.side {
+            Some(wide) => wide.clamp(140., (width as f32 / s * 0.45).max(140.)),
+            None if bounds.width() < px(950.) => 176.,
+            None => 212.,
         }),
         0.0,
     );
@@ -697,46 +698,66 @@ pub(crate) fn compose_scaled(
     };
     let side_h = side_h.max(f.line(TextRole::Headline) + px(4.0));
     let side_offset = app.sidebar_scroll.offset(now);
+    let current = &app.tabs[app.active_tab].path;
+    let rows = app.tree.rows(&app.sidebar, current);
+    let side_seen = model::visible_range(rows.len(), side_offset, side_list.height(), side_h);
+    let side_first = side_seen.start;
+    // The whole name of the row under the pointer, if there isn't room for it.
+    let mut cut = None;
     f.scroll(side_list, &app.sidebar_scroll, now, |f, origin| {
-        for index in
-            model::visible_range(app.sidebar.len(), side_offset, side_list.height(), side_h)
-        {
-            let (name, path, icon) = &app.sidebar[index];
+        for index in side_seen {
+            let tree::Row { name, path, icon, depth, open, here, .. } = rows[index];
             let rect = Rect::new(
                 origin.x,
                 origin.y + index as f32 * side_h,
                 side_list.width(),
                 side_h - px(2.0),
             );
-            let current = &app.tabs[app.active_tab].path;
-            let selected = current.eq_ignore_ascii_case(path)
-                || (*icon == crate::storage::SYMBOL && app.storage.active())
-                || (*icon == tabs::COMPUTER && shell::is_this_pc(current))
+            let selected = here
+                || (icon == crate::storage::SYMBOL && app.storage.active())
+                || (icon == tabs::COMPUTER && shell::is_this_pc(current))
                 || (trash::is(path) && trash::is(current));
-            let id = SIDEBAR + index as u32;
+            let (id, unfold) = (SIDEBAR + tree::slot(index), UNFOLD + tree::slot(index));
             if selected {
                 f.fill(rect, px(8.0), color.fill);
             }
             f.wash(id, rect, px(8.0), true);
             let inner = rect.inset(Insets::xy(px(11.0), 0.0));
-            let inner = if *icon == tabs::DRIVE {
-                inner.take_left(px(13.0), 0.0).1
-            } else {
-                inner
-            };
-            let (symbol, label) = inner.take_left(px(24.0), px(10.0));
-            location_icon(f, symbol, *icon, 17.0);
-            f.text_in(
-                label,
-                name,
-                TextRole::Body,
-                color.label,
-                Align::Start,
-            );
+            // Deep down the names need the room more.
+            let inner = inner.take_left(px(13.0) * depth.min(7) as f32, 0.0).1;
+            let (symbol, mut label) = inner.take_left(px(24.0), px(10.0));
+            location_icon(f, symbol, icon, 17.0);
             f.hit(id, rect, Role::ListBoxOption, name, true, Some(selected));
+            let hover = app.interaction.hover;
+            if let Some(open) = open.filter(|open| *open || hover == Some(id) || hover == Some(unfold)) {
+                let button = rect.inset(Insets::all(px(3.0))).take_right(px(24.0), 0.0).0;
+                label.right = button.left - px(2.0);
+                f.wash(unfold, button, px(6.0), true);
+                f.icon(button, if open { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0, color.secondary);
+                let what = if open { "Fold" } else { "Unfold" };
+                f.hit(unfold, button, Role::Button, what, true, None);
+            }
+            if hover == Some(id) && f.text.measure(name, &f.font(TextRole::Body)).0 > label.width() {
+                cut = Some((rect, name.to_owned()));
+            }
+            f.text_in(label, name, TextRole::Body, color.label, Align::Start);
         }
-        app.sidebar.len() as f32 * side_h
+        rows.len() as f32 * side_h
     });
+    // What was just unfolded, or followed the open folder, is of no use out of sight.
+    let mut show = |shown: std::ops::Range<usize>| {
+        let top = shown.start as f32 * side_h;
+        app.sidebar_scroll.reveal(top, (shown.end as f32 * side_h).min(top + side_list.height()), now);
+    };
+    let fresh = app.tree.fresh.as_ref().and_then(|(place, path)| rows.iter().position(|row| row.place == place && row.path == path));
+    let here = rows.iter().position(|row| row.here && row.path != row.place).filter(|_| app.tree.shown != *current);
+    if let Some(fresh) = fresh.map(|at| tree::branch(&rows, at)).filter(|branch| branch.len() > 1) {
+        show(fresh);
+        app.tree.fresh = None;
+    } else if let Some(at) = here {
+        show(at.saturating_sub(1)..at + 2);
+        app.tree.shown.clone_from(current);
+    }
 
     if app.storage.active() {
         crate::storage::draw(
@@ -755,6 +776,8 @@ pub(crate) fn compose_scaled(
             edit = pal.input_rect;
         }
         app.geometry = Geometry {
+            side: sidebar,
+            side_first,
             viewport: storage_area,
             address: address_inner,
             edit,
@@ -1117,6 +1140,8 @@ pub(crate) fn compose_scaled(
             "Not indexed (excluded)",
             bounds.inset(Insets::all(px(8.0))),
         );
+    } else if let Some((rect, name)) = cut {
+        f.tooltip(rect, &name, bounds.inset(Insets::all(px(8.0))));
     } else if let Some(hit) = app
         .interaction
         .hover
@@ -1236,6 +1261,8 @@ pub(crate) fn compose_scaled(
         );
     }
     app.geometry = Geometry {
+        side: sidebar,
+        side_first,
         preview: preview_body,
         preview_pane: preview,
         viewport: content,
