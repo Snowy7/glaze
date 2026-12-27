@@ -95,15 +95,14 @@ pub fn draw(c: &mut Ctx, r: Rect) {
     }
     let (w, h) = (c.rect.width() / s, c.rect.height() / s);
     // The row and column layouts need about 165 px for cover, text and transport.
-    if c.m.str("variant", "card") == "strip" || h < 165.0 {
+    if c.m.str("variant", "card") == "viz" {
+        visualizer(c, r, &t);
+    } else if c.m.str("variant", "card") == "strip" || h < 165.0 {
         compact(c, r, &t);
     } else if w >= h * 1.5 {
         row(c, r, &t);
     } else {
         column(c, r, &t);
-    }
-    if c.m.str("variant", "card") == "viz" && !c.m.spectrum.is_empty() {
-        spectrum(c, r, t.tint);
     }
 }
 
@@ -364,17 +363,36 @@ fn compact(c: &mut Ctx, r: Rect, t: &Track) {
     two_lines(c, text, t, h);
 }
 
-/// Title over artist, centred in `r`, with a hairline of progress under them.
+/// A line with cover, title and transport, over the sound's spectrum.
+fn visualizer(c: &mut Ctx, r: Rect, t: &Track) {
+    let s = c.s();
+    let head = (r.height() * 0.3).min(r.width() * 0.2).clamp(c.px(34.0), c.px(56.0)).floor();
+    let (top, band) = r.take_top(head, c.px(10.0));
+    let (art, rest) = top.take_left(head, c.px(10.0));
+    cover(c, art);
+    let play = (head * 0.8).clamp(c.px(30.0), c.px(42.0)).round();
+    let skip = (play * 0.8).round();
+    let skips = r.width() > c.px(300.0);
+    let controls = if skips { play + 2.0 * (skip + c.px(6.0)) } else { play };
+    let (buttons, text) = rest.take_right(controls, c.px(10.0));
+    transport(c, buttons, play, skip, t, Align::End, skips);
+    two_lines(c, text, t, head * 1.25 / s);
+    spectrum(c, band, t.tint);
+}
+
+/// Title over artist, centred in `r`, with a hairline of progress under them where it fits.
 fn two_lines(c: &mut Ctx, r: Rect, t: &Track, h: f32) {
     let color = c.color();
     let title = c.display((h * 0.24).clamp(14.0, 18.0), 600);
     let artist = c.f.font(TextRole::Callout);
-    let (a, b) = ((title.size * 1.25).round(), c.f.line(TextRole::Callout));
-    let bar = if t.timeline.is_some() { c.px(9.0) } else { 0.0 };
+    let a = (title.size * 1.25).round();
+    let b = if t.artist.is_empty() { 0.0 } else { c.f.line(TextRole::Callout) };
+    let timeline = t.timeline.filter(|_| a + b + c.px(9.0) <= r.height());
+    let bar = if timeline.is_some() { c.px(9.0) } else { 0.0 };
     let y = r.top + ((r.height() - a - b - bar) / 2.0).round();
     c.styled(Rect::new(r.left, y, r.width(), a), t.title, &title, color.label, Align::Start, Align::Center);
     c.styled(Rect::new(r.left, y + a, r.width(), b), t.artist, &artist, color.secondary, Align::Start, Align::Center);
-    if let Some((position, duration)) = t.timeline {
+    if let Some((position, duration)) = timeline {
         let track = Rect::new(r.left, y + a + b + c.px(6.0), r.width(), c.px(3.0));
         c.f.progress(track, (position / duration) as f32, Some(t.tint));
     }
@@ -445,27 +463,37 @@ fn pill(c: &mut Ctx, t: &Track) {
     }
 }
 
-/// The visualizer along the bottom, in the cover's colour: rounded bars, bars from the middle, or
-/// one line.
-fn spectrum(c: &mut Ctx, r: Rect, tint: Rgba) {
-    let band = Rect { top: r.bottom - c.px(26.0), ..r };
-    let n = c.m.spectrum.len();
-    let w = band.width() / n as f32;
+/// The spectrum over all of `band`, in the cover's colour: rounded bars, bars from the middle, or
+/// one line. A row of dots (or a flat line) while nothing sounds.
+fn spectrum(c: &mut Ctx, band: Rect, tint: Rgba) {
+    let quiet = [0.0; 64];
+    let levels = if c.m.spectrum.is_empty() { &quiet[..] } else { &c.m.spectrum };
     let gain = c.m.num("sensitivity", 1.2) as f32;
-    let bar = (w - c.px(2.0)).max(c.px(2.0));
-    let heights: Vec<f32> = c.m.spectrum.iter().map(|level| (level * gain).clamp(0.06, 1.0) * band.height()).collect();
+    let height = |level: f32, least: f32| ((level * gain).min(1.0) * band.height()).max(least);
     let style = c.m.str("viz", "bars");
     if style == "wave" {
-        let at = |i: usize| Point { x: band.left + (i as f32 + 0.5) * w, y: band.bottom - heights[i] };
-        for i in 1..n {
-            c.f.push(Op::Line { from: at(i - 1), to: at(i), width: c.px(2.0), color: tint });
+        let width = c.px(2.0);
+        let step = band.width() / (levels.len() - 1).max(1) as f32;
+        // Each level leans on its neighbours, so the line swings instead of zigzagging.
+        let last = levels.len() - 1;
+        let soft = |i: usize| (levels[i.saturating_sub(1)] + 2.0 * levels[i] + levels[(i + 1).min(last)]) / 4.0;
+        let at = |i: usize| Point { x: band.left + i as f32 * step, y: band.bottom - height(soft(i), width) };
+        for i in 1..levels.len() {
+            c.f.push(Op::Line { from: at(i - 1), to: at(i), width, color: tint });
         }
         return;
     }
-    for (i, h) in heights.into_iter().enumerate() {
-        let h = h.round();
+    // As many bars as read apart, wider in a tall widget; one stands for the loudest of its levels.
+    let pitch = (band.height() * 0.05).clamp(c.px(6.0), c.px(11.0)).round();
+    let n = ((band.width() / pitch) as usize).clamp(1, levels.len());
+    let bar = (pitch * 0.6).round();
+    let left = band.left + ((band.width() - n as f32 * pitch + pitch - bar) / 2.0).round();
+    for i in 0..n {
+        let from = i * levels.len() / n;
+        let to = ((i + 1) * levels.len() / n).max(from + 1);
+        let h = height(levels[from..to].iter().copied().fold(0.0, f32::max), bar).round();
         let top = if style == "mirror" { (band.top + (band.height() - h) / 2.0).round() } else { band.bottom - h };
-        c.f.fill(Rect::new((band.left + i as f32 * w).round(), top, bar, h), bar / 2.0, tint.with_alpha(0.45));
+        c.f.fill(Rect::new(left + i as f32 * pitch, top, bar, h), bar / 2.0, tint.with_alpha(0.85));
     }
 }
 

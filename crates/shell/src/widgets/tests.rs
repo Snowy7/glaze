@@ -474,6 +474,13 @@ fn the_spectrum_is_drawn_as_bars_from_the_middle_or_as_a_line() {
     assert_eq!((bars.len(), lines(&bars)), (mirror.len(), lines(&mirror)));
     assert_ne!(bars, mirror);
     assert_eq!(lines(&wave) - lines(&bars), 31);
+    // Paused, the bars lie down as dots and everything else stays where it is.
+    m.spectrum.clear();
+    m.placed.settings.insert("viz".into(), json!("bars"));
+    let frame = view::Frame { size: (420, 260), scale: 1.0, now: now(), instant: Instant::now(), editing: false };
+    let still = view::view(&m, &tokens, frame, &mut ui.text).ops;
+    let texts = |ops: &[Op]| ops.iter().filter_map(|op| match op { Op::Text { text, rect, .. } => Some((text.to_string(), *rect)), _ => None }).collect::<Vec<_>>();
+    assert_eq!(texts(&still), texts(&bars));
 }
 
 #[test]
