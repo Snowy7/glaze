@@ -125,7 +125,7 @@ pub fn view(app: &App, b: &mut B, c: &mut Col) {
     group(b, c, "Color", |b, c| {
         crate::panel::material::applied_controls(b, c, preview, |b, c| {
             setting(app, b, c, "appearance", "Appearance", "");
-            notice(b, c, "Light or dark bars. Windows and Studio have their own appearance.");
+            notice(b, c, "For the desktop and Glaze's apps. Windows' own is under Windows.");
             text(
                 b,
                 Rect::new(c.x, c.y, c.w, height(b, 28.0)),
