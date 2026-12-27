@@ -11,7 +11,7 @@ use windows::Win32::System::Memory::{
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::HSTRING;
 
-use super::{Request, Wire};
+use super::{OPEN, Request, Style, Wire};
 
 pub const WM_PLACEMENT: u32 = WM_APP + 0x4F2;
 const WORDS: usize = size_of::<Wire>() / size_of::<u32>();
@@ -27,6 +27,8 @@ pub struct Channel {
     mapping: HANDLE,
     view: MEMORY_MAPPED_VIEW_ADDRESS,
     sequence: u64,
+    /// What an `Open` written here asks for beside itself, and what the last one read did.
+    pub style: Style,
 }
 
 impl Channel {
@@ -61,6 +63,7 @@ impl Channel {
                 mapping,
                 view,
                 sequence: 0,
+                style: Style::DEFAULT,
             })
         }
     }
@@ -72,7 +75,11 @@ impl Channel {
 
     /// One writer per client, on the shell thread. Atomic payloads avoid Rust data races.
     pub fn write(&mut self, request: &Request) {
-        let words: [u32; WORDS] = bytemuck::cast(Wire::from(request));
+        let mut wire = Wire::from(request);
+        if wire.kind == OPEN {
+            wire.style = self.style;
+        }
+        let words: [u32; WORDS] = bytemuck::cast(wire);
         let shared = self.shared();
         let base = shared.sequence.load(Ordering::Relaxed) | 1;
         shared.sequence.store(base, Ordering::SeqCst);
@@ -124,9 +131,12 @@ impl Channel {
             if sequence != shared.sequence.load(Ordering::Acquire) {
                 continue;
             }
-            let request = bytemuck::cast::<_, Wire>(words).decode();
+            let wire = bytemuck::cast::<_, Wire>(words);
             self.sequence = sequence;
-            return request;
+            if wire.kind == OPEN && wire.style.valid() {
+                self.style = wire.style;
+            }
+            return wire.decode();
         }
         None
     }

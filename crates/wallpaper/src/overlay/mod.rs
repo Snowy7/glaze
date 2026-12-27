@@ -258,12 +258,14 @@ impl Inbox {
     fn receive(&self, request: Request) {
         // Lifecycle messages are synchronous, so a Close received during Open still queues
         // after it. Remove its mailbox now: an older posted wake cannot resurrect the glass.
+        let mut style = Style::DEFAULT;
         match request {
             Request::Open { client, rect, .. } => {
                 let mut motion = self.motion.borrow_mut();
                 motion.retain(|m| m.client != client);
                 if let Ok(mut channel) = Channel::open(client, false) {
                     let _ = channel.take();
+                    style = channel.style;
                     motion.push(Motion {
                         client,
                         channel,
@@ -279,7 +281,24 @@ impl Inbox {
             _ => {}
         }
         move_now(self, &request);
-        self.requests.borrow_mut().push_back(request);
+        let mut requests = self.requests.borrow_mut();
+        requests.push_back(request);
+        if style != Style::DEFAULT {
+            requests.push_back(Request::Style { client: request.client(), style });
+        }
+    }
+
+    /// `client`'s mailbox has news: motion of glass that is open, or an `Open` this thread was
+    /// too busy to take as a message (it was loading a wallpaper, say).
+    fn woken(&self, client: HWND) {
+        if let Some(motion) = self.motion.borrow_mut().iter_mut().find(|m| m.client == client) {
+            motion.pending = true;
+            return;
+        }
+        let left = Channel::open(client, false).ok().and_then(|mut channel| channel.take());
+        if let Some(open @ Request::Open { .. }) = left.filter(|r| r.client() == client) {
+            self.receive(open);
+        }
     }
 
     fn take_motion(&self, now: Instant) {
@@ -1796,15 +1815,7 @@ unsafe extern "system" fn inbox_proc(
             LRESULT(reply.to_lresult())
         }
         (WM_PLACEMENT, Some(inbox)) => {
-            let client = HWND(wparam.0 as *mut _);
-            if let Some(motion) = inbox
-                .motion
-                .borrow_mut()
-                .iter_mut()
-                .find(|m| m.client == client)
-            {
-                motion.pending = true;
-            }
+            inbox.woken(HWND(wparam.0 as *mut _));
             LRESULT(0)
         }
         (WM_FRAME, Some(inbox)) => {
@@ -2005,5 +2016,21 @@ mod motion_tests {
         inbox.take_motion(Instant::now() + Duration::from_secs(1));
         assert_eq!(inbox.requests.borrow_mut().pop_front(), Some(Request::Close { client }));
         assert!(inbox.motion.borrow().is_empty());
+        // So does an open, with its style; a wake that comes after the close opens nothing.
+        let style = Style { smoothing: 0.6, ..Style::DEFAULT };
+        writer.style = style;
+        writer.write(&update(80));
+        inbox.woken(client);
+        assert_eq!(
+            inbox.requests.borrow_mut().drain(..).collect::<Vec<_>>(),
+            vec![update(80), Request::Style { client, style }]
+        );
+        writer.write(&Request::Close { client });
+        inbox.receive(Request::Close { client });
+        inbox.woken(client);
+        assert_eq!(
+            inbox.requests.borrow_mut().drain(..).collect::<Vec<_>>(),
+            vec![Request::Close { client }]
+        );
     }
 }

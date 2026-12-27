@@ -266,7 +266,7 @@ screen anchors remain unchanged.
 
 The shell resolves optics with each surface's look, caches the IPC plate style and popup tokens,
 and copies them when publishing or opening. It uses `Writer::publish_styled` for wallpaper plates
-and sends `Request::Style` after every overlay `Open`, including a capture warm-up. Style-only
+and puts the style beside every overlay `Open` in its channel (`overlay/channel.rs`), including a capture warm-up. Style-only
 changes invalidate a plate snapshot. No timer or frame work was added at rest.
 
 - `background.brightness` (wallpaper/live blur) and `look.saturation` reach bars, dock, previews,

@@ -242,12 +242,14 @@ impl Backdrop for Client {
             channel,
         };
         let request = plate.request();
+        plate.channel.style = style_wire(style);
         plate.channel.write(&request);
-        if !self.send(&request) {
+        // An engine that is loading a wallpaper takes no message in time. It finds the glass in
+        // the channel when it gets to it; without that, the surface stayed bare until reopened.
+        if !self.send(&request) && !self.engine().is_some_and(|engine| plate.channel.publish(engine, &request)) {
             return false;
         }
         stack::open(client);
-        self.style(client, style);
         let mut plates = self.plates.borrow_mut();
         plates.retain(|p| p.client != client);
         plates.push(plate);
@@ -257,16 +259,7 @@ impl Backdrop for Client {
     fn style(&self, client: HWND, style: &GlassStyle) {
         self.send(&Request::Style {
             client,
-            style: request::Style {
-                brightness: style.brightness,
-                saturation: style.saturation,
-                smoothing: style.smoothing,
-                sheen: style.sheen.unwrap_or(-1.0),
-                depth: style.depth.unwrap_or(-1.0),
-                fade_ms: style.fade_ms,
-                inner_shadow: style.inner_shadow,
-                fade_curve: fade_curve(style),
-            },
+            style: style_wire(style),
         });
     }
 
@@ -312,11 +305,15 @@ impl Backdrop for Client {
 
     fn close(&self, client: HWND) {
         stack::close(client);
-        let plate = {
+        let mut plate = {
             let mut plates = self.plates.borrow_mut();
             plates.iter().position(|p| p.client == client).map(|at| plates.swap_remove(at))
         };
         let request = Request::Close { client };
+        // Before the message: a wake still on its way must not find an open here.
+        if let Some(plate) = &mut plate {
+            plate.channel.write(&request);
+        }
         // An engine that is loading a wallpaper takes no message in time, and the glass would
         // stand there for good. It reads what the channel says last when it gets to it.
         if !self.send(&request)
@@ -324,6 +321,19 @@ impl Backdrop for Client {
         {
             plate.channel.publish(engine, &request);
         }
+    }
+}
+
+fn style_wire(style: &GlassStyle) -> request::Style {
+    request::Style {
+        brightness: style.brightness,
+        saturation: style.saturation,
+        smoothing: style.smoothing,
+        sheen: style.sheen.unwrap_or(-1.0),
+        depth: style.depth.unwrap_or(-1.0),
+        fade_ms: style.fade_ms,
+        inner_shadow: style.inner_shadow,
+        fade_curve: fade_curve(style),
     }
 }
 
