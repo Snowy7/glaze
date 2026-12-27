@@ -27,6 +27,9 @@ pub const WM_PLACEMENT: u32 = channel::WM_PLACEMENT;
 
 /// The window class of the engine's overlay message window (message-only).
 pub const OVERLAY_CLASS: PCWSTR = w!("glaze.wallpaper.overlay");
+/// The window property of a client that stays in front of the windows for good, a widget say. It
+/// is nobody's submenu, so the glass of a bar or a widget near it stays live.
+pub const STAYS: PCWSTR = w!("glaze.stays");
 /// `COPYDATASTRUCT::dwData` of an overlay request ("MPOV"), and the wire version in its high byte.
 const MAGIC: usize = 0x4D50_4F56;
 /// How long the shell waits for the engine to take a request.

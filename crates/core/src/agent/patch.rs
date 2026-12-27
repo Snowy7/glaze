@@ -1463,7 +1463,10 @@ fn check_placements(before: &Value, after: &Value) -> Result<(), AgentError> {
     let displays = std::cell::LazyCell::new(|| inspect_displays(&after.grid));
     for item in &after.instances {
         if before.get(&item.instance).is_some_and(|old| {
-            old.monitor == item.monitor && old.cell == item.cell && old.size == item.size
+            old.monitor == item.monitor
+                && old.cell == item.cell
+                && old.size == item.size
+                && old.on_top() == item.on_top()
         }) {
             continue;
         }
@@ -1487,6 +1490,7 @@ fn check_placements(before: &Value, after: &Value) -> Result<(), AgentError> {
         }
         if let Some(blocker) = after.instances.iter().find(|other| {
             item.instance != other.instance
+                && item.on_top() == other.on_top()
                 && same_monitor_name(&item.monitor, &other.monitor)
                 && glaze_widgets::layout::overlaps(item.cell, item.size, other.cell, other.size)
         }) {

@@ -41,8 +41,7 @@ fn roots(user: Option<PathBuf>, bundled: Option<PathBuf>) -> Vec<PathBuf> {
 impl Installed {
     /// Whether this widget stands above the windows: made for it, or told to.
     pub fn floats(&self, instance: &Instance) -> bool {
-        self.manifest.preset == Preset::Overlay
-            || instance.settings.get(ON_TOP).and_then(Value::as_bool).unwrap_or(false)
+        self.manifest.preset == Preset::Overlay || instance.on_top()
     }
 }
 

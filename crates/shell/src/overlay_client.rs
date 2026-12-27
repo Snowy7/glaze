@@ -20,9 +20,9 @@ use std::rc::Rc;
 
 use glaze_desktop::Rect;
 use glaze_ui::glass::{Backdrop, GlassMaterial, GlassStyle, Shape};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    IsWindow, SetPropW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
 };
 
 use self::request::{Channel, Layer, Material, Reply, Request};
@@ -109,6 +109,12 @@ impl Backdrop for PopupBackdrop {
             self.engine.close(client);
         }
     }
+}
+
+/// Marks `client` as one that stays in front of the windows for good ([`request::STAYS`]).
+pub fn stays(client: HWND) {
+    // SAFETY: a mark on our own window, gone with it.
+    let _ = unsafe { SetPropW(client, request::STAYS, Some(HANDLE(1 as _))) };
 }
 
 /// Starts WGC before a possible click. The bounded engine calls run on a worker so input

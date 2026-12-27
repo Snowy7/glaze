@@ -775,13 +775,15 @@ fn display_grid(app: &App, layout: &Layout) -> Option<glaze_widgets::layout::Gri
     app.display().map(|monitor| crate::stage::grid_for(layout, monitor))
 }
 
-/// Whether `cell`+`size` fits in `grid` without overlapping `occupied` (apart from `except`).
+/// Whether `cell`+`size` fits in `grid` without overlapping `occupied` (apart from `except`) of
+/// its layer: `on_top` of the windows, or on the desktop ([`Instance::on_top`]).
 fn spot_free(
     grid: Option<&glaze_widgets::layout::Grid>,
     occupied: &[Instance],
     cell: [u32; 2],
     size: [u32; 2],
     except: &str,
+    on_top: bool,
 ) -> bool {
     if size[0] == 0 || size[1] == 0 {
         return false;
@@ -791,7 +793,7 @@ fn spot_free(
     {
         return false;
     }
-    occupied.iter().filter(|i| i.instance != except).all(|i| {
+    occupied.iter().filter(|i| i.instance != except && i.on_top() == on_top).all(|i| {
         cell[0].saturating_add(size[0]) <= i.cell[0]
             || i.cell[0].saturating_add(i.size[0]) <= cell[0]
             || cell[1].saturating_add(size[1]) <= i.cell[1]
@@ -800,12 +802,12 @@ fn spot_free(
 }
 
 /// The first free cell for `size` on this display.
-fn first_free(app: &App, layout: &Layout, size: [u32; 2]) -> Option<[u32; 2]> {
+fn first_free(app: &App, layout: &Layout, size: [u32; 2], on_top: bool) -> Option<[u32; 2]> {
     let grid = display_grid(app, layout);
     let (cols, rows) = grid.as_ref().map_or((24, 12), |g| (g.cols, g.rows));
     let occupied = here(app, layout);
     glaze_widgets::layout::spots([cols, rows], size)
-        .find(|&cell| spot_free(grid.as_ref(), &occupied, cell, size, ""))
+        .find(|&cell| spot_free(grid.as_ref(), &occupied, cell, size, "", on_top))
 }
 
 pub fn run(app: &mut App, action: Action) {
@@ -846,7 +848,7 @@ pub fn run(app: &mut App, action: Action) {
                 .find(|other| other.instance == id)
                 .map_or(i.size, |other| other.size);
             let target_device = device(app);
-            match first_free(app, &l, shown_size) {
+            match first_free(app, &l, shown_size, i.on_top()) {
                 Some(cell) => {
                     let duplicated = (|| -> anyhow::Result<String> {
                         let root = glaze_widgets::files::user("widget-data")?;
@@ -1315,7 +1317,7 @@ fn add(app: &mut App, id: &str) {
     let size = display_grid(app, &l)
         .and_then(|g| manifest.fit_size(manifest.size.default.map(f64::from), [g.cols, g.rows]))
         .unwrap_or(manifest.size.default);
-    match first_free(app, &l, size) {
+    match first_free(app, &l, size, false) {
         Some(cell) => {
             let root = (!app.fixture)
                 .then(|| glaze_widgets::files::user("widget-data").ok())
@@ -1387,7 +1389,7 @@ pub(crate) fn nudge(app: &mut App, dx: i32, dy: i32, dw: i32, dh: i32) {
     let grid = display_grid(app, &l);
     // At the display's edge or beside another widget it grows the other way.
     let back = [0, 1].map(|i| cell[i].saturating_sub(size[i].saturating_sub(base_size[i])));
-    let Some(cell) = [cell, back].into_iter().find(|&cell| spot_free(grid.as_ref(), &occupied, cell, size, &id)) else {
+    let Some(cell) = [cell, back].into_iter().find(|&cell| spot_free(grid.as_ref(), &occupied, cell, size, &id, saved.on_top())) else {
         return;
     };
     let label = if dw != 0 || dh != 0 {

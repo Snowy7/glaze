@@ -211,19 +211,19 @@ pub fn pill_origin(bounds: Rect, size: (u32, u32), scale: f32, widgets: &[Rect])
 }
 
 pub use glaze_widgets::layout::overlaps;
+/// Whether `size` fits at `cell` beside `instances` of the same layer: `on_top` of the windows,
+/// or on the desktop ([`Instance::on_top`]).
 pub fn free(
     grid: &Grid,
     cell: [u32; 2],
     size: [u32; 2],
     instances: &[Instance],
     monitor: &str,
-    except: Option<&str>,
+    on_top: bool,
 ) -> bool {
     grid.clamp(cell, size) == (cell, size)
         && !instances.iter().any(|i| {
-            i.monitor == monitor
-                && Some(i.instance.as_str()) != except
-                && overlaps(cell, size, i.cell, i.size)
+            i.monitor == monitor && i.on_top() == on_top && overlaps(cell, size, i.cell, i.size)
         })
 }
 pub fn vacancy(
@@ -231,9 +231,10 @@ pub fn vacancy(
     size: [u32; 2],
     instances: &[Instance],
     monitor: &str,
+    on_top: bool,
 ) -> Option<[u32; 2]> {
     glaze_widgets::layout::spots([grid.cols, grid.rows], size)
-        .find(|&cell| free(grid, cell, size, instances, monitor, None))
+        .find(|&cell| free(grid, cell, size, instances, monitor, on_top))
 }
 
 /// Reflows only instances on `monitor` affected by a bounds/size change into non-overlapping
@@ -263,7 +264,7 @@ pub fn constrain(
         let (cell, size) = grid.clamp(instance.cell, size);
         if instance.cell == cell
             && instance.size == size
-            && free(grid, cell, size, &placed, monitor, None)
+            && free(grid, cell, size, &placed, monitor, instance.on_top())
         {
             placed.push(instance.clone());
             kept[index] = Some(instance.clone());
@@ -272,10 +273,11 @@ pub fn constrain(
         }
     }
     for (index, clamped_cell, size) in reflow {
-        let spot = if free(grid, clamped_cell, size, &placed, monitor, None) {
+        let on_top = instances[index].on_top();
+        let spot = if free(grid, clamped_cell, size, &placed, monitor, on_top) {
             Some(clamped_cell)
         } else {
-            vacancy(grid, size, &placed, monitor)
+            vacancy(grid, size, &placed, monitor, on_top)
         };
         if let Some(cell) = spot {
             let mut moved = instances[index].clone();
@@ -353,6 +355,7 @@ pub fn snapped(grid: &Grid, rect: Rect, scale: f64) -> ([u32; 2], [u32; 2]) {
 
 /// Old arranging policy: one neighbor swaps into the original cell on a move; otherwise
 /// overlapped neighbors shift down, then right. Failure leaves the entire layout unchanged.
+/// Only widgets of its own layer ([`Instance::on_top`]) are neighbors.
 pub fn resolve(
     grid: &Grid,
     instances: &[Instance],
@@ -366,6 +369,7 @@ pub fn resolve(
         return None;
     }
     let original = instances.iter().find(|i| i.instance == id)?;
+    let on_top = original.on_top();
     let mut next = instances.to_vec();
     let moved = next.iter_mut().find(|i| i.instance == id)?;
     moved.cell = cell;
@@ -374,7 +378,10 @@ pub fn resolve(
     let mut displaced: Vec<_> = next
         .iter()
         .filter(|i| {
-            i.instance != id && i.monitor == monitor && overlaps(cell, size, i.cell, i.size)
+            i.instance != id
+                && i.monitor == monitor
+                && i.on_top() == on_top
+                && overlaps(cell, size, i.cell, i.size)
         })
         .cloned()
         .collect();
@@ -384,7 +391,7 @@ pub fn resolve(
     next.retain(|i| !displaced.iter().any(|d| d.instance == i.instance));
     if !resize && original.monitor == monitor && displaced.len() == 1 {
         let neighbor = &displaced[0];
-        if free(grid, original.cell, neighbor.size, &next, monitor, None) {
+        if free(grid, original.cell, neighbor.size, &next, monitor, on_top) {
             let mut swapped = neighbor.clone();
             swapped.cell = original.cell;
             next.push(swapped);
@@ -404,7 +411,7 @@ pub fn resolve(
                 let first = from[1] + u32::from(col == from[0]);
                 (first..grid.rows).map(move |row| [col, row])
             })
-            .find(|&at| free(grid, at, neighbor.size, &next, monitor, None))?;
+            .find(|&at| free(grid, at, neighbor.size, &next, monitor, on_top))?;
         neighbor.cell = spot;
         next.push(neighbor);
     }
@@ -667,6 +674,7 @@ pub fn beside(
     size: [u32; 2],
     instances: &[Instance],
     monitor: &str,
+    on_top: bool,
 ) -> Option<[u32; 2]> {
     let [x, y] = cell;
     [
@@ -677,8 +685,8 @@ pub fn beside(
     ]
     .into_iter()
     .flatten()
-    .find(|&at| free(grid, at, size, instances, monitor, None))
-    .or_else(|| vacancy(grid, size, instances, monitor))
+    .find(|&at| free(grid, at, size, instances, monitor, on_top))
+    .or_else(|| vacancy(grid, size, instances, monitor, on_top))
 }
 
 /// A widget the picker offers.
@@ -1057,14 +1065,8 @@ mod tests {
             grid.clamp(weather.cell, weather.size),
             (weather.cell, weather.size)
         );
-        assert!(free(
-            &grid,
-            weather.cell,
-            weather.size,
-            &next,
-            "m",
-            Some(&weather.instance)
-        ));
+        let others: Vec<_> = next.iter().filter(|i| i.instance != clamped).cloned().collect();
+        assert!(free(&grid, weather.cell, weather.size, &others, "m", false));
         // There is no room for a 5x6 beside a 4x4: bounds still win; ordinary collision
         // resolution refuses a gesture atomically rather than cascading unrelated widgets.
         assert!(
@@ -1163,15 +1165,40 @@ mod tests {
         assert_eq!(beyond(&rects, 1, 0, 1), Some(0));
         assert_eq!(beyond(&rects, 1, 1, -1), None, "the upper display does not reach over it");
     }
+    /// Carried over a window, one that stays on top must not push the desktop's widgets behind
+    /// it around, nor be sent back by them.
+    #[test]
+    fn widgets_on_top_and_on_the_desktop_leave_each_other_alone() {
+        let registry = glaze_widgets::registry::builtins();
+        let grid = Grid { origin: [0.0; 2], cell: [44.0; 2], gap: 8.0, cols: 12, rows: 8 };
+        let mut layout = Layout::default();
+        let weather = layout.add("weather", "m", [0, 0], [4, 4]);
+        let clock = layout.add("clock", "m", [6, 0], [4, 4]);
+        let on_top = |layout: &mut Layout, id: &str, on: bool| {
+            let instance = layout.instances.iter_mut().find(|i| i.instance == id).unwrap();
+            instance.settings.insert(glaze_widgets::registry::ON_TOP.into(), on.into());
+        };
+        on_top(&mut layout, &clock, true);
+        let moved = resolve(&grid, &layout.instances, &clock, "m", [1, 1], [4, 4], false).unwrap();
+        layout.instances = moved;
+        let cell = |list: &[Instance], id: &str| list.iter().find(|i| i.instance == id).unwrap().cell;
+        assert_eq!((cell(&layout.instances, &clock), cell(&layout.instances, &weather)), ([1, 1], [0, 0]));
+        let shown = constrain(&grid, &layout.instances, "m", &registry);
+        assert_eq!(shown, layout.instances, "both show where they are");
+        // Back on the desktop they share its cells again.
+        on_top(&mut layout, &clock, false);
+        let shown = constrain(&grid, &layout.instances, "m", &registry);
+        assert!(!overlaps(cell(&shown, &clock), [4, 4], cell(&shown, &weather), [4, 4]));
+    }
     #[test]
     fn a_duplicate_lands_beside_its_original() {
         let grid = Grid { origin: [0.0; 2], cell: [44.0; 2], gap: 8.0, cols: 12, rows: 8 };
         let mut layout = Layout::default();
         layout.add("notes", "m", [0, 0], [4, 4]);
-        assert_eq!(beside(&grid, [0, 0], [4, 4], &layout.instances, "m"), Some([4, 0]), "to the right");
+        assert_eq!(beside(&grid, [0, 0], [4, 4], &layout.instances, "m", false), Some([4, 0]), "to the right");
         layout.add("notes", "m", [4, 0], [4, 4]);
         layout.add("notes", "m", [8, 0], [4, 4]);
-        assert_eq!(beside(&grid, [8, 0], [4, 4], &layout.instances, "m"), Some([8, 4]), "below when the right is full");
+        assert_eq!(beside(&grid, [8, 0], [4, 4], &layout.instances, "m", false), Some([8, 4]), "below when the right is full");
     }
     #[test]
     fn arranging_swaps_shifts_and_refuses_atomically() {
@@ -1221,17 +1248,9 @@ mod tests {
         );
         let mut layout = Layout::default();
         layout.add("notes", "D1", [0, 0], [2, 2]);
-        assert!(!free(&grid, [1, 1], [2, 2], &layout.instances, "D1", None));
-        assert!(free(
-            &grid,
-            [0, 0],
-            [3, 3],
-            &layout.instances,
-            "D1",
-            Some("notes-1")
-        ));
+        assert!(!free(&grid, [1, 1], [2, 2], &layout.instances, "D1", false));
         assert_eq!(
-            vacancy(&grid, [2, 2], &layout.instances, "D1"),
+            vacancy(&grid, [2, 2], &layout.instances, "D1", false),
             Some([grid.cols - 2, 0]),
             "from the right, away from the desktop's icons"
         );
@@ -1241,7 +1260,7 @@ mod tests {
             [2, 2],
             &layout.instances,
             "D1",
-            None
+            false
         ));
         let r = grid.rect([3, 2], [2, 3]);
         assert_eq!(

@@ -3960,7 +3960,7 @@ impl Widgets {
             return self.edit_feedback(id, "This widget can't be added again");
         }
         let shown = &entry.model.placed;
-        let Some(cell) = edit::beside(&grid, shown.cell, shown.size, &occupied.instances, &screen.device) else {
+        let Some(cell) = edit::beside(&grid, shown.cell, shown.size, &occupied.instances, &screen.device, original.on_top()) else {
             return self.edit_feedback(id, "No free space for a copy. Move or remove a widget first.");
         };
         let copy = self.fresh_id(&original.widget);
@@ -4033,8 +4033,8 @@ impl Widgets {
         let device = &screen.device;
         let cell = at
             .map(|at| grid.clamp(at, size).0)
-            .filter(|&cell| edit::free(&grid, cell, size, instances, device, None))
-            .or_else(|| edit::vacancy(&grid, size, instances, device))
+            .filter(|&cell| edit::free(&grid, cell, size, instances, device, false))
+            .or_else(|| edit::vacancy(&grid, size, instances, device, false))
             .ok_or("No free space on this display. Move or remove a widget first.")?;
         let instance = self.fresh_id(id);
         let mut next = self.layout.clone();
@@ -4751,7 +4751,7 @@ fn pause_reason(reasons: glaze_desktop::hold::HoldReasons, game: bool) -> &'stat
 }
 
 fn widget_surface(topmost: bool, parent: HWND, instance: &str) -> Result<Surface> {
-    Surface::new_deferred_accessibility(
+    let surface = Surface::new_deferred_accessibility(
         if topmost {
             Kind::Popup { activate: true }
         } else {
@@ -4759,7 +4759,11 @@ fn widget_surface(topmost: bool, parent: HWND, instance: &str) -> Result<Surface
         },
         &format!("Glaze widget {instance}"),
         Role::Pane,
-    )
+    )?;
+    if topmost {
+        crate::overlay_client::stays(surface.hwnd());
+    }
+    Ok(surface)
 }
 
 /// A widget's left button against the hit its press armed (`pressed`, also drawn as the pressed

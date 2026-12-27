@@ -110,6 +110,14 @@ pub struct Instance {
     pub appearance: Appearance,
 }
 
+impl Instance {
+    /// Told to stay above the windows ([`crate::registry::ON_TOP`]). Those are a layer of their
+    /// own: one can lie over a widget of the desktop, which it takes no room from.
+    pub fn on_top(&self) -> bool {
+        self.settings.get(crate::registry::ON_TOP).and_then(Value::as_bool).unwrap_or(false)
+    }
+}
+
 impl Layout {
     /// Loads the layout; a missing file is an empty layout.
     pub fn load(path: &Path) -> Result<Self> {
@@ -699,8 +707,8 @@ pub fn show_on<'a>(monitor: &str, devices: &'a [String], primary: usize) -> Opti
 /// The instances as they show on `devices`. Those saved on a display that isn't
 /// connected move to the primary (`devices[primary]`, laid out on `grid`): at
 /// their saved cell when it's free, else the first free cell, else they're left
-/// out. Nothing they land on moves, so they never overlap another widget. The
-/// layout itself keeps their display and cell, so they go back when it returns.
+/// out. Nothing they land on moves, so they never overlap another widget of
+/// their layer ([`Instance::on_top`]). The layout itself keeps their display and cell, so they go back when it returns.
 /// `fit` is an instance's size as its manifest allows on `grid`.
 pub fn as_shown(
     instances: &[Instance],
@@ -713,23 +721,27 @@ pub fn as_shown(
         return Vec::new();
     };
     let home = |i: &Instance| devices.contains(&i.monitor);
-    let mut taken: Vec<([u32; 2], [u32; 2])> = instances
+    type Taken = (bool, [u32; 2], [u32; 2]);
+    let mut taken: Vec<Taken> = instances
         .iter()
         .filter(|i| &i.monitor == main)
-        .map(|i| grid.clamp(i.cell, fit(i)))
+        .map(|i| {
+            let (cell, size) = grid.clamp(i.cell, fit(i));
+            (i.on_top(), cell, size)
+        })
         .collect();
-    let free = |taken: &[([u32; 2], [u32; 2])], cell: [u32; 2], size: [u32; 2]| {
+    let free = |taken: &[Taken], on_top: bool, cell: [u32; 2], size: [u32; 2]| {
         grid.clamp(cell, size) == (cell, size)
-            && !taken.iter().any(|&(c, s)| (0..2).all(|k| cell[k] < c[k] + s[k] && c[k] < cell[k] + size[k]))
+            && !taken.iter().any(|&(layer, c, s)| layer == on_top && overlaps(cell, size, c, s))
     };
     let mut moved = BTreeMap::new();
     for instance in instances.iter().filter(|i| !home(i)) {
         let (cell, size) = grid.clamp(instance.cell, fit(instance));
         let spot = std::iter::once(cell)
             .chain((0..grid.rows).flat_map(|row| (0..grid.cols).map(move |col| [col, row])))
-            .find(|&c| free(&taken, c, size));
+            .find(|&c| free(&taken, instance.on_top(), c, size));
         if let Some(cell) = spot {
-            taken.push((cell, size));
+            taken.push((instance.on_top(), cell, size));
             moved.insert(instance.instance.as_str(), (cell, size));
         }
     }

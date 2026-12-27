@@ -394,14 +394,16 @@ impl Look {
 
     /// Menus share the active family, font, colors and material with the panels.
     pub fn menu_tokens(&self) -> glaze_ui::Tokens {
+        let kit = self.resolved.tokens();
         glaze_ui::Tokens {
+            glass: kit.glass.map(|glass| self.panel_material(glass, 1.0)),
             radius: self.menu_radius,
             icons: self.icons.clone(),
             icon_set: Some(self.resolved.icons.clone()),
             scale: self.scale,
             shadow: self.shadow,
             glass_style: self.glass_style,
-            ..self.resolved.tokens()
+            ..kit
         }
     }
 }
@@ -460,6 +462,8 @@ mod tests {
         assert_eq!(glass.tint.a, 0.17);
         glass.tint.a = 0.5;
         assert!(look.panel_material(glass, 1.5).tint.a > panel.tint.a);
+        let menu = crate::glass::tone::face(&look.menu_tokens().glass.unwrap(), white, 220.0);
+        assert!(glaze_ui::theme::contrast(look.ink, menu) >= 4.5, "a menu too");
     }
 
     #[test]

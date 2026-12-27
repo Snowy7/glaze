@@ -1270,6 +1270,7 @@ impl Overlays {
                             && upper.client != lower.client
                             && upper.monitor == lower.monitor
                             && geometry::touches(lower.rect, upper.frame)
+                            && !window::stays(upper.client)
                             && window::above(upper.client, lower.client)
                     })
                     && !self.inbox.affinity.get()

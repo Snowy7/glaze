@@ -38,7 +38,8 @@ Desktop presets stay in the desktop band below ordinary apps, until **Stay on to
 widget's menu or in Studio: the setting `on_top`, which every such widget has
 (`registry::ON_TOP`, `Registry::floats`). It then lives above the windows as the overlay preset
 does, with glass over the apps behind it. A drag from anywhere but a text field moves it, without
-the edit mode; a press that does not move stays a click. All of these hide while a full-screen
+the edit mode; a press that does not move stays a click. Such widgets are a layer of their own on
+the grid (`Instance::on_top`): they may lie over the desktop's, and neither moves the other. All of these hide while a full-screen
 program or a game is in front on their display, and Ctrl+Alt+Shift+O, the tray and Studio's
 "Floating widgets" hide and show them together (`overlay`). Without glass, their plate is at least as
 opaque as a panel's (`flyouts::look::COVERING`), so the text of a window never runs into theirs.

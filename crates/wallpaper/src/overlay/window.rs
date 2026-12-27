@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GetWindow, HTTRANSPARENT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GetPropW, GetWindow, HTTRANSPARENT,
     LWA_ALPHA, MA_NOACTIVATE, RegisterClassExW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOSIZE,
     SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetPropW, SetWindowPos, WINDOW_EX_STYLE,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -335,6 +335,12 @@ pub fn move_under(hwnd: HWND, client: HWND, frame: Rect, keep_size: bool) -> Res
         )?;
     }
     Ok(())
+}
+
+/// Whether `client` stays in front of the windows for good ([`super::request::STAYS`]).
+pub fn stays(client: HWND) -> bool {
+    // SAFETY: a read-only query; a destroyed window has no properties.
+    !unsafe { GetPropW(client, super::request::STAYS) }.is_invalid()
 }
 
 /// Whether `upper` currently precedes `lower` in the top-level z-order. Geometry changes can
