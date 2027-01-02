@@ -168,9 +168,201 @@ export interface Canvas {
   commands: Array<Draw>,
 }
 /**
+ * A quota meter: `value` large, `label` and `note` on its line, a bar filled to `fraction`.
+ */
+export interface Meter {
+  value: string,
+  label: string,
+  note?: string,
+  fraction: number,
+  color?: Tone,
+  mark?: number,
+}
+/**
+ * A whole-row target: `title` over `detail`, a status `tag` in `tone`, `nested` under the row above.
+ */
+export interface Item {
+  title: string,
+  detail?: string,
+  tag?: string,
+  tone?: Tone,
+  action?: string,
+  nested: boolean,
+}
+/**
+ * One child (a list or stack) scrolling in a clipped viewport, its position kept under
+ * `id`; `on-reach-end` is sent as an action when the end comes into view.
+ */
+export interface Scroll {
+  id: string,
+  onReachEnd?: string,
+}
+/**
+ * Wasmtime matches variant cases exactly, so plugins built before avatar keep their own set-view.
+ */
+export type LegacyKind = LegacyKindStack | LegacyKindRow | LegacyKindList | LegacyKindGrid | LegacyKindCard | LegacyKindText | LegacyKindIcon | LegacyKindButton | LegacyKindIconButton | LegacyKindSelect | LegacyKindField | LegacyKindListRow | LegacyKindStat | LegacyKindMetric | LegacyKindRing | LegacyKindLimitBar | LegacyKindSegmentedBar | LegacyKindSparkline | LegacyKindAreaChart | LegacyKindEmpty | LegacyKindSpacer | LegacyKindAnimated | LegacyKindCanvas | LegacyKindMeter | LegacyKindItem | LegacyKindScroll;
+export interface LegacyKindStack {
+  tag: 'stack',
+  val: number | undefined,
+}
+export interface LegacyKindRow {
+  tag: 'row',
+  val: number | undefined,
+}
+export interface LegacyKindList {
+  tag: 'list',
+  val: number | undefined,
+}
+export interface LegacyKindGrid {
+  tag: 'grid',
+  val: Grid,
+}
+export interface LegacyKindCard {
+  tag: 'card',
+  val: Card,
+}
+export interface LegacyKindText {
+  tag: 'text',
+  val: Text,
+}
+export interface LegacyKindIcon {
+  tag: 'icon',
+  val: Icon,
+}
+export interface LegacyKindButton {
+  tag: 'button',
+  val: Button,
+}
+export interface LegacyKindIconButton {
+  tag: 'icon-button',
+  val: IconButton,
+}
+export interface LegacyKindSelect {
+  tag: 'select',
+  val: Select,
+}
+export interface LegacyKindField {
+  tag: 'field',
+  val: Field,
+}
+export interface LegacyKindListRow {
+  tag: 'list-row',
+  val: ListRow,
+}
+export interface LegacyKindStat {
+  tag: 'stat',
+  val: Stat,
+}
+export interface LegacyKindMetric {
+  tag: 'metric',
+  val: Metric,
+}
+export interface LegacyKindRing {
+  tag: 'ring',
+  val: Ring,
+}
+export interface LegacyKindLimitBar {
+  tag: 'limit-bar',
+  val: LimitBar,
+}
+export interface LegacyKindSegmentedBar {
+  tag: 'segmented-bar',
+  val: Array<Segment>,
+}
+export interface LegacyKindSparkline {
+  tag: 'sparkline',
+  val: Sparkline,
+}
+export interface LegacyKindAreaChart {
+  tag: 'area-chart',
+  val: AreaChart,
+}
+export interface LegacyKindEmpty {
+  tag: 'empty',
+  val: Empty,
+}
+export interface LegacyKindSpacer {
+  tag: 'spacer',
+}
+export interface LegacyKindAnimated {
+  tag: 'animated',
+  val: Spring,
+}
+export interface LegacyKindCanvas {
+  tag: 'canvas',
+  val: Canvas,
+}
+export interface LegacyKindMeter {
+  tag: 'meter',
+  val: Meter,
+}
+export interface LegacyKindItem {
+  tag: 'item',
+  val: Item,
+}
+export interface LegacyKindScroll {
+  tag: 'scroll',
+  val: Scroll,
+}
+export interface LegacyNode {
+  kind: LegacyKind,
+  children: number,
+}
+export interface LegacyFace {
+  nodes: Array<LegacyNode>,
+  footer?: string,
+  refresh: boolean,
+}
+/**
+ * A portrait, or a clickable contact row when detail is present.
+ */
+export interface Avatar {
+  image?: number,
+  name: string,
+  size: number,
+  speaking: boolean,
+  detail?: string,
+  note?: string,
+  unread: boolean,
+  action?: string,
+}
+export interface Command {
+  label: string,
+  action: string,
+}
+export interface Panel {
+  title?: string,
+  note?: string,
+  link?: Command,
+  menu?: Command,
+}
+export interface RoundButton {
+  button: IconButton,
+  selected: boolean,
+  color?: Tone,
+}
+export interface Portrait {
+  image?: number,
+  name: string,
+  speaking: boolean,
+  unread: boolean,
+  action?: Command,
+  badge?: string,
+  badgeAction?: Command,
+}
+export interface Portraits {
+  items: Array<Portrait>,
+  size: number,
+  overlap: boolean,
+}
+export interface Paragraph {
+  text: string,
+  centered: boolean,
+}
+/**
  * `gap` for stack/row/list.
  */
-export type NodeKind = NodeKindStack | NodeKindRow | NodeKindList | NodeKindGrid | NodeKindCard | NodeKindText | NodeKindIcon | NodeKindButton | NodeKindIconButton | NodeKindSelect | NodeKindField | NodeKindListRow | NodeKindStat | NodeKindMetric | NodeKindRing | NodeKindLimitBar | NodeKindSegmentedBar | NodeKindSparkline | NodeKindAreaChart | NodeKindEmpty | NodeKindSpacer | NodeKindAnimated | NodeKindCanvas;
+export type NodeKind = NodeKindStack | NodeKindRow | NodeKindList | NodeKindGrid | NodeKindCard | NodeKindText | NodeKindIcon | NodeKindButton | NodeKindIconButton | NodeKindSelect | NodeKindField | NodeKindListRow | NodeKindStat | NodeKindMetric | NodeKindRing | NodeKindLimitBar | NodeKindSegmentedBar | NodeKindSparkline | NodeKindAreaChart | NodeKindEmpty | NodeKindSpacer | NodeKindAnimated | NodeKindCanvas | NodeKindMeter | NodeKindItem | NodeKindScroll | NodeKindAvatar | NodeKindPanel | NodeKindRoundButton | NodeKindPortraits | NodeKindParagraph;
 export interface NodeKindStack {
   tag: 'stack',
   val: number | undefined,
@@ -261,6 +453,38 @@ export interface NodeKindAnimated {
 export interface NodeKindCanvas {
   tag: 'canvas',
   val: Canvas,
+}
+export interface NodeKindMeter {
+  tag: 'meter',
+  val: Meter,
+}
+export interface NodeKindItem {
+  tag: 'item',
+  val: Item,
+}
+export interface NodeKindScroll {
+  tag: 'scroll',
+  val: Scroll,
+}
+export interface NodeKindAvatar {
+  tag: 'avatar',
+  val: Avatar,
+}
+export interface NodeKindPanel {
+  tag: 'panel',
+  val: Panel,
+}
+export interface NodeKindRoundButton {
+  tag: 'round-button',
+  val: RoundButton,
+}
+export interface NodeKindPortraits {
+  tag: 'portraits',
+  val: Portraits,
+}
+export interface NodeKindParagraph {
+  tag: 'paragraph',
+  val: Paragraph,
 }
 /**
  * Followed by `children` direct children, each a whole subtree.

@@ -1,0 +1,12 @@
+{
+  "name": "@glaze/notion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "glaze-plugin-build src/index.ts -o notion.wasm --wasi",
+    "typecheck": "node node_modules/@glaze/plugin-sdk/node_modules/typescript/bin/tsc -p tsconfig.json",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  },
+  "dependencies": { "@glaze/plugin-sdk": "link:../../packages/plugin-sdk-ts" }
+}

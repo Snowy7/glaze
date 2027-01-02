@@ -1,4 +1,4 @@
-﻿// Glaze's plugin world (docs/plugins.md). Semver: minor bumps only add; this file is frozen
+// Glaze's plugin world (docs/plugins.md). Semver: minor bumps only add; this file is frozen
 // once a newer minor ships beside it.
 package glaze:plugin@0.1.0;
 
@@ -68,6 +68,63 @@ interface view {
         image(tuple<rect, u32>),
     }
     record canvas { height: f32, commands: list<draw> }
+    /// A quota meter: `value` large, `label` and `note` on its line, a bar filled to `fraction`.
+    record meter { value: string, label: string, note: option<string>, fraction: f32, color: option<tone>, mark: option<f32> }
+    /// A whole-row target: `title` over `detail`, a status `tag` in `tone`, `nested` under the row above.
+    record item { title: string, detail: option<string>, tag: option<string>, tone: option<tone>, action: option<string>, nested: bool }
+    /// One child (a list or stack) scrolling in a clipped viewport, its position kept under
+    /// `id`; `on-reach-end` is sent as an action when the end comes into view.
+    record scroll { id: string, on-reach-end: option<string> }
+
+    // Wasmtime matches variant cases exactly, so plugins built before avatar keep their own set-view.
+    variant legacy-kind {
+        stack(option<f32>),
+        row(option<f32>),
+        %list(option<f32>),
+        grid(grid),
+        card(card),
+        text(text),
+        icon(icon),
+        button(button),
+        icon-button(icon-button),
+        select(select),
+        field(field),
+        list-row(list-row),
+        stat(stat),
+        metric(metric),
+        ring(ring),
+        limit-bar(limit-bar),
+        segmented-bar(list<segment>),
+        sparkline(sparkline),
+        area-chart(area-chart),
+        empty(empty),
+        spacer,
+        animated(spring),
+        canvas(canvas),
+        meter(meter),
+        item(item),
+        scroll(scroll),
+    }
+    record legacy-node { kind: legacy-kind, children: u32 }
+    record legacy-face { nodes: list<legacy-node>, footer: option<string>, refresh: bool }
+
+    /// A portrait, or a clickable contact row when detail is present.
+    record avatar {
+        image: option<u32>, name: string, size: f32, speaking: bool,
+        detail: option<string>, note: option<string>, unread: bool, action: option<string>,
+    }
+
+    record command { label: string, action: string }
+    record panel {
+        title: option<string>, note: option<string>, link: option<command>, menu: option<command>,
+    }
+    record round-button { button: icon-button, selected: bool, color: option<tone> }
+    record portrait {
+        image: option<u32>, name: string, speaking: bool, unread: bool,
+        action: option<command>, badge: option<string>, badge-action: option<command>,
+    }
+    record portraits { items: list<portrait>, size: f32, overlap: bool }
+    record paragraph { text: string, centered: bool }
 
     /// `gap` for stack/row/list.
     variant node-kind {
@@ -94,6 +151,14 @@ interface view {
         spacer,
         animated(spring),
         canvas(canvas),
+        meter(meter),
+        item(item),
+        scroll(scroll),
+        avatar(avatar),
+        panel(panel),
+        round-button(round-button),
+        portraits(portraits),
+        paragraph(paragraph),
     }
 
     /// Followed by `children` direct children, each a whole subtree.
@@ -105,14 +170,17 @@ interface view {
 
 /// Faces, bar modules and panels: what the plugin shows.
 interface ui {
-    use view.{face};
+    use view.{face, legacy-face};
     use types.{error};
     /// Replaces what `instance` shows. Unchanged faces are dropped by the host.
-    set-view: func(instance: string, face: face);
+    set-view: func(instance: string, face: legacy-face);
+    set-view-v2: func(instance: string, face: face);
     clear: func(instance: string);
     /// Registers an image (BGRA8 premultiplied, `width * 4` stride) for canvas `image` draws;
     /// the host moves it to the shell through shared memory. Returns its id.
     put-image: func(width: u32, height: u32, pixels: list<u8>) -> result<u32, error>;
+    /// Releases an image from `put-image`; canvases still naming it draw nothing there.
+    drop-image: func(id: u32);
 }
 
 /// Restyling surfaces through theme tokens (manifest `styles`).
@@ -162,6 +230,11 @@ interface websocket {
     connect: func(url: string) -> result<u64, error>;
     send: func(socket: u64, message: message) -> result<_, error>;
     close: func(socket: u64);
+    use http.{header};
+    /// `connect` with request headers (`Authorization`, a ticket) and subprotocols
+    /// (`Sec-WebSocket-Protocol`, e.g. obs-websocket's `obswebsocket.json`).
+    record connect-request { url: string, headers: list<header>, protocols: list<string> }
+    connect-with: func(request: connect-request) -> result<u64, error>;
 }
 
 /// Local named pipes (`pipe:<name>`); data arrives as `event::pipe`.
@@ -171,12 +244,21 @@ interface pipes {
     open: func(name: string) -> result<u64, error>;
     write: func(pipe: u64, bytes: list<u8>) -> result<_, error>;
     close: func(pipe: u64);
+    use http.{request};
+    /// One HTTP/1.1 request over the pipe `name` (the Docker engine, Tailscale's LocalAPI). The
+    /// URL's path and query are sent and its host goes in `Host`; the reply arrives as
+    /// `event::http` with the returned id.
+    http-request: func(name: string, request: request) -> result<u64, error>;
 }
 
 interface launch {
     use types.{error};
     /// A URL, file or app (`launch`).
     open: func(target: string) -> result<_, error>;
+    /// Read an app's public desktop-status.json, verifying its pid belongs to that app.
+    /// App is one folder name under AppData; no private databases or account tokens are read.
+    record desktop-status { installed: bool, running: bool, marker: option<string> }
+    inspect: func(app: string) -> result<desktop-status, error>;
 }
 
 interface notify {
@@ -222,6 +304,32 @@ interface native {
     record native-reply { id: u64, outcome: result<list<u8>, error> }
     record native-message { module: string, name: string, bytes: list<u8> }
     call: func(module: string, method: string, bytes: list<u8>) -> result<u64, error>;
+}
+
+/// Runs an executable the manifest names (`process:<name>`): no window, empty stdin, killed at
+/// the timeout. The result arrives as `event::http` with the returned id: `status` is the exit
+/// code (`65535` when it doesn't fit), `body` is stdout, and the headers `exit-code` (the full
+/// code) and `stderr` (lossy UTF-8) carry the rest. Each stream is capped at 1 MiB; a timeout or
+/// a failed start is an error.
+interface process {
+    use types.{error};
+    record run-request {
+        /// A bare name found on `PATH` (with `PATHEXT`), or an absolute path whose file name
+        /// without its extension (`.exe`, `.cmd`, `.bat`, `.com`) is the declared name.
+        exe: string,
+        args: list<string>,
+        /// Default 15000, at most 60000.
+        timeout-ms: option<u32>,
+    }
+    run: func(request: run-request) -> result<u64, error>;
+}
+
+/// Reads a file the manifest names exactly (`file:~/<path>`, under the user's profile), at most
+/// 1 MiB; `none` when it doesn't exist.
+interface files {
+    use types.{error};
+    /// `path` exactly as declared, e.g. `~/.t3/userdata/server-runtime.json`.
+    read: func(path: string) -> result<option<list<u8>>, error>;
 }
 
 interface log {
@@ -270,6 +378,9 @@ interface lifecycle {
         theme,
         suspend,
         resume,
+        /// The instance's options changed (`settings` holds them all, defaults filled in); the
+        /// face stays open at its size.
+        options(face-open),
     }
 
     init: func(info: init-info) -> result<_, string>;
@@ -292,6 +403,8 @@ world plugin {
     import storage;
     import system;
     import native;
+    import process;
+    import files;
     import log;
     export lifecycle;
 }

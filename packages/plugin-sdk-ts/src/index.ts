@@ -9,7 +9,7 @@ export type * as view from './generated/interfaces/glaze-plugin-view.js';
 export { events, http, launch, log, native, notify, pipes, secrets, storage, style, system, timers, websocket } from './host.js';
 
 export const ui = {
-  setView(instance: string, face: Face): void { witUi.setView(instance, flatten(face)); },
+  setView(instance: string, face: Face): void { witUi.setViewV2(instance, flatten(face)); },
   clear: witUi.clear,
   putImage: witUi.putImage,
 };

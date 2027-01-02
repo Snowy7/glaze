@@ -2,7 +2,9 @@
 export function connect(url: string): bigint;
 export function send(socket: bigint, message: Message): void;
 export function close(socket: bigint): void;
+export function connectWith(request: ConnectRequest): bigint;
 export type Error = import('./glaze-plugin-types.js').Error;
+export type Header = import('./glaze-plugin-http.js').Header;
 export type Message = MessageText | MessageBinary;
 export interface MessageText {
   tag: 'text',
@@ -24,4 +26,13 @@ export interface SocketEventMessage {
 export interface SocketEventClosed {
   tag: 'closed',
   val: [bigint, string | undefined],
+}
+/**
+ * `connect` with request headers (`Authorization`, a ticket) and subprotocols
+ * (`Sec-WebSocket-Protocol`, e.g. obs-websocket's `obswebsocket.json`).
+ */
+export interface ConnectRequest {
+  url: string,
+  headers: Array<Header>,
+  protocols: Array<string>,
 }

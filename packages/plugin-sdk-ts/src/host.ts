@@ -3,8 +3,10 @@ import { fromWit } from './compat.ts';
 import * as uiImport from 'glaze:plugin/ui@0.1.0';
 export const witUi = {
   setView(...args: Parameters<typeof uiImport.setView>) { return fromWit(uiImport.setView(...args)); },
+  setViewV2(...args: Parameters<typeof uiImport.setViewV2>) { return fromWit(uiImport.setViewV2(...args)); },
   clear(...args: Parameters<typeof uiImport.clear>) { return fromWit(uiImport.clear(...args)); },
   putImage(...args: Parameters<typeof uiImport.putImage>) { return fromWit(uiImport.putImage(...args)); },
+  dropImage(...args: Parameters<typeof uiImport.dropImage>) { return fromWit(uiImport.dropImage(...args)); },
 };
 import * as eventsImport from 'glaze:plugin/events@0.1.0';
 export const events = {
@@ -18,6 +20,7 @@ export const http = {
 import * as launchImport from 'glaze:plugin/launch@0.1.0';
 export const launch = {
   open(...args: Parameters<typeof launchImport.open>) { return fromWit(launchImport.open(...args)); },
+  inspect(...args: Parameters<typeof launchImport.inspect>) { return fromWit(launchImport.inspect(...args)); },
 };
 import * as logImport from 'glaze:plugin/log@0.1.0';
 export const log = {
@@ -36,6 +39,7 @@ export const pipes = {
   open(...args: Parameters<typeof pipesImport.open>) { return fromWit(pipesImport.open(...args)); },
   write(...args: Parameters<typeof pipesImport.write>) { return fromWit(pipesImport.write(...args)); },
   close(...args: Parameters<typeof pipesImport.close>) { return fromWit(pipesImport.close(...args)); },
+  httpRequest(...args: Parameters<typeof pipesImport.httpRequest>) { return fromWit(pipesImport.httpRequest(...args)); },
 };
 import * as secretsImport from 'glaze:plugin/secrets@0.1.0';
 export const secrets = {
@@ -72,4 +76,5 @@ export const websocket = {
   connect(...args: Parameters<typeof websocketImport.connect>) { return fromWit(websocketImport.connect(...args)); },
   send(...args: Parameters<typeof websocketImport.send>) { return fromWit(websocketImport.send(...args)); },
   close(...args: Parameters<typeof websocketImport.close>) { return fromWit(websocketImport.close(...args)); },
+  connectWith(...args: Parameters<typeof websocketImport.connectWith>) { return fromWit(websocketImport.connectWith(...args)); },
 };
