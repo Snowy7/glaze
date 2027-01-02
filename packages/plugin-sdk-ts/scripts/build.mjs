@@ -8,6 +8,8 @@ import { parseArgs } from 'node:util';
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   out: { type: 'string', short: 'o' }, backend: { type: 'string', default: 'quickjs' },
+  /** Keeps WASI, which the host gives a clock: `Date.now()` is the time. */
+  wasi: { type: 'boolean', default: false },
   'allow-high-memory': { type: 'boolean', default: false },
 } });
 if (positionals.length !== 1 || !values.out) throw new Error('Usage: glaze-plugin-build <entry.ts> -o <plugin.wasm> [--backend quickjs|starlingmonkey]');
@@ -24,7 +26,7 @@ const bundle = resolve(dirname(output), '.hello-ts-build', 'plugin.js');
 await mkdir(dirname(output), { recursive: true });
 await build({ entryPoints: [resolve(positionals[0])], outfile: bundle, bundle: true, format: 'esm', platform: 'neutral', target: 'es2022', external: ['glaze:*'] });
 const flags = values.backend === 'quickjs'
-  ? ['--backend', 'quickjs', '--backend-qjs-disable-async', '--backend-qjs-stub-wasi']
+  ? ['--backend', 'quickjs', '--backend-qjs-disable-async', ...(values.wasi ? [] : ['--backend-qjs-stub-wasi'])]
   : ['--backend', 'starlingmonkey', '--disable', 'all'];
 const result = spawnSync(process.execPath, [jco, 'componentize', bundle, '--wit', wit, '--world-name', 'plugin', ...flags, '-o', output], { stdio: 'inherit' });
 if (result.error) throw result.error;

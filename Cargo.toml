@@ -2,10 +2,10 @@
 resolver = "3"
 members = ["crates/*", "plugins/*", "tools/*"]
 # WebAssembly guests build for wasm32-wasip2 in their own workspaces (docs/plugins.md).
-# TypeScript guests (plugins/hello-ts) are pnpm projects, not crates.
+# TypeScript guests (plugins/hello-ts, plugins/notion) are pnpm projects, not crates.
 # The assistant is alone too: its client library changes how serde_json behaves (`preserve_order`),
 # which Cargo would then apply to every program built with it.
-exclude = ["crates/assistant", "tools/compatibility", "plugins/obs", "plugins/grok", "plugins/hello", "plugins/docker", "plugins/weather/component", "plugins/hello-ts", "plugins/discord", "plugins/tailscale", "plugins/t3"]
+exclude = ["crates/assistant", "tools/compatibility", "plugins/obs", "plugins/grok", "plugins/hello", "plugins/docker", "plugins/weather/component", "plugins/hello-ts", "plugins/notion", "plugins/discord", "plugins/tailscale", "plugins/t3"]
 
 [workspace.package]
 version = "0.8.0"

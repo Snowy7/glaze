@@ -1,0 +1,5 @@
+{
+  "extends": "../../packages/plugin-sdk-ts/tsconfig.json",
+  "compilerOptions": { "paths": { "glaze:plugin/*@0.1.0": ["../../packages/plugin-sdk-ts/src/generated/interfaces/glaze-plugin-*.d.ts"], "@glaze/plugin-sdk": ["../../packages/plugin-sdk-ts/src/index.ts"] } },
+  "include": ["src/*.ts"]
+}

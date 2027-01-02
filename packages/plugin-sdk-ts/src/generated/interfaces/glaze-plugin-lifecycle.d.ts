@@ -54,7 +54,7 @@ export interface WindowEvent {
   title: string,
   process: string,
 }
-export type Event = EventOpen | EventResize | EventClose | EventAction | EventCommand | EventTimer | EventHttp | EventSocket | EventPipe | EventNative | EventNativeEvent | EventWindow | EventMonitors | EventNotification | EventMedia | EventPower | EventTheme | EventSuspend | EventResume;
+export type Event = EventOpen | EventResize | EventClose | EventAction | EventCommand | EventTimer | EventHttp | EventSocket | EventPipe | EventNative | EventNativeEvent | EventWindow | EventMonitors | EventNotification | EventMedia | EventPower | EventTheme | EventSuspend | EventResume | EventOptions;
 export interface EventOpen {
   tag: 'open',
   val: FaceOpen,
@@ -125,4 +125,12 @@ export interface EventSuspend {
 }
 export interface EventResume {
   tag: 'resume',
+}
+/**
+ * The instance's options changed (`settings` holds them all, defaults filled in); the
+ * face stays open at its size.
+ */
+export interface EventOptions {
+  tag: 'options',
+  val: FaceOpen,
 }

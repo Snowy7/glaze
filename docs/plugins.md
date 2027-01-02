@@ -655,7 +655,9 @@ export const lifecycle = definePlugin({
 the previous `Uint8Array`, and `save()` supplies the next one. `onEvent` receives the generated
 discriminated `Event` union (`event.tag`, `event.val`). Handlers are synchronous; returning a
 Promise is a type error. Use `http.fetch`, `timers.after/every`, etc., then handle their reply
-events. The pure QuickJS build stubs WASI; Node/DOM globals and browser `fetch`/timers are
+events. The pure QuickJS build stubs WASI, so even `Date.now()` traps; `glaze-plugin-build --wasi`
+keeps it and gives the plugin the host's UTC clock (`plugins/notion`).
+Node/DOM globals and browser `fetch`/timers are
 outside the supported SDK API. Its host calls go through the same manifest permissions as Rust. Throw a string
 or an `Error` from `init` to report initialization failure. Imported WIT failures throw a
 component error; `capabilityError(error)` safely extracts its typed `denied`, `unsupported`,

@@ -88,6 +88,10 @@ stillkit-kit = { path = "$crates/stillkit-kit" }
     Invoke-Gate 'TypeScript demo dependencies' $repo 'plugin-build' pnpm @('--dir', (Join-Path $repo 'plugins\hello-ts'), 'install', '--frozen-lockfile', '--prefer-offline')
     Invoke-Gate 'TypeScript SDK typecheck' $repo 'plugin-build' pnpm @('--dir', $sdk, 'run', 'typecheck')
     Invoke-Gate 'TypeScript SDK tests' $repo 'plugin-build' pnpm @('--dir', $sdk, 'run', 'test')
+    $notion = Join-Path $repo 'plugins\notion'
+    Invoke-Gate 'Plugin notion dependencies' $repo 'plugin-build' pnpm @('--dir', $notion, 'install', '--frozen-lockfile', '--prefer-offline')
+    Invoke-Gate 'Plugin notion typecheck' $repo 'plugin-build' pnpm @('--dir', $notion, 'run', 'typecheck')
+    Invoke-Gate 'Plugin notion tests' $repo 'plugin-build' pnpm @('--dir', $notion, 'run', 'test')
     # Workspace runtime tests consume these components, so build them before running tests.
     # The release wrapper also builds hello-ts against the host's canonical WIT.
     Invoke-Gate 'WASM plugins (Rust and TypeScript)' $repo 'wasm-build' powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'release\build-plugins.ps1'), '-Target', (Join-Path $Target 'wasm-build'))

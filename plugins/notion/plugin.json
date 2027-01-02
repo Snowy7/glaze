@@ -1,0 +1,20 @@
+{
+  "id": "notion",
+  "name": "Notion",
+  "version": "0.1.0",
+  "component": "notion.wasm",
+  "api": "0.1",
+  "faces": [{
+    "id": "tasks", "name": "Notion tasks", "icon": "tasks",
+    "size": { "default": [8, 8], "min": [5, 4], "max": [16, 16] },
+    "options": [
+      { "type": "string", "key": "list", "label": "Link to the task list", "default": "" },
+      { "type": "string", "key": "due", "label": "Due date column (empty: the first date)", "default": "" },
+      { "type": "string", "key": "kind", "label": "Type column shown under the title (optional)", "default": "" },
+      { "type": "string", "key": "hide-kind", "label": "Type to hide (optional)", "default": "" },
+      { "type": "number", "key": "utc-offset", "label": "Hours from UTC", "min": -12, "max": 14, "step": 0.5, "default": 0 }
+    ]
+  }],
+  "permissions": ["secrets", "launch", "network:https://api.notion.com"],
+  "limits": { "memory_mb": 16 }
+}
